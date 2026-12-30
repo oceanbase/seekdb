@@ -1,9 +1,14 @@
 --disable_query_log
 create operator @@ (leftarg=int8, rightarg=int8, procedure=int8xor);
 select 11::bigint @@ 7::bigint as value;
+create view xor_view as select x @@ 7::bigint as bits from (values (11::bigint)) v(x);
 --kill
 --start
 select 11::bigint operator(public.@@) 7::bigint as value, int8xor(12,13) as bits;
+select * from xor_view;
+--error 2BP01
+drop operator @@ (int8,int8);
+drop view xor_view;
 drop operator @@ (int8,int8);
 --error 42883
 select 11::bigint @@ 7::bigint;

@@ -1633,15 +1633,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quick-xml"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2156,7 +2147,6 @@ dependencies = [
  "unicode_titlecase",
  "uuid-generator",
  "values",
- "xml-parser",
 ]
 
 [[package]]
@@ -3128,13 +3118,6 @@ dependencies = [
  "spki",
  "thiserror",
  "zeroize",
-]
-
-[[package]]
-name = "xml-parser"
-version = "0.1.0"
-dependencies = [
- "quick-xml",
 ]
 
 [[package]]

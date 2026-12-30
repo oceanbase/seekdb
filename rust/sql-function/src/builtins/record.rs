@@ -126,7 +126,7 @@ fn field(
     let oid = ty.oid();
     if matches!(
         oid,
-        Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::XML
+        Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON
     ) || ty.is_named_enum()
     {
         output.extend(bytes);

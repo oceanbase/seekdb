@@ -153,7 +153,7 @@ impl SqlType {
                 | Oid::OID_VECTOR
                 | Oid::REFCURSOR | Oid::ACLITEM
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-                | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
+                | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::PATH
                 | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
         )) && !self.is_lob()
     }

@@ -259,7 +259,6 @@ enum Tail {
     Is(bool, Node),
     Normalized(bool, Option<Node>, usize),
     Overlaps(Node),
-    Document(bool, usize),
     Distinct(bool, Node),
 }
 
@@ -273,11 +272,6 @@ impl Tail {
                     .text(op).expression(start, end)
             }
             Tail::Compare(op, right, pos) => Node::binary(op, value, right).map(|node| node.value(pos as u64)),
-            Tail::Document(negated, end) => {
-                let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("xml_is_document".into()), vec![value])
-                    .expression(start, end)?;
-                if negated { Node::unary("not", test, start) } else { Ok(test) }
-            }
             Tail::Normalized(negated, form, end) => {
                 let mut args = vec![value];
                 args.extend(form);
@@ -1056,9 +1050,6 @@ peg::parser! {
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
             / kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
-            }
-            / kw("is") negated:kw("not")? keyword("document") end:position!() _ {
-                Tail::Document(negated.is_some(),end)
             }
             / kw("is") negated:kw("not")? form:normalization_form()? keyword("normalized") end:position!() _ {
                 Tail::Normalized(negated.is_some(),form,end)

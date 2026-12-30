@@ -79,7 +79,7 @@ impl ColumnKind {
             Oid::INT4_RANGE | Oid::POINT | Oid::INET | Oid::CIDR => 64,
             Oid::NUMERIC => 68,
             Oid::LINE | Oid::LSEG | Oid::BOX | Oid::CIRCLE | Oid::INTERVAL => 160,
-            Oid::REFCURSOR | Oid::BIT | Oid::VARBIT | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH | Oid::POLYGON => u16::MAX.into(),
+            Oid::REFCURSOR | Oid::BIT | Oid::VARBIT | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::PATH | Oid::POLYGON => u16::MAX.into(),
             Oid::MONEY => 20,
             Oid::XID8 | Oid::OID8 => 20,
             Oid::PG_LSN => 17,

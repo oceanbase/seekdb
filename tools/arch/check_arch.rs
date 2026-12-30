@@ -141,7 +141,6 @@ const CRATES: &[Crate] = &[
     member("path_utils"),
     member("uuid_generator").used_by(&["sql_function"]),
     member("vector_kernels"),
-    member("xml_parser").used_by(&["sql_function"]),
 ];
 
 struct Crate {

@@ -26,7 +26,6 @@ serde_json = { workspace = true }
 unicode-normalization = "=0.1.25"
 unicode_titlecase = "=2.5.0"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
-xml-parser = { workspace = true }
 json = { workspace = true }
 charset = { workspace = true }
 sql-session = { workspace = true }

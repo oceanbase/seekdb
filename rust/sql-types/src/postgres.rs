@@ -264,7 +264,6 @@ types! {
     JSONPATH = 4072, "jsonpath", -1;
     JSONPATH_ARRAY = 4073, "_jsonpath", -1;
     JSONB = 3802, "jsonb", -1;
-    XML = 142, "xml", -1;
     JSON = 114, "json", -1;
     JSON_ARRAY = 199, "_json", -1;
     JSONB_ARRAY = 3807, "_jsonb", -1;

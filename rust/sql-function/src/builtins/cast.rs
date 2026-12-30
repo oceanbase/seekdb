@@ -1029,11 +1029,6 @@ fn convert_representation(
             let normalized = json::postgres::normalize(&raw).map_err(|err| json_error(&raw, err))?;
             Ok(text(normalized))
         }
-        Oid::XML => {
-            let input = render(context, view, source)?;
-            super::xml::check_content(&input)?;
-            Ok(text(input))
-        }
         Oid::JSON => {
             let raw = render(context, view, source)?;
             check_json_stack(context, &raw)?;
