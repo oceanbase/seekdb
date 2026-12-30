@@ -123,6 +123,11 @@ outcomes. Every request that reaches DeepSeek increments `upstream_calls`, even
 when SeekDB does not receive the response. Gateway-injected failures before the
 upstream have zero provider cost.
 
+If the upstream closes a response before sending the declared content length
+or completing a chunked body, the gateway returns HTTP 502 and records one
+`upstream_transport_error`. This also applies to truncated HTTP error responses.
+Complete error responses retain their upstream status and body.
+
 DeepSeek returns `prompt_cache_hit_tokens`, `prompt_cache_miss_tokens`, and
 `completion_tokens`. For a priced model, the gateway computes:
 
