@@ -994,7 +994,9 @@ insert into self_ref_trigger values (3, 1, 'root child B');
 insert into self_ref_trigger values (4, 2, 'grandchild 1');
 insert into self_ref_trigger values (5, 3, 'grandchild 2');
 
-update self_ref_trigger set data = 'root!' where id = 1;
+-- Link 1 and 2 in both directions so either deletion order modifies a pending row.
+update self_ref_trigger set data = 'root!', parent = 2 where id = 1;
+update self_ref_trigger set nchildren = nchildren + 1 where id = 2;
 
 select * from self_ref_trigger order by id;
 
