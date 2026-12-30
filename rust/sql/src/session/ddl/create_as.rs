@@ -153,7 +153,14 @@ impl Session {
         let mut count = 0;
         let functions = super::super::functions::Calls::new(self, access);
         let result = functions.evaluate(|eval| {
-            let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
+            // The same targets as an INSERT ... SELECT: sorts and hash
+            // operators of the written query spill past work_mem too.
+            let control = metrics
+                .map(|m| executor::ExecContext::default().with_metrics(m))
+                .unwrap_or_default()
+                .with_sort_target(self.sort_target())
+                .with_hash_target(self.hash_target())
+                .with_spill_limit(self.temp_file_limit().unwrap_or(u64::MAX));
             plan.execute(values, access, control, eval, |mut batches| {
                 let mut batch = executor::RowBatch::new(NonZeroUsize::new(128).unwrap());
                 loop {

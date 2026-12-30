@@ -700,6 +700,17 @@ impl ClusterCatalog {
         check_name(name)?;
         Ok(self.shared(snapshot).database_by_name(name)?.is_some())
     }
+    /// Every database of the cluster with its oid, in oid order.
+    pub fn databases(&self, snapshot: &dyn View) -> Result<Vec<(Oid, String)>> {
+        let mut databases = self
+            .shared(snapshot)
+            .all::<Database>()?
+            .into_iter()
+            .map(|database| (database.oid, database.datname.clone()))
+            .collect::<Vec<_>>();
+        databases.sort_by_key(|(oid, _)| *oid);
+        Ok(databases)
+    }
 }
 
 /// Collect scoped lock keys once while resolving an implicit SELECT.

@@ -1,0 +1,97 @@
+-- PostgreSQL's spill settings and the database-level temporary-file counters.
+-- Run with psql 19 in a fresh database.
+\pset format unaligned
+\pset pager off
+\encoding UTF8
+SHOW work_mem;
+work_mem
+4MB
+(1 row)
+SHOW hash_mem_multiplier;
+hash_mem_multiplier
+2
+(1 row)
+SHOW temp_file_limit;
+temp_file_limit
+512MB
+(1 row)
+SHOW temp_tablespaces;
+temp_tablespaces
+
+(1 row)
+SHOW default_tablespace;
+default_tablespace
+
+(1 row)
+SHOW log_temp_files;
+log_temp_files
+-1
+(1 row)
+SHOW track_io_timing;
+track_io_timing
+off
+(1 row)
+SET hash_mem_multiplier = 1.5;
+SHOW hash_mem_multiplier;
+hash_mem_multiplier
+1.5
+(1 row)
+SET temp_file_limit = '1MB';
+SHOW temp_file_limit;
+temp_file_limit
+1MB
+(1 row)
+SET temp_file_limit = -1;
+SHOW temp_file_limit;
+temp_file_limit
+-1
+(1 row)
+SET log_temp_files = 0;
+SHOW log_temp_files;
+log_temp_files
+0
+(1 row)
+-- Units are spelled as PostgreSQL spells them, and tablespaces must exist.
+SET work_mem = '64KB';
+ERROR:  invalid value for work_mem
+SET temp_tablespaces = 'nowhere';
+ERROR:  invalid value for temp_tablespaces
+SET temp_tablespaces = 'pg_default';
+SHOW temp_tablespaces;
+temp_tablespaces
+pg_default
+(1 row)
+RESET temp_tablespaces;
+SET temp_file_limit = '4kB';
+SELECT name, setting, unit, context, vartype, min_val, max_val FROM pg_settings WHERE name IN ('temp_file_limit', 'log_temp_files', 'track_io_timing', 'hash_mem_multiplier', 'temp_tablespaces', 'default_tablespace') ORDER BY name;
+name|setting|unit|context|vartype|min_val|max_val
+default_tablespace|||user|string||
+hash_mem_multiplier|1.5||user|real|1|1000
+log_temp_files|0|kB|superuser|integer|-1|2147483647
+temp_file_limit|4kB|kB|superuser|integer|-1|2147483647
+temp_tablespaces|||user|string||
+track_io_timing|off||superuser|bool||
+(6 rows)
+RESET temp_file_limit;
+RESET log_temp_files;
+-- pg_stat_database lists every database; a statement that spills adds
+-- its files and bytes to the counters of its database.
+SELECT datname FROM pg_stat_database ORDER BY datname;
+datname
+postgres
+test
+(2 rows)
+SELECT temp_files AS files_before, temp_bytes AS bytes_before FROM pg_stat_database WHERE datname = current_database() \gset
+CREATE TABLE files_t (k int, v text);
+INSERT INTO files_t SELECT g, repeat('z', 200) FROM generate_series(1, 4000) AS g;
+SET work_mem = '64kB';
+SELECT count(*) FROM (SELECT v FROM files_t ORDER BY v OFFSET 0) AS s;
+count
+4000
+(1 row)
+SELECT datname, temp_files - :files_before AS new_files, temp_bytes - :bytes_before > 0 AS more_bytes FROM pg_stat_database WHERE datname = current_database();
+datname|new_files|more_bytes
+test|19|t
+(1 row)
+RESET work_mem;
+DROP TABLE files_t;

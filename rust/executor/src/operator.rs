@@ -24,6 +24,8 @@ mod query;
 mod sort;
 mod memory;
 mod spill;
+pub use spill::SpillStats;
+pub use groups::HashAggStats;
 pub use memory::{MemoryBudget, MemoryLimit, Reservation};
 pub use query::{execute, QueryBatches, RowBatch, QueryExecution, ResumableReader, OwnedScan, ScanRows};
 pub use access::ScanBounds;
@@ -31,7 +33,7 @@ pub use access::ScanBounds;
 mod reader;
 pub use reader::{
     BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats,
-    AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
+    AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader, DEFAULT_TEMP_FILE_LIMIT,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };
 

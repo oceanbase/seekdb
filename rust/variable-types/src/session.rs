@@ -204,6 +204,38 @@ impl SessionSettings {
         usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
     }
 
+    pub fn hash_mem_multiplier(&self) -> f64 {
+        let Some(Value::Text(text)) = self.get(Key::HashMemMultiplier) else { unreachable!() };
+        text.parse().unwrap_or(2.0)
+    }
+
+    /// `work_mem` scaled by `hash_mem_multiplier`, the target of one hash
+    /// operator, as PostgreSQL sizes its hash tables.
+    pub fn hash_mem_bytes(&self) -> usize {
+        let bytes = self.work_mem_bytes() as f64 * self.hash_mem_multiplier();
+        if bytes >= usize::MAX as f64 { usize::MAX } else { bytes as usize }
+    }
+
+    /// Statement temporary-file limit in bytes; `None` is PostgreSQL's -1.
+    pub fn temp_file_limit_bytes(&self) -> Option<u64> {
+        let Some(Value::Signed(kb)) = self.get(Key::TempFileLimit) else { unreachable!() };
+        (*kb >= 0).then(|| *kb as u64 * 1024)
+    }
+
+    /// Smallest temporary file that `log_temp_files` reports, in bytes;
+    /// `None` disables the log.
+    pub fn log_temp_files_bytes(&self) -> Option<u64> {
+        let Some(Value::Signed(kb)) = self.get(Key::LogTempFiles) else { unreachable!() };
+        (*kb >= 0).then(|| *kb as u64 * 1024)
+    }
+
+    pub fn text(&self, key: Key) -> &str {
+        match self.get(key) {
+            Some(Value::Text(text)) => text,
+            _ => "",
+        }
+    }
+
     pub fn boolean(&self, key: Key) -> bool {
         let Some(Value::Bool(value)) = self.get(key) else {
             unreachable!()

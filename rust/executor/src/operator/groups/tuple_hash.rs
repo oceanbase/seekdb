@@ -52,6 +52,16 @@ fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
     Ok(hash_bytes_extended(bytes, 0) as u32)
 }
 
+/// The hash a row's group key selects, for callers that partition rows
+/// without looking them up first.
+pub(super) fn key_hash(
+    row: &[ScalarValue],
+    layout: &RowLayout,
+    keys: &[SortKey],
+) -> Result<u32, Error> {
+    tuple_hash(row, layout, keys, &mut Vec::new())
+}
+
 fn tuple_hash(
     row: &[ScalarValue],
     layout: &RowLayout,
@@ -101,6 +111,10 @@ pub(super) struct Table<V> {
     members: usize,
     retained: Reservation,
     key: Vec<u8>,
+    // Where the last `lookup` that missed would insert, and the hash of
+    // its key: `insert_absent` runs right after it without hashing again.
+    vacant: Option<usize>,
+    last_hash: u32,
 }
 
 // Robin Hood probing keeps the longest collision chains short. The first
@@ -137,6 +151,8 @@ impl<V> Table<V> {
             members: 0,
             retained: budget.reserve(),
             key: Vec::new(),
+            vacant: None,
+            last_hash: 0,
         }
     }
 
@@ -156,38 +172,73 @@ impl<V> Table<V> {
         Ok(())
     }
 
-    pub(super) fn get_or_insert<E: From<Error> + From<MemoryLimit>>(
+    /// Bytes currently charged for slots, keys and values.
+    pub(super) fn bytes(&self) -> usize {
+        self.retained.bytes()
+    }
+
+    /// Whether adding `bytes` would cross the hash operator's soft target.
+    pub(super) fn exceeds_target(&self, bytes: usize) -> bool {
+        self.retained.exceeds_hash_target(bytes)
+    }
+
+    /// Find the slot of the entry for `row`, or remember where a new one
+    /// goes. The hash selects the spill partition when the key is absent;
+    /// `insert_absent` then adds the entry without hashing the row again.
+    /// The slot index is only valid until the next lookup or insert.
+    pub(super) fn lookup<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         row: &[ScalarValue],
         layout: &RowLayout,
         keys: &[SortKey],
-        create: impl FnOnce() -> Result<(V, usize), Error>,
-    ) -> Result<&mut V, E> {
+    ) -> Result<(u32, Option<usize>), E> {
         if self.members >= self.slots.len() * 9 / 10 {
             self.grow()?;
         }
         let hash = tuple_hash(row, layout, keys, &mut self.key)?;
-        let index = match probe(&self.slots, hash, &self.key) {
-            Ok(found) => found,
-            Err(vacant) => {
-                let (values, bytes) = create()?;
-                self.retained.grow(bytes + self.key.len())?;
-                insert(
-                    &mut self.slots,
-                    vacant,
-                    Entry {
-                        hash,
-                        key: self.key.clone(),
-                        values,
-                    },
-                );
-                self.members += 1;
-                vacant
+        self.last_hash = hash;
+        match probe(&self.slots, hash, &self.key) {
+            Ok(found) => {
+                self.vacant = None;
+                Ok((hash, Some(found)))
             }
-        };
+            Err(vacant) => {
+                self.vacant = Some(vacant);
+                Ok((hash, None))
+            }
+        }
+    }
+
+    pub(super) fn at(&mut self, index: usize) -> Result<&mut V, Error> {
         Ok(&mut self.slots[index]
             .as_mut()
             .ok_or(Error::InvalidProgram)?
+            .values)
+    }
+
+    /// Insert a value for the key of the last `lookup` that found nothing.
+    /// Only the statement memory limit can refuse the entry; callers tell
+    /// that case apart from a programming error.
+    pub(super) fn insert_absent(
+        &mut self,
+        values: V,
+        bytes: usize,
+    ) -> Result<&mut V, MemoryLimit> {
+        let vacant = self.vacant.take().ok_or(MemoryLimit)?;
+        self.retained.grow(bytes + self.key.len())?;
+        insert(
+            &mut self.slots,
+            vacant,
+            Entry {
+                hash: self.last_hash,
+                key: self.key.clone(),
+                values,
+            },
+        );
+        self.members += 1;
+        Ok(&mut self.slots[vacant]
+            .as_mut()
+            .ok_or(MemoryLimit)?
             .values)
     }
 

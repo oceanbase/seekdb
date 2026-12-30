@@ -97,6 +97,16 @@ pub(super) enum Prepared<'a, S> {
         values: Vec<Vec<ScalarValue>>,
         _memory: Reservation,
     },
+    /// The rows that fit the memory budget, then the rest in insertion
+    /// order in one temporary file. Every scan reads the file from the
+    /// start; key lookups fall back to scans.
+    Spilled {
+        layout: RowLayout,
+        prefix: Vec<Vec<ScalarValue>>,
+        partition: std::cell::RefCell<crate::operator::spill::SpillPartition>,
+        codec: crate::operator::spill::RowCodec,
+        _memory: Reservation,
+    },
 }
 
 pub(super) fn prepare<'a, R: StatementReader>(
@@ -139,6 +149,10 @@ pub(super) fn materialize<'a, R: StatementReader>(
 ) -> Result<Prepared<'a, R::Storage>, R::Error> {
     let mut reservation = memory.reserve();
     let mut values = Vec::new();
+    // Rows past the budget go to one temporary file, after the rows already
+    // in memory, so the input order survives.
+    let codec = crate::operator::spill::RowCodec::new(plan.output.clone());
+    let mut spilled: Option<crate::operator::spill::SpillPartition> = None;
     instantiate(
         &plan.root,
         inputs.subquery(),
@@ -150,18 +164,38 @@ pub(super) fn materialize<'a, R: StatementReader>(
             while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
                 control.check()?;
                 for row in batch {
-                    reservation.grow(row_bytes(&row))?;
-                    values.push(row);
+                    if spilled.is_none() && reservation.grow(row_bytes(&row)).is_ok() {
+                        values.push(row);
+                        continue;
+                    }
+                    let file = match spilled.as_mut() {
+                        Some(file) => file,
+                        None => {
+                            let (Some(store), Some(quota)) = (memory.spill_store.as_ref(), memory.spill.as_ref()) else {
+                                return Err(crate::operator::MemoryLimit.into());
+                            };
+                            spilled.insert(store.create_partition(quota)?)
+                        }
+                    };
+                    file.append_row(&codec, &row)?;
                 }
             }
             Ok(())
         },
     )?;
-    Ok(Prepared::Rows {
-        layout: &plan.output,
-        values,
-        _memory: reservation,
-    })
+    match spilled {
+        None => Ok(Prepared::Rows { layout: &plan.output, values, _memory: reservation }),
+        Some(mut partition) => {
+            partition.finish_writes()?;
+            Ok(Prepared::Spilled {
+                layout: plan.output.clone(),
+                prefix: values,
+                partition: std::cell::RefCell::new(partition),
+                codec,
+                _memory: reservation,
+            })
+        }
+    }
 }
 
 use crate::operator::reader::{Invocation, LoopEnd};
@@ -642,6 +676,7 @@ impl<'m, S> Prepared<'m, S> {
             Self::Table(s, _) => R::layout(s),
             Self::Buffered { layout, .. } | Self::Lookup { layout, .. } => layout,
             Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
+            Self::Spilled { layout, .. } => layout,
         }
     }
     pub(super) fn scan<'a, R: StatementReader<Storage = S>>(
@@ -742,6 +777,16 @@ impl<'m, S> Prepared<'m, S> {
             Self::Rows { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
             }
+            Self::Spilled { layout, prefix, partition, codec, .. } if matches!(bounds, ScanBounds::Full) => {
+                Ok(Rows::Spilled(SpillCursor {
+                    prefix: prefix.iter(),
+                    partition: partition.borrow_mut(),
+                    codec: codec.clone(),
+                    pos: 0,
+                    buffer: Vec::new(),
+                    buffer_start: 0,
+                }))
+            }
             _ => Err(R::invalid_row()),
         }
     }
@@ -753,6 +798,64 @@ enum Rows<'a, C> {
     Union(&'a RowLayout, Vec<&'a [Entry]>),
     Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
+    Spilled(SpillCursor<'a>),
+}
+
+/// One pass over a spilled materialization: the resident prefix, then the
+/// file in insertion order. The partition is re-read from the start by
+/// every scan; concurrent scans are impossible because the join probes
+/// with one outer row at a time.
+struct SpillCursor<'a> {
+    prefix: std::slice::Iter<'a, Vec<ScalarValue>>,
+    partition: std::cell::RefMut<'a, crate::operator::spill::SpillPartition>,
+    codec: crate::operator::spill::RowCodec,
+    pos: u64,
+    // Read-ahead window; a nested loop rescans the file per outer row, so
+    // one syscall per row would dominate the join.
+    buffer: Vec<u8>,
+    buffer_start: u64,
+}
+
+impl SpillCursor<'_> {
+    fn next(&mut self) -> Result<Option<Vec<ScalarValue>>, physical_expr::Error> {
+        if let Some(row) = self.prefix.next() {
+            return Ok(Some(row.clone()));
+        }
+        let length = self.partition.length();
+        if self.pos >= length {
+            return Ok(None);
+        }
+        let len = {
+            let header = self.resident(self.pos, 4, length)?;
+            u32::from_le_bytes(header.try_into().map_err(|_| physical_expr::Error::InvalidRow)?) as u64
+        };
+        let end = self.pos.checked_add(4 + len).ok_or(physical_expr::Error::InvalidRow)?;
+        if end > length {
+            return Err(physical_expr::Error::InvalidRow);
+        }
+        let bytes = self.resident(self.pos + 4, len as usize, length)?.to_vec();
+        let row = self.codec.decode(&bytes)?;
+        self.pos = end;
+        Ok(Some(row))
+    }
+
+    /// Borrow `[offset, offset + len)` through the read-ahead buffer.
+    fn resident(&mut self, offset: u64, len: usize, length: u64) -> Result<&[u8], physical_expr::Error> {
+        let end = offset + len as u64;
+        if offset < self.buffer_start || end > self.buffer_start + self.buffer.len() as u64 {
+            let want = (length - offset).min(crate::operator::spill::SPILL_BLOCK_SIZE as u64).max(len as u64) as usize;
+            self.buffer
+                .try_reserve_exact(want.saturating_sub(self.buffer.len()))
+                .map_err(|_| physical_expr::Error::SpillMemory)?;
+            self.buffer.resize(want, 0);
+            self.partition.read_exact_at(offset, &mut self.buffer)?;
+            self.buffer_start = offset;
+        }
+        let start = usize::try_from(offset - self.buffer_start).map_err(|_| physical_expr::Error::InvalidRow)?;
+        self.buffer
+            .get(start..start + len)
+            .ok_or(physical_expr::Error::InvalidRow)
+    }
 }
 
 impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error> {
@@ -778,6 +881,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
+            Self::Spilled(cursor) => Ok(cursor.next()?.map(Item::Decoded)),
         }
     }
 }
@@ -785,6 +889,9 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
 enum Item<'a, T> {
     Scan(T),
     Saved(&'a RowLayout, &'a [ScalarValue]),
+    /// A row decoded from a spilled materialization; the codec already
+    /// bound every value to the layout.
+    Decoded(Vec<ScalarValue>),
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
@@ -792,6 +899,7 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
     // when a join materializes its inner input. A byte view loses them.
     fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
         match self {
+            Self::Decoded(row) => Ok(row),
             Self::Scan(row) => row.into_row_values(layout),
             Self::Saved(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
                 for (value, column) in row.iter().zip(layout.columns()) {
@@ -807,6 +915,7 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
         match self {
             Self::Scan(row) => row.column_count(),
             Self::Saved(layout, _) => layout.len(),
+            Self::Decoded(row) => row.len(),
         }
     }
     fn value<'a>(
@@ -816,7 +925,8 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
         match self {
             Self::Scan(row)=>row.value(slot,declaration),
-            Self::Saved(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
+            Self::Saved(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration),
+            Self::Decoded(row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
         }
     }
 }

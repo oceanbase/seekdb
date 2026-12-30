@@ -16,6 +16,11 @@ use super::{
     details::Detail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
 };
 use serde_json::{json, Value};
+
+/// PostgreSQL counts temporary-file I/O in 8kB blocks.
+fn blocks(bytes: u64) -> u64 {
+    bytes.div_ceil(8192)
+}
 use sql_types::postgres::identifier::quote;
 
 impl Step {
@@ -303,10 +308,30 @@ impl Plan {
                         format!("Sort Runs: {sorted}  Presorted Runs: {ordered}")
                     }
                     Sort(stats) => {
-                        let storage = if stats.spilled { " (spilled)" } else { "" };
                         format!(
-                            "Sort Method: {}  Memory: {}kB{storage}",
-                            stats.method, stats.space_kb
+                            "Sort Method: {}  {}: {}kB",
+                            stats.method, stats.space_type, stats.space_kb
+                        )
+                    }
+                    HashAgg(stats) => {
+                        format!(
+                            "Batches: {}  Memory Usage: {}kB",
+                            stats.batches, stats.peak_kb
+                        )
+                    }
+                    Temp(stats) if !self.buffers || !stats.spilled => return,
+                    Temp(stats) => {
+                        if self.io_timing {
+                            lines.push(format!(
+                                "{detail}I/O Timings: temp read={:.3} write={:.3}",
+                                stats.read_time_ns as f64 / 1e6,
+                                stats.write_time_ns as f64 / 1e6
+                            ));
+                        }
+                        format!(
+                            "Buffers: temp read={} written={}",
+                            blocks(stats.bytes_read),
+                            blocks(stats.bytes_written)
                         )
                     }
                     Targets(action) => {
@@ -404,9 +429,19 @@ impl Plan {
                     Sort(stats) => {
                         plan["Sort Method"] = json!(stats.method);
                         plan["Sort Space Used"] = json!(stats.space_kb);
-                        plan["Sort Space Type"] = json!("Memory");
-                        if stats.spilled {
-                            plan["Spilled"] = json!(true);
+                        plan["Sort Space Type"] = json!(stats.space_type);
+                    }
+                    HashAgg(stats) => {
+                        plan["Hash Batches"] = json!(stats.batches);
+                        plan["Peak Memory Usage"] = json!(stats.peak_kb);
+                    }
+                    Temp(stats) if !self.buffers || !stats.spilled => (),
+                    Temp(stats) => {
+                        plan["Temp Read Blocks"] = json!(blocks(stats.bytes_read));
+                        plan["Temp Written Blocks"] = json!(blocks(stats.bytes_written));
+                        if self.io_timing {
+                            plan["Temp I/O Read Time"] = json!(stats.read_time_ns as f64 / 1e6);
+                            plan["Temp I/O Write Time"] = json!(stats.write_time_ns as f64 / 1e6);
                         }
                     }
                     Targets(action) => {

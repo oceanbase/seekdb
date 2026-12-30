@@ -1,0 +1,77 @@
+-- Sort spill: top-N, payload offload, external merge and temp_file_limit.
+-- Run with psql 19 in a fresh database.
+\pset format unaligned
+\pset pager off
+\encoding UTF8
+CREATE TABLE spill_t (k int, v text);
+INSERT INTO spill_t SELECT g, repeat('x', 100) || g FROM generate_series(1, 4000) AS g;
+SET work_mem = '64kB';
+-- A top-N heap of two rows fits in work_mem, as in PostgreSQL.
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT k, v FROM spill_t ORDER BY k DESC LIMIT 2;
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Sort (actual rows=2.00 loops=1)
+        Sort Key: k DESC
+        Sort Method: top-N heapsort  Memory: 1kB
+        ->  Seq Scan on spill_t (actual rows=4000.00 loops=1)
+(5 rows)
+SELECT k, v FROM spill_t ORDER BY k DESC LIMIT 2;
+k|v
+4000|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx4000
+3999|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx3999
+(2 rows)
+-- The keys of 4000 rows alone exceed work_mem: sorted runs and a merge.
+-- The Limit above takes what it needs from the merged output.
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT k FROM spill_t ORDER BY k LIMIT 2500;
+QUERY PLAN
+Limit (actual rows=2500.00 loops=1)
+  ->  Sort (actual rows=2500.00 loops=1)
+        Sort Key: k
+        Sort Method: external merge  Disk: 129kB
+        ->  Seq Scan on spill_t (actual rows=4000.00 loops=1)
+(5 rows)
+SELECT count(*), min(k), max(k) FROM (SELECT k FROM spill_t ORDER BY k OFFSET 0) AS s;
+count|min|max
+4000|1|4000
+(1 row)
+SELECT k FROM (SELECT k FROM spill_t ORDER BY k OFFSET 3990) AS tail;
+k
+3991
+3992
+3993
+3994
+3995
+3996
+3997
+3998
+3999
+4000
+(10 rows)
+-- Fewer rows: the payloads move to a partition and the keys sort in memory.
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF) SELECT k, v FROM spill_t WHERE k <= 300 ORDER BY k DESC;
+QUERY PLAN
+Sort (actual rows=300.00 loops=1)
+  Sort Key: k DESC
+  Sort Method: heapsort  Disk: 31kB
+  ->  Seq Scan on spill_t (actual rows=300.00 loops=1)
+        Filter: (k <= 300)
+        Rows Removed by Filter: 3700
+(6 rows)
+SELECT k, v FROM spill_t WHERE k <= 300 ORDER BY k DESC LIMIT 2;
+k|v
+300|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx300
+299|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx299
+(2 rows)
+-- BUFFERS reports the temporary-file I/O in PostgreSQL's 8kB blocks.
+-- The input comes from generate_series so no shared-buffer count varies.
+EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, BUFFERS) SELECT count(*) FROM (SELECT g AS k FROM generate_series(1, 4000) AS g ORDER BY k OFFSET 0) AS s;
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Simple","Plans":[{"Actual Loops":1,"Actual Rows":4000.0,"Node Type":"Sort","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":4000.0,"Alias":"g","Function Name":"generate_series","Node Type":"Function Scan","Parent Relationship":"Outer"}],"Sort Key":["g"],"Sort Method":"external merge","Sort Space Type":"Disk","Sort Space Used":129,"Temp Read Blocks":17,"Temp Written Blocks":17}],"Shared Read Blocks":0,"Strategy":"Plain"}}]
+(1 row)
+-- temp_file_limit is enforced per statement with PostgreSQL's SQLSTATE.
+SET temp_file_limit = '8kB';
+SELECT count(*) FROM (SELECT k FROM spill_t ORDER BY k OFFSET 0) AS s;
+ERROR:  temporary file size exceeds "temp_file_limit" (8kB)
+RESET temp_file_limit;
+RESET work_mem;
+DROP TABLE spill_t;

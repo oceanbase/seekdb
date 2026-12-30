@@ -155,6 +155,24 @@ system_views! {
         ("from_sql", Oid::BOOL, false), ("generic_plans", Oid::INT8, false),
         ("custom_plans", Oid::INT8, false),
     ];
+    // PostgreSQL's database statistics. Only the temporary-file counters are
+    // collected today; the other columns stay at their reset values.
+    StatDatabase 12116 "pg_stat_database" 12118 11 [
+        ("datid", Oid::OID, false), ("datname", Oid::NAME, true),
+        ("numbackends", Oid::INT4, false), ("xact_commit", Oid::INT8, false),
+        ("xact_rollback", Oid::INT8, false), ("blks_read", Oid::INT8, false),
+        ("blks_hit", Oid::INT8, false), ("tup_returned", Oid::INT8, false),
+        ("tup_fetched", Oid::INT8, false), ("tup_inserted", Oid::INT8, false),
+        ("tup_updated", Oid::INT8, false), ("tup_deleted", Oid::INT8, false),
+        ("conflicts", Oid::INT8, false), ("temp_files", Oid::INT8, false),
+        ("temp_bytes", Oid::INT8, false), ("deadlocks", Oid::INT8, false),
+        ("checksum_failures", Oid::INT8, true), ("blk_read_time", Oid::FLOAT8, false),
+        ("blk_write_time", Oid::FLOAT8, false), ("session_time", Oid::FLOAT8, false),
+        ("active_time", Oid::FLOAT8, false), ("idle_in_transaction_time", Oid::FLOAT8, false),
+        ("sessions", Oid::INT8, false), ("sessions_abandoned", Oid::INT8, false),
+        ("sessions_fatal", Oid::INT8, false), ("sessions_killed", Oid::INT8, false),
+        ("stats_reset", Oid::TIMESTAMPTZ, true),
+    ];
     CopyProgress 12360 "pg_stat_progress_copy" 12362 11 [
         ("pid", Oid::INT4, false), ("datid", Oid::OID, false), ("datname", Oid::NAME, false),
         ("relid", Oid::OID, true), ("command", Oid::TEXT, true), ("type", Oid::TEXT, true),

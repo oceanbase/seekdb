@@ -130,22 +130,46 @@ pub(super) fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::CARDINALITY_VIOLATION,
             "more than one row returned by a subquery used as an expression",
         ),
-        Eval::SpillMemory => (SqlState::OUT_OF_MEMORY, "query memory limit exceeded"),
+        Eval::SpillMemory => (SqlState::OUT_OF_MEMORY, "out of memory"),
         Eval::SpillIo(std::io::ErrorKind::StorageFull) => {
-            (SqlState::DISK_FULL, "no space left on device")
+            (SqlState::DISK_FULL, "could not extend file: No space left on device")
         }
-        Eval::ProgramLimit | Eval::SpillLimit => (
+        Eval::SpillLimit(limit) => {
+            return Diagnostic::error(
+                SqlState::CONFIGURATION_LIMIT_EXCEEDED,
+                format!(
+                    "temporary file size exceeds \"temp_file_limit\" ({}kB)",
+                    limit / 1024
+                ),
+            );
+        }
+        Eval::ProgramLimit => (
             SqlState::PROGRAM_LIMIT_EXCEEDED,
             "query resource limit exceeded",
         ),
+        Eval::SpillUnsupported => (
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot spill value type",
+        ),
+        Eval::SpillSchemaMismatch => {
+            return Diagnostic::error(SqlState::INTERNAL_ERROR, "spilled row schema mismatch")
+                .with_log_detail("spilled row does not match the expected row layout");
+        }
+        Eval::SpillRowTooLarge => (
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            "row is too large to sort on disk",
+        ),
+        Eval::SpillIo(_) => {
+            return Diagnostic::error(SqlState::INTERNAL_ERROR, "could not write to temporary file")
+                .with_log_detail(format!("temporary file I/O failed: {error:?}"));
+        }
         Eval::Function(report) => return *report,
         Eval::Interrupted(reason) => return interruption_diagnostic(reason),
         Eval::InvalidProgram
         | Eval::MissingInput
         | Eval::InvalidRow
         | Eval::TypeMismatch
-        | Eval::Decimal(DecimalError::InvalidType)
-        | Eval::SpillIo(_) => {
+        | Eval::Decimal(DecimalError::InvalidType) => {
             return Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error")
                 .with_log_detail(format!("expression evaluation failed: {error:?}"));
         }

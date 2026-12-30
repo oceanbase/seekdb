@@ -1414,7 +1414,12 @@ impl Session {
             Some((deadline, WriteTimeout::Transaction)) => ExecContext::transaction_deadline(deadline, None),
             Some((deadline, _)) => ExecContext::new(deadline, None),
             None => ExecContext::default(),
-        }.with_cancellation_probe(probe).with_sort_target(self.sort_target()))
+        }.with_cancellation_probe(probe)
+            .with_sort_target(self.sort_target())
+            .with_hash_target(self.hash_target())
+            // Nested writes and EXPLAIN ANALYZE obey the same memory
+            // targets and temporary-file limit as reads.
+            .with_spill_limit(self.temp_file_limit().unwrap_or(u64::MAX)))
     }
 
     pub(super) fn nested_write(

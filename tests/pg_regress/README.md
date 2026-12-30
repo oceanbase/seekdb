@@ -80,10 +80,14 @@ The expected output uses the default database `test` and role `root`.
   --pg-bin-dir build/pg19-client/bin
 ```
 
-The case compares catalog listings, function and view definitions, CSV data,
-expanded output, query buffers, bindings and pipeline results. It rolls back
-its fixtures before reconnecting. Input and expected output live under
-`local/`. The schedule runs only when explicitly selected.
+The cases compare catalog listings, function and view definitions, CSV data,
+expanded output, query buffers, bindings and pipeline results, and exercise
+the temporary-file spill of sorts, hash aggregations, set operations and
+hashed subplans beyond `work_mem` (`spill_sort`, `spill_hash`,
+`spill_settings`), including PostgreSQL's `EXPLAIN` lines, `pg_stat_database`
+counters and the `temp_file_limit` error. The psql case rolls back its
+fixtures before reconnecting. Input and expected output live under `local/`.
+The schedule runs only when explicitly selected.
 
 ## Outputs and exit codes
 

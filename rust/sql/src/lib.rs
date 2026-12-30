@@ -75,6 +75,32 @@ pub struct RowStore {
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
+    data_directory: std::sync::Arc<std::path::PathBuf>,
+}
+
+impl RowStore {
+    /// Add a finished statement's temporary files to the database counters.
+    pub(crate) fn record_temp_files(&self, database: u32, name: &str, files: u64, bytes: u64) {
+        self.backends.record_temp_files(database, name, files, bytes);
+    }
+
+    /// The database name of this connection, when one is open.
+    pub(crate) fn database_name(&self) -> Option<String> {
+        self.connection.as_ref().map(|connection| connection.name().to_owned())
+    }
+
+    /// One `pg_stat_database` row per database of the cluster, as PostgreSQL
+    /// reports, with this instance's temporary-file counters where they
+    /// belong.
+    pub(crate) fn database_rows(&self) -> Vec<Vec<values::ScalarValue>> {
+        let databases = self
+            .engine()
+            .snapshot(None)
+            .ok()
+            .and_then(|snapshot| ::catalog::ClusterCatalog.databases(&snapshot).ok())
+            .unwrap_or_default();
+        self.backends.database_rows(databases)
+    }
 }
 mod instance;
 mod languages;

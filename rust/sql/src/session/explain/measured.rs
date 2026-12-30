@@ -122,7 +122,10 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    pub(in crate::session) fn output(&self, plan: Plan) -> error::Result<QueryRows> {
+    pub(in crate::session) fn output(&self, mut plan: Plan) -> error::Result<QueryRows> {
+        plan.buffers = self.options.buffers;
+        plan.io_timing = self.options.buffers
+            && self.session.settings.boolean(variables::Key::TrackIoTiming);
         plan.rows(self.options.json, self.options.buffers.then_some(self.reads), self.summary.as_ref())
     }
 

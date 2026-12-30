@@ -29,6 +29,8 @@ pub(super) enum Detail<'a> {
     Cache(&'a executor::CacheStats),
     Rescan(&'static str, u64),
     Sort(&'a SortRun),
+    HashAgg(&'a executor::HashAggStats),
+    Temp(&'a executor::SpillStats),
     Runs(u64, u64),
     Sets(&'a [Grouping]),
     Targets(&'a Action),
@@ -255,8 +257,17 @@ impl Step {
                 if let Some(stats) = stats {
                     emit(Sort(stats));
                 }
+                if let Some(temp) = &self.temp {
+                    emit(Temp(temp));
+                }
             }
             Operator::Aggregate { sets, groups, .. } => {
+                if let Some(stats) = &self.hash_agg {
+                    emit(HashAgg(stats));
+                }
+                if let Some(temp) = &self.temp {
+                    emit(Temp(temp));
+                }
                 if !sets.is_empty() {
                     emit(Sets(sets));
                 }
@@ -288,12 +299,21 @@ impl Step {
             | Operator::Cte { .. }
             | Operator::BitmapCombine { .. }
             | Operator::Values(_)
-            | Operator::SetOp { .. }
             | Operator::Append { .. }
             | Operator::Result
             | Operator::ProjectSet
             | Operator::Unique
             | Operator::Subquery(_) => {}
+            // A hashed DISTINCT or set operation reports the same lines
+            // as a hashed aggregate.
+            Operator::SetOp { .. } => {
+                if let Some(stats) = &self.hash_agg {
+                    emit(HashAgg(stats));
+                }
+                if let Some(temp) = &self.temp {
+                    emit(Temp(temp));
+                }
+            }
         }
         if !self.filter.is_empty() {
             emit(Text("Filter", &conjunction(&self.filter)));

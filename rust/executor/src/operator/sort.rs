@@ -14,6 +14,7 @@
 
 use std::cmp::Ordering;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::vec::IntoIter;
 
 use physical_plan::{BoundSortKey, SortKey};
@@ -21,7 +22,10 @@ use physical_expr::Error;
 use sql_types::RowLayout;
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::spill::{SortRow, Spill, SpillBudget};
+use crate::operator::spill::{
+    MergeHeap, RowCodec, RunReader, RunWriter, SortRow, SpillPartition, SpillQuota, SpillStore,
+    SPILL_BLOCK_SIZE,
+};
 use crate::operator::{
     query::Pull,
     memory::{MemoryBudget, Reservation},
@@ -198,6 +202,31 @@ pub(super) fn sort<E: From<Error>>(
 
 mod peer_sort;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortStrategy {
+    /// Keys stay in memory; large non-key payloads are written to a
+    /// partition and restored on output. The default, unchanged path.
+    PayloadOffload,
+    /// Whole rows are written as sorted runs and merged. Selected when the
+    /// keys and row metadata alone no longer fit the sort target, which is
+    /// where PostgreSQL switches its tuplesort to external merge.
+    ExternalMerge,
+}
+
+/// Bytes a push would add: the slot growth of the row vector plus the row
+/// itself. Also returns the capacity the vector grows to.
+#[inline]
+fn growth(rows: &Vec<SortRow>, row: &SortRow) -> (usize, usize) {
+    let capacity = rows.capacity();
+    let target = if rows.len() == capacity {
+        capacity.saturating_mul(2).max(4)
+    } else {
+        capacity
+    };
+    let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
+    (added_slots.saturating_add(row.retained_bytes()), target)
+}
+
 pub(super) struct Sort<'a, E> {
     pub(super) window_order: bool,
     pub(super) bound: Option<usize>,
@@ -211,8 +240,23 @@ pub(super) struct Sort<'a, E> {
     check: Check<'a, E>,
     sorted: IntoIter<SortRow>,
     memory: Reservation,
-    spill_budget: Option<&'a SpillBudget>,
-    spill: Option<Spill>,
+    spill_budget: Option<&'a SpillQuota>,
+    spill_store: Option<Arc<SpillStore>>,
+    spill: Option<SpillPartition>,
+    codec: RowCodec,
+    strategy: SortStrategy,
+    runs: Vec<RunReader>,
+    // Runs sorted from the input, for EXPLAIN's run count.
+    runs_written: usize,
+    // I/O of the runs an intermediate merge consumed; the final heap only
+    // sees the runs of its own pass.
+    intermediate: crate::operator::spill::SpillStats,
+    // Slot bytes the row vector charged beyond its growth target. A push
+    // charges `(target - capacity) * size_of::<SortRow>()`, so the vector
+    // owes `capacity * size_of::<SortRow>()` plus this excess; both are
+    // released when the buffer becomes a run.
+    slot_excess: usize,
+    merge: Option<MergeHeap<'a>>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
@@ -227,7 +271,13 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             prefix: 0,
             window_order: false,
             bound: None,
-            stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
+            stats: crate::operator::SortStats {
+                bounded: false,
+                bytes: 0,
+                disk_bytes: 0,
+                spilled: false,
+                spill: None,
+            },
             pending: None,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
@@ -236,7 +286,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             sorted: Vec::new().into_iter(),
             memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
+            spill_store: memory.spill_store.clone(),
             spill: None,
+            codec: RowCodec::new(layout.clone()),
+            strategy: SortStrategy::PayloadOffload,
+            runs: Vec::new(),
+            runs_written: 0,
+            intermediate: Default::default(),
+            slot_excess: 0,
+            merge: None,
         })
     }
 
@@ -247,32 +305,59 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
-        let capacity = rows.capacity();
-        let target = if rows.len() == capacity {
-            capacity.saturating_mul(2).max(4)
-        } else {
-            capacity
-        };
-        let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
-        if let Some(spill) = &mut self.spill {
-            row.spill(spill, &self.keys)?;
+        if self.strategy == SortStrategy::ExternalMerge {
+            return self.retain_run(rows, row);
         }
-        let additional = added_slots.saturating_add(row.retained_bytes());
-        let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && row.can_spill(&self.keys);
-        if start_spill || self.memory.grow(additional).is_err() {
-            let budget = self
-                .spill_budget
-                .filter(|_| self.spill.is_none())
-                .ok_or(MemoryLimit)?;
-            if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
-                return Err(MemoryLimit.into());
+        if let Some(spill) = &mut self.spill {
+            row.spill(spill, &self.keys, self.layout)?;
+        }
+        let capacity = rows.capacity();
+        let (additional, target) = growth(rows, &row);
+        // `work_mem` is the soft target of a sort, like PostgreSQL's tuplesort:
+        // past it the payloads move to a partition and the keys stay in
+        // memory; when nothing can be offloaded, or the keys alone still do
+        // not fit, the rows become sorted runs and a merge. The statement
+        // limit binds the same way. An incremental sort streams one group
+        // at a time and cannot merge, so past the target it only offloads.
+        if self.memory.exceeds_sort_target(additional) || self.memory.grow(additional).is_err() {
+            let offloaded = self.offload_payloads(rows, &mut row)?;
+            if self.can_merge_externally() && (!offloaded || self.memory.exceeds_sort_target(0)) {
+                return self.switch_to_external_merge(rows, row);
             }
-            let mut file = Spill::create(budget)?;
+            if !offloaded {
+                self.memory.grow(additional).map_err(E::from)?;
+            }
+        }
+        if target > capacity {
+            rows.try_reserve_exact(target - rows.len())
+                .map_err(|_| MemoryLimit)?;
+            let excess = (rows.capacity() - target).saturating_mul(size_of::<SortRow>());
+            self.memory.grow(excess)?;
+            self.slot_excess += excess;
+        }
+        rows.push(row);
+        Ok(())
+    }
+
+    /// Keep the sort in memory by moving the spillable payloads of the
+    /// buffered rows and the new row to the payload partition. Returns
+    /// `Ok(false)` when nothing can be offloaded or the keys alone still do
+    /// not fit; the caller then falls back to external merge.
+    fn offload_payloads(&mut self, rows: &mut Vec<SortRow>, row: &mut SortRow) -> Result<bool, E> {
+        let spillable = row.can_spill(&self.keys, self.layout)
+            || rows.iter().any(|row| row.can_spill(&self.keys, self.layout));
+        if !spillable {
+            return Ok(false);
+        }
+        if self.spill.is_none() {
+            let (Some(budget), Some(store)) = (self.spill_budget, self.spill_store.clone()) else {
+                return Ok(false);
+            };
+            let mut file = store.create_partition(budget)?;
             for buffered in rows.iter_mut() {
                 (self.check)()?;
                 let before = buffered.retained_bytes();
-                buffered.spill(&mut file, &self.keys)?;
+                buffered.spill(&mut file, &self.keys, self.layout)?;
                 let after = buffered.retained_bytes();
                 if after < before {
                     self.memory.release(before - after);
@@ -280,16 +365,189 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.memory.grow(after - before)?;
                 }
             }
-            row.spill(&mut file, &self.keys)?;
-            self.memory
-                .grow(added_slots.saturating_add(row.retained_bytes()))?;
             self.spill = Some(file);
         }
-        if target > capacity {
+        let Some(file) = self.spill.as_mut() else {
+            return Ok(false);
+        };
+        row.spill(file, &self.keys, self.layout)?;
+        let (additional, _) = growth(rows, row);
+        Ok(self.memory.grow(additional).is_ok())
+    }
+
+    /// Payload offload cannot hold this sort: the keys and row metadata
+    /// alone exceed the target. Fall back to sorted runs and a merge, as
+    /// PostgreSQL does once a tuple no longer fits in `work_mem`. Only a
+    /// plain, unbounded sort can merge externally; top-N, window and prefix
+    /// sorts keep their existing memory error.
+    fn switch_to_external_merge(&mut self, rows: &mut Vec<SortRow>, row: SortRow) -> Result<(), E> {
+        if !self.can_merge_externally() {
+            return Err(MemoryLimit.into());
+        }
+        // The new row may already point into the payload partition, which
+        // the runs replace: bring it back whole before the partition goes.
+        // Encoding it once also reports a layout the codec cannot write
+        // (arrays, records) before any run exists or comparison runs.
+        let ordinal = row.ordinal;
+        let values = row.into_values(self.spill.as_mut(), self.layout)?;
+        let mut probe = Vec::new();
+        self.codec.encode(&values, &mut probe)?;
+        let row = SortRow::new(values, ordinal, self.signed)?;
+        self.strategy = SortStrategy::ExternalMerge;
+        self.write_run(rows)?;
+        self.spill = None;
+        self.retain_run(rows, row)
+    }
+
+    /// Only a plain sort over one group merges externally. Incremental
+    /// (prefix) sorts stream one group at a time and keep their in-memory
+    /// path; top-N and window sorts give up their heap or peer policy when
+    /// the rows do not fit, which is still better than failing.
+    fn can_merge_externally(&self) -> bool {
+        self.prefix == 0 && self.spill_budget.is_some() && self.spill_store.is_some()
+    }
+
+    /// Runs merged at once. Every run keeps one resident row, so the fan-in
+    /// is the sort target split over rows of the average encoded size, with
+    /// room left for the read buffers; PostgreSQL caps its merge order the
+    /// same way and merges in more passes when there are more runs.
+    fn fan_in(&self, runs: &[RunReader]) -> usize {
+        const MAX_FAN_IN: usize = 256;
+        let rows: u64 = runs.iter().map(|run| run.summary().rows_written).sum();
+        let bytes: u64 = runs.iter().map(|run| run.summary().bytes_written).sum();
+        // Every run keeps its head row decoded in memory: one `ScalarValue`
+        // per column plus the payload, which the encoded run measures.
+        let average = bytes.div_ceil(rows.max(1)).max(1) as usize
+            + self.layout.len().saturating_mul(size_of::<ScalarValue>())
+            + size_of::<(u64, Vec<ScalarValue>)>();
+        let target = self.memory.sort_target().unwrap_or(usize::MAX);
+        (target / 2 / average).clamp(2, MAX_FAN_IN)
+    }
+
+    /// Merge `runs` in as few passes as the fan-in allows. Runs beyond one
+    /// pass are merged pairwise into new runs first, preserving each row's
+    /// ordinal so later passes stay stable.
+    fn merge_runs(&mut self, mut runs: Vec<RunReader>) -> Result<MergeHeap<'a>, E> {
+        let fan_in = self.fan_in(&runs);
+        let mut passes = 0;
+        while runs.len() > fan_in {
+            let mut merged = Vec::with_capacity(runs.len().div_ceil(fan_in));
+            let mut rest = runs.into_iter();
+            while let Some(first) = rest.next() {
+                let mut group = vec![first];
+                for _ in 1..fan_in {
+                    match rest.next() {
+                        Some(run) => group.push(run),
+                        None => break,
+                    }
+                }
+                merged.push(if group.len() == 1 { group.pop().ok_or(Error::InvalidRow)? } else { self.merge_into_run(group)? });
+            }
+            runs = merged;
+            passes += 1;
+            (self.check)()?;
+        }
+        let read_ahead = self.read_ahead(runs.len());
+        let mut heap = MergeHeap::new(runs, self.keys.clone(), read_ahead, &mut self.memory)?;
+        // The last pass only merges when the intermediate passes left more
+        // than one run behind.
+        let passes = passes + u32::from(heap.runs() > 1);
+        if passes > 0 {
+            heap.set_passes(passes);
+        }
+        heap.set_input_runs(self.runs_written);
+        Ok(heap)
+    }
+
+    /// Merge `group` into one new run on disk.
+    fn merge_into_run(&mut self, group: Vec<RunReader>) -> Result<RunReader, E> {
+        let read_ahead = self.read_ahead(group.len());
+        let mut heap = MergeHeap::new(group, self.keys.clone(), read_ahead, &mut self.memory)?;
+        let budget = self.spill_budget.ok_or(MemoryLimit)?;
+        let store = self.spill_store.as_ref().ok_or(MemoryLimit)?;
+        let mut writer = RunWriter::new(store.create_partition(budget)?, self.codec.clone());
+        while let Some((ordinal, row)) = heap.next_row(&mut self.memory)? {
+            (self.check)()?;
+            writer.write_row(ordinal, &row)?;
+        }
+        // The runs consumed here are read by no later pass; their I/O
+        // belongs to the statement totals.
+        self.intermediate.add(&heap.into_stats());
+        Ok(writer.finish()?)
+    }
+
+    /// Bytes to read ahead per run. Like PostgreSQL's tape buffers, the run
+    /// buffers live outside the reservation, so their total is bounded to an
+    /// eighth of the sort target instead of one block per run.
+    fn read_ahead(&self, runs: usize) -> usize {
+        const MIN_READ_AHEAD: usize = 512;
+        match self.memory.sort_target() {
+            Some(target) => (target / 8 / runs.max(1)).clamp(MIN_READ_AHEAD, SPILL_BLOCK_SIZE),
+            None => SPILL_BLOCK_SIZE,
+        }
+    }
+
+    /// Sort the buffer and append it as one run. Rows are written whole, so
+    /// payloads already offloaded are restored first; the payload partition
+    /// is not needed once its rows are in a run.
+    fn write_run(&mut self, rows: &mut Vec<SortRow>) -> Result<(), E> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+        // Same policy as the in-memory path: window and record sorts order
+        // peers by image, the plain sort by arrival.
+        if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            peer_sort::sort(rows, &self.keys, self.check)?;
+        } else {
+            sort(rows, &self.keys, self.check)?;
+        }
+        let budget = self.spill_budget.ok_or(MemoryLimit)?;
+        let store = self.spill_store.as_ref().ok_or(MemoryLimit)?;
+        let mut writer = RunWriter::new(store.create_partition(budget)?, self.codec.clone());
+        for row in rows.drain(..) {
+            (self.check)()?;
+            let retained = row.retained_bytes();
+            let ordinal = row.ordinal;
+            let values = row.into_values(self.spill.as_mut(), self.layout)?;
+            writer.write_row(ordinal as u64, &values)?;
+            self.memory.release(retained);
+        }
+        let run = writer.finish()?;
+        // The input runs are the whole sort on disk at once; later merges
+        // only consume them, so this is the peak a merge reaches.
+        self.stats.disk_bytes += run.summary().bytes_written;
+        self.runs.push(run);
+        self.runs_written += 1;
+        let slots = rows
+            .capacity()
+            .saturating_mul(size_of::<SortRow>())
+            .saturating_add(std::mem::take(&mut self.slot_excess));
+        *rows = Vec::new();
+        self.memory.release(slots);
+        Ok(())
+    }
+
+    /// Buffer rows for the next run. The buffer becomes a run when the next
+    /// row would cross the sort target (or the memory limit when no target
+    /// is set), so each run is about the size of the in-memory sort.
+    fn retain_run(&mut self, rows: &mut Vec<SortRow>, row: SortRow) -> Result<(), E> {
+        let (additional, _) = growth(rows, &row);
+        if rows.is_empty()
+            || self.memory.exceeds_sort_target(additional)
+            || self.memory.grow(additional).is_err()
+        {
+            self.write_run(rows)?;
+            let (additional, _) = growth(rows, &row);
+            self.memory.grow(additional)?;
+        }
+        let (_, target) = growth(rows, &row);
+        if target > rows.capacity() {
             rows.try_reserve_exact(target - rows.len())
                 .map_err(|_| MemoryLimit)?;
-            self.memory
-                .grow((rows.capacity() - target).saturating_mul(size_of::<SortRow>()))?;
+            let excess = (rows.capacity() - target).saturating_mul(size_of::<SortRow>());
+            self.memory.grow(excess)?;
+            self.slot_excess += excess;
         }
         rows.push(row);
         Ok(())
@@ -298,6 +556,11 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
     // Keep a max heap of the best N rows. Input ordinals break ties in
     // exactly the same way as the unbounded sort across batch boundaries.
     fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize) -> Result<(), E> {
+        if self.strategy == SortStrategy::ExternalMerge {
+            // The heap never formed: every row is sorted and the Limit
+            // above takes what it needs.
+            return self.retain_run(rows, row);
+        }
         let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
             (self.check)()?;
             Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
@@ -312,6 +575,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 sift(rows,root,&mut greater)?;
             }
             while rows.len() > n {
+                // A discarded candidate's payload stays in the partition
+                // and keeps counting against temp_file_limit, like any
+                // other bytes PostgreSQL has written to a temporary file.
                 let discarded = rows.swap_remove(0);
                 self.memory.release(discarded.retained_bytes());
                 sift(rows,0,&mut greater)?;
@@ -321,6 +587,11 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         self.memory.release(rows[0].retained_bytes());
         rows.swap_remove(0);
         self.retain(rows,row)?;
+        // A row far larger than the heap can still take the sort to runs;
+        // the heap is gone then and the Limit above takes what it needs.
+        if self.strategy == SortStrategy::ExternalMerge {
+            return Ok(());
+        }
         rows.swap(0,n-1);
         sift(rows,0,&mut |a,b| -> Result<bool,E> {
             (self.check)()?;
@@ -371,16 +642,38 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     }
                 }
             }
-            self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
-            self.stats.spilled |= self.spill.is_some();
-            // Equal records may have different images. DISTINCT observes
-            // which peer represents the group, just as a window can.
-            if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
-                peer_sort::sort(&mut rows, &self.keys, self.check)?;
+            if self.strategy == SortStrategy::ExternalMerge {
+                self.write_run(&mut rows)?;
+                self.spill = None;
+                self.stats.spilled = true;
+                if !self.runs.is_empty() {
+                    let runs = std::mem::take(&mut self.runs);
+                    let merge = self.merge_runs(runs)?;
+                    // Until the merge has been read, report the runs written so far.
+                    let mut stats = merge.stats();
+                    stats.add(&self.intermediate);
+                    self.stats.spill = Some(stats);
+                    self.merge = Some(merge);
+                }
             } else {
-                sort(&mut rows, &self.keys[self.prefix..], self.check)?;
+                self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+                self.stats.spilled |= self.spill.is_some();
+                if let Some(spill) = &self.spill {
+                    self.stats.spill = Some(spill.summary());
+                }
+                // Equal records may have different images. DISTINCT observes
+                // which peer represents the group, just as a window can.
+                if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+                    peer_sort::sort(&mut rows, &self.keys, self.check)?;
+                } else {
+                    sort(&mut rows, &self.keys[self.prefix..], self.check)?;
+                }
+                self.sorted = rows.into_iter();
             }
-            self.sorted = rows.into_iter();
+        }
+        (self.check)()?;
+        if self.merge.is_some() {
+            return self.emit_merged(max_rows);
         }
         (self.check)()?;
         let count = self.sorted.len().min(max_rows.get());
@@ -397,8 +690,35 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.sorted = Vec::new().into_iter();
             self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
             self.loaded = self.pending.is_none();
+            if let Some(spill) = &self.spill {
+                self.stats.spill = Some(spill.summary());
+            }
             self.spill = None;
         }
         Ok(Some(out))
+    }
+
+    /// Pull merged rows straight from the runs. Each row already carries its
+    /// whole payload, so there is nothing to restore.
+    fn emit_merged(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+        let merge = self.merge.as_mut().ok_or(Error::InvalidRow)?;
+        let mut out = Vec::new();
+        while out.len() < max_rows.get() {
+            (self.check)()?;
+            let Some((_, row)) = merge.next_row(&mut self.memory)? else {
+                break;
+            };
+            out.push(row);
+        }
+        if out.len() < max_rows.get() {
+            // The merge is exhausted; keep the final read counters for
+            // EXPLAIN. The input was consumed before the merge started, so
+            // `loaded` stays set and the next call returns EOF without
+            // pulling from the child again.
+            let mut stats = self.merge.take().ok_or(Error::InvalidRow)?.into_stats();
+            stats.add(&self.intermediate);
+            self.stats.spill = Some(stats);
+        }
+        Ok((!out.is_empty()).then_some(out))
     }
 }
