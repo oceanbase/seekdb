@@ -199,10 +199,6 @@ pub(crate) struct InstalledFlush {
 }
 
 impl InstalledFlush {
-    pub fn coverage(&self) -> TabletPublication {
-        self.coverage
-    }
-
     pub fn evict(
         &self,
         engine: &transaction::Engine,

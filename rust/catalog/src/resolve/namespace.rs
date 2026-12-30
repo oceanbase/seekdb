@@ -1011,13 +1011,21 @@ impl<'n> ResolvedRelation<'_, 'n> {
             .map(|(query, _)| query)
     }
 
+    fn require_ordinary_table(&self) -> Result<()> {
+        match self.class.relkind.as_str() {
+            "r" => Ok(()),
+            "f" => {
+                let table = self.reader.require::<ForeignTable>(self.class.oid)?;
+                let server = self.reader.require::<ForeignServer>(table.ftserver)?;
+                let wrapper = self.reader.require::<ForeignDataWrapper>(server.srvfdw)?;
+                Err(Error::MissingForeignHandler(wrapper.fdwname))
+            }
+            _ => Err(Error::WrongObjectType),
+        }
+    }
+
     pub fn table(&self) -> Result<Table> {
-        if self.class.relkind == "f" {
-            return Err(self.reader.missing_foreign_handler(self.class.oid)?);
-        }
-        if self.class.relkind != "r" {
-            return Err(Error::WrongObjectType);
-        }
+        self.require_ordinary_table()?;
         if !self.is_system() {
             return self.reader.open(&self.class);
         }

@@ -270,7 +270,6 @@ pub(crate) struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
-    timeout_hint_us: Option<u64>,
 }
 
 impl<T, I> CompiledQuery<T, I> {
@@ -302,7 +301,7 @@ impl<T, I> CompiledQuery<T, I> {
         Ok(Self {
             plan: PhysicalPlan { root: Operator::Values { rows }, output },
             columns, records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
-            parameter_types: BTreeMap::new(), timeout_hint_us: None,
+            parameter_types: BTreeMap::new(),
         })
     }
 
@@ -314,10 +313,6 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub(crate) fn root(&self) -> &Operator<T, I> {
         &self.plan.root
-    }
-
-    pub fn timeout_hint_us(&self) -> Option<u64> {
-        self.timeout_hint_us
     }
 
     pub fn columns(&self) -> &[SelectColumn] {
@@ -470,7 +465,6 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     index_scan: bool,
     joins: optimizer::physical_planner::JoinMethods,
     collapse: crate::settings::CollapseLimits,
-    timeout_hint_us: Option<u64>,
 }
 
 impl AnalyzedSelect<'_, &crate::rows::Access<'_>> {
@@ -600,7 +594,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         settings,
     } = query;
     let query = node.as_query().ok_or_else(sql_error::unsupported)?;
-    let (parallel, timeout_hint_us) =
+    let (parallel, _) =
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
     context.retain_column_labels = matches!(purpose, SelectPurpose::Explain(_));
@@ -685,7 +679,6 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         index_scan: settings.index_scan,
         joins: settings.joins,
         collapse: settings.collapse,
-        timeout_hint_us,
     })
 }
 
@@ -737,7 +730,7 @@ fn plan_definition<'q, C: ReadCatalog>(
     }
     Ok(AnalyzedSelect {
         query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(),
     })
 }
 
@@ -847,21 +840,43 @@ pub(crate) struct PlannedRead<'sql, T, I> {
     requires_transaction: bool,
     locks_rows: bool,
     expanded: bool,
-    timeout_hint_us: Option<u64>,
 }
 
 impl<T, I> PlannedRead<'_, T, I> {
     pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
-        let mut plan = make_plan(plan_builder::build_query(self.optimized)?);
-        plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
+        let plan_builder::BuiltQuery { plan, parameter_types, columns, origins } =
+            plan_builder::build_query(self.optimized)?;
+        let columns = columns.into_iter().map(|column| {
+            let empty = ColumnOrigin::default();
+            let ColumnOrigin { schema, alias, table, row_key, .. } =
+                origins.get(column.source).unwrap_or(&empty);
+            SelectColumn {
+                procedure_labels: None,
+                descriptor: column.descriptor,
+                display_length: column.display_length,
+                computed: column.computed,
+                primary_key: !matches!(row_key.first(), Some((catalog::TABLE_OID_COLUMN, _)))
+                    && column.id.is_some_and(|CatalogColumnId(id)| row_key.iter().any(|(key, _)| id == *key)),
+                schema: schema.clone(),
+                table: alias.clone(),
+                original_table: table.clone(),
+                name: column.name,
+                original_name: column.original_name,
+            }
+        }).collect();
+        let retained_ctes = self.init_plans.map(|plans| plans.into_iter()
             .map(|(slot, init)| (slot, plan_builder::build_init(init))).collect());
-        plan.scalar_safety = self.scalar_safety;
-        plan.records = self.records;
-        plan.requires_transaction = self.requires_transaction;
-        plan.locks_rows = self.locks_rows;
-        plan.expanded = self.expanded;
-        plan.timeout_hint_us = self.timeout_hint_us;
-        Ok(plan)
+        Ok(CompiledQuery {
+            plan,
+            parameter_types,
+            columns,
+            retained_ctes,
+            records: self.records,
+            scalar_safety: self.scalar_safety,
+            requires_transaction: self.requires_transaction,
+            locks_rows: self.locks_rows,
+            expanded: self.expanded,
+        })
     }
 }
 
@@ -883,7 +898,6 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         index_scan,
         joins,
         collapse,
-        timeout_hint_us,
     } = analyzed;
     let stored_owner = match stored_access { Some(StoredAccess::Owner(oid)) => Some(oid), _ => None };
     let expanded = stored_access.is_some() || !views.is_empty();
@@ -989,7 +1003,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         !locks_rows && !requires_transaction && init_plans.is_none(),
     )?;
     Ok(PlannedRead {
-        optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
+        optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded,
     })
 }
 
@@ -1574,29 +1588,6 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if !self.index_scan { return Ok(None); }
         self.catalog.find_index(table, allowed, key)
     }
-}
-
-fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I> {
-    let plan_builder::BuiltQuery { plan, parameter_types, columns, origins } = built;
-    let columns = columns.into_iter().map(|column| {
-        let empty = ColumnOrigin::default();
-        let ColumnOrigin { schema, alias, table, row_key, .. } =
-            origins.get(column.source).unwrap_or(&empty);
-        SelectColumn {
-            procedure_labels: None,
-            descriptor: column.descriptor,
-            display_length: column.display_length,
-            computed: column.computed,
-            primary_key: !matches!(row_key.first(), Some((catalog::TABLE_OID_COLUMN, _)))
-                && column.id.is_some_and(|CatalogColumnId(id)| row_key.iter().any(|(key, _)| id == *key)),
-            schema: schema.clone(),
-            table: alias.clone(),
-            original_table: table.clone(),
-            name: column.name,
-            original_name: column.original_name,
-        }
-    }).collect();
-    CompiledQuery { records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
 }
 
 // Only a single, uncorrelated routine projection can use the debug worker.

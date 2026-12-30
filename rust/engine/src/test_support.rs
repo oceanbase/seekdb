@@ -39,10 +39,10 @@ pub fn flush_before_eviction(
 }
 
 pub fn flush_and_reclaim(db: &StorageEngine, id: TabletId, deadline: Instant) {
-    db.tablets
-        .flush_and_reclaim(&db.engine, id, 0, deadline)
-        .result
-        .unwrap();
+    db.tablets.flush_and_evict(&db.engine, id, Some(deadline)).unwrap();
+    if Instant::now() < deadline {
+        compact_history(db, id);
+    }
 }
 
 pub fn compact_history(db: &StorageEngine, id: TabletId) -> usize {

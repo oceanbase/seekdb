@@ -56,18 +56,16 @@ impl ResolvedRelation<'_, '_> {
             Some(self.open()?)
         } else if self.is_partitioned_table() {
             None
-        } else if self.class.relkind == "f" {
-            return Err(reader.missing_foreign_handler(self.class.oid)?);
-        } else if self.class.relkind != "r" {
-            return Err(Error::WrongObjectType);
-        } else if let Some(cache) = reader.cache {
-            cache.lookup::<Relation>(
-                reader.snapshot,
-                Class::DEF.tablet(reader.db),
-                &row_store::key(i64::from(self.oid())),
-            )?
         } else {
-            None
+            self.require_ordinary_table()?;
+            match reader.cache {
+                Some(cache) => cache.lookup::<Relation>(
+                    reader.snapshot,
+                    Class::DEF.tablet(reader.db),
+                    &row_store::key(i64::from(self.oid())),
+                )?,
+                None => None,
+            }
         };
         let mut hidden_columns = Vec::new();
         let (columns, slots, primary_key, row_key, virtuals, root) = if let Some(table) = cached {

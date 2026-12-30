@@ -18,7 +18,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, MutexGuard};
 
 use transaction::{
-    FrozenRowVersion, FrozenTablet, FrozenTabletData, FrozenTabletRow,
+    FrozenRowVersion, FrozenTabletData, FrozenTabletRow,
     TabletFreezeBoundary, TabletId, TabletPublication,
 };
 
@@ -194,15 +194,6 @@ impl super::TabletView {
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
         Ok(self.major_baseline)
     }
-
-    /// Read the row at the installed major baseline, even after the normal
-    /// snapshot floor has passed it. History compaction retains that anchor.
-    pub fn major_row(&self, key: &[u8]) -> Result<Option<super::VisibleRow>, Error> {
-        match self.major_baseline()? {
-            Some(version) => Ok(self.read_version_at(key, version)?.and_then(super::visible_row)),
-            None => Ok(None),
-        }
-    }
 }
 
 impl TabletStore {
@@ -213,30 +204,21 @@ impl TabletStore {
 
     /// Freeze and atomically publish applied versions for one tablet.
     /// The returned receipt authorizes eviction of the corresponding resident rows.
-    pub fn flush(
+    pub(crate) fn flush(
         &self,
         engine: &transaction::Engine,
         tablet: TabletId,
     ) -> Result<Option<InstalledFlush>, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.flush_locked(engine, tablet)
-    }
-
-    pub(crate) fn flush_locked(&self, engine: &transaction::Engine, tablet: TabletId) -> Result<Option<InstalledFlush>, Error> {
-        self.stage_flush_locked(engine, tablet)?
-            .map(|staged| self.install_one_locked(staged))
-            .transpose()
-    }
-
-    pub(super) fn stage_flush_locked(
-        &self,
-        engine: &transaction::Engine,
-        tablet: TabletId,
-    ) -> Result<Option<StagedFlush>, Error> {
         let physical = self.pin(tablet)?;
         let lower = physical.flushed_through();
         let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::transaction)?;
-        self.stage_frozen(engine, physical, transaction::FrozenMemtable { boundary, rows })
+        let frozen = transaction::FrozenMemtable { boundary, rows };
+        let Some(mut staged) = self.stage_frozen(engine, physical, frozen)? else {
+            return Ok(None);
+        };
+        self.install_locked(std::slice::from_mut(&mut staged))?;
+        Ok(Some(staged.installed()))
     }
 
     pub(super) fn stage_frozen(
@@ -279,17 +261,6 @@ impl TabletStore {
             }
             None => None,
         })
-    }
-
-    pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
-        if !frozen.boundary.includes_retired_history() || !frozen.boundary.covers_redo_prefix() {
-            return Err(Error::InvalidExport);
-        }
-        let tablet = frozen.tablet_id();
-        let _guard = self.lock_publisher(tablet)?;
-        let physical = self.pin(tablet)?;
-        let staged = self.stage_rows(frozen.boundary, frozen.rows.map(Ok), physical, None, None)?;
-        self.install_one_locked(staged)
     }
 
     pub(crate) fn baseline_complete(&self, tablet: TabletId) -> Result<bool, Error> {
@@ -486,11 +457,6 @@ impl TabletStore {
             coverage,
             boundary,
         })
-    }
-
-    fn install_one_locked(&self, mut staged: StagedFlush) -> Result<InstalledFlush, Error> {
-        self.install_locked(std::slice::from_mut(&mut staged))?;
-        Ok(staged.installed())
     }
 
     fn install_locked(&self, staged: &mut [StagedFlush]) -> Result<(), Error> {

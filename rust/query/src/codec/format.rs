@@ -12,50 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Keep the JSON entry points concrete so each payload type shares one
-//! codec across all catalog implementations.
+//! A stored definition starts with its format tag. Check it before decoding
+//! so unknown formats stay distinct from malformed JSON.
 //!
 //! serde_json limits depth on read only. Apply the same limit while
 //! writing so that a successfully stored definition can always be read.
 
-use super::{Expr, Query, RoutineBody};
-use serde::Serialize;
+use super::Error;
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::ser::{Formatter, Serializer};
 use std::io::{self, Write};
 
-pub(super) fn read_query(data: &[u8]) -> serde_json::Result<Query<'static>> {
-    serde_json::from_slice(data)
+pub(super) fn read<T: DeserializeOwned, E>(header: &[u8], data: &[u8]) -> Result<T, Error<E>> {
+    let body = data.strip_prefix(header).ok_or(Error::UnknownFormat)?;
+    serde_json::from_slice(body).map_err(Error::InvalidEncoding)
 }
 
-pub(super) fn write_query(header: &[u8], query: &Query<'_>) -> serde_json::Result<Vec<u8>> {
-    write(header, query)
-}
-
-pub(super) fn read_expression(data: &[u8]) -> serde_json::Result<Expr> {
-    serde_json::from_slice(data)
-}
-
-pub(super) fn write_expression(header: &[u8], expr: &Expr) -> serde_json::Result<Vec<u8>> {
-    write(header, expr)
-}
-
-pub(super) fn read_expressions(data: &[u8]) -> serde_json::Result<Vec<Expr>> {
-    serde_json::from_slice(data)
-}
-
-pub(super) fn write_expressions(header: &[u8], exprs: &[Expr]) -> serde_json::Result<Vec<u8>> {
-    write(header, exprs)
-}
-
-pub(super) fn read_body(data: &[u8]) -> serde_json::Result<RoutineBody> {
-    serde_json::from_slice(data)
-}
-
-pub(super) fn write_body(header: &[u8], body: &RoutineBody) -> serde_json::Result<Vec<u8>> {
-    write(header, body)
-}
-
-fn write(header: &[u8], tree: &(impl Serialize + ?Sized)) -> serde_json::Result<Vec<u8>> {
+pub(super) fn write(header: &[u8], tree: &(impl Serialize + ?Sized)) -> serde_json::Result<Vec<u8>> {
     let mut bytes = header.to_vec();
     tree.serialize(&mut Serializer::with_formatter(&mut bytes, Bounded { depth: 0 }))?;
     Ok(bytes)

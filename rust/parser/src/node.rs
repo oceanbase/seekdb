@@ -734,9 +734,7 @@ impl Node {
                 read.from.extend(sources.children.iter().map(Self::copy_subtree));
             }
         }
-        if crate::query::query_has_filter(self) {
-            read.filter = Some(crate::query::query_filter(self).copy_subtree());
-        }
+        read.filter = crate::query::query_filter(self).map(Self::copy_subtree);
         // A triggered view carries OLD directly from the join. There is
         // no key lookup, and a DELETE may have no user projections.
         if read.projection.is_empty() {
@@ -822,7 +820,7 @@ impl Node {
     pub fn conflict_guard_query(&self, offset: usize, names: &[&[u8]]) -> Option<Self> {
         let mut read = self.conflict_input(offset, names)?;
         read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
-        read.filter = Some(crate::query::query_filter(self).copy_subtree());
+        read.filter = Some(crate::query::query_filter(self)?.copy_subtree());
         Self::select(read).ok()
     }
 
@@ -846,8 +844,10 @@ impl Node {
     /// supplied by the writer, so evaluating it never re-reads the table.
     /// Extra names in a RETURNING projection are qualified-only aliases.
     pub fn returning_image(&self) -> Option<(&[u8], bool)> {
-        (self.kind == Kind::Table && self.value & 2 != 0)
-            .then(|| (crate::query::table_alias(self).as_text(), self.value & 4 != 0))
+        if self.kind != Kind::Table || self.value & 2 == 0 {
+            return None;
+        }
+        Some((crate::query::table_alias(self)?.as_text(), self.value & 4 != 0))
     }
 
     pub fn returning_aliases(&self) -> impl Iterator<Item = (bool, &[u8], usize)> {
@@ -917,8 +917,10 @@ impl Node {
             let mut used = false;
             while let Some(node) = nodes.pop() {
                 // A subquery can declare its own aliases named old or new.
-                if node.kind == Kind::Select && crate::query::query_qualifier_names(node)
-                    .iter().any(|name| name.as_text() == image.as_bytes()) {
+                if node.as_query().is_some_and(|query| {
+                    crate::query::table_qualifier_names(query.sources())
+                        .iter().any(|name| name.as_text() == image.as_bytes())
+                }) {
                     continue;
                 }
                 if node.kind == Kind::Column && matches!(node.children.len(), 1 | 2)
@@ -1086,11 +1088,8 @@ impl Node {
         let mut external = 0;
         let mut guard = clause.children.iter().find(|n| n.kind == Kind::Where).map(Self::copy_subtree);
         let table = self.children.iter().find(|n| n.kind == Kind::InsertTarget)?.aliased_target();
-        let target = if crate::query::table_has_alias(&table) {
-            crate::query::table_alias(&table)
-        } else {
-            table.as_named_query_table()?.name
-        };
+        let target = crate::query::table_alias(&table)
+            .or_else(|| table.as_named_query_table().map(|t| t.name))?;
         // Expand a qualified star in a multi-column assignment before
         // converting its fields to parameters. A bare row stays one value.
         let mut items = Vec::new();

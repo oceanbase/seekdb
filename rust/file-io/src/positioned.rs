@@ -118,6 +118,10 @@ fn check_range(offset: u64, length: usize) -> io::Result<()> {
 /// On Windows, this advances the shared file cursor as `FileExt::seek_read` does.
 pub fn read_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
     check_range(offset, bytes.len())?;
+    read_chunk(file, bytes, offset)
+}
+
+fn read_chunk(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
@@ -196,6 +200,10 @@ pub fn read_uninit_at(
 /// On Windows, this advances the shared file cursor as `FileExt::seek_write` does.
 pub fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<usize> {
     check_range(offset, bytes.len())?;
+    write_chunk(file, bytes, offset)
+}
+
+fn write_chunk(file: &File, bytes: &[u8], offset: u64) -> io::Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
@@ -218,43 +226,39 @@ pub fn write_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<usize> {
     }
 }
 
-/// Reads until the buffer is filled or EOF is reached. EOF is a successful short read.
-pub fn read_up_to_at(file: &File, bytes: &mut [u8], offset: u64) -> Transfer {
-    let mut transferred = 0;
-    let result = (|| {
-        check_range(offset, bytes.len())?;
-        while transferred < bytes.len() {
-            let count = read_at(file, &mut bytes[transferred..], offset + transferred as u64)?;
+// Every suffix ends at the same checked offset. Preserve the completed
+// prefix even when a later chunk fails.
+fn transfer_at(
+    offset: u64,
+    length: usize,
+    mut chunk: impl FnMut(usize, u64) -> io::Result<usize>,
+) -> Transfer {
+    let mut bytes = 0;
+    let result = check_range(offset, length).and_then(|()| {
+        while bytes < length {
+            let count = chunk(bytes, offset + bytes as u64)?;
             if count == 0 {
                 break;
             }
-            transferred += count;
+            bytes += count;
         }
         Ok(())
-    })();
-    Transfer {
-        bytes: transferred,
-        result,
-    }
+    });
+    Transfer { bytes, result }
+}
+
+/// Reads until the buffer is filled or EOF is reached. EOF is a successful short read.
+pub fn read_up_to_at(file: &File, bytes: &mut [u8], offset: u64) -> Transfer {
+    transfer_at(offset, bytes.len(), |start, pos| read_chunk(file, &mut bytes[start..], pos))
 }
 
 pub fn write_fully_at(file: &File, bytes: &[u8], offset: u64) -> Transfer {
-    let mut transferred = 0;
-    let result = (|| {
-        check_range(offset, bytes.len())?;
-        while transferred < bytes.len() {
-            let count = write_at(file, &bytes[transferred..], offset + transferred as u64)?;
-            if count == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            transferred += count;
+    transfer_at(offset, bytes.len(), |start, pos| {
+        match write_chunk(file, &bytes[start..], pos)? {
+            0 => Err(io::ErrorKind::WriteZero.into()),
+            count => Ok(count),
         }
-        Ok(())
-    })();
-    Transfer {
-        bytes: transferred,
-        result,
-    }
+    })
 }
 
 pub fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<()> {

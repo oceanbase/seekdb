@@ -39,10 +39,6 @@ pub(crate) struct HistoryPlan {
 
 impl HistoryPlan {
     pub fn tablet(&self) -> TabletId { self.view.tablet }
-
-    pub fn input_bytes(&self) -> u64 {
-        self.view.tables[self.inputs.clone()].iter().map(|t| t.encoded_bytes()).sum()
-    }
 }
 
 // Size tiers are derived from existing references. Prefer the cheapest

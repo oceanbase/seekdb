@@ -30,6 +30,9 @@ pub enum DirectoryCapabilities {
 
 /// Verifies directory I/O, durability, and cleanup before publishing a capability.
 pub fn probe_directory(directory: &Path) -> io::Result<DirectoryCapabilities> {
+    if directory.as_os_str().is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     #[cfg(windows)]
     {
         probe_directory_windows(directory)
@@ -42,9 +45,6 @@ pub fn probe_directory(directory: &Path) -> io::Result<DirectoryCapabilities> {
 
 #[cfg(not(windows))]
 fn probe_directory_non_windows(directory: &Path) -> io::Result<DirectoryCapabilities> {
-    if directory.as_os_str().is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     let (file, path) = temporary_file(directory, false)?;
     let file = Arc::new(file);
     #[cfg(all(unix, not(target_os = "emscripten")))]
@@ -79,21 +79,13 @@ fn probe_directory_non_windows(directory: &Path) -> io::Result<DirectoryCapabili
     #[cfg(target_os = "emscripten")]
     let closed = {
         // OPFS cannot remove a file while its sync access handle remains open.
-        let removed = (|| {
-            std::fs::remove_file(path)
-        })();
-        closed.and(removed)
+        closed.and(std::fs::remove_file(path))
     };
-    #[cfg(windows)]
-    let _ = path;
     result.and_then(|capability| closed.map(|()| capability))
 }
 
 #[cfg(windows)]
 fn probe_directory_windows(directory: &Path) -> io::Result<DirectoryCapabilities> {
-    if directory.as_os_str().is_empty() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     let mut buffer = AlignedBuffer::zeroed(PROBE_SIZE, PROBE_SIZE)?;
     let finish = |file: File, result: io::Result<DirectoryCapabilities>| {
         let result = result.and_then(|capability| {
@@ -217,34 +209,17 @@ fn set_flags(file: &File, flags: i32) -> io::Result<()> {
 }
 
 fn sync_round_trip(file: &File, buffer: &mut AlignedBuffer) -> io::Result<()> {
-    let transfer = |direction, bytes: &mut [u8]| {
-        match direction {
-            crate::Direction::Write => write_at(file, bytes, 0),
-            crate::Direction::Read => read_at(file, bytes, 0),
-        }
-    };
-    for direction in [crate::Direction::Write, crate::Direction::Read] {
-        buffer
-            .as_mut_slice()
-            .fill(if direction == crate::Direction::Write {
-                0x5a
-            } else {
-                0
-            });
-        let count = loop {
-            match transfer(direction, buffer.as_mut_slice()) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-                result => break result?,
-            }
-        };
-        if count != PROBE_SIZE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "short directory probe transfer",
-            ));
-        }
+    let short = || io::Error::new(io::ErrorKind::InvalidData, "short directory probe transfer");
+    let bytes = buffer.as_mut_slice();
+    bytes.fill(0x5a);
+    if write_at(file, bytes, 0)? != PROBE_SIZE {
+        return Err(short());
     }
-    if buffer.as_slice().iter().any(|&byte| byte != 0x5a) {
+    bytes.fill(0);
+    if read_at(file, bytes, 0)? != PROBE_SIZE {
+        return Err(short());
+    }
+    if bytes.iter().any(|&byte| byte != 0x5a) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "corrupt directory probe data",

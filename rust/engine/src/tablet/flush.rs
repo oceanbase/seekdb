@@ -28,31 +28,7 @@ const MAX_FLUSH_BYTES: u64 = 4 << 20;
 
 const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
-pub(crate) struct FlushOutcome {
-    /// The newly published SCN, or zero if this pass published nothing.
-    /// The value remains available if subsequent cleanup fails.
-    pub published_through: u64,
-    /// The current coverage after maintenance, or the error from that pass.
-    pub result: Result<u64, Error>,
-}
-
 impl TabletStore {
-    /// Publish all applied changes, then reclaim resident and physical history.
-    /// A nonzero minimum is the required published SCN.
-    /// The deadline gates admission and resident eviction batches. A whole-tablet
-    /// history rewrite may finish after the deadline. Resident eviction can resume
-    /// from installed coverage after an interruption. Explicit checkpoints
-    /// pass None so a large publication can finish its eviction batches.
-    pub fn flush_and_reclaim(
-        &self,
-        engine: &Engine,
-        tablet: TabletId,
-        minimum: u64,
-        deadline: impl Into<Option<Instant>>,
-    ) -> FlushOutcome {
-        self.flush_pass(engine, tablet, minimum, deadline.into(), true)
-    }
-
     /// Seal bounded groups before encoding. Publisher latches protect root
     /// selection and installation separately, never batch encoding or I/O.
     /// The maintenance budget gates admission and each post-commit eviction
@@ -153,7 +129,7 @@ impl TabletStore {
                     .map_err(Error::transaction)?.into_rows();
                 if rows.next().transpose().map_err(Error::transaction)?.is_some() {
                     drop(rows);
-                    self.flush_for_checkpoint(engine, tablet, budget.map(|d| Instant::now() + d)).result?;
+                    self.flush_and_evict(engine, tablet, budget.map(|d| Instant::now() + d))?;
                 }
             }
         }
@@ -172,71 +148,23 @@ impl TabletStore {
             evict_until(deadline, || receipt.evict(engine, EVICTION_BATCH))?;
         }
         for tablet in retry {
-            self.flush_for_checkpoint(engine, tablet, budget.map(|d| Instant::now() + d))
-                .result?;
+            self.flush_and_evict(engine, tablet, budget.map(|d| Instant::now() + d))?;
         }
         Ok(())
     }
 
-    /// Periodic maintenance publishes the checkpoint before spending its
-    /// separate history budget. Explicit requests keep synchronous cleanup.
-    pub(super) fn flush_for_checkpoint(
+    /// Check the deadline on admission and between eviction batches. An
+    /// interrupted eviction can resume from the installed coverage.
+    pub(crate) fn flush_and_evict(
         &self,
         engine: &Engine,
         tablet: TabletId,
         deadline: Option<Instant>,
-    ) -> FlushOutcome {
-        self.flush_pass(engine, tablet, 0, deadline, false)
-    }
-
-    fn flush_pass(
-        &self,
-        engine: &Engine,
-        tablet: TabletId,
-        minimum: u64,
-        deadline: Option<Instant>,
-        compact: bool,
-    ) -> FlushOutcome {
-        let mut published_through = 0;
-        let result = (|| {
-            check_deadline(deadline)?;
-            if minimum != 0 {
-                let through = self.pin(tablet)?.flushed_through();
-                if through >= minimum {
-                    return Ok(through);
-                }
-                engine
-                    .seal_freeze_boundary(minimum)
-                    .map_err(Error::transaction)?;
-                if engine
-                    .applied_wal_position(minimum)
-                    .map_err(Error::transaction)?
-                    .prev_scn
-                    < minimum
-                {
-                    return Err(Error::CutoffPending);
-                }
-            }
-            let through = match self.flush(engine, tablet)? {
-                Some(installed) => {
-                    published_through = installed.coverage().through;
-                    evict_until(deadline, || installed.evict(engine, EVICTION_BATCH))?;
-                    published_through
-                }
-                None => self.resume_resident_eviction(engine, tablet, deadline)?,
-            };
-            if compact && deadline.is_none_or(|end| Instant::now() < end) {
-                self.compact_history(engine, tablet)?;
-            }
-            if through < minimum {
-                Err(Error::CutoffPending)
-            } else {
-                Ok(through)
-            }
-        })();
-        FlushOutcome {
-            published_through,
-            result,
+    ) -> Result<(), Error> {
+        check_deadline(deadline)?;
+        match self.flush(engine, tablet)? {
+            Some(installed) => evict_until(deadline, || installed.evict(engine, EVICTION_BATCH)),
+            None => self.resume_resident_eviction(engine, tablet, deadline),
         }
     }
 
@@ -254,17 +182,16 @@ impl TabletStore {
         &self,
         engine: &Engine,
         tablet: TabletId,
-        deadline: impl Into<Option<Instant>>,
-    ) -> Result<u64, Error> {
+        deadline: Option<Instant>,
+    ) -> Result<(), Error> {
         let Some(coverage) = self.pin(tablet)?.coverage() else {
-            return Ok(0);
+            return Ok(());
         };
-        evict_until(deadline.into(), || {
+        evict_until(deadline, || {
             engine
                 .evict_installed_tablet_rows(coverage, EVICTION_BATCH)
                 .map_err(Error::transaction)
-        })?;
-        Ok(coverage.through)
+        })
     }
 }
 
