@@ -44,6 +44,18 @@ use super::batches;
 
 type Execution = executor::QueryExecution<crate::rows::BindingId, catalog::Oid, error::Error>;
 
+enum Delivery<'a> {
+    Retain,
+    Move,
+    Stream(&'a mut super::RowReceiver<'a>),
+}
+
+impl Delivery<'_> {
+    fn buffered(move_only: bool) -> Self {
+        if move_only { Self::Move } else { Self::Retain }
+    }
+}
+
 struct ActiveRead {
     guests: super::functions::GuestInstances,
     execution: Execution,
@@ -99,11 +111,10 @@ impl LockedTarget {
 struct LockScan {
     targets: Vec<LockedTarget>,
     start: engine::WritePosition,
-    skipped: usize,
 }
 
 impl LockScan {
-    fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Option<Self>> {
+    fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Self> {
         use physical_plan::{Operator, Projection};
         // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
         // preserve the key slots. Never infer identity from a subquery's locks.
@@ -120,6 +131,7 @@ impl LockScan {
                     let mut targets = Vec::with_capacity(marks.len());
                     for mark in marks.iter() {
                         let id = input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?;
+                        executor::ScanReader::prepare_row_lock(access, id)?;
                         let binding = access.binding(id)?.clone();
                         targets.push(LockedTarget { binding, slots: mark.slots.clone() });
                     }
@@ -128,19 +140,11 @@ impl LockScan {
                         let columns = node.output.columns().get(..width).ok_or_else(sql_error::invalid_row)?;
                         plan.retain_cursor_keys(sql_types::RowLayout::new(columns.to_vec()))?;
                     }
-                    return Ok(Some(Self { targets, start: access.snapshot.current_write_position()?, skipped: 0 }));
+                    return Ok(Self { targets, start: access.snapshot.current_write_position()? });
                 }
-                _ => return Ok(None),
+                _ => return Ok(Self { targets: Vec::new(), start: access.snapshot.current_write_position()? }),
             }
         }
-    }
-
-    fn changed(&self, row: &[ScalarValue], snapshot: &engine::Snapshot) -> error::Result<bool> {
-        for target in &self.targets {
-            let (base, key) = target.binding.lock_key(target.keys(row)?)?;
-            if snapshot.changed_since(base.tablet, &key, self.start)? { return Ok(true); }
-        }
-        Ok(false)
     }
 }
 
@@ -174,35 +178,6 @@ impl Cursor {
             |oid| retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid),
             |oid| Ok(resolver.composite_slots(oid)?),
         )
-    }
-
-    // A forward locking cursor must ignore versions this transaction has
-    // since replaced or deleted. Only visit rows demanded by this motion:
-    // an unread row may become visible again after ROLLBACK TO.
-    fn recheck_locked(&mut self, motion: parser::CursorMotion, snapshot: &engine::Snapshot) -> error::Result<()> {
-        use parser::CursorMotion::*;
-        let Some(scan) = &mut self.lock_scan else { return Ok(()) };
-        let end = match motion {
-            Traverse(n) | Relative(n) if n > 0 => self.at.saturating_add(n as usize),
-            Absolute(n) if n > 0 => n as usize,
-            _ => return Ok(()),
-        };
-        let mut next = self.at;
-        while next < end {
-            let index = next + scan.skipped;
-            let Some(row) = self.rows.get(index) else {
-                self.rows.truncate(next);
-                scan.skipped = 0;
-                break;
-            };
-            if scan.changed(row, snapshot)? {
-                scan.skipped += 1;
-            } else {
-                if index != next { self.rows.swap(index, next); }
-                next += 1;
-            }
-        }
-        Ok(())
     }
 
     fn move_to(&mut self, motion: parser::CursorMotion, move_only: bool) -> error::Result<std::ops::Range<usize>> {
@@ -357,10 +332,8 @@ impl Portals {
 
     fn advance(
         &mut self, name: &str, motion: parser::CursorMotion, move_only: bool,
-        snapshot: impl FnOnce() -> error::Result<engine::Snapshot>,
     ) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        if cursor.lock_scan.is_some() { cursor.recheck_locked(motion, &snapshot()?)?; }
         cursor.move_to(motion, move_only)
     }
 
@@ -691,16 +664,18 @@ impl Session {
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<u64> {
+        // Only a live, forward-only traversal can forget already delivered
+        // rows. A backward/absolute seek may still need the retained suffix.
+        let stream = !move_only && matches!(motion, parser::CursorMotion::Traverse(n) if n > 0)
+            && self.activity.cursors.borrow().entries.get(name).and_then(Portal::cursor)
+                .is_some_and(|cursor| !cursor.scroll && cursor.retention == Retention::Transaction
+                    && cursor.at == cursor.len() && (cursor.pending.is_some() || cursor.active.is_some()));
         if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-            self.materialize_cursor(name, Some(motion), move_only)?;
+            let delivery = if stream { Delivery::Stream(emit) } else { Delivery::buffered(move_only) };
+            self.materialize_cursor(name, Some(motion), delivery)?;
         }
-        let span = self.activity.cursors.borrow_mut().advance(
-            name,
-            motion,
-            move_only,
-            || Ok(self.read_access()?.snapshot),
-        )?;
-        if move_only {
+        let span = self.activity.cursors.borrow_mut().advance(name, motion, move_only)?;
+        if move_only || (stream && !span.is_empty()) {
             return Ok(span.len() as u64);
         }
         let portals = self.activity.cursors.borrow();
@@ -726,11 +701,11 @@ impl Session {
         Ok(count)
     }
 
-    fn materialize_cursor(&mut self, name: &str, motion: Option<parser::CursorMotion>, move_only: bool) -> error::Result<()> {
+    fn materialize_cursor(&mut self, name: &str, motion: Option<parser::CursorMotion>, delivery: Delivery<'_>) -> error::Result<()> {
         let probe = self.cancellation_probe();
         let control = self.read_control(&probe).with_sort_target(self.sort_target());
         let checks = std::cell::RefCell::default();
-        let changes = self.resume_cursor(name, &self.read_access()?, control, Some(&checks), motion, move_only)?;
+        let changes = self.resume_cursor(name, &self.read_access()?, control, Some(&checks), motion, delivery)?;
         self.finish_command(checks.into_inner());
         self.publish_read(changes, control)
     }
@@ -742,7 +717,7 @@ impl Session {
         for name in names {
             // An earlier cursor may have closed another one through user SQL.
             if !self.activity.cursors.get_mut().entries.contains_key(&name) { continue; }
-            self.materialize_cursor(&name, None, false)?;
+            self.materialize_cursor(&name, None, Delivery::Retain)?;
             self.detach_cursor(&name)?;
         }
         Ok(())
@@ -772,7 +747,6 @@ impl Session {
         self.mode_fixed = true;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
-        let mut locked_relations = Vec::new();
         let mut eager_casts = None;
         // Validate the declaration with the same rules regardless of
         // whether its work table can be suspended.
@@ -839,24 +813,18 @@ impl Session {
             )?;
             self.finish_command(checks.into_inner());
             None
-        } else if locking {
-            ((columns, rows), _) = self.locking_rows(|access, _| {
-                let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
-                eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
-                lock_scan = LockScan::retain(&mut plan, access)?;
-                // An eager locking read has no PendingRead to retain its
-                // bindings. Replace them on every statement retry.
-                locked_relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
-                Ok(super::ReadExecution::Ordinary(plan, Vec::new()))
-            })?;
-            None
         } else {
-            let read = self.with_read_access(
+            let (read, locks) = self.with_read_access(
                 |access, _| super::compile_read(access, query, super::Parameters::Simple),
-                |_, access, plan| Ok(Box::new(PendingRead {
-                    plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
-                })),
+                |_, access, mut plan| {
+                    let locks = locking.then(|| LockScan::retain(&mut plan, access)).transpose()?;
+                    let pending = PendingRead {
+                        plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
+                    };
+                    Ok((Box::new(pending), locks))
+                },
             )?;
+            lock_scan = locks;
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
@@ -870,7 +838,6 @@ impl Session {
             rows,
         )?;
         if let Some(casts) = eager_casts { cursor.casts = casts; }
-        cursor.relations.extend(locked_relations);
         cursor.lock_scan = lock_scan;
         Ok(cursor)
     }
@@ -994,9 +961,9 @@ impl Session {
         if self.activity.cursors.borrow().cursor_id(name) != Some(id) {
             return Err(missing(name));
         }
-        self.resume_cursor(name, access, control, None, Some(motion), false)?;
+        self.resume_cursor(name, access, control, None, Some(motion), Delivery::Retain)?;
         let mut portals = self.activity.cursors.borrow_mut();
-        let span = portals.advance(name, motion, false, || Ok(access.snapshot.clone()))?;
+        let span = portals.advance(name, motion, false)?;
         let cursor = portals
             .entries
             .get(name)
@@ -1021,11 +988,11 @@ impl Session {
             self.declare_nested_cursor(command, source, access, super::Parameters::Simple, &[])?;
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-                if let Some(changed) = self.resume_cursor(name, access, control, checks, Some(motion), command.move_only())? {
+                if let Some(changed) = self.resume_cursor(name, access, control, checks, Some(motion), Delivery::buffered(command.move_only()))? {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), || Ok(access.snapshot.clone()))?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only())?;
             return Ok(rows.len() as u64);
         } else {
             self.close_cursor(name)?;
@@ -1039,13 +1006,13 @@ impl Session {
     ) -> error::Result<Option<Box<variables::SessionSettings>>> {
         // Release the registry borrow before calling user code. An executing
         // cursor stays visible to pg_cursors but is protected from CLOSE ALL.
-        self.resume_cursor(name, access, control, checks, None, false)
+        self.resume_cursor(name, access, control, checks, None, Delivery::Retain)
     }
 
     fn resume_cursor(
         &self, name: &str, access: &super::Access<'_>, control: executor::ExecContext<'_>,
         checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
-        motion: Option<parser::CursorMotion>, move_only: bool,
+        motion: Option<parser::CursorMotion>, mut delivery: Delivery<'_>,
     ) -> error::Result<Option<Box<variables::SessionSettings>>> {
         let mut cursor = {
             let mut portals = self.activity.cursors.borrow_mut();
@@ -1068,8 +1035,8 @@ impl Session {
                 Some(read) => read,
                 None => {
                     let pending = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
-                    let execution = executor::QueryExecution::start_retained(pending.plan.into_physical(),
-                        pending.arguments, &access.memory.for_execution(control));
+                    let execution = Execution::start_retained(pending.plan.into_physical(), pending.arguments,
+                        &access.memory.for_execution(control));
                     cursor.batches = Some(batches::Batches::new(execution.layout().clone(), access.memory.for_execution(control)));
                     Box::new(ActiveRead {
                         guests: Default::default(),
@@ -1079,30 +1046,52 @@ impl Session {
                     })
                 }
             };
+            let streaming = matches!(delivery, Delivery::Stream(_));
+            read.execution.begin_motion(streaming);
+            if streaming { cursor.validate_records(access, false)?; }
             let batches = cursor.batches.as_mut().ok_or_else(sql_error::invalid_row)?;
-            // A forward traversal must deliver its whole span. A MOVE
-            // or seek only needs the destination row, even during a
-            // single long motion. Keep its identity for CURRENT OF.
+            // A seek needs only its destination, a streaming FETCH needs
+            // the final position for CURRENT OF, and a buffered FETCH
+            // needs the whole span until its caller has consumed it.
             let discard = !cursor.scroll && cursor.retention == Retention::Transaction;
             // A negative absolute offset is measured from the unknown
             // end. Keep its rolling suffix until the producer is exhausted.
+            let buffered = matches!(delivery, Delivery::Retain);
             let first = |end: usize| match motion {
                 Some(parser::CursorMotion::Absolute(n)) if n < 0 => end.saturating_sub(n.unsigned_abs() as usize),
                 Some(parser::CursorMotion::Relative(_) | parser::CursorMotion::Absolute(_)) => target.saturating_sub(1),
-                _ if move_only => target.saturating_sub(1),
+                _ if !buffered => target.saturating_sub(1),
                 _ => cursor.at,
             };
             if discard { batches.discard_before(first(batches.len())); }
             let mut view = access.with_common(&[]);
+            let acquire = |target, key: &[u8], mode, wait| {
+                let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
+                self.lock_cursor_row(owner, target, key, mode, wait)
+            };
+            if let Some(scan) = &cursor.lock_scan {
+                view.statement = Some(crate::rows::StatementScope::Cursor {
+                    current: &access.snapshot, start: scan.start, acquire: &acquire,
+                });
+            }
             view.snapshot = read.snapshot.clone();
             view.bindings.replace(std::mem::take(&mut read.bindings));
             let mut functions = super::functions::Calls::new(self, &view);
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
+            let mut row = Vec::new();
             let suspended = functions.resume(&mut read.guests, |eval| {
                 while let Some(left) = std::num::NonZeroUsize::new(target.saturating_sub(batches.len())) {
                     let mut chunk = column_batch::DataChunk::default();
                     if !read.execution.next(&view, control, eval, left.min(super::OUTPUT_BATCH_ROWS), &mut chunk)? {
                         return Ok(false);
+                    }
+                    if let Delivery::Stream(emit) = &mut delivery {
+                        functions.deliver(&cursor.columns, read.execution.layout(), &chunk, &mut row, cursor.binary, *emit)?;
+                        let positioned = cursor.lock_scan.is_some() || cursor.position_source.is_some();
+                        if !positioned || chunk.logical_len() < left.get() {
+                            batches.consumed(chunk.logical_len())?;
+                            continue;
+                        }
                     }
                     batches.append(chunk)?;
                     if discard { batches.discard_before(first(batches.len())); }

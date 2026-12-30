@@ -359,6 +359,21 @@ def run_streamed_lobs(binary, work):
                     raise AssertionError("division by zero did not terminate the result stream")
                 assert list(stream.stream("SELECT 1")) == [(1,)]
 
+            # A single FETCH exceeds the statement budget if emitted
+            # chunks are pinned for the entire motion.
+            client.execute("BEGIN")
+            client.execute("""
+                DECLARE wide NO SCROLL CURSOR FOR
+                SELECT i, repeat('x', 1048576+i) FROM generate_series(1,81) g(i)
+            """)
+            with client.cursor() as cursor:
+                count = 0
+                for count, (number, value) in enumerate(cursor.stream("FETCH 80 FROM wide"), 1):
+                    assert (number, len(value)) == (count, 1048576+count)
+                assert count == 80
+                assert cursor.execute("FETCH ALL FROM wide").fetchone() == (81, "x" * (1048576+81))
+            client.execute("ROLLBACK")
+
             with closing(connect(port, password)) as abandoned:
                 abandoned.execute("BEGIN")
                 abandoned.execute("INSERT INTO payloads VALUES (4, '\\x01'::bytea)")
@@ -2380,6 +2395,34 @@ def run_row_lock_waits(binary, work):
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
+            # DECLARE binds the relation. Only fetched rows are locked.
+            first = "SELECT id FROM locked_rows WHERE id=1 FOR UPDATE NOWAIT"
+            second = "SELECT id FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT"
+            holder.execute("BEGIN")
+            holder.execute("DECLARE locked NO SCROLL CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE")
+            assert waiter.execute(first).fetchone() == (1,)
+            assert waiter.execute(second).fetchone() == (2,)
+            assert holder.execute("FETCH 1 FROM locked").fetchone() == (1,)
+            expect_error(waiter, first, "55P03")
+            assert waiter.execute(second).fetchone() == (2,)
+            holder.execute("MOVE 1 FROM locked")
+            expect_error(waiter, second, "55P03")
+            holder.execute("CLOSE locked")
+            expect_error(waiter, second, "55P03")
+            holder.execute("ROLLBACK")
+            assert waiter.execute(second).fetchone() == (2,)
+
+            holder.execute("BEGIN")
+            holder.execute(first)
+            waiter.execute("BEGIN")
+            waiter.execute("DECLARE skipping CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE SKIP LOCKED")
+            assert waiter.execute("FETCH 1 FROM skipping").fetchall() == [(2,)]
+            waiter.execute("ROLLBACK")
+            waiter.execute("BEGIN")
+            waiter.execute("DECLARE impatient CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE NOWAIT")
+            expect_error(waiter, "FETCH 1 FROM impatient", "55P03")
+            waiter.execute("ROLLBACK")
+            holder.execute("ROLLBACK")
             check_transaction_timeout(port, password)
             waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
             holder.execute("BEGIN")

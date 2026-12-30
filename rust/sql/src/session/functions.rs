@@ -325,6 +325,30 @@ impl<'a> Calls<'a> {
         self
     }
 
+    /// Resolve output labels and validate composite values while this
+    /// delivery's snapshot and pending settings are still live.
+    pub(super) fn deliver(
+        &self, columns: &[crate::SelectColumn], layout: &sql_types::RowLayout,
+        chunk: &column_batch::DataChunk, row: &mut Vec<ScalarValue>, binary: bool,
+        emit: &mut super::RowReceiver<'_>,
+    ) -> error::Result<()> {
+        let output = self.output_columns(columns, |slot| {
+            chunk.rows().iter(chunk.physical_len()).map(move |position| {
+                let value = chunk.columns()[slot].read(&layout.columns()[slot].sql_type, position)?;
+                Ok(Cow::Owned(value))
+            })
+        })?;
+        let mut names = super::ObjectNames::new(Some(super::Labels::Live(self.access)));
+        names.binary_cursor = binary;
+        names.pending = Some(self.attempt());
+        for position in chunk.rows().iter(chunk.physical_len()) {
+            chunk.row(layout, position, row).map_err(physical_expr::Error::from)?;
+            emit(&output, Some(row.get(..columns.len()).ok_or_else(sql_error::invalid_row)?), names)?;
+        }
+        row.clear();
+        Ok(())
+    }
+
     /// Deliver batches through the same execution path for SELECT and ANALYZE.
     /// Only a launched single-copy worker reports off-thread block reads.
     pub(super) fn run_read(

@@ -40,6 +40,12 @@ impl Batches {
         self.end
     }
 
+    /// Already emitted rows advance the absolute position without pinning arrays.
+    pub(super) fn consumed(&mut self, count: usize) -> error::Result<()> {
+        self.end = self.end.checked_add(count).ok_or(executor::MemoryLimit)?;
+        Ok(())
+    }
+
     pub(super) fn append(&mut self, batch: DataChunk) -> error::Result<()> {
         let next = self
             .end
@@ -49,12 +55,7 @@ impl Batches {
         // Account for the portal directory and non-array payloads here.
         let mut held = self.budget.reserve();
         held.grow(size_of::<(usize, DataChunk, executor::Reservation)>())?;
-        held.grow(size_of_val(batch.columns()))?;
-        for column in batch.columns() {
-            if let column_batch::Vector::Constant(value) = column {
-                held.grow(value.retained_payload_bytes())?;
-            }
-        }
+        held.grow(batch.retained_metadata_bytes())?;
         self.chunks
             .try_reserve(1)
             .map_err(|_| executor::MemoryLimit)?;

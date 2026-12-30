@@ -1496,7 +1496,9 @@ impl Session {
         can_rebind: bool,
     ) -> error::Result<Writer<'a>> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
-        let statement = access.statement.ok_or_else(sql_error::invalid_row)?;
+        let Some(crate::rows::StatementScope::Write(statement)) = access.statement else {
+            return Err(sql_error::invalid_row());
+        };
         let engine = self.instance.engine();
         Ok(Writer {
             can_rebind,
@@ -2077,6 +2079,45 @@ impl Session {
         Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
     }
 
+    fn wait_for_lock(
+        &self, release: &engine::LockRelease, deadlines: &mut WriteDeadlines, timeout: Option<Duration>,
+    ) -> error::Result<()> {
+        if deadlines.lock.is_none() {
+            deadlines.lock = timeout.and_then(|limit| Instant::now().checked_add(limit));
+        }
+        // A watch outlives the attempt. Poll disconnect and cancellation
+        // while the condition variable handles normal release.
+        loop {
+            let poll = Duration::from_millis(50);
+            let wait = self.check_write(deadlines)?.map_or(poll, |(deadline, _)| {
+                deadline.saturating_duration_since(Instant::now()).min(poll)
+            });
+            if release.wait(wait) { return Ok(()); }
+        }
+    }
+
+    // Only the current key may be retried. Restarting the cursor after a
+    // conflict would repeat its effects and rows already sent to the client.
+    pub(super) fn lock_cursor_row(
+        &self, tx: &engine::Transaction, target: engine::WriteTarget, key: &[u8],
+        mode: engine::RowLockMode, wait: bool,
+    ) -> error::Result<bool> {
+        let engine = self.instance.engine();
+        let mut deadlines = Self::write_deadlines(tx);
+        loop {
+            self.check_write(&deadlines)?;
+            let attempt = engine.begin_statement(tx)?;
+            let result = engine.lock_row(tx, &attempt, target, key, mode, wait);
+            engine.end_statement(tx, &attempt, result.is_err())?;
+            drop(attempt);
+            let Err(error) = &result else { return result };
+            let Some(engine::RowConflict(watch)) = error.downcast_ref() else { return result };
+            if let Some(release) = watch {
+                self.wait_for_lock(release, &mut deadlines, self.timeout(Key::LockTimeout))?;
+            }
+        }
+    }
+
     pub(super) fn with_statement<T>(
         &mut self,
         implicit: bool,
@@ -2139,28 +2180,7 @@ impl Session {
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
                     if let Some(RowConflict(Some(release))) = error.downcast_ref() {
-                        if deadlines.lock.is_none() {
-                            deadlines.lock =
-                                lock_timeout.and_then(|limit| Instant::now().checked_add(limit));
-                        }
-                        // The watch owns no statement boundary. Wait with only the
-                        // enclosing transaction and release it before the next attempt.
-                        loop {
-                            // The condition variable wakes on lock release. Only
-                            // client disconnects and shutdown need periodic checks.
-                            let check_client = Duration::from_millis(50);
-                            let wait = self.check_write(&deadlines)?.map_or(
-                                check_client,
-                                |(deadline, _)| {
-                                    deadline
-                                        .saturating_duration_since(Instant::now())
-                                        .min(check_client)
-                                },
-                            );
-                            if release.wait(wait) {
-                                break;
-                            }
-                        }
+                        self.wait_for_lock(release, &mut deadlines, lock_timeout)?;
                     }
                 }
                 Err(ref error)

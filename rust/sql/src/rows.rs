@@ -167,6 +167,18 @@ pub(crate) struct CommonRows {
     pub rows: std::sync::Arc<Vec<Vec<values::ScalarValue>>>,
 }
 
+/// A normal write owns one statement. A resumable read may hold a
+/// transaction across FETCH calls, but never an open write statement.
+#[derive(Clone, Copy)]
+pub(crate) enum StatementScope<'a> {
+    Write(&'a engine::Statement),
+    Cursor {
+        current: &'a engine::Snapshot,
+        start: engine::WritePosition,
+        acquire: &'a dyn Fn(engine::WriteTarget, &[u8], engine::RowLockMode, bool) -> error::Result<bool>,
+    },
+}
+
 pub(crate) struct Access<'a> {
     pub memory: &'a executor::MemoryBudget,
     /// One pending settings image for the whole write attempt, including
@@ -184,7 +196,7 @@ pub(crate) struct Access<'a> {
     pub path: catalog::SearchPath<'a>,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
-    pub statement: Option<&'a engine::Statement>,
+    pub statement: Option<StatementScope<'a>>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
     pub snapshot: Snapshot,

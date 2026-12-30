@@ -155,6 +155,10 @@ pub enum Reply {
 // request, and writers can deliver earlier based on observed payloads.
 const OUTPUT_BATCH_ROWS: NonZeroUsize = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
 
+type RowReceiver<'a> = dyn FnMut(
+    &[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>,
+) -> error::Result<()> + 'a;
+
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Decode only the selected positions requested by a consumer that keeps rows.
@@ -936,7 +940,7 @@ impl Session {
         };
         Ok(Access {
             memory: &self.memory,
-            statement,
+            statement: statement.map(crate::rows::StatementScope::Write),
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             settings: Some((self.config.as_ref(), self.execution_settings())),
@@ -1561,22 +1565,7 @@ impl Session {
             let mut row = Vec::new();
             functions.run_read(plan, parameters, control, mode, |chunk| {
                 records.validate_live(access)?;
-                // Check composite values and resolve regproc labels before the
-                // first row is sent, while this delivery's settings are live.
-                let output = functions.output_columns(columns, |slot| {
-                    chunk.rows().iter(chunk.physical_len()).map(move |position| {
-                        let value = chunk.columns()[slot].read(&layout.columns()[slot].sql_type, position)?;
-                        Ok(Cow::Owned(value))
-                    })
-                })?;
-                let mut names = ObjectNames::new(Some(Labels::Live(access)));
-                names.pending = Some(functions.attempt());
-                for position in chunk.rows().iter(chunk.physical_len()) {
-                    chunk.row(layout, position, &mut row).map_err(physical_expr::Error::from)?;
-                    emit(&output, Some(&row), names)?;
-                }
-                row.clear();
-                Ok(())
+                functions.deliver(columns, layout, chunk, &mut row, false, emit)
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };

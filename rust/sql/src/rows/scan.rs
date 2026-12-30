@@ -1170,7 +1170,8 @@ impl ScanReader for Access<'_> {
         layout: &RowLayout, slots: std::ops::Range<usize>,
     ) -> error::Result<bool> {
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
-        let statement = self.statement.ok_or_else(sql_error::unsupported)?;
+        // A cursor rechecks each key against the current transaction before locking it.
+        let Some(super::StatementScope::Write(statement)) = self.statement else { return Ok(false) };
         let binding = self.binding(table)?;
         let columns = rows.columns().get(slots.clone()).ok_or_else(sql_error::invalid_row)?;
         let fields = layout.columns().get(slots).ok_or_else(sql_error::invalid_row)?;
@@ -1208,7 +1209,15 @@ impl ScanReader for Access<'_> {
             Wait | NoWait | SkipLocked => Mode::Update,
         };
         let wait = matches!(policy, Wait | KeyShare | Share | NoKeyUpdate);
-        let locked = self.instance.engine().lock_row(tx, statement, target, &key, mode, wait)?;
+        let locked = match statement {
+            super::StatementScope::Write(statement) => {
+                self.instance.engine().lock_row(tx, statement, target, &key, mode, wait)?
+            }
+            super::StatementScope::Cursor { current, start, acquire } => {
+                if current.changed_since(target.tablet, &key, start)? { return Ok(false); }
+                acquire(target, &key, mode, wait)?
+            }
+        };
         if !locked && matches!(policy, NoWait | KeyShareNoWait | ShareNoWait | NoKeyUpdateNoWait) {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::LOCK_NOT_AVAILABLE,
                 "could not obtain lock on row in relation").into());
