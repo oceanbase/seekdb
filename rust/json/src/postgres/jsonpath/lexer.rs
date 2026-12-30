@@ -17,6 +17,7 @@ use super::{ParseError as Error, Result};
 #[derive(Debug, PartialEq)]
 pub(super) enum Token {
     Name(String),
+    Variable(String),
     Quoted(String),
     Number(String),
     Symbol(&'static str),
@@ -26,7 +27,7 @@ pub(super) enum Token {
 impl Token {
     pub fn error(&self) -> Error {
         Error::Syntax(match self {
-            Self::Name(s) | Self::Number(s) => s.clone(),
+            Self::Name(s) | Self::Variable(s) | Self::Number(s) => s.clone(),
             Self::Quoted(_) => "\"".into(),
             Self::Symbol(s) => s.to_string(),
             Self::End => String::new(),
@@ -35,9 +36,13 @@ impl Token {
 }
 
 const SYMBOLS: &[&str] = &[
-    "**", "&&", "||", "==", "!=", "<>", "<=", ">=", "$", "@", "[", "]", "(", ")", "{", "}", ",",
-    ".", "*", "?", "+", "-", "/", "%", "!", "<", ">", "=",
+    "**", "&&", "||", "==", "!=", "<>", "<=", ">=", "@", "[", "]", "(", ")", "{", "}", ",", ".",
+    "*", "?", "+", "-", "/", "%", "!", "<", ">", "=",
 ];
+
+fn delimiter(ch: char) -> bool {
+    ch.is_ascii_whitespace() || "$@[](){},.*?+-/%!<>|&=\"".contains(ch)
+}
 
 pub(super) fn scan(source: &mut &str) -> Result<Token> {
     loop {
@@ -54,6 +59,19 @@ pub(super) fn scan(source: &mut &str) -> Result<Token> {
     let Some(&first) = source.as_bytes().first() else {
         return Ok(Token::End);
     };
+    // Whitespace separates the root from infix keywords such as
+    // "starts with". Variable names must immediately follow the dollar.
+    if let Some(rest) = source.strip_prefix('$') {
+        *source = rest;
+        if let Some(name) = rest.strip_prefix('"') {
+            *source = name;
+            return string(source, true).map(Token::Variable);
+        }
+        if rest.starts_with(|c| !delimiter(c)) {
+            return string(source, false).map(Token::Variable);
+        }
+        return Ok(Token::Symbol("$"));
+    }
     if first == b'"' {
         *source = &source[1..];
         return string(source, true).map(Token::Quoted);
@@ -99,7 +117,7 @@ fn unicode(s: &mut &str) -> Result<u32> {
 fn string(s: &mut &str, quoted: bool) -> Result<String> {
     let mut value = String::new();
     while let Some(ch) = s.chars().next() {
-        if !quoted && (ch.is_ascii_whitespace() || "$@[](){},.*?+-/%!<>|&=\"".contains(ch)) {
+        if !quoted && delimiter(ch) {
             if value.is_empty() {
                 return Err(Error::Syntax(ch.to_string()));
             }

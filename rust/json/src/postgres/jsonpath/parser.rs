@@ -208,9 +208,9 @@ impl Parser<'_> {
                 let mut indexes = Vec::new();
                 self.indexes += 1;
                 loop {
-                    let from = self.expression(4)?;
+                    let from = self.value_expression()?;
                     let to = if self.take("to")? {
-                        Some(self.expression(4)?)
+                        Some(self.value_expression()?)
                     } else {
                         None
                     };
@@ -240,13 +240,8 @@ impl Parser<'_> {
     }
     fn atom(&mut self) -> Result<Expr> {
         let value = match self.advance()? {
-            Token::Symbol("$") => match self.current {
-                Token::Name(_) | Token::Quoted(_) => match self.advance()? {
-                    Token::Name(s) | Token::Quoted(s) => Expr::Variable(s),
-                    _ => unreachable!(),
-                },
-                _ => Expr::Root,
-            },
+            Token::Symbol("$") => Expr::Root,
+            Token::Variable(s) => Expr::Variable(s),
             Token::Symbol("@") if self.filters != 0 => Expr::Current,
             Token::Symbol("@") => return Err(Error::Current),
             Token::Name(n) if n.eq_ignore_ascii_case("last") => {
@@ -257,14 +252,19 @@ impl Parser<'_> {
             }
             Token::Name(n) if n.eq_ignore_ascii_case("exists") => {
                 self.expect("(")?;
-                let arg = self.expression(1)?;
+                let arg = self.value_expression()?;
                 self.expect(")")?;
                 Expr::Unary("exists", Box::new(arg))
             }
             Token::Symbol("(") => {
                 let e = self.expression(1)?;
                 self.expect(")")?;
-                e
+                if e.predicate() && self.take("is")? {
+                    self.expect("unknown")?;
+                    Expr::Unary("is unknown", Box::new(e))
+                } else {
+                    e
+                }
             }
             Token::Symbol(op @ ("+" | "-" | "!")) => {
                 let arg = self.expression(6)?;
@@ -305,6 +305,17 @@ impl Parser<'_> {
         })
     }
 
+    // EXISTS and subscripts accept arithmetic expressions. Predicates
+    // return a boolean item even for false, so accepting them here would
+    // also make an equality unsafe as a required GIN search condition.
+    fn value_expression(&mut self) -> Result<Expr> {
+        let value = self.expression(precedence("+"))?;
+        if value.predicate() {
+            return Err(self.current.error());
+        }
+        Ok(value)
+    }
+
     fn expression(&mut self, min: u8) -> Result<Expr> {
         self.depth += 1;
         if self.depth > 64 {
@@ -319,7 +330,6 @@ impl Parser<'_> {
                 ) => *op,
                 Token::Symbol("<>") => "!=",
                 Token::Name(s) if s.eq_ignore_ascii_case("starts") => "starts with",
-                Token::Name(s) if s.eq_ignore_ascii_case("is") => "is unknown",
                 Token::Name(s) if s.eq_ignore_ascii_case("like_regex") => "like_regex",
                 _ => break,
             };
@@ -332,14 +342,6 @@ impl Parser<'_> {
                 return Err(Error::Depth);
             }
             let token = self.advance()?;
-            if op == "is unknown" {
-                if !left.predicate() {
-                    return Err(token.error());
-                }
-                self.expect("unknown")?;
-                left = Expr::Unary(op, Box::new(left));
-                continue;
-            }
             if (rank <= 2) != left.predicate() {
                 return Err(token.error());
             }
@@ -364,6 +366,12 @@ impl Parser<'_> {
                 self.expect("with")?;
             }
             let right = self.expression(rank + 1)?;
+            if op == "starts with"
+                && !matches!(&right, Expr::Variable(_))
+                && !matches!(&right, Expr::Literal(s) if s.starts_with('"'))
+            {
+                return Err(token.error());
+            }
             if (rank <= 2) != right.predicate() {
                 return Err(token.error());
             }

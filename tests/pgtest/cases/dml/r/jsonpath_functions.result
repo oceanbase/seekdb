@@ -46,3 +46,7 @@ jsonb_path_query_array_tz
 ["2026-01-01T00:00:00-05:00", "2026-07-01T00:00:00-04:00"]
 empty_match
 f
+expression	predicate
+exists (1 + 2)	($ == 1) is unknown
+prefix	regex
+t	t

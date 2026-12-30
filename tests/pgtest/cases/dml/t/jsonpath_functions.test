@@ -37,3 +37,14 @@ SELECT jsonb_path_query_array('"2026-12-31"', '$.timestamp_tz()',silent=>true);
 --error 54000
 SELECT jsonb_path_query_array('1', ('$' || repeat('[*]', 250))::jsonpath, silent => true);
 SELECT jsonb_path_match('{"a": [], "b": []}', '$.a == $.b') AS empty_match;
+--error 42601
+SELECT 'exists($.v == 999)'::jsonpath;
+--error 42601
+SELECT '$[($ == 2)]'::jsonpath;
+--error 42601
+SELECT '$ starts with 2'::jsonpath;
+--error 42601
+SELECT 'exists($.v) is unknown'::jsonpath;
+SELECT 'exists(1+2)'::jsonpath AS expression, '($ == 1) is unknown'::jsonpath AS predicate;
+SELECT jsonb_path_match('"abc"', '$ starts with $1abc', '{"1abc":"ab"}') AS prefix,
+       jsonb_path_match('"abc"', '$ like_regex "^a"') AS regex;
