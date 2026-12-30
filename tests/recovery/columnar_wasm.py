@@ -5,8 +5,9 @@ from contextlib import closing, contextmanager
 from collections import Counter
 import json
 from pathlib import Path
-import secrets
 import os
+import secrets
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -14,6 +15,23 @@ import tempfile
 import psycopg
 
 from native_server import connect, server
+
+
+# Both guests import the host's memory. Keep their stacks within the 64 KiB
+# prefix reserved by the column ABI.
+MEMORY_FLAGS = ("--import-memory", "-z", "stack-size=16384", "--initial-memory=131072", "--max-memory=16777216")
+
+
+def install_math(package, target_dir):
+    source = Path(__file__).resolve().parents[2] / "extensions" / "math"
+    target = "wasm32-unknown-unknown"
+    subprocess.run([
+        "cargo", "rustc", "--locked", "--release", "--target", target, "--target-dir", str(target_dir),
+        "--", *(f"-Clink-arg={flag}" for flag in MEMORY_FLAGS),
+    ], cwd=source, check=True)
+    package.mkdir(parents=True)
+    for path in (source / "math.control", source / "math--1.0.sql", target_dir / target / "release/math.wasm"):
+        shutil.copyfile(path, package / path.name)
 
 
 def unsigned_leb128(value):
@@ -30,8 +48,7 @@ def install_fixture(package, invalid_limit=False):
     module = package / f"{package.name}.wasm"
     subprocess.run([
         "clang", "--target=wasm32", "-O2", "-nostdlib",
-        "-Wl,--import-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=16384",
-        "-Wl,--initial-memory=131072", "-Wl,--max-memory=16777216",
+        "-Wl,--no-entry", "-Wl," + ",".join(MEMORY_FLAGS),
         str(Path(__file__).with_name("fixtures") / "columnar_wasm.c"),
         "-o", str(module),
     ], check=True)
@@ -635,11 +652,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=lambda path: str(Path(path).resolve()))
     args = parser.parse_args()
-    repository = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="columnar-wasm-") as tmp:
         directory = Path(tmp)
         packages = directory / "packages"
-        subprocess.run(["bash", str(repository / "extensions/math/build.sh"), str(packages)], check=True)
+        install_math(packages / "math", directory / "target")
         install_fixture(packages / "columnar_fixture")
         install_fixture(packages / "invalid_column_limit", invalid_limit=True)
         password = secrets.token_hex(20)

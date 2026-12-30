@@ -6,8 +6,3 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
-
-[profile.release]
-panic = "abort"
-
-[workspace]
