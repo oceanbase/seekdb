@@ -24,11 +24,22 @@ impl Resolver<'_, '_> {
         if class.relkind != "r" || class.relhassubclass != 0 {
             return Ok(false);
         }
-        Ok(self.reader.open(&class)?.indexes.iter().any(|index| {
-            index.access == IndexAccess::Btree
-                && index.column == column
-                && index.predicate.is_none()
-        }))
+        // Only the leading key matters. Opening every index as a storage
+        // table would also try to open primary keys with no separate tablet.
+        let Some(attr) = self.reader.attributes(table)?.into_iter()
+            .find(|a| a.attisdropped == 0 && a._id as u64 == column)
+        else {
+            return Ok(false);
+        };
+        for index in self.reader.index_entries(table)? {
+            if index.indisvalid != 0 && index.indpred.is_none()
+                && index.indkey.split_whitespace().next().and_then(|s| s.parse().ok()) == Some(attr.attnum)
+                && self.reader.require::<Class>(index.indexrelid)?.relam == crate::opclass::BTREE
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn security_barrier(self, view: Oid) -> Result<bool> {
