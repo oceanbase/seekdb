@@ -22,7 +22,7 @@ fn failure(reason: impl std::fmt::Display) -> error::Error {
     .into()
 }
 
-fn read_module(path: &str) -> error::Result<Vec<u8>> {
+fn read_module(path: &str) -> error::Result<native_runtime::Image> {
     let name = path.strip_prefix("$libdir/").ok_or_else(|| {
         sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
@@ -30,6 +30,7 @@ fn read_module(path: &str) -> error::Result<Vec<u8>> {
         )
     })?;
     crate::extensions::read_package_file(name, &format!("lib{name}.so"), 32 << 20)
+        .map(native_runtime::Image::new)
 }
 
 impl Session {
@@ -40,31 +41,32 @@ impl Session {
         args: &[sql_types::SqlType],
         result: Oid,
     ) -> error::Result<query::FunctionBody> {
-        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
+        if !(1..=native_runtime::MAX_ARGS).contains(&args.len())
+            || !matches!(result, Oid::FLOAT8 | Oid::BOOL)
             || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
         {
             return Err(sql_error::unsupported());
         }
-        let bytes = read_module(module)?;
-        bind(&bytes, export, args.len(), result)?;
+        let image = read_module(module)?;
+        bind(&image, export, args.len(), result)?;
         Ok(query::FunctionBody::Native {
             library: module.to_owned(),
             abi: native_runtime::ABI_MAJOR,
-            digest: native_runtime::digest(&bytes),
+            digest: image.digest(),
             result,
         })
     }
 }
 
 fn bind(
-    bytes: &[u8],
+    image: &native_runtime::Image,
     export: &str,
     arity: usize,
     result: Oid,
 ) -> error::Result<native_runtime::Function> {
     // SAFETY: only the administrator-controlled plugin directory supplies
     // code, including on recovery. SQL never specifies a filesystem path.
-    unsafe { native_runtime::bind(bytes, export, arity, result == Oid::BOOL) }.map_err(failure)
+    unsafe { image.bind(export, arity, result == Oid::BOOL) }.map_err(failure)
 }
 
 impl Calls<'_> {
@@ -87,11 +89,11 @@ impl Calls<'_> {
         if *abi != native_runtime::ABI_MAJOR {
             return Err(failure("unsupported registered ABI"));
         }
-        let bytes = read_module(library)?;
-        if native_runtime::digest(&bytes) != *digest {
+        let image = read_module(library)?;
+        if image.digest() != *digest {
             return Err(failure("library changed since registration"));
         }
-        let f = bind(&bytes, &source, definition.args.len(), *result)?;
+        let f = bind(&image, &source, definition.args.len(), *result)?;
         self.native.borrow_mut().insert(oid, f);
         Ok(f)
     }
@@ -140,7 +142,8 @@ impl Calls<'_> {
             f.invoke(columns, Output::Boolean(&mut values))
                 .map_err(report)?;
             for (&pos, v) in positions.iter().zip(values) {
-                *out.get_mut(pos).ok_or_else(sql_error::invalid_row)? = ScalarValue::boolean(v != 0);
+                *out.get_mut(pos).ok_or_else(sql_error::invalid_row)? =
+                    ScalarValue::boolean(v != 0);
             }
         } else {
             let mut values = vec![0.; n];

@@ -36,38 +36,53 @@ pub struct Function {
     boolean: bool,
 }
 
-pub fn digest(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+/// Keep the cache key tied to the exact image checked against the catalog.
+pub struct Image {
+    bytes: Vec<u8>,
+    digest: [u8; 32],
 }
 
-/// # Safety
-/// The package and its dependencies must be trusted native code conforming
-/// to plugin-abi. Loading a library can execute arbitrary code.
-pub unsafe fn bind(
-    bytes: &[u8],
-    export: &str,
-    arity: usize,
-    boolean: bool,
-) -> Result<Function, String> {
-    let key = digest(bytes);
-    let slot = {
-        let mut modules = MODULES.lock().map_err(|_| "native registry poisoned")?;
-        if modules.len() >= 64 && !modules.contains_key(&key) {
-            return Err("native library limit reached, restart required".into());
+impl Image {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            digest: Sha256::digest(&bytes).into(),
+            bytes,
         }
-        modules.entry(key).or_default().clone()
-    };
-    // Do not hold the registry lock while calling into a library. Failed
-    // images also count against the limit as they may already be resident.
-    let exports = slot
-        .get_or_init(|| load(bytes))
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let f = exports.get(export).ok_or("missing native export")?;
-    if f.arity != arity || f.boolean != boolean {
-        return Err("native signature mismatch".into());
     }
-    Ok(*f)
+
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    /// # Safety
+    /// The package and its dependencies must be trusted native code conforming
+    /// to plugin-abi. Loading a library can execute arbitrary code.
+    pub unsafe fn bind(
+        &self,
+        export: &str,
+        arity: usize,
+        boolean: bool,
+    ) -> Result<Function, String> {
+        let key = self.digest;
+        let slot = {
+            let mut modules = MODULES.lock().map_err(|_| "native registry poisoned")?;
+            if modules.len() >= 64 && !modules.contains_key(&key) {
+                return Err("native library limit reached, restart required".into());
+            }
+            modules.entry(key).or_default().clone()
+        };
+        // Do not hold the registry lock while calling into a library. Failed
+        // images also count against the limit as they may already be resident.
+        let exports = slot
+            .get_or_init(|| load(&self.bytes))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let f = exports.get(export).ok_or("missing native export")?;
+        if f.arity != arity || f.boolean != boolean {
+            return Err("native signature mismatch".into());
+        }
+        Ok(*f)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
