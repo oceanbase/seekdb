@@ -3191,9 +3191,9 @@ peg::parser! {
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }
-            / kw("table") relation_name() kw("of") relation_name()
-                ("(" _ (pg_partition_element() ** ("," _)) ")" _)? {
-                Node::new(Kind::UnsupportedTypedTable, vec![])
+            / temporary()? kw("unlogged")? kw("table") if_not_exists()? relation_name() kw("of") relation_name()
+                elements:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ { elements })? {
+                Node::new(Kind::UnsupportedTypedTable, elements.unwrap_or_default())
             }
             / temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?

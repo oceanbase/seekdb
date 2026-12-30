@@ -6,3 +6,10 @@ sku	price
 2	NULL
 x	memo
 1	root
+id	message
+1	0A000 identity columns are not supported on typed tables
+2	0A000 identity columns are not supported on typed tables
+3	0A000 generated columns are not supported on typed tables
+4	0A000 generated columns are not supported on typed tables
+5	0A000 SQL feature is not supported
+6	0A000 SQL feature is not supported

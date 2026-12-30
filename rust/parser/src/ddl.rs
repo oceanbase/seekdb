@@ -1087,6 +1087,10 @@ impl Node {
         (self.kind == Kind::PgPartitionColumn).then_some(self.children.as_slice())
     }
 
+    pub fn typed_table_elements(&self) -> Option<&[Node]> {
+        (self.kind == Kind::UnsupportedTypedTable).then_some(self.children.as_slice())
+    }
+
     pub fn partition_by(&self) -> Option<(&Self, &[Node])> {
         child(self, Kind::PartitionOption)?.children.first()?.pg_partition_key()
     }
