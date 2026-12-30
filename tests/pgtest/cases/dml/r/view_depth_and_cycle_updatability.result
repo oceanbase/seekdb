@@ -1,0 +1,12 @@
+rel_upd	col_upd
+0	f
+table_name	column_name	is_updatable
+v_cyc1	a	NO
+v_cyc2	a	NO
+upd_64	col_64	upd_70	col_70
+28	t	28	t
+table_name	is_updatable
+v_deep_64	YES
+v_deep_70	YES
+a
+11
