@@ -22,6 +22,17 @@ from native_server import connect, server
 MEMORY_FLAGS = ("--import-memory", "-z", "stack-size=16384", "--initial-memory=131072", "--max-memory=16777216")
 
 
+def install_scalar_component(package):
+    # A valid component lifting and exporting add(a: f64, b: f64) -> f64.
+    # Embed the 100-byte fixture so this rejection test needs no WIT toolchain.
+    package.mkdir()
+    (package / f"{package.name}.wasm").write_bytes(bytes.fromhex(
+        "0061736d0d000100 0129 0061736d01000000 01070160027c7c017c 03020100 "
+        "070701036164640000 0a0901070020002001a00b 020401000000 0609010000010003616464 "
+        "070b0140020161750162750075 0806010000000000 0b09010003616464010000"
+    ))
+
+
 def install_math(package, target_dir):
     source = Path(__file__).resolve().parents[2] / "extensions" / "math"
     target = "wasm32-unknown-unknown"
@@ -105,6 +116,11 @@ def expect_guest_error(client, query, detail):
 
 
 def check(client):
+    # The extension must still be able to register the same SQL signature.
+    expect_guest_error(client, """
+        CREATE FUNCTION wasm_add(float8, float8) RETURNS float8
+        AS '$libdir/scalar_component', 'add' LANGUAGE WASM IMMUTABLE STRICT
+    """, "expected a wasm32 core module")
     client.execute("CREATE EXTENSION math")
     client.execute("""
         CREATE DOMAIN bounded_wasm AS float8
@@ -656,6 +672,7 @@ def main():
         directory = Path(tmp)
         packages = directory / "packages"
         install_math(packages / "math", directory / "target")
+        install_scalar_component(packages / "scalar_component")
         install_fixture(packages / "columnar_fixture")
         install_fixture(packages / "invalid_column_limit", invalid_limit=True)
         password = secrets.token_hex(20)

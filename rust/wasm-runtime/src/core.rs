@@ -68,7 +68,7 @@ pub trait BatchInput {
     fn rows(&self) -> usize;
     fn arity(&self) -> usize;
     fn position(&self, row: usize) -> usize;
-    fn value(&self, row: usize, argument: usize) -> Result<InputValue<'_>>;
+    fn value(&self, row: usize, argument: usize, kind: ColumnType) -> Result<InputValue<'_>>;
     fn check(&self) -> Result<()>;
 }
 
@@ -122,10 +122,6 @@ pub(super) struct Compiled {
 }
 
 impl Runtime {
-    pub fn is_batch_module(bytes: &[u8]) -> bool {
-        Parser::is_core_wasm(bytes)
-    }
-
     pub fn bind_batch<B: OutputBuffer>(
         &self,
         bytes: &[u8],
@@ -145,7 +141,8 @@ impl Runtime {
         let compiled = match cached {
             Some(module) => module,
             None => {
-                let compiled = Compiled::load(Module::new(self.engine()?, bytes)?, bytes)?;
+                ensure!(Parser::is_core_wasm(bytes), "expected a wasm32 core module");
+                let compiled = Compiled::load(Module::from_binary(self.engine()?, bytes)?, bytes)?;
                 let mut cache = self
                     .modules
                     .lock()
@@ -401,7 +398,7 @@ impl Frame {
         for (index, column) in self.columns[..self.columns.len() - 1].iter().enumerate() {
             let mut used = 0usize;
             for row in 0..self.rows {
-                match input.value(start + row, index)? {
+                match input.value(start + row, index, column.kind)? {
                     InputValue::Float8(value) if column.kind == ColumnType::Float8 => {
                         memory[column.values.start + row * 8..][..8]
                             .copy_from_slice(&value.to_le_bytes());
@@ -701,7 +698,7 @@ fn add_row(
     widths: &mut [usize],
 ) -> Result<()> {
     for (argument, (kind, width)) in kinds.iter().zip(widths).enumerate() {
-        match input.value(row, argument)? {
+        match input.value(row, argument, *kind)? {
             InputValue::Float8(_) if *kind == ColumnType::Float8 => {}
             InputValue::Bytes(bytes) if kind.variable() => {
                 *width = width

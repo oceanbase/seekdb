@@ -15,16 +15,16 @@
 use super::{Calls, Oid, ScalarValue, Session};
 use column_batch::{ColumnWriter, Content};
 use sql_function::{ExecutionControl, ExecutionInterruption, FunctionError, FunctionInput};
-use sql_types::{postgres::routines::Volatility, SqlType};
+use sql_types::{SqlType, postgres::routines::Volatility};
 use std::sync::Arc;
 use wasm_runtime::{
     BatchExecution, BatchInput, BatchOutput, ColumnType, FixedValue, HostResult, InputValue,
-    Output, OutputBuffer, Runtime,
+    OutputBuffer, Runtime,
 };
 
 pub(super) struct BoundExecution {
     routine: catalog::BlockFunction,
-    execution: Execution,
+    execution: Box<BatchExecution<GuestContent>>,
 }
 
 impl BoundExecution {
@@ -55,17 +55,9 @@ fn checked_module(body: &query::FunctionBody) -> error::Result<Vec<u8>> {
     };
     let bytes = read_module(library)?;
     if Runtime::digest(&bytes) != *digest {
-        return Err(failure("component changed since registration"));
+        return Err(failure("module changed since registration"));
     }
     Ok(bytes)
-}
-
-enum Execution {
-    Component(wasm_runtime::Execution),
-    Core {
-        execution: Box<BatchExecution<GuestContent>>,
-        arguments: Vec<ColumnType>,
-    },
 }
 
 fn failure(reason: impl std::fmt::Display) -> error::Error {
@@ -103,31 +95,15 @@ fn bind(
     export: &str,
     args: &[SqlType],
     result: Oid,
-    pure: bool,
-) -> error::Result<Execution> {
-    if !Runtime::is_batch_module(bytes) {
-        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
-            || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
-        {
-            return Err(sql_error::unsupported());
-        }
-        return Ok(Execution::Component(
-            runtime
-                .bind(bytes, export, args.len(), result == Oid::BOOL)
-                .map_err(failure)?,
-        ));
-    }
+    may_split: bool,
+) -> error::Result<BatchExecution<GuestContent>> {
     let arguments = args
         .iter()
         .map(|arg| column(arg.oid()))
         .collect::<error::Result<Vec<_>>>()?;
-    let execution = runtime
-        .bind_batch(bytes, export, &arguments, column(result)?, pure)
-        .map_err(failure)?;
-    Ok(Execution::Core {
-        execution: Box::new(execution),
-        arguments,
-    })
+    runtime
+        .bind_batch(bytes, export, &arguments, column(result)?, may_split)
+        .map_err(failure)
 }
 
 impl Session {
@@ -140,10 +116,8 @@ impl Session {
     ) -> error::Result<query::FunctionBody> {
         let bytes = read_module(module)?;
         let execution = bind(&self.instance.wasm, &bytes, export, args, result, false)?;
-        let independent =
-            matches!(execution, Execution::Core { execution, .. } if execution.independent());
         Ok(query::FunctionBody::Wasm {
-            independent,
+            independent: execution.independent(),
             library: module.to_owned(),
             digest: Runtime::digest(&bytes),
             result,
@@ -152,7 +126,6 @@ impl Session {
 }
 
 struct Inputs<'a> {
-    arguments: &'a [ColumnType],
     input: FunctionInput<'a>,
     control: &'a dyn ExecutionControl,
 }
@@ -171,9 +144,9 @@ impl BatchInput for Inputs<'_> {
         Ok(self.control.check()?)
     }
 
-    fn value(&self, row: usize, argument: usize) -> HostResult<InputValue<'_>> {
+    fn value(&self, row: usize, argument: usize, kind: ColumnType) -> HostResult<InputValue<'_>> {
         let vector = self.input.arguments()[argument];
-        let value = match self.arguments[argument] {
+        let value = match kind {
             ColumnType::Float8 => {
                 let number = match vector.doubles() {
                     Some(values) => values[row],
@@ -191,7 +164,7 @@ impl BatchInput for Inputs<'_> {
                     .bytes(row)
                     .map_err(FunctionError::from)?
                     .ok_or(FunctionError::InvalidRow)?;
-                if self.arguments[argument] != ColumnType::Bytea {
+                if kind != ColumnType::Bytea {
                     let collation = vector
                         .sql_type()
                         .base_type()
@@ -211,7 +184,7 @@ impl BatchInput for Inputs<'_> {
     }
 }
 
-pub(super) struct GuestContent(Content);
+struct GuestContent(Content);
 impl OutputBuffer for GuestContent {
     fn append(&mut self, bytes: &[u8]) -> HostResult<()> {
         Ok(self.0.append(bytes).map_err(FunctionError::from)?)
@@ -269,7 +242,7 @@ impl Calls<'_> {
         }
         use std::collections::btree_map::Entry;
         let mut executions = self.wasm.borrow_mut();
-        let execution = match executions.entry(oid) {
+        let bound = match executions.entry(oid) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let routine = self.access.resolver()?.block_function(oid)?;
@@ -291,58 +264,31 @@ impl Calls<'_> {
                     *result,
                     *independent && def.volatility == Volatility::Immutable,
                 )?;
-                entry.insert(BoundExecution { routine, execution })
+                entry.insert(BoundExecution {
+                    routine,
+                    execution: Box::new(execution),
+                })
             }
         };
-        match &mut execution.execution {
-            Execution::Component(execution) => {
-                for row in 0..input.row_count() {
-                    control.check().map_err(physical_expr::Error::from)?;
-                    let result = execution.invoke(
-                        input
-                            .arguments()
-                            .iter()
-                            .map(|argument| argument.read(row).ok()?.as_float().ok().flatten()),
-                    );
-                    control.check().map_err(physical_expr::Error::from)?;
-                    let value = match result.map_err(failure)? {
-                        Output::Double(value) => ScalarValue::double(value),
-                        Output::Boolean(value) => ScalarValue::boolean(value),
-                    };
-                    output.append(&value).map_err(physical_expr::Error::from)?;
+        let source = Inputs { input, control };
+        let probe = self.session.cancellation_probe();
+        let deadline = control.deadline();
+        let interrupt = Arc::new(move || {
+            let now = std::time::Instant::now();
+            if deadline.is_some_and(|limit| now >= limit) || probe(now) {
+                return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled).into());
+            }
+            Ok(())
+        });
+        bound
+            .execution
+            .invoke(&source, &mut Destination(output), interrupt)
+            .map_err(|error| {
+                if let Some(cause) = error.downcast_ref::<FunctionError>() {
+                    error::Error::from(physical_expr::Error::from(cause.clone()))
+                } else {
+                    failure(format_args!("{error:#}"))
                 }
-            }
-            Execution::Core {
-                execution,
-                arguments,
-            } => {
-                let source = Inputs {
-                    arguments,
-                    input,
-                    control,
-                };
-                let probe = self.session.cancellation_probe();
-                let deadline = control.deadline();
-                let interrupt = Arc::new(move || {
-                    let now = std::time::Instant::now();
-                    if deadline.is_some_and(|limit| now >= limit) || probe(now) {
-                        return Err(
-                            FunctionError::Interrupted(ExecutionInterruption::Cancelled).into()
-                        );
-                    }
-                    Ok(())
-                });
-                execution
-                    .invoke(&source, &mut Destination(output), interrupt)
-                    .map_err(|error| {
-                        if let Some(cause) = error.downcast_ref::<FunctionError>() {
-                            error::Error::from(physical_expr::Error::from(cause.clone()))
-                        } else {
-                            failure(format_args!("{error:#}"))
-                        }
-                    })?;
-            }
-        }
-        Ok(())
+            })
     }
 }

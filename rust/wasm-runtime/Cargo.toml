@@ -9,6 +9,6 @@ anyhow = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 wasmparser = { version = "=0.264.0", default-features = false, features = ["std"] }
-wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }
+wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift"] }
 
 sha2 = { workspace = true }
