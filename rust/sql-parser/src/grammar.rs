@@ -1805,7 +1805,6 @@ peg::parser! {
             }
             / json_storage()
             / kind:(kw("compression") { Kind::Compression } / kw("comment") { Kind::ColumnComment }
-                / kw("semistruct_encoding_type") { Kind::SemistructEncodingType }
                 / kw("table_mode") { Kind::TableMode }) ("=" _)? value:string() { Node::new(kind,vec![value]) }
             / kw("auto_increment") ("=" _)? value:(fractional_type_size() / type_size()) {
                 Node::new(Kind::TableAutoIncrement,vec![value])

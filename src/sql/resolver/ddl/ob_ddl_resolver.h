@@ -784,7 +784,6 @@ protected:
   ObTableOrganizationType table_organization_;
   common::ObString vec_column_name_;
   ObIndexType vec_index_type_;
-  ObSemiStructEncodingType semistruct_encoding_type_;
 private:
   template <typename STMT>
   DISALLOW_COPY_AND_ASSIGN(ObDDLResolver);

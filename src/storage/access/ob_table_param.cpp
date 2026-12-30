@@ -489,7 +489,6 @@ ObTableParam::ObTableParam(ObIAllocator &allocator)
     is_multivalue_index_(false),
     is_vec_index_(false),
     is_partition_table_(false),
-    is_enable_semistruct_encoding_(false),
     access_virtual_col_cnt_(0)
 {
   main_read_info_ = OB_NEWx(storage::ObTableReadInfo, &allocator_);
@@ -561,13 +560,13 @@ void ObTableParam::reset()
   is_multivalue_index_ = false;
   is_vec_index_ = false;
   is_partition_table_ = false;
-  is_enable_semistruct_encoding_ = false;
   access_virtual_col_cnt_ = 0;
 }
 
 OB_DEF_SERIALIZE(ObTableParam)
 {
   int ret = OB_SUCCESS;
+  bool reserved_semistruct_encoding = false;
 
   if (OB_ISNULL(main_read_info_)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -593,7 +592,9 @@ OB_DEF_SERIALIZE(ObTableParam)
   if (OB_SUCC(ret)) {
     OB_UNIS_ENCODE(is_partition_table_);
   }
-  LST_DO_CODE(OB_UNIS_ENCODE, is_enable_semistruct_encoding_, access_virtual_col_cnt_);
+  LST_DO_CODE(OB_UNIS_ENCODE,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
   const bool has_aggregate = nullptr != aggregate_projectors_;
   OB_UNIS_ENCODE(has_aggregate);
   if (has_aggregate) {
@@ -605,6 +606,7 @@ OB_DEF_SERIALIZE(ObTableParam)
 OB_DEF_DESERIALIZE(ObTableParam)
 {
   int ret = OB_SUCCESS;
+  bool reserved_semistruct_encoding = false;
 
   release_aggregate_projectors();
   LST_DO_CODE(OB_UNIS_DECODE,
@@ -642,7 +644,9 @@ OB_DEF_DESERIALIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_DECODE,
                 is_partition_table_);
   }
-  LST_DO_CODE(OB_UNIS_DECODE, is_enable_semistruct_encoding_, access_virtual_col_cnt_);
+  LST_DO_CODE(OB_UNIS_DECODE,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
   bool has_aggregate = false;
   OB_UNIS_DECODE(has_aggregate);
   if (OB_SUCC(ret) && has_aggregate) {
@@ -661,6 +665,7 @@ OB_DEF_SERIALIZE_SIZE(ObTableParam)
 {
   int ret = OB_SUCCESS;
   int64_t len = 0;
+  bool reserved_semistruct_encoding = false;
 
   if (OB_ISNULL(main_read_info_)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -691,7 +696,9 @@ OB_DEF_SERIALIZE_SIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_ADD_LEN,
                 is_partition_table_);
   }
-  LST_DO_CODE(OB_UNIS_ADD_LEN, is_enable_semistruct_encoding_, access_virtual_col_cnt_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
   const bool has_aggregate = nullptr != aggregate_projectors_;
   OB_UNIS_ADD_LEN(has_aggregate);
   if (has_aggregate) {
@@ -1195,7 +1202,6 @@ int64_t ObTableParam::to_string(char *buf, const int64_t buf_len) const
        K_(enable_lob_locator_v2),
        K_(is_fts_index),
        K_(is_vec_index),
-       K_(is_enable_semistruct_encoding),
        K_(access_virtual_col_cnt));
   J_OBJ_END();
 

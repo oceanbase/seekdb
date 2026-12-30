@@ -31,7 +31,6 @@ cc_library(
         "//src/oblib:oblib_base",
         "//src/share:datum_func_serialization",
         "//src/share:diagnostics",
-        "//src/share:semistruct",
     ],
     includes = ["api"],
     tags = ["manual"],
