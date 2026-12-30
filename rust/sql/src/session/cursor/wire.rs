@@ -193,7 +193,7 @@ enum Plan {
 
 enum Source {
     Query(Box<Query>),
-    Stored(Stored),
+    Stored(Box<Stored>),
 }
 
 pub(super) struct Stream {
@@ -418,7 +418,7 @@ impl Session {
             _ => return Err(sql_error::invalid_row()),
         };
         *state = State::Stream(Box::new(Stream {
-            source: Some(Source::Stored(stored)),
+            source: Some(Source::Stored(Box::new(stored))),
             tag,
             counted,
             batch: NonZeroUsize::MIN,
