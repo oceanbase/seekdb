@@ -1,0 +1,71 @@
+--disable_query_log
+CREATE TABLE agg_left (a int, b int, c double precision);
+CREATE TABLE agg_right (a int, b int, c double precision);
+INSERT INTO agg_left VALUES (1, 1, 1.0), (2, 2, 2.0), (3, 3, 3.0), (4, 99, NULL);
+INSERT INTO agg_right VALUES (10, 1, 2.0), (11, 1, 4.0), (12, 2, 10.0), (13, 2, NULL), (14, 3, 5.0);
+
+SELECT l.a, avg(r.c), stddev_pop(r.c), var_samp(r.c)
+FROM agg_left l
+JOIN agg_right r ON l.b = r.b
+GROUP BY l.a
+ORDER BY l.a;
+
+SELECT l.a, corr(r.c, r.a::double precision)
+FROM agg_left l
+JOIN agg_right r ON l.b = r.b
+GROUP BY l.a
+ORDER BY l.a;
+
+SET enable_hashagg = off;
+SELECT l.a, avg(r.c), stddev_pop(r.c), var_samp(r.c)
+FROM agg_left l
+JOIN agg_right r ON l.b = r.b
+GROUP BY l.a
+ORDER BY l.a;
+RESET enable_hashagg;
+
+SELECT l.a, avg(r.c)
+FROM agg_left l
+LEFT JOIN agg_right r ON l.b = r.b
+GROUP BY l.a
+ORDER BY l.a;
+
+SELECT a, b, avg(c) OVER (PARTITION BY b ORDER BY a) AS win_avg
+FROM agg_right
+ORDER BY b, a;
+
+PREPARE agg_moments_q(int) AS
+  SELECT l.a, avg(r.c)
+  FROM agg_left l
+  JOIN agg_right r ON l.b = r.b
+  WHERE l.a >= $1
+  GROUP BY l.a
+  ORDER BY l.a;
+EXECUTE agg_moments_q(2);
+ALTER TABLE agg_right ADD COLUMN note text;
+INSERT INTO agg_right VALUES (15, 3, 7.0, 'extra');
+EXECUTE agg_moments_q(2);
+DEALLOCATE agg_moments_q;
+
+SET work_mem = '64kB';
+SELECT count(*) AS groups,
+       bool_and(a = g % 10 + 1 AND s = 1 AND v = 2 AND c = 1) AS ok
+FROM (
+  SELECT g,
+         avg(x) AS a,
+         stddev_pop(x) AS s,
+         var_samp(x) AS v,
+         corr(x, y) AS c
+  FROM (
+    SELECT i AS g, (i % 10)::double precision AS x, (i % 10)::double precision AS y
+    FROM generate_series(1, 1000) i
+    UNION ALL
+    SELECT i AS g, (i % 10 + 2)::double precision AS x, (i % 10 + 1)::double precision AS y
+    FROM generate_series(1, 1000) i
+  ) t
+  GROUP BY g
+) s;
+RESET work_mem;
+
+DROP TABLE agg_right;
+DROP TABLE agg_left;

@@ -39,23 +39,34 @@ impl Accumulator {
             }
             None => (call.function().initial.clone(), 0),
         };
-        let mut inputs = call
-            .inputs()
-            .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
-        let first = inputs.next().transpose()?;
-        let second = inputs.next().transpose()?;
-        let next = call
-            .function()
-            .advance_inputs(previous, first, second, Some(context))
-            .map_err(Error::from)?;
-        let retained = next.retained_bytes();
-        if retained > charged {
-            memory.grow(retained - charged)?;
-        } else {
-            memory.release(charged - retained);
+        let update = (|| -> Result<AggregateState, GroupError> {
+            let mut inputs = call
+                .inputs()
+                .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
+            let first = inputs.next().transpose()?;
+            let second = inputs.next().transpose()?;
+            let next = call
+                .function()
+                .advance_inputs(previous, first, second, Some(context))
+                .map_err(Error::from)?;
+            let retained = next.retained_bytes();
+            if retained > charged {
+                memory.grow(retained - charged)?;
+            } else {
+                memory.release(charged - retained);
+            }
+            Ok(next)
+        })();
+        match update {
+            Ok(next) => {
+                self.0 = Some(next);
+                Ok(())
+            }
+            Err(error) => {
+                memory.release(charged);
+                Err(error)
+            }
         }
-        self.0 = Some(next);
-        Ok(())
     }
 
     pub(super) fn finish(self, call: &AggregateCall) -> Result<ScalarValue, Error> {
