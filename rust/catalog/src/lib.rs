@@ -40,6 +40,8 @@ mod edit;
 mod records;
 pub use records::{AggregateFinalModify, TypeDefinition};
 pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
+/// Maximum SQL attributes in a table or index, including non-key columns.
+pub const MAX_RELATION_ATTRIBUTES: usize = 1600;
 
 /// The two estimates published together in the relation's pg_class row.
 pub struct RelationEstimates {

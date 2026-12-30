@@ -32,7 +32,7 @@ mod extension;
 mod language;
 mod sql_source;
 
-// Check the advertised limit where both the setting and the index layout are visible.
+// Check the advertised limit where both the setting and the DDL limit are visible.
 const _: () = assert!(matches!(
     variables::Key::MaxIndexKeys.default_value(),
     variables::Value::Integer(n) if *n == sql_types::postgres::MAX_INDEX_KEYS as u64

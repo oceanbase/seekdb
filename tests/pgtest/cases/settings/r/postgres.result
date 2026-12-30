@@ -69,9 +69,9 @@ application_name
 application_name
 
 name	setting	context	vartype	min_val	max_val
-max_index_keys	32	internal	integer	32	32
+max_index_keys	64	internal	integer	64	64
 max_index_keys
-32
+64
 application_name
 second
 default_transaction_isolation

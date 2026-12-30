@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::MAX_RELATION_ATTRIBUTES;
 mod layout;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,16 +37,15 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         // Dropped attributes keep their numbers. The internal row locator
         // has no pg_attribute entry and consumes no SQL column slot.
-        const MAX_HEAP_ATTRIBUTES: usize = 1600;
-        if schema.columns.len() > MAX_HEAP_ATTRIBUTES
+        if schema.columns.len() > MAX_RELATION_ATTRIBUTES
             && schema
                 .columns
                 .iter()
                 .filter(|c| c.definition.visible)
                 .count()
-                > MAX_HEAP_ATTRIBUTES
+                > MAX_RELATION_ATTRIBUTES
         {
-            return Err(Error::TooManyColumns(MAX_HEAP_ATTRIBUTES));
+            return Err(Error::TooManyColumns(MAX_RELATION_ATTRIBUTES));
         }
         let pending = schema
             .columns

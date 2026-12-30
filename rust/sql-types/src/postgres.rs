@@ -34,8 +34,8 @@ pub enum NoticeArgument<T> {
     RowJson { input: T, #[serde(skip)] fields: Vec<(String, Oid)> },
 }
 
-/// Maximum number of index attributes, including non-key INCLUDE columns.
-pub const MAX_INDEX_KEYS: usize = 32;
+/// The user index limit counts key columns and expressions. INCLUDE columns are payload.
+pub const MAX_INDEX_KEYS: usize = 64;
 
 pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";
 

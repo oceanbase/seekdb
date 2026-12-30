@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Fixed-size fields precede the row locator in exclusion index entries.
-use super::{Circle, Geometry, Int4Range, Oid, Point, MAX_INDEX_KEYS};
+use super::{Circle, Geometry, Int4Range, Oid, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExclusionOperator {
@@ -59,16 +59,18 @@ impl ExclusionOperator {
 /// The catalog stores the original operator OIDs in pg_constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExclusionOps {
-    fields: [ExclusionOperator; MAX_INDEX_KEYS],
+    fields: [ExclusionOperator; Self::MAX_KEYS],
     count: u8,
 }
 
 impl ExclusionOps {
+    pub const MAX_KEYS: usize = 32;
+
     pub fn new(ops: &[ExclusionOperator]) -> Option<Self> {
-        if ops.is_empty() || ops.len() > MAX_INDEX_KEYS {
+        if ops.is_empty() || ops.len() > Self::MAX_KEYS {
             return None;
         }
-        let mut fields = [ExclusionOperator::Equal; MAX_INDEX_KEYS];
+        let mut fields = [ExclusionOperator::Equal; Self::MAX_KEYS];
         fields[..ops.len()].copy_from_slice(ops);
         Some(Self { fields, count: ops.len() as u8 })
     }

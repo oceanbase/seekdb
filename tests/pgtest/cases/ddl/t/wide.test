@@ -1,8 +1,10 @@
 --disable_query_log
---let $cols = c1 int
---let $i = 2
+--let $cols = c1 int,c2 int
+--let $payload = c2
+--let $i = 3
 while ($i <= 1600) {
   --let $cols = $cols,c$i int
+  --let $payload = $payload,c$i
   --inc $i
 }
 --error 54011
@@ -10,6 +12,12 @@ while ($i <= 1600) {
 --eval CREATE TABLE wide($cols)
 INSERT INTO wide(c1,c1600) VALUES (42,100);
 SELECT c1,c1600 FROM wide;
+-- The table and its covering index have the same total column limit.
+--eval CREATE INDEX covered ON wide(c1) INCLUDE ($payload)
+SELECT indnatts, indnkeyatts FROM pg_index WHERE indexrelid='covered'::regclass;
+--error 54011
+--eval CREATE INDEX too_wide_payload ON wide(c1,(c1+1)) INCLUDE ($payload)
+DROP INDEX covered;
 --error 54011
 ALTER TABLE wide ADD c1601 int;
 ALTER TABLE wide DROP c1;
@@ -18,32 +26,60 @@ ALTER TABLE wide ADD c1601 int;
 SELECT c1600 FROM wide;
 DROP TABLE wide;
 
--- The index limit counts expressions and INCLUDE columns as well as plain keys.
+-- Key columns and expressions count toward the limit. INCLUDE columns do not.
 SHOW max_index_keys;
 --let $cols = c1 int
 --let $keys = c1
+--let $vals = 1
 --let $i = 2
-while ($i <= 31) {
+while ($i <= 63) {
   --let $cols = $cols,c$i int
   --let $keys = $keys,c$i
+  --let $vals = $vals,$i
   --inc $i
 }
---let $included_keys = $keys
---let $keys = $keys,c32
---let $cols = $cols,c32 int
---eval CREATE TABLE wide_idx($cols,c33 int)
+--let $expr_keys = $keys,(c64+1)
+--let $keys = $keys,c64
+--let $cols = $cols,c64 int
+--eval CREATE TABLE wide_idx($cols,c65 int)
 --eval CREATE INDEX at_limit ON wide_idx($keys)
+--eval CREATE INDEX expr_limit ON wide_idx($expr_keys) INCLUDE(c65)
 --error 54011
---eval CREATE INDEX too_wide ON wide_idx($keys,c33)
+--eval CREATE INDEX too_wide ON wide_idx($keys,c65)
 --error 54011
---eval CREATE INDEX too_wide_expr ON wide_idx($keys,(c33+1))
+--eval CREATE INDEX too_wide_expr ON wide_idx($keys,(c65+1))
 --error 54011
---eval CREATE INDEX too_wide_include ON wide_idx($keys) INCLUDE(c33)
+--eval ALTER TABLE wide_idx ADD UNIQUE ($keys,c65)
 --error 54011
---eval ALTER TABLE wide_idx ADD UNIQUE ($keys) INCLUDE(c33)
---error 54011
---eval CREATE TABLE wide_pk($cols,c33 int,PRIMARY KEY($keys,c33))
---eval CREATE UNIQUE INDEX at_limit_include ON wide_idx($included_keys) INCLUDE(c32)
+--eval CREATE TABLE wide_pk($cols,c65 int,PRIMARY KEY($keys,c65))
+--eval CREATE UNIQUE INDEX at_limit_include ON wide_idx($keys) INCLUDE(c65)
 ALTER TABLE wide_idx ADD CONSTRAINT at_limit_include UNIQUE USING INDEX at_limit_include;
-SELECT indnatts, indnkeyatts FROM pg_index WHERE indrelid='wide_idx'::regclass ORDER BY indnkeyatts;
+SELECT indnatts, indnkeyatts FROM pg_index WHERE indrelid='wide_idx'::regclass ORDER BY indnatts;
 DROP TABLE wide_idx;
+
+-- Only the last key differs in the invalid reference. Payload cannot make a key unique.
+--eval CREATE TABLE wide_pk($cols,payload int,PRIMARY KEY($keys) INCLUDE(payload))
+--eval CREATE TABLE wide_fk($cols,payload int,FOREIGN KEY($keys) REFERENCES wide_pk($keys))
+--eval INSERT INTO wide_pk VALUES ($vals,64,1)
+--error 23505
+--eval INSERT INTO wide_pk VALUES ($vals,64,2)
+--eval INSERT INTO wide_fk VALUES ($vals,64,0)
+--error 23503
+--eval INSERT INTO wide_fk VALUES ($vals,65,0)
+SELECT c64 FROM wide_fk;
+--eval ALTER TABLE wide_fk ADD CONSTRAINT full_key UNIQUE ($keys) INCLUDE(payload)
+DROP TABLE wide_fk, wide_pk;
+
+-- GiST exclusion keys have a separate operator array.
+--let $cols = r1 int4range
+--let $ops = r1 WITH &&
+--let $i = 2
+while ($i <= 32) {
+  --let $cols = $cols,r$i int4range
+  --let $ops = $ops,r$i WITH &&
+  --inc $i
+}
+--eval CREATE TABLE wide_gist($cols,EXCLUDE USING gist ($ops))
+--error 54011
+--eval CREATE TABLE wider_gist($cols,r33 int4range,EXCLUDE USING gist ($ops,r33 WITH &&))
+DROP TABLE wide_gist;
