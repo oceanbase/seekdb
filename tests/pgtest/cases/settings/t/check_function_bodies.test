@@ -9,7 +9,7 @@ SELECT current_setting('check_function_bodies') AS deferred_setting;
 --error 42P13
 CREATE FUNCTION bad_sig(x cstring) RETURNS int LANGUAGE sql AS 'SELECT 1';
 --error 22023
-CREATE FUNCTION unchecked_module(float8) RETURNS float8 LANGUAGE wasm STRICT AS 'not_a_module', 'identity';
+CREATE FUNCTION unchecked_module(float8) RETURNS float8 LANGUAGE native IMMUTABLE STRICT AS 'not_a_module', 'identity';
 SELECT count(*) AS invalid_modules FROM pg_proc WHERE proname = 'unchecked_module';
 
 CREATE FUNCTION checked_body() RETURNS int LANGUAGE sql AS 'SELECT n FROM body_dependency';

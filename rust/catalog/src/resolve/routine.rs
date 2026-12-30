@@ -45,7 +45,7 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
-    pub(crate) const WASM: Oid = Oid(15991);
+    pub(crate) const NATIVE: Oid = Oid(15991);
     pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
@@ -65,7 +65,7 @@ impl Proc {
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (matches!(self.prolang, Oid(12) | Self::WASM) && self.oid >= Oid(crate::FIRST))
+            || (matches!(self.prolang, Oid(12) | Self::NATIVE) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
@@ -344,9 +344,9 @@ impl Resolver<'_, '_> {
         }
         if matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
                 p.prolang != Proc::SQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty())
-            || matches!(&body, query::FunctionBody::Wasm { .. }) != (p.prolang == Proc::WASM)
-            || matches!(&body, query::FunctionBody::Wasm { library, .. } if
-                library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0
+            || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::NATIVE)
+            || matches!(&body, query::FunctionBody::Native { library, .. } if
+                p.provolatile != sql_types::postgres::routines::Volatility::Immutable || library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0
                 || p.proisstrict == 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || if p.prokind == ProcedureKind::Procedure {

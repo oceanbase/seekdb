@@ -38,4 +38,4 @@ oid	lanname
 13	c
 14	sql
 14534	plpgsql
-15991	wasm
+15991	native

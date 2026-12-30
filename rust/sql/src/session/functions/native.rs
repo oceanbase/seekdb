@@ -1,0 +1,155 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{Calls, Oid, ScalarValue, Session};
+
+fn failure(reason: impl std::fmt::Display) -> error::Error {
+    sql_error::Diagnostic::error(
+        sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
+        format!("NATIVE: {reason}"),
+    )
+    .into()
+}
+
+fn read_module(path: &str) -> error::Result<Vec<u8>> {
+    let name = path.strip_prefix("$libdir/").ok_or_else(|| {
+        sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            "expected $libdir/module".to_owned(),
+        )
+    })?;
+    crate::extensions::read_package_file(name, &format!("lib{name}.so"), 32 << 20)
+}
+
+impl Session {
+    pub(in crate::session) fn bind_native(
+        &self,
+        module: &str,
+        export: &str,
+        args: &[sql_types::SqlType],
+        result: Oid,
+    ) -> error::Result<query::FunctionBody> {
+        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
+            || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
+        {
+            return Err(sql_error::unsupported());
+        }
+        let bytes = read_module(module)?;
+        bind(&bytes, export, args.len(), result)?;
+        Ok(query::FunctionBody::Native {
+            library: module.to_owned(),
+            abi: native_runtime::ABI_MAJOR,
+            digest: native_runtime::digest(&bytes),
+            result,
+        })
+    }
+}
+
+fn bind(
+    bytes: &[u8],
+    export: &str,
+    arity: usize,
+    result: Oid,
+) -> error::Result<native_runtime::Function> {
+    // SAFETY: only the administrator-controlled plugin directory supplies
+    // code, including on recovery. SQL never specifies a filesystem path.
+    unsafe { native_runtime::bind(bytes, export, arity, result == Oid::BOOL) }.map_err(failure)
+}
+
+impl Calls<'_> {
+    fn native_function(&self, oid: Oid) -> error::Result<native_runtime::Function> {
+        if let Some(f) = self.native.borrow().get(&oid) {
+            return Ok(*f);
+        }
+        let catalog::BlockFunction {
+            source, definition, ..
+        } = self.access.resolver()?.block_function(oid)?;
+        let query::FunctionBody::Native {
+            library,
+            digest,
+            abi,
+            result,
+        } = &definition.body
+        else {
+            return Err(sql_error::invalid_row());
+        };
+        if *abi != native_runtime::ABI_MAJOR {
+            return Err(failure("unsupported registered ABI"));
+        }
+        let bytes = read_module(library)?;
+        if native_runtime::digest(&bytes) != *digest {
+            return Err(failure("library changed since registration"));
+        }
+        let f = bind(&bytes, &source, definition.args.len(), *result)?;
+        self.native.borrow_mut().insert(oid, f);
+        Ok(f)
+    }
+
+    pub(super) fn invoke_native(
+        &self,
+        oid: Oid,
+        args: &[ScalarValue],
+    ) -> error::Result<ScalarValue> {
+        if args.iter().any(ScalarValue::is_null) {
+            return Ok(ScalarValue::NULL);
+        }
+        let mut values = [0.; native_runtime::MAX_ARGS];
+        let mut columns: [&[f64]; native_runtime::MAX_ARGS] = [&[]; native_runtime::MAX_ARGS];
+        if args.len() > columns.len() {
+            return Err(sql_error::invalid_row());
+        }
+        for ((arg, slot), col) in args.iter().zip(&mut values).zip(&mut columns) {
+            *slot = arg
+                .as_float()
+                .map_err(|_| sql_error::invalid_row())?
+                .ok_or_else(sql_error::invalid_row)?;
+            *col = std::slice::from_ref(slot);
+        }
+        let mut out = [ScalarValue::NULL];
+        self.invoke_batch(oid, &columns[..args.len()], &[0], &mut out)?;
+        Ok(out[0].clone())
+    }
+
+    pub(super) fn invoke_batch(
+        &self,
+        oid: Oid,
+        columns: &[&[f64]],
+        positions: &[usize],
+        out: &mut [ScalarValue],
+    ) -> error::Result<()> {
+        use native_runtime::Output;
+        let f = self.native_function(oid)?;
+        let report = |e: native_runtime::Failure| match e.row.and_then(|i| positions.get(i)) {
+            Some(row) => failure(format!("batch row {}: {}", row + 1, e.message)),
+            None => failure(e.message),
+        };
+        let n = positions.len();
+        if f.boolean() {
+            let mut values = vec![0; n];
+            f.invoke(columns, Output::Boolean(&mut values))
+                .map_err(report)?;
+            for (&pos, v) in positions.iter().zip(values) {
+                out[pos] = ScalarValue::boolean(v != 0);
+            }
+        } else {
+            let mut values = vec![0.; n];
+            f.invoke(columns, Output::Double(&mut values))
+                .map_err(report)?;
+            for (&pos, v) in positions.iter().zip(values) {
+                out[pos] = ScalarValue::double(v);
+            }
+        }
+        Ok(())
+    }
+}

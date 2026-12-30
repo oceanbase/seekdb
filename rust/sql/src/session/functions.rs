@@ -29,7 +29,7 @@ use values::ScalarValue;
 mod format;
 mod hash_partition;
 mod input;
-mod wasm;
+mod native;
 mod json;
 mod populate;
 pub(super) use json::json_value;
@@ -198,7 +198,7 @@ pub(super) struct Calls<'a> {
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
-    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
+    native: RefCell<std::collections::BTreeMap<Oid, native_runtime::Function>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
@@ -226,7 +226,7 @@ impl<'a> Calls<'a> {
             statement: session.state.begin_statement(),
             clock: session.statement_clock(),
             names: crate::RelationNames::new(access),
-            wasm: RefCell::default(),
+            native: RefCell::default(),
             counters: RefCell::default(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
@@ -627,7 +627,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 };
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
-            (Wasm(oid), args) => self.invoke_wasm(oid, args),
+            (Native(oid), args) => self.invoke_native(oid, args),
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(physical_expr::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)

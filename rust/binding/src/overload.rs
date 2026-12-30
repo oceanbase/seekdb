@@ -416,7 +416,7 @@ pub(super) fn sql_call(
         None => None,
     };
     if def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE))
-        && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. })
+        && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. })
     {
         for (arg, ty) in values.iter().zip(&def.args) {
             if matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
@@ -458,7 +458,7 @@ pub(super) fn sql_call(
     let body = match &def.body {
         query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. } => None,
+        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {

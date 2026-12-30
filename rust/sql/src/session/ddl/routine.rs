@@ -389,8 +389,8 @@ impl Session {
             volatility, has_defaults, has_settings, module, handler,
         } = input;
         let (scope, aliases) = parameter_scope(name, names, args)?;
-        let wasm = !body.plpgsql && body.language == Some(b"wasm");
-        let sql_source = !wasm && !body.internal && !body.plpgsql && !body.standard;
+        let native = !body.plpgsql && body.language == Some(b"native");
+        let sql_source = !native && !body.internal && !body.plpgsql && !body.standard;
         let defer = sql_source && !env.settings().boolean(variables::Key::CheckFunctionBodies);
         let stack = super::language::stack_bounds;
         let bind_assignment = |scope, node: &parser::Node, ty| {
@@ -458,9 +458,9 @@ impl Session {
         let mut assertions = Vec::new();
         let mut bound_body = None;
         let mut source = body.source;
-        let scalar = if wasm {
+        let scalar = if native {
             self.require_extension_admin()?;
-            if body.window || body.security_definer || has_settings || !body.strict
+            if volatility != Volatility::Immutable || body.window || body.security_definer || has_settings || !body.strict
                 || body.returns_set || has_defaults || procedure || !outputs.is_empty() {
                 return Err(sql_error::unsupported());
             }
@@ -469,7 +469,7 @@ impl Session {
                 path => std::str::from_utf8(path)?,
             };
             source = body.symbol.ok_or_else(sql_error::unsupported)?;
-            bound_body = Some(self.bind_wasm(module, std::str::from_utf8(source)?, args, result.oid())?);
+            bound_body = Some(self.bind_native(module, std::str::from_utf8(source)?, args, result.oid())?);
             None
         } else if body.window {
             if !env.settings().superuser() {
@@ -536,14 +536,14 @@ impl Session {
             && !body.internal
             && body.returns_set
             && (result.is_composite() || result.builtin().is_some());
-        let returning = !wasm
+        let returning = !native
             && !procedure
             && !body.plpgsql
             && !body.internal
             && result.oid() != Oid::VOID
             && crate::session::parse(body.source, Session::compile_settings_for(env.settings()))
                 .is_ok_and(|p| matches!(p.classify(), Ok(crate::Statement::Write(_))));
-        let query_body = !wasm
+        let query_body = !native
             && !procedure
             && !body.plpgsql
             && !body.returns_set

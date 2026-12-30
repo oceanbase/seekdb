@@ -253,7 +253,7 @@ pub enum SessionFunction {
     Stored(RoutineCall),
     RangeConstructor(Oid),
     RangeBound { upper: bool, subtype: Oid },
-    Wasm(Oid),
+    Native(Oid),
     ToJson(Option<Oid>),
     StartsWith,
     Replace,
