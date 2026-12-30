@@ -512,37 +512,8 @@ pub(crate) fn json_type_of(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     Ok(text(kind.to_string()))
 }
 
-pub(crate) fn column_compression(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    if call.value(0)?.is_pglz() { call.text_result("pglz") } else { Ok(ScalarValue::NULL) }
-}
-
 pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let value = call.value(0)?;
-    if let Some(bytes) = value.stored_size() {
-        return Ok(ScalarValue::integer(bytes.try_into().map_err(|_| Error::IntegerDomainOutOfRange)?));
-    }
-    let source = call.argument_type(0)?.base_type().oid();
-
-    let width = match source {
-        Oid::JSONB => {
-            let raw = stored_text(value)?;
-            json::postgres::binary_size(raw).map_err(|_| Error::InvalidText)?
-        }
-        Oid::JSON | Oid::TEXT | Oid::VARCHAR | Oid::BYTEA => {
-            4 + value.as_bytes()?.ok_or(Error::TypeMismatch)?.len()
-        }
-        oid if oid.len_bytes() > 0 => oid.len_bytes() as usize,
-        _ => {
-            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                "unsupported type for pg_column_size",
-            ))))
-        }
-    };
-    // A short, uncompressed varlena in a tuple has a one-byte header
-    // when its payload and that header fit in seven bits.
-    let packed = call.info.stored_input && source.len_bytes() == -1 && width <= 130;
-    let width = if packed { width - 3 } else { width };
+    let width = call.value(0)?.encoded_len().ok_or(Error::TypeMismatch)?;
     Ok(ScalarValue::integer(
         i32::try_from(width).map_err(|_| Error::IntegerDomainOutOfRange)?,
     ))

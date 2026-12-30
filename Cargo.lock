@@ -1759,7 +1759,6 @@ version = "0.1.0"
 dependencies = [
  "catalog-types",
  "charset",
- "compression",
  "error",
  "json",
  "regex-syntax",

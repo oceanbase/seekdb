@@ -4,6 +4,10 @@ pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_
 0	0	0	0	0
 consistent
 t
+chars	payload_bytes
+262145	262145
+reltoastrelid
+0
 consistent
 t
 missing

@@ -568,7 +568,7 @@ fn apply_column<'a, 'eval>(
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
         ColumnChange::Compression { method, .. } => {
-            AttributeChange::Compression(crate::types::column_compression(column, method)?)
+            return crate::types::validate_column_compression(column, method);
         }
         ColumnChange::Storage { strategy, .. } => {
             AttributeChange::Storage(crate::types::column_storage(column, strategy)?)

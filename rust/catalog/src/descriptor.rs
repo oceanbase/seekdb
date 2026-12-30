@@ -127,7 +127,7 @@ impl Class {
     /// physical user column nor an entry in the relation's row type.
     pub(crate) fn system_attributes(&self) -> impl Iterator<Item = Attribute> {
         let rel = self.oid;
-        let table = matches!(self.relkind.as_str(), "r" | "p" | "f" | "S" | "t");
+        let table = matches!(self.relkind.as_str(), "r" | "p" | "f" | "S");
         SYSTEM_ATTRIBUTES.iter().filter(move |_| table).map(move |&(num, name, ty)| {
             Attribute::catalog_column(rel, num, name, ty)
         })
@@ -299,10 +299,7 @@ impl Attribute {
             attlen,
             attalign: attalign.into(),
             attstorage: d.storage_strategy.map_or(attstorage, |s| s.code()).into(),
-            attcompression: match d.compression {
-                Some(catalog_types::column_history::CompressionMethod::Pglz) => "p".into(),
-                None => String::new(),
-            },
+            attcompression: String::new(),
             attstattarget: None,
             attoptions: None,
             attfdwoptions: None,
@@ -402,11 +399,9 @@ impl Attribute {
             }
         });
         use catalog_types::column_history::StorageStrategy;
-        definition.compression = match self.attcompression.as_str() {
-            "" => None,
-            "p" => Some(catalog_types::column_history::CompressionMethod::Pglz),
-            _ => return Err(Error::InvalidCatalog),
-        };
+        if !self.attcompression.is_empty() {
+            return Err(Error::InvalidCatalog);
+        }
         definition.storage_strategy = Some(match self.attstorage.as_str() {
             "p" => StorageStrategy::Plain,
             "e" => StorageStrategy::External,

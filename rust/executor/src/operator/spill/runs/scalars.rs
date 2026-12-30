@@ -14,8 +14,7 @@
 
 //! Run fields for a layout containing signed integers and text. Every field
 //! has the same nine-byte header, followed by the original bytes for text.
-//! The SQL declaration stays in the plan. Storage metadata belongs to the
-//! individual value and can be observed after sorting (e.g. pg_column_size).
+//! The SQL declaration stays in the plan.
 
 use super::{Error, Reader, SortRow, Spill, BLOCK_BYTES, FIELD_BYTES};
 use sql_types::Oid;
@@ -25,8 +24,6 @@ use values::ScalarValue;
 const NULL: u8 = 0;
 const SIGNED: u8 = 1;
 const TEXT: u8 = 2;
-const STORED: u8 = 4;
-const COMPRESSED: u8 = 5;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct HeadSizes {
@@ -108,17 +105,7 @@ impl Block {
                 payload = value.as_bytes()?.ok_or(Error::InvalidRow)?;
                 let length = u32::try_from(payload.len()).map_err(|_| Error::SpillLimit)?;
                 header[1..5].copy_from_slice(&length.to_ne_bytes());
-                header[0] = if let Some(size) = value.stored_size() {
-                    let size = u32::try_from(size).map_err(|_| Error::InvalidRow)?;
-                    header[5..].copy_from_slice(&size.to_ne_bytes());
-                    if value.is_pglz() {
-                        COMPRESSED
-                    } else {
-                        STORED
-                    }
-                } else {
-                    TEXT
-                };
+                header[0] = TEXT;
             }
             self.append(file, &header)?;
             self.append(file, payload)?;
@@ -170,19 +157,15 @@ impl Reader {
             let value = match field[0] {
                 NULL => ScalarValue::NULL,
                 SIGNED => ScalarValue::bigint(i64::from_ne_bytes(field[1..].try_into().unwrap())),
-                TEXT | STORED | COMPRESSED => {
+                TEXT => {
                     let length = u32::from_ne_bytes(field[1..5].try_into().unwrap()) as usize;
                     remaining = remaining.checked_sub(length).ok_or(Error::InvalidRow)?;
                     let available = self.block.len() - self.position;
                     let declaration = Oid::TEXT.sql_type();
-                    let bytes = if length <= available {
+                    if length <= available {
                         self.position += length;
                         let bytes = &self.block[self.position - length..self.position];
-                        if field[0] == TEXT {
-                            values.push(ScalarValue::from_bytes(&declaration, bytes)?);
-                            continue;
-                        }
-                        Arc::from(bytes)
+                        ScalarValue::from_bytes(&declaration, bytes)?
                     } else {
                         if (length - available) as u64 > self.end - self.offset {
                             return Err(Error::InvalidRow);
@@ -191,18 +174,7 @@ impl Reader {
                         // directly. Fill it before sharing, even for very large fields.
                         let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, length).collect();
                         self.read_exact(file, Arc::get_mut(&mut bytes).ok_or(Error::InvalidRow)?)?;
-                        bytes
-                    };
-                    if field[0] == TEXT {
                         ScalarValue::bytes(&declaration, bytes)?
-                    } else {
-                        let size = u32::from_ne_bytes(field[5..].try_into().unwrap()) as usize;
-                        ScalarValue::stored_bytes(
-                            &declaration,
-                            bytes,
-                            size,
-                            field[0] == COMPRESSED,
-                        )?
                     }
                 }
                 _ => return Err(Error::InvalidRow),

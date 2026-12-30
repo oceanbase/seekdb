@@ -956,10 +956,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.class.oid < Oid(crate::FIRST) && self.class.relnamespace == PG_CATALOG
     }
 
-    pub fn is_toast(&self) -> bool {
-        self.class.relkind == "t"
-    }
-
     pub fn is_sequence(&self) -> bool {
         self.class.relkind == "S"
     }

@@ -18,11 +18,10 @@ use super::*;
 // PostgreSQL 19 pg_ts_dict.dat. Use the same catalog entries for input and output.
 const BUILTIN_DICTIONARIES: &[(Oid, &str)] = &[(Oid(3765), "simple")];
 
-// A clustered index or a logical TOAST relation shares storage with
-// its owner. Its OID reserves a distinct address in the same allocation
-// space as local tablet numbers, even though it owns no independent root.
+// A clustered index shares its owner's storage. Its OID reserves a distinct
+// address in the same allocation space as local tablet numbers.
 fn mapped_node(class: &Class) -> Option<Oid> {
-    (class.relfilenode.0 == 0 && matches!(class.relkind.as_str(), "i" | "t")).then_some(class.oid)
+    (class.relfilenode.0 == 0 && class.relkind == "i").then_some(class.oid)
 }
 
 impl Trigger {
@@ -716,9 +715,6 @@ impl Resolver<'_, '_> {
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        // External values live in the owning row version. The auxiliary
-        // catalog entry has no separately allocated storage.
-        if class.relkind == "t" { return Ok(Some(0)); }
         if class.relfilenode.0 == 0 { return Ok(Some(0)); }
         let db = if class.relisshared != 0 { GLOBAL } else { self.reader.db };
         Ok(Some(self.reader.snapshot.sstable_bytes(class.root(db)?)?))

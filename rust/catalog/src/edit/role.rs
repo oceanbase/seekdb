@@ -616,7 +616,6 @@ impl Writer<'_> {
         }
         self.transfer_column_grants(&before, owner)?;
         self.transfer_acl(&before, &mut after)?;
-        self.sync_toast_owner(&after)?;
         self.change_owned(Some(&before), Some(&after))
     }
 }

@@ -5,9 +5,9 @@ CREATE VIEW labels AS SELECT label FROM lock_parent;
 BEGIN;
 ALTER TABLE lock_parent SET (parallel_workers=2);
 SELECT c.relkind, c.reloptions, l.mode FROM pg_class c JOIN pg_locks l ON c.oid=l.relation
- WHERE l.pid=pg_backend_pid() AND (c.oid='lock_parent'::regclass OR c.oid=(SELECT reltoastrelid FROM pg_class WHERE oid='lock_parent'::regclass)) ORDER BY 1;
+ WHERE l.pid=pg_backend_pid() AND c.oid='lock_parent'::regclass ORDER BY 1;
 ROLLBACK;
-SELECT count(*) AS changed FROM pg_class WHERE reloptions IS NOT NULL AND (oid='lock_parent'::regclass OR oid=(SELECT reltoastrelid FROM pg_class WHERE oid='lock_parent'::regclass));
+SELECT count(*) AS changed FROM pg_class WHERE reloptions IS NOT NULL AND oid='lock_parent'::regclass;
 --error 22023
 ALTER TABLE labels SET (fillfactor=80);
 --error 22023

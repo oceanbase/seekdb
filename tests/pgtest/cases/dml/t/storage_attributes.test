@@ -1,21 +1,39 @@
 --disable_query_log
 CREATE TABLE long_attrs(id int PRIMARY KEY, a text, b bytea);
-ALTER TABLE long_attrs SET (toast_tuple_target = 128);
+--error 42883
+SELECT pg_column_compression(a) FROM long_attrs;
 ALTER TABLE long_attrs ALTER a SET STORAGE MAIN;
 ALTER TABLE long_attrs ALTER b SET STORAGE EXTERNAL;
 INSERT INTO long_attrs VALUES(1,repeat('1234',1024),decode(repeat('ff00',500),'hex'));
-SELECT id, pg_column_compression(a) AS method, pg_column_size(a) AS packed, length(a) AS chars, pg_column_compression(b) AS binary_method, pg_column_size(b) AS bytes, get_byte(b,2) AS octet FROM long_attrs;
+SELECT id, pg_column_size(a) AS text_bytes, length(a) AS chars, pg_column_size(b) AS bytes, get_byte(b,2) AS octet FROM long_attrs;
 ALTER TABLE long_attrs ALTER a SET STORAGE EXTENDED;
 INSERT INTO long_attrs VALUES(2,repeat('1234',10240),'\xff544f000301ff');
+ALTER TABLE long_attrs ADD COLUMN c bytea DEFAULT '\xff544f000301ff';
 --kill
 --start
-SELECT id, pg_column_compression(a) AS method, pg_column_size(a) AS packed, length(a) AS chars, md5(a) AS digest, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+SELECT id, pg_column_size(a) AS text_bytes, length(a) AS chars, md5(a) AS digest, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
 BEGIN;
 UPDATE long_attrs SET a='short' WHERE id=1;
-SELECT id, pg_column_compression(a) AS method, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+SELECT id, pg_column_size(a) AS text_bytes, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
 ROLLBACK;
-SELECT id, pg_column_compression(a) AS method, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
-SELECT pg_relation_size(reltoastrelid) AS toast_size FROM pg_class WHERE oid='long_attrs'::regclass;
+SELECT id, pg_column_size(a) AS text_bytes, length(a) AS chars, substr(b,1,7) AS prefix FROM long_attrs ORDER BY id;
+SELECT id, c FROM long_attrs ORDER BY id;
+ALTER TABLE long_attrs ALTER a SET STORAGE PLAIN;
+DELETE FROM long_attrs WHERE id=2;
+SELECT id, pg_column_size(a) AS text_bytes FROM long_attrs;
 TRUNCATE long_attrs;
-SELECT pg_relation_size(reltoastrelid) AS empty_size FROM pg_class WHERE oid='long_attrs'::regclass;
+SELECT pg_relation_size('long_attrs') AS empty_size;
 DROP TABLE long_attrs;
+
+-- A compressible value is subject to the same row limit before and after a storage change.
+CREATE TABLE wide_attrs(id int PRIMARY KEY, a text, b text);
+--error 54000
+INSERT INTO wide_attrs VALUES (1,repeat('a',9000000),repeat('b',9000000));
+INSERT INTO wide_attrs VALUES (1,repeat('a',9000000),'short');
+ALTER TABLE wide_attrs ALTER a SET STORAGE PLAIN;
+--error 54000
+UPDATE wide_attrs SET b=repeat('b',9000000) WHERE id=1;
+SELECT pg_column_size(a) AS bytes, a=repeat('a',9000000) AS intact, b FROM wide_attrs;
+DELETE FROM wide_attrs WHERE id=1;
+SELECT count(*) AS remaining FROM wide_attrs;
+DROP TABLE wide_attrs;

@@ -171,7 +171,6 @@ impl CatalogEdit<'_> {
                 comments: false,
                 statistics: false,
                 storage: true,
-                compression: true,
             },
         )
     }

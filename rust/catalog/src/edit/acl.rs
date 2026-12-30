@@ -329,7 +329,7 @@ impl Reader<'_> {
             return Ok(class.all_privileges());
         }
         // Extended statistics can contain values sampled from private tables.
-        let public = if class.oid < Oid(FIRST) && class.relnamespace != super::toast::NAMESPACE
+        let public = if class.oid < Oid(FIRST)
             && ![Role::DEF.oid, Statistic::DEF.oid, StatisticsData::DEF.oid, LargeObject::DEF.oid].contains(&class.oid) {
             Privileges::SELECT
         } else {

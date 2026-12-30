@@ -1,8 +1,8 @@
-tbl	pglz
-child	t
-clone	t
-t	f
-tbl	pglz
-child	t
-clone	f
-t	t
+tbl	attname	attstorage	default_method
+child	x	m	t
+clone	x	m	t
+t	x	p	t
+tbl	attstorage	default_method
+child	m	t
+clone	m	t
+t	p	t

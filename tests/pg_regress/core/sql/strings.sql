@@ -600,14 +600,6 @@ INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
 
-TRUNCATE TABLE toasttest;
-ALTER TABLE toasttest set (toast_tuple_target = 4080);
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-INSERT INTO toasttest values (repeat('1234567890',300));
-SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
-
 DROP TABLE toasttest;
 
 --
@@ -656,9 +648,8 @@ SELECT length(c), c::text FROM toasttest;
 SELECT c FROM toasttest;
 DROP TABLE toasttest;
 
--- Check complete values and compression under each storage policy.
+-- Check full values, substrings and lengths under each storage policy.
 CREATE TABLE toasttest (f1 text, f2 text);
-ALTER TABLE toasttest SET (toast_tuple_target = 128);
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTERNAL;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTERNAL;
 INSERT INTO toasttest values(repeat('1234', 1000), repeat('5678', 30));
@@ -666,27 +657,27 @@ SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 1000) AND f2 = repeat('5678', 30);
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) AS f2_len
   FROM toasttest;
 TRUNCATE toasttest;
--- test with inline compressible varlenas.
+-- Test two long values with MAIN storage.
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE MAIN;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE MAIN;
 INSERT INTO toasttest values(repeat('1234', 1024), repeat('5678', 1024));
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) AS f2_len
   FROM toasttest;
 SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 1024) AND f2 = repeat('5678', 1024);
 TRUNCATE toasttest;
--- test with external compressed data (default).
+-- Test a long value next to a NULL with EXTENDED storage.
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTENDED;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTENDED;
 INSERT INTO toasttest values(repeat('1234', 10240), NULL);
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
-SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
+SELECT length(f1) AS f1_len, length(f2) IS NULL AS f2_len_null
   FROM toasttest;
 SELECT count(*) FROM toasttest
   WHERE f1 = repeat('1234', 10240) AND f2 IS NULL;

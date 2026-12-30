@@ -1,6 +1,5 @@
 --disable_query_log
 create table fork_t(a int primary key,b text);
-alter table fork_t alter b set storage plain;
 select pg_relation_size('fork_t'::regclass),pg_relation_size('fork_t','main'),pg_relation_size('fork_t','fsm'),pg_relation_size('fork_t','vm'),pg_relation_size('fork_t','init');
 -- Keep writes private so a background flush cannot race the size checks.
 begin;
@@ -9,7 +8,9 @@ insert into fork_t values(2,repeat('a',1000));
 select pg_relation_size('fork_t'),pg_relation_size('fork_t','main'),pg_relation_size('fork_t','fsm'),pg_relation_size('fork_t','vm'),pg_relation_size('fork_t','init');
 insert into fork_t values(3,null);
 select pg_relation_size('fork_t','main') = pg_table_size('fork_t') as consistent;
-insert into fork_t values(4,repeat('a',8126));
+insert into fork_t values(4,repeat('a',262145));
+select length(b) as chars, pg_column_size(b) as payload_bytes from fork_t where a=4;
+select reltoastrelid from pg_class where oid='fork_t'::regclass;
 select pg_relation_size('fork_t','main') = pg_table_size('fork_t') as consistent;
 commit;
 --error 22023

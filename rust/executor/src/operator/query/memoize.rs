@@ -36,9 +36,7 @@ enum Key {
     Integer(i64),
     // Lossless binary-mode key, including scale, NaN and infinities.
     Decimal(Box<str>),
-    // Retain the stored representation too. Replaying a projected value
-    // must preserve its physical size and compression metadata.
-    Text(std::sync::Arc<[u8]>, Option<usize>, bool),
+    Text(Arc<[u8]>),
 }
 
 impl Key {
@@ -50,18 +48,14 @@ impl Key {
         } else if let Ok(Some(number)) = value.as_decimal() {
             Ok(Self::Decimal(number.to_sql_text().into_boxed_str()))
         } else {
-            Ok(Self::Text(
-                value.clone().into_bytes()?,
-                value.stored_size(),
-                value.is_pglz(),
-            ))
+            Ok(Self::Text(value.clone().into_bytes()?))
         }
     }
 
     fn payload(&self) -> usize {
         match self {
             Self::Decimal(text) => text.len(),
-            Self::Text(bytes, ..) => bytes.len() + 2 * std::mem::size_of::<usize>(),
+            Self::Text(bytes) => bytes.len() + 2 * std::mem::size_of::<usize>(),
             _ => 0,
         }
     }
@@ -110,15 +104,7 @@ impl Cache {
         let read =
             |slot: physical_expr::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
-            InnerReuse::Memoize { slot, .. } => {
-                // Lookup results depend on equality of the search values.
-                // Only projected lateral parameters need the original storage metadata.
-                let logical = match read(slot)? {
-                    Key::Text(bytes, ..) => Key::Text(bytes, None, false),
-                    key => key,
-                };
-                [logical, Key::Null]
-            }
+            InnerReuse::Memoize { slot, .. } => [read(slot)?, Key::Null],
             InnerReuse::MemoizeBinary { first, second } => [
                 read(first)?,
                 second.map(read).transpose()?.unwrap_or(Key::Null),

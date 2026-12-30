@@ -133,7 +133,6 @@ pub fn expand(
                 comments: clause.comments,
                 statistics: clause.statistics,
                 storage: clause.storage,
-                compression: clause.compression,
             },
         )?;
         copy.checks.sort_by(|a, b| a.name.cmp(&b.name));

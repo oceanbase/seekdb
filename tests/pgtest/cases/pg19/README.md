@@ -23,12 +23,12 @@ difference appears. Do not regenerate expected rows from seekdb.
 * Unordered comparisons marked `--sorted_result` compare the whole multiset.
   In particular, CASE does not depend on heap order after UPDATE.
 * `numeric` runs the to_number checks using the default decimal and grouping
-  conventions. `strings` uses the default compression. The SET and RESET
+  conventions. The SET and RESET
   pairs for lc_numeric and default_toast_compression are omitted.
   `settings.unsupported_options` checks that both settings are rejected.
-* `strings` uses the five checks in `tests/pg_regress/core/sql/strings.sql`
-  for stored values and compression. PostgreSQL's internal TOAST relation
-  and chunk counts are outside these checks.
+* `strings` checks the bytes, substrings and NULLs of large values under
+  each storage attribute. `dml.storage_attributes` checks that the unavailable
+  `pg_column_compression` function reports an undefined function.
 * `expressions` checks all four EXPLAIN outputs against seekdb's physical
   plans. Keep real Result projections, cast calls, index conditions and IN
   lists. Check SQL values and catalog metadata separately against PG19.
