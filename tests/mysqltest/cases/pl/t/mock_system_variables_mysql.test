@@ -1,0 +1,266 @@
+#tags: pl
+#description:
+
+--result_format 4
+
+#1. test debug var
+SELECT @@debug;
+SELECT @@global.debug;
+SELECT @@session.debug;
+set debug = "T";
+set session debug = "T";
+set global debug = "P";
+SELECT @@debug;
+SELECT @@global.debug;
+SELECT @@session.debug;
+# test +- grammar
+SET debug = '+P';
+SET debug = '-P';
+SELECT @@debug;
+SELECT @@global.debug;
+SELECT @@session.debug;
+
+#2. test innodb_change_buffering_debug var
+SELECT @@innodb_change_buffering_debug;
+SELECT @@global.innodb_change_buffering_debug;
+--error 1238
+SELECT @@session.innodb_change_buffering_debug;
+--error 1229
+set innodb_change_buffering_debug = 1;
+--error 1229
+set session innodb_change_buffering_debug = 1;
+set global innodb_change_buffering_debug  = 2;
+--error 1231
+set global innodb_change_buffering_debug = -1;
+--error 1231
+set global innodb_change_buffering_debug = 3;
+SELECT @@innodb_change_buffering_debug;
+SELECT @@global.innodb_change_buffering_debug;
+
+#4. test innodb_disable_resize_buffer_pool_debug var
+SELECT @@innodb_disable_resize_buffer_pool_debug;
+SELECT @@global.innodb_disable_resize_buffer_pool_debug;
+--error 1238
+SELECT @@session.innodb_disable_resize_buffer_pool_debug;
+--error 1229
+set innodb_disable_resize_buffer_pool_debug = OFF;
+--error 1229
+set session innodb_disable_resize_buffer_pool_debug = OFF;
+set global innodb_disable_resize_buffer_pool_debug  = OFF;
+set global innodb_disable_resize_buffer_pool_debug  = 1;
+set global innodb_disable_resize_buffer_pool_debug  = 0;
+set global innodb_disable_resize_buffer_pool_debug  = true;
+set global innodb_disable_resize_buffer_pool_debug  = false;
+--error 1231
+set global innodb_disable_resize_buffer_pool_debug = "a";
+SELECT @@innodb_disable_resize_buffer_pool_debug;
+SELECT @@global.innodb_disable_resize_buffer_pool_debug;
+
+#5. test innodb_fil_make_page_dirty_debug var
+SELECT @@innodb_fil_make_page_dirty_debug;
+SELECT @@global.innodb_fil_make_page_dirty_debug;
+--error 1238
+SELECT @@session.innodb_fil_make_page_dirty_debug;
+--error 1229
+set innodb_fil_make_page_dirty_debug = 1;
+--error 1229
+set session innodb_fil_make_page_dirty_debug = 1;
+set global innodb_fil_make_page_dirty_debug  = 2;
+--error 1231
+set global innodb_fil_make_page_dirty_debug = -1;
+--error 1231
+set global innodb_fil_make_page_dirty_debug = 4294967296;
+set global innodb_fil_make_page_dirty_debug = 4294967295;
+SELECT @@innodb_fil_make_page_dirty_debug;
+SELECT @@global.innodb_fil_make_page_dirty_debug;
+
+#6. test innodb_limit_optimistic_insert_debug var
+SELECT @@innodb_limit_optimistic_insert_debug;
+SELECT @@global.innodb_limit_optimistic_insert_debug;
+--error 1238
+SELECT @@session.innodb_limit_optimistic_insert_debug;
+--error 1229
+set innodb_limit_optimistic_insert_debug = 1;
+--error 1229
+set session innodb_limit_optimistic_insert_debug = 1;
+set global innodb_limit_optimistic_insert_debug  = 2;
+--error 1231
+set global innodb_limit_optimistic_insert_debug = -1;
+--error 1231
+set global innodb_limit_optimistic_insert_debug = 4294967296;
+set global innodb_limit_optimistic_insert_debug = 4294967295;
+SELECT @@innodb_limit_optimistic_insert_debug;
+SELECT @@global.innodb_limit_optimistic_insert_debug;
+
+#7. test innodb_merge_threshold_set_all_debug var
+SELECT @@innodb_merge_threshold_set_all_debug;
+SELECT @@global.innodb_merge_threshold_set_all_debug;
+--error 1238
+SELECT @@session.innodb_merge_threshold_set_all_debug;
+--error 1229
+set innodb_merge_threshold_set_all_debug = 2;
+--error 1229
+set session innodb_merge_threshold_set_all_debug = 2;
+set global innodb_merge_threshold_set_all_debug  = 3;
+--error 1231
+set global innodb_merge_threshold_set_all_debug = 0;
+--error 1231
+set global innodb_merge_threshold_set_all_debug = 51;
+set global innodb_merge_threshold_set_all_debug = 50;
+SELECT @@innodb_merge_threshold_set_all_debug;
+SELECT @@global.innodb_merge_threshold_set_all_debug;
+
+#8. test innodb_saved_page_number_debug var
+SELECT @@innodb_saved_page_number_debug;
+SELECT @@global.innodb_saved_page_number_debug;
+--error 1238
+SELECT @@session.innodb_saved_page_number_debug;
+--error 1229
+set innodb_saved_page_number_debug = 1;
+--error 1229
+set session innodb_saved_page_number_debug = 1;
+set global innodb_saved_page_number_debug  = 2;
+--error 1231
+set global innodb_saved_page_number_debug = -1;
+--error 1231
+set global innodb_saved_page_number_debug = 4294967296;
+set global innodb_saved_page_number_debug = 4294967295;
+SELECT @@innodb_saved_page_number_debug;
+SELECT @@global.innodb_saved_page_number_debug;
+
+#9. test innodb_trx_purge_view_update_only_debug var
+SELECT @@innodb_trx_purge_view_update_only_debug;
+SELECT @@global.innodb_trx_purge_view_update_only_debug;
+--error 1238
+SELECT @@session.innodb_trx_purge_view_update_only_debug;
+--error 1229
+set innodb_trx_purge_view_update_only_debug = ON;
+--error 1229
+set session innodb_trx_purge_view_update_only_debug = ON;
+set global innodb_trx_purge_view_update_only_debug  = ON;
+set global innodb_trx_purge_view_update_only_debug  = 0;
+set global innodb_trx_purge_view_update_only_debug  = 1;
+set global innodb_trx_purge_view_update_only_debug  = false;
+set global innodb_trx_purge_view_update_only_debug  = true;
+--error 1231
+set global innodb_trx_purge_view_update_only_debug = "a";
+SELECT @@innodb_trx_purge_view_update_only_debug;
+SELECT @@global.innodb_trx_purge_view_update_only_debug;
+
+#10. test innodb_trx_rseg_n_slots_debug var
+SELECT @@innodb_trx_rseg_n_slots_debug;
+SELECT @@global.innodb_trx_rseg_n_slots_debug;
+--error 1238
+SELECT @@session.innodb_trx_rseg_n_slots_debug;
+--error 1229
+set innodb_trx_rseg_n_slots_debug = 1;
+--error 1229
+set session innodb_trx_rseg_n_slots_debug = 1;
+set global innodb_trx_rseg_n_slots_debug  = 2;
+--error 1231
+set global innodb_trx_rseg_n_slots_debug = -1;
+--error 1231
+set global innodb_trx_rseg_n_slots_debug = 1025;
+set global innodb_trx_rseg_n_slots_debug = 1024;
+SELECT @@innodb_trx_rseg_n_slots_debug;
+SELECT @@global.innodb_trx_rseg_n_slots_debug;
+
+#11. test stored_program_cache var
+SELECT @@stored_program_cache;
+SELECT @@global.stored_program_cache;
+--error 1238
+SELECT @@session.stored_program_cache;
+--error 1229
+set stored_program_cache = 17;
+--error 1229
+set session stored_program_cache = 17;
+set global stored_program_cache  = 18;
+--error 1231
+set global stored_program_cache = 15;
+--error 1231
+set global stored_program_cache = 524289;
+set global stored_program_cache = 524288;
+SELECT @@stored_program_cache;
+SELECT @@global.stored_program_cache;
+
+SET @@global.information_schema_stats_expiry = DEFAULT;
+SELECT @@global.information_schema_stats_expiry;
+
+SET @@global.information_schema_stats_expiry= 0;
+SELECT @@global.information_schema_stats_expiry;
+
+SET @@global.information_schema_stats_expiry = 31536000;
+SELECT @@global.information_schema_stats_expiry;
+
+SET @@session.information_schema_stats_expiry =6000;
+SELECT @@session.information_schema_stats_expiry;
+
+--error ER_WRONG_VALUE_FOR_VAR
+SET @@global.information_schema_stats_expiry = -1024;
+SELECT @@global.information_schema_stats_expiry;
+--error ER_WRONG_VALUE_FOR_VAR
+SET @@global.information_schema_stats_expiry = 123456789031;
+SELECT @@global.information_schema_stats_expiry;
+--error ER_WRONG_VALUE_FOR_VAR
+SET @@global.information_schema_stats_expiry = 31536003;
+SELECT @@global.information_schema_stats_expiry;
+
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@global.information_schema_stats_expiry = ' ';
+SELECT @@global.information_schema_stats_expiry;
+
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@global.information_schema_stats_expiry = ON;
+
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@session.information_schema_stats_expiry = OFF;
+
+SET @@session.information_schema_stats_expiry = True;
+SELECT @@session.information_schema_stats_expiry;
+
+SET @@session.information_schema_stats_expiry = False;
+SELECT @@session.information_schema_stats_expiry;
+
+
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@session.information_schema_stats_expiry = "Test";
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@session.information_schema_stats_expiry = 65530.34;
+SELECT @@session.information_schema_stats_expiry;
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@session.information_schema_stats_expiry = 'test';
+SET @@session.information_schema_stats_expiry = 0;
+SELECT @@session.information_schema_stats_expiry;
+--Error ER_WRONG_TYPE_FOR_VAR
+SET @@session.information_schema_stats_expiry = ' ';
+SELECT @@session.information_schema_stats_expiry;
+
+
+# Check if global and session variable are independent of each other
+
+SET @@global.information_schema_stats_expiry = 30000;
+SET @@global.information_schema_stats_expiry = 40000;
+SELECT @@information_schema_stats_expiry = @@global.information_schema_stats_expiry;
+
+# Check if accessing variable with SESSION,LOCAL and without SCOPE
+# points to same session variable
+
+SET @@information_schema_stats_expiry = 100;
+SELECT @@information_schema_stats_expiry = @@local.information_schema_stats_expiry;
+SELECT @@local.information_schema_stats_expiry = @@session.information_schema_stats_expiry;
+
+SET @@global.information_schema_stats_expiry = default;
+
+#12. test innodb_sync_debug var
+SELECT @@innodb_sync_debug;
+SELECT @@global.innodb_sync_debug;
+--error 1238
+SELECT @@session.innodb_sync_debug;
+--error 1238
+set innodb_sync_debug = ON;
+--error 1238
+set session innodb_sync_debug = ON;
+--error 1238
+set global innodb_sync_debug  = ON;
+SELECT @@innodb_sync_debug;
+SELECT @@global.innodb_sync_debug;

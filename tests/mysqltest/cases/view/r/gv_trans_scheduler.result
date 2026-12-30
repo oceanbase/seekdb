@@ -1,0 +1,68 @@
+DESC V$OB_TRANSACTION_SCHEDULERS;
+Field	Type	Null	Key	Default	Extra
+SESSION_ID	bigint(20)	NO		NULL	
+TX_ID	bigint(20)	NO		NULL	
+STATE	varchar(18)	NO			
+WRITE_STATE	varchar(1024)	YES		NULL	
+ISOLATION_LEVEL	varchar(16)	NO			
+SNAPSHOT_VERSION	bigint(20) unsigned	YES		NULL	
+ACCESS_MODE	varchar(10)	NO			
+TX_OP_SN	bigint(20)	NO		NULL	
+ACTIVE_TIME	timestamp(6)	YES		NULL	
+EXPIRE_TIME	timestamp(6)	YES		NULL	
+CAN_EARLY_LOCK_RELEASE	varchar(7)	NO			
+DESC V$OB_TRANSACTION_SCHEDULERS;
+Field	Type	Null	Key	Default	Extra
+SESSION_ID	bigint(20)	NO		NULL	
+TX_ID	bigint(20)	NO		NULL	
+STATE	varchar(18)	NO			
+WRITE_STATE	varchar(1024)	YES		NULL	
+ISOLATION_LEVEL	varchar(16)	NO			
+SNAPSHOT_VERSION	bigint(20) unsigned	YES		NULL	
+ACCESS_MODE	varchar(10)	NO			
+TX_OP_SN	bigint(20)	NO		NULL	
+ACTIVE_TIME	timestamp(6)	YES		NULL	
+EXPIRE_TIME	timestamp(6)	YES		NULL	
+CAN_EARLY_LOCK_RELEASE	varchar(7)	NO			
+drop table if exists t1;
+create table if not exists t1(col1 int primary key auto_increment, col2 varchar(1));
+begin;
+insert into t1 values(NULL, 'a');
+SELECT count(1) > 0 FROM V$OB_TRANSACTION_SCHEDULERS;
+count(1) > 0
+1
+USE TEST;
+SELECT count(1) > 0 FROM oceanbase.V$OB_TRANSACTION_SCHEDULERS;
+count(1) > 0
+1
+DESC oceanbase.V$OB_TRANSACTION_SCHEDULERS;
+Field	Type	Null	Key	Default	Extra
+SESSION_ID	bigint(20)	NO		NULL	
+TX_ID	bigint(20)	NO		NULL	
+STATE	varchar(18)	NO			
+WRITE_STATE	varchar(1024)	YES		NULL	
+ISOLATION_LEVEL	varchar(16)	NO			
+SNAPSHOT_VERSION	bigint(20) unsigned	YES		NULL	
+ACCESS_MODE	varchar(10)	NO			
+TX_OP_SN	bigint(20)	NO		NULL	
+ACTIVE_TIME	timestamp(6)	YES		NULL	
+EXPIRE_TIME	timestamp(6)	YES		NULL	
+CAN_EARLY_LOCK_RELEASE	varchar(7)	NO			
+DESC oceanbase.V$OB_TRANSACTION_SCHEDULERS;
+Field	Type	Null	Key	Default	Extra
+SESSION_ID	bigint(20)	NO		NULL	
+TX_ID	bigint(20)	NO		NULL	
+STATE	varchar(18)	NO			
+WRITE_STATE	varchar(1024)	YES		NULL	
+ISOLATION_LEVEL	varchar(16)	NO			
+SNAPSHOT_VERSION	bigint(20) unsigned	YES		NULL	
+ACCESS_MODE	varchar(10)	NO			
+TX_OP_SN	bigint(20)	NO		NULL	
+ACTIVE_TIME	timestamp(6)	YES		NULL	
+EXPIRE_TIME	timestamp(6)	YES		NULL	
+CAN_EARLY_LOCK_RELEASE	varchar(7)	NO			
+SELECT count(1) > 0 FROM oceanbase.V$OB_TRANSACTION_SCHEDULERS;
+count(1) > 0
+1
+commit;
+drop table if exists t1;

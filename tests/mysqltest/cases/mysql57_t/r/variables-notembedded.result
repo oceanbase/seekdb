@@ -1,0 +1,177 @@
+---- Init ----
+set @my_slave_net_timeout         =@@global.slave_net_timeout;
+---- Test ----
+set global slave_net_timeout=100;
+set global sql_slave_skip_counter=100;
+show variables like 'slave_compressed_protocol';
+Variable_name	Value
+slave_compressed_protocol	OFF
+show variables like 'slave_load_tmpdir';
+Variable_name	Value
+slave_load_tmpdir	SLAVE_LOAD_TMPDIR
+show variables like 'slave_skip_errors';
+Variable_name	Value
+slave_skip_errors	OFF
+---- Clean Up ----
+set global slave_net_timeout=default;
+set global sql_slave_skip_counter= 0;
+set @@global.slave_net_timeout= @my_slave_net_timeout;
+
+#
+SHOW VARIABLES like 'log_slave_updates';
+Variable_name	Value
+log_slave_updates	OFF
+SELECT @@session.log_slave_updates;
+@@session.log_slave_updates
+0
+SELECT @@global.log_slave_updates;
+@@global.log_slave_updates
+0
+SET @@session.log_slave_updates= true;
+SET @@global.log_slave_updates= true;
+#
+SHOW VARIABLES like 'relay_log';
+Variable_name	Value
+relay_log	null
+SELECT @@session.relay_log;
+@@session.relay_log
+null
+SELECT @@global.relay_log;
+@@global.relay_log
+null
+SET @@session.relay_log= 'x';
+Got one of the listed errors
+SET @@global.relay_log= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'relay_log_basename';
+Variable_name	Value
+relay_log_basename	/usr/local/mysql/data/obrd-relay-bin
+SELECT @@session.relay_log_basename;
+Got one of the listed errors
+SELECT @@global.relay_log_basename;
+@@global.relay_log_basename
+/usr/local/mysql/data/obrd-relay-bin
+SET @@session.relay_log_basename= 'x';
+Got one of the listed errors
+SET @@global.relay_log_basename= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'log_bin_basename';
+Variable_name	Value
+log_bin_basename	null
+SELECT @@session.log_bin_basename;
+@@session.log_bin_basename
+null
+SELECT @@global.log_bin_basename;
+@@global.log_bin_basename
+null
+SET @@session.log_bin_basename= 'x';
+Got one of the listed errors
+SET @@global.log_bin_basename= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'relay_log_index';
+Variable_name	Value
+relay_log_index	/usr/local/mysql/data/obrd-relay-bin.index
+SELECT @@session.relay_log_index;
+Got one of the listed errors
+SELECT @@global.relay_log_index;
+@@global.relay_log_index
+/usr/local/mysql/data/obrd-relay-bin.index
+SET @@session.relay_log_index= 'x';
+Got one of the listed errors
+SET @@global.relay_log_index= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'log_bin_index';
+Variable_name	Value
+log_bin_index	null
+SELECT @@session.log_bin_index;
+@@session.log_bin_index
+null
+SELECT @@global.log_bin_index;
+@@global.log_bin_index
+null
+SET @@session.log_bin_index= 'x';
+Got one of the listed errors
+SET @@global.log_bin_index= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'relay_log_info_file';
+Variable_name	Value
+relay_log_info_file	relay-log.info
+SELECT @@session.relay_log_info_file;
+@@session.relay_log_info_file
+relay-log.info
+SELECT @@global.relay_log_info_file;
+@@global.relay_log_info_file
+relay-log.info
+SET @@session.relay_log_info_file= 'x';
+Got one of the listed errors
+SET @@global.relay_log_info_file= 'x';
+Got one of the listed errors
+#
+SHOW VARIABLES like 'relay_log_space_limit';
+Variable_name	Value
+relay_log_space_limit	0
+SELECT @@session.relay_log_space_limit;
+@@session.relay_log_space_limit
+0
+SELECT @@global.relay_log_space_limit;
+@@global.relay_log_space_limit
+0
+SET @@session.relay_log_space_limit= 7;
+Got one of the listed errors
+SET @@global.relay_log_space_limit= 7;
+Got one of the listed errors
+#
+SHOW VARIABLES like 'slave_load_tmpdir';
+Variable_name	Value
+slave_load_tmpdir	#
+SELECT @@session.slave_load_tmpdir;
+Got one of the listed errors
+SELECT @@global.slave_load_tmpdir;
+@@global.slave_load_tmpdir
+#
+SET @@session.slave_load_tmpdir= 'x';
+Got one of the listed errors
+SET @@global.slave_load_tmpdir= 'x';
+#
+SHOW VARIABLES like 'slave_skip_errors';
+Variable_name	Value
+slave_skip_errors	OFF
+SELECT @@session.slave_skip_errors;
+Got one of the listed errors
+SELECT @@global.slave_skip_errors;
+@@global.slave_skip_errors
+OFF
+SET @@session.slave_skip_errors= 7;
+Got one of the listed errors
+SET @@global.slave_skip_errors= 7;
+Got one of the listed errors
+#
+# Bug #11766769 : 59959: SMALL VALUES OF --MAX-ALLOWED-PACKET 
+#   ARE NOT BEING HONORED
+#
+DROP TABLE IF EXISTS t1;
+CREATE TABLE t1 (a MEDIUMTEXT);
+SET GLOBAL max_allowed_packet=2048;
+Warnings:
+Warning	1708	The value of 'max_allowed_packet' should be no less than the value of 'net_buffer_length'
+SET GLOBAL net_buffer_length=4096;
+Warnings:
+Warning	1708	The value of 'max_allowed_packet' should be no less than the value of 'net_buffer_length'
+SHOW SESSION VARIABLES LIKE 'max_allowed_packet';
+Variable_name	Value
+max_allowed_packet	2048
+SHOW SESSION VARIABLES LIKE 'net_buffer_length';
+Variable_name	Value
+net_buffer_length	4096
+Got one of the listed errors
+SELECT LENGTH(a) FROM t1;
+LENGTH(a)
+SET GLOBAL max_allowed_packet=default;
+SET GLOBAL net_buffer_length=default;
+DROP TABLE t1;
+End of 5.1 tests

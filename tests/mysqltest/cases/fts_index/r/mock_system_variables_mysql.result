@@ -1,0 +1,447 @@
+result_format: 4
+SELECT @@ft_stopword_file;
++--------------------+
+| @@ft_stopword_file |
++--------------------+
+| built-in           |
++--------------------+
+SELECT @@global.ft_stopword_file;
++---------------------------+
+| @@global.ft_stopword_file |
++---------------------------+
+| built-in                  |
++---------------------------+
+SELECT @@session.ft_stopword_file;
+ERROR HY000: Variable 'ft_stopword_file' is a GLOBAL variable
+set global ft_stopword_file  = 'test';
+SELECT @@global.ft_stopword_file;
++---------------------------+
+| @@global.ft_stopword_file |
++---------------------------+
+| test                      |
++---------------------------+
+
+SELECT @@innodb_ft_cache_size;
++------------------------+
+| @@innodb_ft_cache_size |
++------------------------+
+|                8000000 |
++------------------------+
+SELECT @@global.innodb_ft_cache_size;
++-------------------------------+
+| @@global.innodb_ft_cache_size |
++-------------------------------+
+|                       8000000 |
++-------------------------------+
+SELECT @@session.innodb_ft_cache_size;
+ERROR HY000: Variable 'innodb_ft_cache_size' is a GLOBAL variable
+set global innodb_ft_cache_size  = 160000;
+ERROR 42000: Variable 'innodb_ft_cache_size' can't be set to the value of '160000'
+set global innodb_ft_cache_size  = 180000001;
+ERROR 42000: Variable 'innodb_ft_cache_size' can't be set to the value of '180000001'
+set global innodb_ft_cache_size  = 1600000;
+SELECT @@global.innodb_ft_cache_size;
++-------------------------------+
+| @@global.innodb_ft_cache_size |
++-------------------------------+
+|                       1600000 |
++-------------------------------+
+
+SELECT @@innodb_ft_sort_pll_degree;
++-----------------------------+
+| @@innodb_ft_sort_pll_degree |
++-----------------------------+
+|                           2 |
++-----------------------------+
+SELECT @@global.innodb_ft_sort_pll_degree;
++------------------------------------+
+| @@global.innodb_ft_sort_pll_degree |
++------------------------------------+
+|                                  2 |
++------------------------------------+
+SELECT @@session.innodb_ft_sort_pll_degree;
+ERROR HY000: Variable 'innodb_ft_sort_pll_degree' is a GLOBAL variable
+set global innodb_ft_sort_pll_degree  = 0;
+ERROR 42000: Variable 'innodb_ft_sort_pll_degree' can't be set to the value of '0'
+set global innodb_ft_sort_pll_degree  = 17;
+ERROR 42000: Variable 'innodb_ft_sort_pll_degree' can't be set to the value of '17'
+set global innodb_ft_sort_pll_degree  = 8;
+SELECT @@global.innodb_ft_sort_pll_degree;
++------------------------------------+
+| @@global.innodb_ft_sort_pll_degree |
++------------------------------------+
+|                                  8 |
++------------------------------------+
+
+SELECT @@innodb_ft_total_cache_size;
++------------------------------+
+| @@innodb_ft_total_cache_size |
++------------------------------+
+|                    640000000 |
++------------------------------+
+SELECT @@global.innodb_ft_total_cache_size;
++-------------------------------------+
+| @@global.innodb_ft_total_cache_size |
++-------------------------------------+
+|                           640000000 |
++-------------------------------------+
+SELECT @@session.innodb_ft_total_cache_size;
+ERROR HY000: Variable 'innodb_ft_total_cache_size' is a GLOBAL variable
+set global innodb_ft_total_cache_size  = 3200000;
+ERROR 42000: Variable 'innodb_ft_total_cache_size' can't be set to the value of '3200000'
+set global innodb_ft_total_cache_size  = 1600000001;
+ERROR 42000: Variable 'innodb_ft_total_cache_size' can't be set to the value of '1600000001'
+set global innodb_ft_total_cache_size  = 640000001;
+SELECT @@global.innodb_ft_total_cache_size;
++-------------------------------------+
+| @@global.innodb_ft_total_cache_size |
++-------------------------------------+
+|                           640000001 |
++-------------------------------------+
+
+SELECT @@mecab_rc_file;
++-----------------+
+| @@mecab_rc_file |
++-----------------+
+|                 |
++-----------------+
+SELECT @@global.mecab_rc_file;
++------------------------+
+| @@global.mecab_rc_file |
++------------------------+
+|                        |
++------------------------+
+SELECT @@session.mecab_rc_file;
+ERROR HY000: Variable 'mecab_rc_file' is a GLOBAL variable
+set global mecab_rc_file  = '/test';
+SELECT @@global.mecab_rc_file;
++------------------------+
+| @@global.mecab_rc_file |
++------------------------+
+| /test                  |
++------------------------+
+
+SELECT @@metadata_locks_cache_size;
++-----------------------------+
+| @@metadata_locks_cache_size |
++-----------------------------+
+|                        1024 |
++-----------------------------+
+SELECT @@global.metadata_locks_cache_size;
++------------------------------------+
+| @@global.metadata_locks_cache_size |
++------------------------------------+
+|                               1024 |
++------------------------------------+
+SELECT @@session.metadata_locks_cache_size;
+ERROR HY000: Variable 'metadata_locks_cache_size' is a GLOBAL variable
+set global metadata_locks_cache_size  = 0;
+ERROR 42000: Variable 'metadata_locks_cache_size' can't be set to the value of '0'
+set global metadata_locks_cache_size  = 1048577;
+ERROR 42000: Variable 'metadata_locks_cache_size' can't be set to the value of '1048577'
+set global metadata_locks_cache_size  = 2048;
+SELECT @@global.metadata_locks_cache_size;
++------------------------------------+
+| @@global.metadata_locks_cache_size |
++------------------------------------+
+|                               2048 |
++------------------------------------+
+
+SELECT @@metadata_locks_hash_instances;
++---------------------------------+
+| @@metadata_locks_hash_instances |
++---------------------------------+
+|                               8 |
++---------------------------------+
+SELECT @@global.metadata_locks_hash_instances;
++----------------------------------------+
+| @@global.metadata_locks_hash_instances |
++----------------------------------------+
+|                                      8 |
++----------------------------------------+
+SELECT @@session.metadata_locks_hash_instances;
+ERROR HY000: Variable 'metadata_locks_hash_instances' is a GLOBAL variable
+set global metadata_locks_hash_instances  = 0;
+ERROR 42000: Variable 'metadata_locks_hash_instances' can't be set to the value of '0'
+set global metadata_locks_hash_instances  = 1025;
+ERROR 42000: Variable 'metadata_locks_hash_instances' can't be set to the value of '1025'
+set global metadata_locks_hash_instances  = 1024;
+SELECT @@global.metadata_locks_hash_instances;
++----------------------------------------+
+| @@global.metadata_locks_hash_instances |
++----------------------------------------+
+|                                   1024 |
++----------------------------------------+
+
+SELECT @@innodb_temp_data_file_path;
++------------------------------+
+| @@innodb_temp_data_file_path |
++------------------------------+
+| ibtmp1:12M:autoextend        |
++------------------------------+
+SELECT @@global.innodb_temp_data_file_path;
++-------------------------------------+
+| @@global.innodb_temp_data_file_path |
++-------------------------------------+
+| ibtmp1:12M:autoextend               |
++-------------------------------------+
+SELECT @@session.innodb_temp_data_file_path;
+ERROR HY000: Variable 'innodb_temp_data_file_path' is a GLOBAL variable
+set global innodb_temp_data_file_path  = 'test';
+SELECT @@global.innodb_temp_data_file_path;
++-------------------------------------+
+| @@global.innodb_temp_data_file_path |
++-------------------------------------+
+| test                                |
++-------------------------------------+
+
+SELECT @@innodb_data_file_path;
++-------------------------+
+| @@innodb_data_file_path |
++-------------------------+
+| ibdata1:12M:autoextend  |
++-------------------------+
+SELECT @@global.innodb_data_file_path;
++--------------------------------+
+| @@global.innodb_data_file_path |
++--------------------------------+
+| ibdata1:12M:autoextend         |
++--------------------------------+
+SELECT @@session.innodb_data_file_path;
+ERROR HY000: Variable 'innodb_data_file_path' is a GLOBAL variable
+set global innodb_data_file_path  = 'test';
+SELECT @@global.innodb_data_file_path;
++--------------------------------+
+| @@global.innodb_data_file_path |
++--------------------------------+
+| test                           |
++--------------------------------+
+
+SELECT @@innodb_data_home_dir;
++------------------------+
+| @@innodb_data_home_dir |
++------------------------+
+|                        |
++------------------------+
+SELECT @@global.innodb_data_home_dir;
++-------------------------------+
+| @@global.innodb_data_home_dir |
++-------------------------------+
+|                               |
++-------------------------------+
+SELECT @@session.innodb_data_home_dir;
+ERROR HY000: Variable 'innodb_data_home_dir' is a GLOBAL variable
+set global innodb_data_home_dir  = 'test';
+SELECT @@global.innodb_data_home_dir;
++-------------------------------+
+| @@global.innodb_data_home_dir |
++-------------------------------+
+| test                          |
++-------------------------------+
+
+SELECT @@default_tmp_storage_engine;
++------------------------------+
+| @@default_tmp_storage_engine |
++------------------------------+
+| InnoDB                       |
++------------------------------+
+SELECT @@global.default_tmp_storage_engine;
++-------------------------------------+
+| @@global.default_tmp_storage_engine |
++-------------------------------------+
+| InnoDB                              |
++-------------------------------------+
+SELECT @@session.default_tmp_storage_engine;
++--------------------------------------+
+| @@session.default_tmp_storage_engine |
++--------------------------------------+
+| InnoDB                               |
++--------------------------------------+
+set global default_tmp_storage_engine  = 'test';
+ERROR 42000: Variable 'default_tmp_storage_engine' can't be set to the value of 'test'
+SELECT @@global.default_tmp_storage_engine;
++-------------------------------------+
+| @@global.default_tmp_storage_engine |
++-------------------------------------+
+| InnoDB                              |
++-------------------------------------+
+
+SELECT @@innodb_ft_enable_diag_print;
++-------------------------------+
+| @@innodb_ft_enable_diag_print |
++-------------------------------+
+|                             0 |
++-------------------------------+
+SELECT @@global.innodb_ft_enable_diag_print;
++--------------------------------------+
+| @@global.innodb_ft_enable_diag_print |
++--------------------------------------+
+|                                    0 |
++--------------------------------------+
+SELECT @@session.innodb_ft_enable_diag_print;
+ERROR HY000: Variable 'innodb_ft_enable_diag_print' is a GLOBAL variable
+set global innodb_ft_enable_diag_print  = 1;
+SELECT @@global.innodb_ft_enable_diag_print;
++--------------------------------------+
+| @@global.innodb_ft_enable_diag_print |
++--------------------------------------+
+|                                    1 |
++--------------------------------------+
+set global innodb_ft_enable_diag_print  = 'OFF';
+SELECT @@global.innodb_ft_enable_diag_print;
++--------------------------------------+
+| @@global.innodb_ft_enable_diag_print |
++--------------------------------------+
+|                                    0 |
++--------------------------------------+
+
+SELECT @@innodb_ft_num_word_optimize;
++-------------------------------+
+| @@innodb_ft_num_word_optimize |
++-------------------------------+
+|                          2000 |
++-------------------------------+
+SELECT @@global.innodb_ft_num_word_optimize;
++--------------------------------------+
+| @@global.innodb_ft_num_word_optimize |
++--------------------------------------+
+|                                 2000 |
++--------------------------------------+
+SELECT @@session.innodb_ft_num_word_optimize;
+ERROR HY000: Variable 'innodb_ft_num_word_optimize' is a GLOBAL variable
+set global innodb_ft_num_word_optimize  = 0;
+ERROR 42000: Variable 'innodb_ft_num_word_optimize' can't be set to the value of '0'
+set global innodb_ft_num_word_optimize  = 1000000;
+ERROR 42000: Variable 'innodb_ft_num_word_optimize' can't be set to the value of '1000000'
+set global innodb_ft_num_word_optimize  = 1010;
+SELECT @@global.innodb_ft_num_word_optimize;
++--------------------------------------+
+| @@global.innodb_ft_num_word_optimize |
++--------------------------------------+
+|                                 1010 |
++--------------------------------------+
+
+SELECT @@innodb_ft_result_cache_limit;
++--------------------------------+
+| @@innodb_ft_result_cache_limit |
++--------------------------------+
+|                     2000000000 |
++--------------------------------+
+SELECT @@global.innodb_ft_result_cache_limit;
++---------------------------------------+
+| @@global.innodb_ft_result_cache_limit |
++---------------------------------------+
+|                            2000000000 |
++---------------------------------------+
+SELECT @@session.innodb_ft_result_cache_limit;
+ERROR HY000: Variable 'innodb_ft_result_cache_limit' is a GLOBAL variable
+set global innodb_ft_result_cache_limit  = 100000;
+ERROR 42000: Variable 'innodb_ft_result_cache_limit' can't be set to the value of '100000'
+set global innodb_ft_result_cache_limit  = 42949672950;
+ERROR 42000: Variable 'innodb_ft_result_cache_limit' can't be set to the value of '42949672950'
+set global innodb_ft_result_cache_limit  = 2000000001;
+SELECT @@global.innodb_ft_result_cache_limit;
++---------------------------------------+
+| @@global.innodb_ft_result_cache_limit |
++---------------------------------------+
+|                            2000000001 |
++---------------------------------------+
+
+SELECT @@innodb_ft_server_stopword_table;
++-----------------------------------+
+| @@innodb_ft_server_stopword_table |
++-----------------------------------+
+|                                   |
++-----------------------------------+
+SELECT @@global.innodb_ft_server_stopword_table;
++------------------------------------------+
+| @@global.innodb_ft_server_stopword_table |
++------------------------------------------+
+|                                          |
++------------------------------------------+
+SELECT @@session.innodb_ft_server_stopword_table;
+ERROR HY000: Variable 'innodb_ft_server_stopword_table' is a GLOBAL variable
+set global innodb_ft_server_stopword_table  = 'test';
+SELECT @@global.innodb_ft_server_stopword_table;
++------------------------------------------+
+| @@global.innodb_ft_server_stopword_table |
++------------------------------------------+
+| test                                     |
++------------------------------------------+
+
+SELECT @@innodb_optimize_fulltext_only;
++---------------------------------+
+| @@innodb_optimize_fulltext_only |
++---------------------------------+
+|                               0 |
++---------------------------------+
+SELECT @@global.innodb_optimize_fulltext_only;
++----------------------------------------+
+| @@global.innodb_optimize_fulltext_only |
++----------------------------------------+
+|                                      0 |
++----------------------------------------+
+SELECT @@session.innodb_optimize_fulltext_only;
+ERROR HY000: Variable 'innodb_optimize_fulltext_only' is a GLOBAL variable
+set global innodb_optimize_fulltext_only  = 1;
+SELECT @@global.innodb_optimize_fulltext_only;
++----------------------------------------+
+| @@global.innodb_optimize_fulltext_only |
++----------------------------------------+
+|                                      1 |
++----------------------------------------+
+set global innodb_optimize_fulltext_only  = 'OFF';
+SELECT @@global.innodb_optimize_fulltext_only;
++----------------------------------------+
+| @@global.innodb_optimize_fulltext_only |
++----------------------------------------+
+|                                      0 |
++----------------------------------------+
+
+SELECT @@max_tmp_tables;
++------------------+
+| @@max_tmp_tables |
++------------------+
+|               32 |
++------------------+
+SELECT @@global.max_tmp_tables;
++-------------------------+
+| @@global.max_tmp_tables |
++-------------------------+
+|                      32 |
++-------------------------+
+SELECT @@session.max_tmp_tables;
+ERROR HY000: Variable 'max_tmp_tables' is a GLOBAL variable
+set global max_tmp_tables  = 23;
+SELECT @@global.max_tmp_tables;
++-------------------------+
+| @@global.max_tmp_tables |
++-------------------------+
+|                      23 |
++-------------------------+
+
+SELECT @@innodb_tmpdir;
++-----------------+
+| @@innodb_tmpdir |
++-----------------+
+|                 |
++-----------------+
+SELECT @@global.innodb_tmpdir;
++------------------------+
+| @@global.innodb_tmpdir |
++------------------------+
+|                        |
++------------------------+
+SELECT @@session.innodb_tmpdir;
++-------------------------+
+| @@session.innodb_tmpdir |
++-------------------------+
+|                         |
++-------------------------+
+set global innodb_tmpdir  = 'test';
+SELECT @@global.innodb_tmpdir;
++------------------------+
+| @@global.innodb_tmpdir |
++------------------------+
+| test                   |
++------------------------+

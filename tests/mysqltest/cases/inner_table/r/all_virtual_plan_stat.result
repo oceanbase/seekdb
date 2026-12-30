@@ -1,0 +1,111 @@
+
+desc oceanbase.__all_virtual_plan_stat;
+Field	Type	Null	Key	Default	Extra
+plan_id	bigint(20)	NO		NULL	
+sql_id	varchar(32)	NO		NULL	
+type	bigint(20)	NO		NULL	
+is_bind_sensitive	bigint(20)	NO		NULL	
+is_bind_aware	bigint(20)	NO		NULL	
+statement	longtext	NO		NULL	
+query_sql	longtext	NO		NULL	
+special_params	varchar(4096)	NO		NULL	
+param_infos	longtext	NO		NULL	
+sys_vars	varchar(4096)	NO		NULL	
+configs	varchar(4096)	NO		NULL	
+plan_hash	bigint(20) unsigned	NO		NULL	
+first_load_time	timestamp(6)	NO		NULL	
+schema_version	bigint(20)	NO		NULL	
+last_active_time	timestamp(6)	NO		NULL	
+avg_exe_usec	bigint(20)	NO		NULL	
+slowest_exe_time	timestamp(6)	NO		NULL	
+slowest_exe_usec	bigint(20)	NO		NULL	
+slow_count	bigint(20)	NO		NULL	
+hit_count	bigint(20)	NO		NULL	
+plan_size	bigint(20)	NO		NULL	
+executions	bigint(20)	NO		NULL	
+disk_reads	bigint(20)	NO		NULL	
+direct_writes	bigint(20)	NO		NULL	
+buffer_gets	bigint(20)	NO		NULL	
+application_wait_time	bigint(20) unsigned	NO		NULL	
+concurrency_wait_time	bigint(20) unsigned	NO		NULL	
+user_io_wait_time	bigint(20) unsigned	NO		NULL	
+rows_processed	bigint(20)	NO		NULL	
+elapsed_time	bigint(20) unsigned	NO		NULL	
+cpu_time	bigint(20) unsigned	NO		NULL	
+outline_version	bigint(20)	NO		NULL	
+outline_id	bigint(20)	NO		NULL	
+outline_data	longtext	NO		NULL	
+acs_sel_info	longtext	NO		NULL	
+table_scan	tinyint(4)	NO		NULL	
+db_id	bigint(20) unsigned	NO		NULL	
+timeout_count	bigint(20)	NO		NULL	
+ps_stmt_id	bigint(20)	NO		NULL	
+delayed_px_querys	bigint(20)	NO		NULL	
+sessid	bigint(20) unsigned	NO		NULL	
+temp_tables	longtext	NO		NULL	
+object_type	longtext	NO		NULL	
+enable_bf_cache	tinyint(4)	NO		NULL	
+bf_filter_cnt	bigint(20)	NO		NULL	
+bf_access_cnt	bigint(20)	NO		NULL	
+enable_row_cache	tinyint(4)	NO		NULL	
+row_cache_hit_cnt	bigint(20)	NO		NULL	
+row_cache_miss_cnt	bigint(20)	NO		NULL	
+enable_fuse_row_cache	tinyint(4)	NO		NULL	
+fuse_row_cache_hit_cnt	bigint(20)	NO		NULL	
+fuse_row_cache_miss_cnt	bigint(20)	NO		NULL	
+hints_info	longtext	NO		NULL	
+hints_all_worked	tinyint(4)	NO		NULL	
+pl_schema_id	bigint(20) unsigned	NO		NULL	
+is_batched_multi_stmt	tinyint(4)	NO		NULL	
+object_status	bigint(20)	NO		NULL	
+rule_name	varchar(256)	NO		NULL	
+is_in_pc	tinyint(4)	NO		NULL	
+compile_time	bigint(20) unsigned	NO		NULL	
+pl_evict_version	bigint(20)	NO		NULL	
+first_get_plan_time	bigint(20)	NO		NULL	
+first_exe_usec	bigint(20)	NO		NULL	
+alter system flush plan cache;
+set autocommit = 0;
+//connect not system tenant
+drop database if exists plan_stat_db;
+create database plan_stat_db;
+use plan_stat_db;
+create table xy_tb(c1 int primary key, c2 int);
+
+//测试plan cache statement
+//test correct sql
+select 1+1 as xy_sum;
+xy_sum
+2
+select statement from oceanbase.V$OB_PLAN_CACHE_PLAN_STAT where statement = 'select ?+? as xy_sum';
+statement
+select ?+? as xy_sum
+
+select * from xy_tb;
+c1	c2
+// expect HIT_COUNT = 0
+select STATEMENT,HIT_COUNT from oceanbase.V$OB_PLAN_CACHE_PLAN_STAT where STATEMENT = 'select * from xy_tb';
+STATEMENT	HIT_COUNT
+select * from xy_tb	0
+drop table xy_tb;
+drop database plan_stat_db;
+commit;
+set autocommit = 1;
+set autocommit = 0;
+//connect system tenant
+drop database if exists plan_stat_sys_db;
+create database plan_stat_sys_db;
+use plan_stat_sys_db;
+create table xy_sys_tb(c1 int primary key, c2 int);
+select * from xy_sys_tb;
+// expect HIT_COUNT = 0
+select type, statement,hit_count from oceanbase.__all_virtual_plan_stat where statement = 'select * from xy_tb';
+type	statement	hit_count
+1	select * from xy_tb	0
+commit;
+select /*+query_timeout(1000000)*/ sleep(20) from dual;
+ERROR HY000: Timeout, query has reached the maximum query timeout: 1000000(us), maybe you can adjust the session variable ob_query_timeout or query_timeout hint, and try again.
+select query_sql, executions, timeout_count from oceanbase.__all_virtual_plan_stat where query_sql = 'select /*+query_timeout(1000000)*/ sleep(20) from dual';
+query_sql	executions	timeout_count
+select /*+query_timeout(1000000)*/ sleep(20) from dual	1	1
+set autocommit = 1;

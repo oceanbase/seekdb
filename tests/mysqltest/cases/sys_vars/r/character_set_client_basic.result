@@ -1,0 +1,166 @@
+SET @global_start_value = @@global.character_set_client;
+SELECT @global_start_value;
+@global_start_value
+utf8mb4
+SET @session_start_value = @@character_set_client;
+SELECT @session_start_value;
+@session_start_value
+utf8mb4
+SET @session_start_value = @@local.character_set_client;
+SELECT @session_start_value;
+@session_start_value
+utf8mb4
+SET @session_start_value = @@session.character_set_client;
+SELECT @session_start_value;
+@session_start_value
+utf8mb4
+'#--------------------FN_DYNVARS_010_01------------------#'
+SELECT character_set_client;
+ERROR 42S22: Unknown column 'character_set_client' in 'field list'
+SET character_set_client=utf8;
+SELECT @@session.character_set_client;
+@@session.character_set_client
+utf8mb4
+SET global.character_set_client=utf8;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.character_set_client=utf8' at line 1
+SET session character_set_client=utf8;
+SELECT session character_set_client;
+ERROR 42S22: Unknown column 'session' in 'field list'
+SET global character_set_client=utf8;
+SELECT global character_set_client;
+ERROR 42S22: Unknown column 'global' in 'field list'
+'#--------------------FN_DYNVARS_010_02-------------------------#'
+SET @@character_set_client = DEFAULT;
+SELECT @@character_set_client AS DEFAULT_VALUE;
+DEFAULT_VALUE
+utf8mb4
+SET @@global.character_set_client = DEFAULT;
+SELECT @@global.character_set_client;
+@@global.character_set_client
+utf8mb4
+'#--------------------FN_DYNVARS_010_03-------------------------#'
+SET @@session.character_set_client = utf8;
+SELECT @@session.character_set_client;
+@@session.character_set_client
+utf8mb4
+SELECT @@global.character_set_client;
+@@global.character_set_client
+utf8mb4
+SELECT @@session.character_set_client AS res_is_utf8;
+res_is_utf8
+utf8mb4
+SELECT @@session.character_set_client;
+@@session.character_set_client
+utf8mb4
+SELECT @@global.character_set_client AS res_is_latin2;
+res_is_latin2
+utf8mb4
+SELECT @@global.character_set_client=@@session.character_set_client
+AS res_is_false;
+res_is_false
+1
+'#--------------------FN_DYNVARS_010_04-------------------------#'
+SELECT @@character_set_client = @@session.character_set_client AS res;
+res
+1
+SELECT @@character_set_client = @@local.character_set_client AS res;
+res
+1
+'#--------------------FN_DYNVARS_010_05-------------------------#'
+SET @@character_set_client = utf8 + binary;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use; unexpected end of input at line 1
+'#--------------------FN_DYNVARS_010_06-------------------------#'
+SET @@character_set_client = utf8;
+SELECT @@character_set_client;
+@@character_set_client
+utf8mb4
+SET @@character_set_client = utf8mb4;
+SELECT @@character_set_client;
+@@character_set_client
+utf8mb4
+SET @@character_set_client = ucs2;
+ERROR 42000: Unknown character set: 'ucs2'
+SET @@character_set_client = utf32;
+ERROR 42000: Unknown character set: 'utf32'
+'#--------------------FN_DYNVARS_010_07-------------------------#'
+'#--------------------FN_DYNVARS_010_08-------------------------#'
+SET @@character_set_client = UTF8;
+SELECT @@character_set_client;
+@@character_set_client
+utf8mb4
+SET @@character_set_client = utf8;
+SELECT @@character_set_client;
+@@character_set_client
+utf8mb4
+SET @@global.character_set_client = uTf8;
+SELECT @@global.character_set_client;
+@@global.character_set_client
+utf8mb4
+'#--------------------FN_DYNVARS_010_09-------------------------#'
+'#--------------------FN_DYNVARS_010_10-------------------------#'
+SET @@character_set_client = abc;
+ERROR 42000: Unknown character set: 'abc'
+SET @@character_set_client = 1utf8;
+ERROR 42000: Unknown character set: '1utf8'
+SET @@character_set_client = 1.1;
+ERROR 42000: Incorrect argument type to variable 'character_set_client'
+SET @@character_set_client = -1;
+ERROR 42000: Unknown character set: '-1'
+SET @@character_set_client = '';
+ERROR 42000: Unknown character set: ''
+SET @@character_set_client = 'utf';
+ERROR 42000: Unknown character set: 'utf'
+SET @@character_set_client = ON;
+ERROR 42000: Unknown character set: 'ON'
+'#--------------------FN_DYNVARS_010_11-------------------------#'
+SET @@global.character_set_client = abc;
+ERROR 42000: Unknown character set: 'abc'
+SET @@global.character_set_client = 1utf8;
+ERROR 42000: Unknown character set: '1utf8'
+SET @@global.character_set_client = 0;
+ERROR 42000: Unknown character set: '0'
+SET @@global.character_set_client = 1.1;
+ERROR 42000: Incorrect argument type to variable 'character_set_client'
+SET @@global.character_set_client = -1;
+ERROR 42000: Unknown character set: '-1'
+SET @@global.character_set_client = '';
+ERROR 42000: Unknown character set: ''
+SET @@global.character_set_client = 'utf';
+ERROR 42000: Unknown character set: 'utf'
+SET @@global.character_set_client = ON;
+ERROR 42000: Unknown character set: 'ON'
+'#--------------------FN_DYNVARS_010_12-------------------------#'
+SELECT @@global.character_set_client =
+(SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.GLOBAL_VARIABLES
+WHERE VARIABLE_NAME='character_set_client') AS res;
+res
+1
+SELECT @@global.character_set_client =
+(SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.GLOBAL_VARIABLES
+WHERE VARIABLE_NAME='character_set_client') AS res;
+res
+1
+'#--------------------FN_DYNVARS_010_13-------------------------#'
+SELECT @@character_set_client =
+(SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.SESSION_VARIABLES
+WHERE VARIABLE_NAME='character_set_client') AS res;
+res
+1
+SELECT @@local.character_set_client =
+(SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.SESSION_VARIABLES
+WHERE VARIABLE_NAME='character_set_client') AS res;
+res
+1
+SELECT @@session.character_set_client =
+(SELECT VARIABLE_VALUE FROM INFORMATION_SCHEMA.SESSION_VARIABLES
+WHERE VARIABLE_NAME='character_set_client') AS res;
+res
+1
+SET @@global.character_set_client = @global_start_value;
+SELECT @@global.character_set_client;
+@@global.character_set_client
+utf8mb4
+SET @@session.character_set_client = @session_start_value;
+SELECT @@session.character_set_client;
+@@session.character_set_client
+utf8mb4

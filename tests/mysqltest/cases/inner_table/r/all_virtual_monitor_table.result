@@ -1,0 +1,10 @@
+use oceanbase;
+desc __all_virtual_disk_stat;
+Field	Type	Null	Key	Default	Extra
+total_size	bigint(20)	NO		NULL	
+used_size	bigint(20)	NO		NULL	
+free_size	bigint(20)	NO		NULL	
+allocated_size	bigint(20)	NO		NULL	
+select count(*) >= 1 from oceanbase.__all_virtual_disk_stat;
+count(*) >= 1
+1

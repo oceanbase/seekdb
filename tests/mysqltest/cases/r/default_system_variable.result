@@ -1,0 +1,108 @@
+1
+select @@collation_database;
+@@collation_database
+utf8mb4_general_ci
+3
+select @@character_set_database;
+@@character_set_database
+utf8mb4
+4
+select @@ob_enable_transformation;
+@@ob_enable_transformation
+1
+6
+select @@auto_increment_offset;
+@@auto_increment_offset
+1
+7
+select @@character_set_results;
+@@character_set_results
+utf8mb4
+8
+select @@ob_enable_plan_cache;
+@@ob_enable_plan_cache
+1
+9
+select @@time_zone;
+@@time_zone
++08:00
+10
+select @@character_set_client;
+@@character_set_client
+utf8mb4
+12
+select @@wait_timeout;
+@@wait_timeout
+28800
+14
+select @@character_set_server;
+@@character_set_server
+utf8mb4
+15
+select @@ob_read_consistency;
+@@ob_read_consistency
+STRONG
+1193
+select @@ob_default_partition_size;
+ERROR HY000: Unknown system variable 'ob_default_partition_size'
+17
+select @@ob_log_level;
+@@ob_log_level
+disabled
+18
+select @@last_insert_id;
+@@last_insert_id
+0
+19
+select @@collation_connection;
+@@collation_connection
+utf8mb4_general_ci
+21
+select @@collation_server;
+@@collation_server
+utf8mb4_general_ci
+22
+select @@autocommit;
+@@autocommit
+1
+23
+select @@auto_increment_increment;
+@@auto_increment_increment
+1
+24
+select @@max_allowed_packet;
+@@max_allowed_packet
+16777216
+25
+select @@sql_mode;
+@@sql_mode
+STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER
+26
+select @@tx_isolation;
+@@tx_isolation
+READ-COMMITTED
+27
+select @@interactive_timeout;
+@@interactive_timeout
+28800
+28
+select @@ob_query_timeout;
+@@ob_query_timeout
+10000000
+29
+select @@ob_trx_timeout;
+@@ob_trx_timeout
+86400000000
+30
+select @@ob_default_index_partition_size;
+ERROR HY000: Unknown system variable 'ob_default_index_partition_size'
+31
+select @@character_set_connection;
+@@character_set_connection
+utf8mb4
+select @@ob_disable_create_sys_table;
+ERROR HY000: Unknown system variable 'ob_disable_create_sys_table'
+32
+select @@ob_enable_aggregation_pushdown;
+@@ob_enable_aggregation_pushdown
+1

@@ -1,0 +1,17 @@
+#tags: views
+#description:
+# __all_virtual_kvcache_info replaces the removed tenant-scoped KV-cache views.
+
+--disable_abort_on_error
+
+connect (sys,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+
+connection sys;
+# case 1: current-runtime KV-cache metadata
+DESC oceanbase.__all_virtual_kvcache_info;
+SELECT count(*) >= 1 FROM oceanbase.__all_virtual_kvcache_info;
+
+# case 2: other database can access
+USE TEST;
+
+SELECT count(*) >= 1 FROM oceanbase.__all_virtual_kvcache_info;

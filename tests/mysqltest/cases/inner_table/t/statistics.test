@@ -1,0 +1,32 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : test information_schema.statistics
+--disable_warnings
+drop database if exists hualong;
+--enable_warnings
+create database hualong;
+
+use hualong;
+--disable_warnings
+drop table if exists tc1, tc2;
+--enable_warnings
+create table tc1 (c1 int primary key, c2 int, unique (c1), index idx (c1, c2));
+--disable_query_log
+set ob_query_timeout = 30000000;
+--enable_query_log
+select * from information_schema.statistics where table_name = 'tc1';
+select table_name, index_name from information_schema.statistics where table_name = 'tc1' order by 1, 2;
+desc information_schema.statistics;
+alter table tc1 add unique index idx2(c1);
+select table_name, index_name from information_schema.statistics where table_name = 'tc1' order by 1, 2;
+create table tc2 (c1 int);
+select table_name, index_name from information_schema.statistics where table_name = 'tc2' ;
+create table hidden_t1(c1 int,c2 int,c3 int, unique index (c1));
+create table hidden_t4(c4 int, index(c4));
+select * from information_schema.statistics where table_name = 'hidden_t1';
+select * from information_schema.statistics where table_name = 'hidden_t4';
+drop table tc1, tc2, hidden_t1, hidden_t4;
+desc information_schema.statistics;
+
+drop database hualong;

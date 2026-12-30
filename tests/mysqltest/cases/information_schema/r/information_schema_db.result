@@ -1,0 +1,168 @@
+drop table if exists t1,t2,t3;
+drop view if exists v1,v2;
+drop user mysqltest_1;
+use INFORMATION_SCHEMA;
+show tables where Tables_in_information_schema NOT LIKE 'Innodb%';
+Tables_in_information_schema
+CHARACTER_SETS
+CHECK_CONSTRAINTS
+COLLATIONS
+COLLATION_CHARACTER_SET_APPLICABILITY
+COLUMNS
+COLUMN_PRIVILEGES
+ENABLED_ROLES
+ENGINES
+GLOBAL_STATUS
+GLOBAL_VARIABLES
+KEY_COLUMN_USAGE
+NDB_TRANSID_MYSQL_CONNECTION_MAP
+OPTIMIZER_TRACE
+PARAMETERS
+PARTITIONS
+PROCESSLIST
+PROFILING
+REFERENTIAL_CONSTRAINTS
+ROLE_COLUMN_GRANTS
+ROLE_ROUTINE_GRANTS
+ROLE_TABLE_GRANTS
+ROUTINES
+SCHEMATA
+SCHEMA_PRIVILEGES
+SESSION_STATUS
+SESSION_VARIABLES
+STATISTICS
+ST_GEOMETRY_COLUMNS
+ST_SPATIAL_REFERENCE_SYSTEMS
+TABLES
+TABLESPACES
+TABLE_CONSTRAINTS
+TABLE_PRIVILEGES
+TRIGGERS
+USER_PRIVILEGES
+VIEWS
+VIEW_TABLE_USAGE
+show tables from INFORMATION_SCHEMA like 'T%';
+Tables_in_information_schema (T%)
+TABLES
+TABLESPACES
+TABLE_CONSTRAINTS
+TABLE_PRIVILEGES
+TRIGGERS
+create database if not exists `inf%`;
+create database if not exists mbase;
+use `inf%`;
+show tables;
+Tables_in_inf%
+create user mysqltest_1 identified by 'mysqltest_1';
+grant all privileges on `inf%`.* to 'mysqltest_1';
+grant all privileges on `mbase`.* to 'mysqltest_1';
+drop table if exists t1;
+Warnings:
+Note	1051	Unknown table 'inf%.t1'
+create table t1 (f1 int);
+use mbase;
+drop table if exists t1;
+Warnings:
+Note	1051	Unknown table 'mbase.t1'
+create table t1
+(f1 int(10) unsigned not null,
+f2 varchar(100) not null,
+primary key (f1), unique key (f2));
+select * from information_schema.tables;
+use `inf%`;
+drop user mysqltest_1;
+drop table t1;
+drop database `inf%`;
+drop database mbase;
+use test;
+create table t1 (i int);
+create table t2 (id int);
+drop table t2;
+select table_name, table_type, table_comment from information_schema.tables
+where table_schema='test' and table_name='t1';
+table_name	table_type	table_comment
+t1	BASE TABLE	
+drop table t1;
+select table_name, table_type, table_comment from information_schema.tables
+where table_schema='test' and table_name = 't1';
+table_name	table_type	table_comment
+drop database if exists testdb_1;
+create database if not exists  testdb_1;
+drop user testdb_1;
+drop user testdb_2;
+create user testdb_1;
+grant all on testdb_1.* to testdb_1 with grant option;
+create user testdb_2;
+grant all on test.* to testdb_2 with grant option;
+use testdb_1;
+drop table if exists t1;
+drop view if exists v1,v5,v6;
+create table t1 (f1 char(4));
+create view v1 as select f1 from t1;
+grant insert on v1 to testdb_2;
+create view v5 as select f1 from t1;
+grant select, show view on v5 to testdb_2;
+use testdb_1;
+create view v6 as select f1 from t1;
+grant select, show view on v6 to testdb_2;
+show fields from testdb_1.v6;
+Field	Type	Null	Key	Default	Extra
+f1	char(4)	YES		NULL	
+show create view testdb_1.v6;
+View	Create View	character_set_client	collation_connection
+v6	CREATE VIEW `v6` AS select `testdb_1`.`t1`.`f1` AS `f1` from `testdb_1`.`t1`	utf8mb4	utf8mb4_general_ci
+drop table if exists t3;
+drop view if exists v3;
+create table t3 (f1 char(4), f2 char(4));
+create view v3 as select f1,f2 from t3;
+select * from  testdb_1.v5;
+f1
+show fields from testdb_1.v5;
+Field	Type	Null	Key	Default	Extra
+f1	char(4)	YES		NULL	
+show create view testdb_1.v5;
+View	Create View	character_set_client	collation_connection
+v5	CREATE VIEW `v5` AS select `testdb_1`.`t1`.`f1` AS `f1` from `testdb_1`.`t1`	utf8mb4	utf8mb4_general_ci
+show fields from testdb_1.v6;
+Field	Type	Null	Key	Default	Extra
+f1	char(4)	YES		NULL	
+show create view testdb_1.v6;
+View	Create View	character_set_client	collation_connection
+v6	CREATE VIEW `v6` AS select `testdb_1`.`t1`.`f1` AS `f1` from `testdb_1`.`t1`	utf8mb4	utf8mb4_general_ci
+revoke select,show view on v5 from testdb_2;
+use testdb_1;
+revoke select,show view on v6 from testdb_2;
+select table_name from information_schema.columns a
+where a.table_name = 'v2';
+table_name
+select view_definition from information_schema.views a
+where a.table_name = 'v2';
+view_definition
+select view_definition from information_schema.views a
+where a.table_name = 'testdb_1.v1';
+view_definition
+use test;
+drop view testdb_1.v1;
+drop database testdb_1;
+drop user testdb_1;
+drop user testdb_2;
+create database testdb_1;
+create table testdb_1.t1 (a int);
+create view testdb_1.v1 as select * from testdb_1.t1;
+create user mysqltest_1 identified by 'mysqltest_1';
+grant show view on testdb_1.* to mysqltest_1;
+grant select on testdb_1.v1 to mysqltest_1;
+select table_schema, table_name, view_definition from information_schema.views
+where table_name='v1' and table_schema='testdb_1';
+table_schema	table_name	view_definition
+testdb_1	v1	select `testdb_1`.`t1`.`a` AS `a` from `testdb_1`.`t1`
+show create view testdb_1.v1;
+View	Create View	character_set_client	collation_connection
+v1	CREATE VIEW `v1` AS select `testdb_1`.`t1`.`a` AS `a` from `testdb_1`.`t1`	utf8mb4	utf8mb4_general_ci
+revoke select on testdb_1.v1 from mysqltest_1;
+select table_schema, table_name, view_definition from information_schema.views
+where table_name='v1' and table_schema='testdb_1';
+table_schema	table_name	view_definition
+testdb_1	v1	select `testdb_1`.`t1`.`a` AS `a` from `testdb_1`.`t1`
+drop user mysqltest_1;
+drop database testdb_1;

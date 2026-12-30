@@ -1,0 +1,86 @@
+DROP TABLE IF EXISTS engine_compat, engine_compat_quoted, engine_compat_dquoted, engine_compat_myisam;
+SELECT @@session.default_storage_engine, @@global.default_storage_engine;
+@@session.default_storage_engine	@@global.default_storage_engine
+InnoDB	InnoDB
+SHOW SESSION VARIABLES LIKE 'default_storage_engine';
+Variable_name	Value
+default_storage_engine	InnoDB
+SHOW GLOBAL VARIABLES LIKE 'default_storage_engine';
+Variable_name	Value
+default_storage_engine	InnoDB
+SHOW ENGINES;
+ENGINE	SUPPORT	COMMENT	TRANSACTIONS	SAVEPOINTS
+InnoDB	DEFAULT	Supports transactions	YES	YES
+CREATE TABLE engine_compat (c1 INT) ENGINE=iNnOdB;
+Warnings:
+Warning	1286	Unknown storage engine 'iNnOdB'
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1286	Unknown storage engine 'iNnOdB'
+SHOW CREATE TABLE engine_compat;
+Table	Create Table
+engine_compat	CREATE TABLE `engine_compat` (
+  `c1` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SHOW TABLE STATUS LIKE 'engine_compat';
+Name	Engine	Version	Row_format	Rows	Avg_row_length	Data_length	Max_data_length	Index_length	Data_free	Auto_increment	Create_time	Update_time	Check_time	Collation	Checksum	Create_options	Comment
+engine_compat	oceanbase	#	#	#	#	#	#	#	#	#	#	#	#	#	#	#	#
+SELECT ENGINE FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'engine_compat';
+ENGINE
+InnoDB
+CREATE TABLE engine_compat_quoted (c1 INT) ENGINE='InNoDb';
+Warnings:
+Warning	1286	Unknown storage engine 'InNoDb'
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1286	Unknown storage engine 'InNoDb'
+CREATE TABLE engine_compat_dquoted (c1 INT) ENGINE="innodb";
+Warnings:
+Warning	1286	Unknown storage engine 'innodb'
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1286	Unknown storage engine 'innodb'
+CREATE TABLE engine_compat_myisam (c1 INT) ENGINE=MyISAM;
+Warnings:
+Warning	1286	Unknown storage engine 'MyISAM'
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1286	Unknown storage engine 'MyISAM'
+SHOW CREATE TABLE engine_compat_myisam;
+Table	Create Table
+engine_compat_myisam	CREATE TABLE `engine_compat_myisam` (
+  `c1` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE engine_bad (c1 INT) ENGINE='MEMORY';
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near ''MEMORY'' at line 1
+CREATE TABLE engine_bad (c1 INT) ENGINE=FEDERATED;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'FEDERATED' at line 1
+CREATE TABLE engine_bad (c1 INT) ENGINE=MERGE;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'MERGE' at line 1
+CREATE TABLE engine_bad (c1 INT) ENGINE=NDB;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'NDB' at line 1
+CREATE TABLE engine_bad (c1 INT) ENGINE=CSV;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'CSV' at line 1
+CREATE TABLE engine_bad (c1 INT) ENGINE=ARCHIVE;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'ARCHIVE' at line 1
+SET SESSION default_storage_engine='innodb';
+SELECT @@session.default_storage_engine;
+@@session.default_storage_engine
+InnoDB
+SET GLOBAL default_storage_engine='InNoDb';
+SELECT @@global.default_storage_engine;
+@@global.default_storage_engine
+InnoDB
+SET SESSION default_storage_engine=DEFAULT;
+SET GLOBAL default_storage_engine=DEFAULT;
+SELECT @@session.default_storage_engine, @@global.default_storage_engine;
+@@session.default_storage_engine	@@global.default_storage_engine
+InnoDB	InnoDB
+SET SESSION default_storage_engine='MyISAM';
+ERROR 42000: Variable 'default_storage_engine' can't be set to the value of 'MyISAM'
+SET GLOBAL default_storage_engine='MEMORY';
+ERROR 42000: Variable 'default_storage_engine' can't be set to the value of 'MEMORY'
+SET SESSION default_storage_engine=0;
+ERROR 42000: Incorrect argument type to variable 'default_storage_engine'
+DROP TABLE engine_compat, engine_compat_quoted, engine_compat_dquoted, engine_compat_myisam;

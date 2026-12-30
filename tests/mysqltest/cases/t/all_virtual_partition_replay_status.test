@@ -1,0 +1,11 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+# description: test for __all_virtual_replay_stat
+#
+connect (conn1,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection conn1;
+select table_name from oceanbase.__all_table where table_name = '__all_virtual_replay_stat';
+use oceanbase;
+desc __all_virtual_replay_stat;
+select * from __all_virtual_replay_stat where 1 = 0;

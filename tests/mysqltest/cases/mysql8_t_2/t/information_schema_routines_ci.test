@@ -1,0 +1,8 @@
+#description: mysql case迁移
+#tags: ddl,dml,pl
+
+
+#obmysqltest# ob 不支持 lower_case_file_system 系统变量。
+#--source include/have_case_insensitive_file_system.inc
+--let $require_case_insensitive_file_system = 1
+--source cases/mysql8_t_2/t/information_schema_routines.test

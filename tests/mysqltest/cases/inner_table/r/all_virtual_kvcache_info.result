@@ -1,0 +1,12 @@
+use oceanbase;
+desc __all_virtual_kvcache_info;
+Field	Type	Null	Key	Default	Extra
+cache_name	varchar(128)	NO		NULL	
+cache_id	bigint(20)	NO		NULL	
+cache_size	bigint(20)	NO		NULL	
+kv_cnt	bigint(20)	NO		NULL	
+hit_ratio	decimal(38,3)	NO		NULL	
+total_put_cnt	bigint(20)	NO		NULL	
+total_hit_cnt	bigint(20)	NO		NULL	
+total_miss_cnt	bigint(20)	NO		NULL	
+succeed
