@@ -665,9 +665,13 @@ def create_handler(state):
                     )
                     return
 
-                status, response_body, response_headers = self._call_upstream(raw, request_id)
-                event["upstream_called"] = 1
-                event["upstream_status"] = status
+                with self._open_upstream(raw, request_id) as response:
+                    # The status is known even if reading the body fails.
+                    status = response.status
+                    event["upstream_called"] = 1
+                    event["upstream_status"] = status
+                    response_body = response.read()
+                    response_headers = dict(response.headers.items())
                 event.update(extract_usage(response_body, request_model, state.config))
                 if 200 <= status <= 299 and state.choose_disconnect_after(faults):
                     event["fault_type"] = "disconnect_after"
@@ -698,7 +702,7 @@ def create_handler(state):
             finally:
                 record_event()
 
-        def _call_upstream(self, raw, request_id):
+        def _open_upstream(self, raw, request_id):
             headers = {
                 "Content-Type": self.headers.get("Content-Type", "application/json"),
                 "Accept": "application/json",
@@ -715,15 +719,13 @@ def create_handler(state):
                 method="POST",
             )
             try:
-                response = urlopen(
+                return urlopen(
                     request,
                     timeout=state.config["upstream"]["timeout_seconds"],
                 )
             except HTTPError as error:
                 # An error response can also be truncated while reading its body.
-                response = error
-            with response:
-                return response.status, response.read(), dict(response.headers.items())
+                return error
 
         def _read_json_body(self):
             content_length = self.headers.get("Content-Length")
