@@ -67,7 +67,7 @@ impl Execution<'_> {
                 .into())
             }
             Datum::Scalar(oid, _) | Datum::Named(oid, ..) | Datum::Container(oid, ..) => *oid,
-            Datum::Row(oid, _) => *oid,
+            Datum::Row(..) => Oid::RECORD,
         };
         let Some(element) = element_type(resolver, ty)? else {
             let name = resolver.format_type(ty, None)?;
@@ -154,7 +154,7 @@ impl Execution<'_> {
                 )
                 .into())
             }
-            Datum::Row(_, fields) => fields,
+            Datum::Row(..) => return self.assign_row(target, value, true),
             Datum::Named(..) => value
                 .fields(resolver)?
                 .into_iter()
@@ -165,7 +165,7 @@ impl Execution<'_> {
                 })
                 .collect(),
         };
-        self.assign_row(target, Datum::Row(Oid::RECORD, fields), true)
+        self.assign_row(target, Datum::Row(Default::default(), fields), true)
     }
 
     pub(super) fn foreach<T>(

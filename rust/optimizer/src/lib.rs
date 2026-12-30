@@ -38,7 +38,9 @@ pub fn optimize<'sql, C: PlanCatalog>(
     optimizer: &Optimizer,
 ) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
     let unused = logical_plan::cte::localize(&mut query)?;
-    let mut logical = logical_plan(query)?;
+    let mut logical = logical_plan::root(query, |inputs| {
+        physical_planner::prefer_membership_chain(catalog, inputs)
+    })?;
     optimizer.rewrite(&mut logical)?;
     for source in unused {
         catalog.discard(&source)?;

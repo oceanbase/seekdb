@@ -244,6 +244,62 @@ fn fold_membership(q: &mut Query<'_>) -> Option<()> {
     Some(())
 }
 
+// Expose restrictions on a forwarding projection to the product's join
+// planner. Keep the projection itself so output slots and row multiplicity
+// are unchanged. Move the whole filter or leave its evaluation order intact.
+fn push_product_filter(q: &mut Query<'_>) -> Option<()> {
+    // An outer equality may prove that DISTINCT needs just one row.
+    // Preserve early termination for both implicit and explicit limits.
+    if q.filter.is_empty()
+        || q.limit.is_some()
+        || q.options.distinct
+        || q.lock.is_some()
+        || !q.subqueries.is_empty()
+        || q.set.is_some()
+    {
+        return None;
+    }
+    let Source::Table(index) = q.sources.single_root()? else {
+        return None;
+    };
+    let [Entry::Derived {
+        query,
+        lateral: false,
+        joined: false,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }] = q.relations.as_mut_slice()
+    else {
+        return None;
+    };
+    if !plain(query)
+        || query.relations.len() < 2
+        || !query.relations.iter().all(|entry| {
+            matches!(entry, Entry::Table(table) if table.sampling.is_none() && table.snapshot.is_none())
+        })
+        || !query.sources.nodes.iter().all(|(_, source)| match source {
+            Source::Table(_) => true,
+            Source::Join { kind, conditions, keys, .. } => {
+                *kind == JoinKind::Inner && conditions.is_empty() && keys.is_empty()
+            }
+        })
+        || !query
+            .projection
+            .iter()
+            .all(|item| matches!(item.expression, Expr::Column(ColumnRef::Column(_))))
+    {
+        return None;
+    }
+    query.filter = q
+        .filter
+        .iter()
+        .map(|test| local(test, *index, query))
+        .collect::<Option<_>>()?;
+    q.filter.clear();
+    Some(())
+}
+
 // Traverse only preserved join inputs. A base NOT NULL constraint
 // cannot prove anything about a slot introduced by null extension.
 fn preserved(q: &Query<'_>) -> Vec<bool> {
@@ -357,6 +413,7 @@ fn push_union_filter(q: &mut Query<'_>) -> Option<()> {
 }
 
 pub(super) fn pull_up(q: &mut Query<'_>) {
+    push_product_filter(q);
     push_union_filter(q);
     fold_membership(q);
     fold_grouped_scan(q);

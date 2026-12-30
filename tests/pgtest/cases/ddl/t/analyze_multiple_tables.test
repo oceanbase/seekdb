@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE measured_a (id int, label text, amount int);
+CREATE TEMP TABLE measured_b (k int, v int);
+INSERT INTO measured_a VALUES (1,'a',10),(2,'b',20);
+INSERT INTO measured_b VALUES (1,100);
+--enable_command_tag ONCE
+ANALYSE public.measured_a (id, label), measured_b (v);
+SELECT tablename, attname FROM pg_stats WHERE tablename IN ('measured_a','measured_b') ORDER BY tablename, attname;
+INSERT INTO measured_a VALUES (3,'c',30);
+INSERT INTO measured_b VALUES (2,200);
+--error 42P01
+ANALYZE measured_a, missing_table;
+BEGIN;
+ANALYZE measured_a, measured_b;
+SELECT relname, reltuples FROM pg_class WHERE relname IN ('measured_a','measured_b') ORDER BY relname;
+ROLLBACK;
+SELECT relname, reltuples FROM pg_class WHERE relname IN ('measured_a','measured_b') ORDER BY relname;
+--error 42703
+ANALYZE measured_a (id), measured_b (missing);
+ANALYZE measured_a, measured_b;
+SELECT relname, reltuples FROM pg_class WHERE relname IN ('measured_a','measured_b') ORDER BY relname;
+SELECT tablename, attname FROM pg_stats WHERE tablename IN ('measured_a','measured_b') ORDER BY tablename, attname;
+--enable_command_tag ONCE
+VACUUM (ANALYZE) measured_a (amount), measured_b (k);
+DROP TABLE measured_a, measured_b;

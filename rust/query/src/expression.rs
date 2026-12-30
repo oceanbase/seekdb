@@ -364,14 +364,14 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Limit {
     pub with_ties: bool,
     pub count: Option<LimitValue>,
     pub offset: Option<LimitValue>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct LimitValue {
     pub expression: Expr,
     pub cast_signed: bool,
@@ -521,6 +521,9 @@ impl Expr {
         use sql_types::postgres::routines::Volatility;
 
         let local = match self {
+            // The operator and implicit subject coercions are not expression children.
+            Self::Case(case) => case.comparisons.iter().map(|c| c.volatility()).max().unwrap_or_default(),
+            Self::Predicate(predicate) => predicate.comparison_volatility(),
             Self::Call { function: crate::Function::Cast | crate::Function::AssignmentCast | crate::Function::CatalogCast { .. }, operands, return_type, .. }
                 if matches!((operands.first().and_then(Self::try_return_type).and_then(|ty| ty.builtin()), return_type.builtin()),
                     (Some(Oid::TIMESTAMPTZ), Some(Oid::TIMESTAMP)) |

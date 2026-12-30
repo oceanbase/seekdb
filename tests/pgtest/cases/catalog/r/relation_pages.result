@@ -1,0 +1,31 @@
+relpages	pg_typeof	reltuples
+0	integer	-1
+relpages	reltuples	actual
+0	0	0
+relpages	reltuples
+0	2
+relpages	reltuples
+8	2
+relpages	reltuples
+8	1.5
+relpages	reltuples
+9	8
+relpages	reltuples
+0	2
+relpages	reltuples
+0	0
+relpages	reltuples
+0	200
+relpages	reltuples
+0	200
+valid_pages	reltuples
+t	200
+relpages	reltuples
+0	-1
+relpages	reltuples
+8	200
+count
+200
+relname	relpages	reltuples
+page_leaf	0	2
+page_parent	-1	2

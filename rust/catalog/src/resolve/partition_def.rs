@@ -15,7 +15,7 @@
 //! Render the same typed bounds used for routing. Attribute numbers belong to
 //! the parent, even when an attached table has a different physical layout.
 use super::*;
-use crate::partition::{Bound, Datum, KeyDefinition, PartitionJoinKey, Strategy};
+use crate::partition::{key_input, Bound, Datum, Equality, KeyDefinition, PartitionJoinKey, Strategy};
 use values::Temporal;
 
 struct Key {
@@ -28,7 +28,7 @@ struct Key {
     operators: Vec<String>,
     pattern: bool,
     name: String,
-    ty: Oid,
+    ty: sql_types::SqlType,
     type_name: String,
 }
 
@@ -36,8 +36,8 @@ impl crate::partition::PartitionMap {
     pub fn bound_tuple(&self, values: &[Datum]) -> Result<String> {
         values
             .iter()
-            .zip(self.types())
-            .map(|(v, &ty)| literal(v, ty, None, DateStyle::Iso))
+            .zip(0..self.types().len())
+            .map(|(v, i)| literal(v, &self.key_type(i), None, DateStyle::Iso))
             .collect::<Result<Vec<_>>>()
             .map(|v| v.join(", "))
     }
@@ -93,7 +93,7 @@ impl Resolver<'_, '_> {
                         (sql, ty, wrap)
                     }
                 };
-                let builtin = ty.base_type().builtin().unwrap_or(Oid::RECORD);
+                let builtin = key_input(&ty);
                 let collation = if key.collation == ty.collation_oid() {
                     None
                 } else {
@@ -132,8 +132,8 @@ impl Resolver<'_, '_> {
                     },
                     operators,
                     pattern: key.class.opcfamily == Oid(2095),
-                    ty: builtin,
                     type_name: self.format_type(ty.oid(), Some(ty.typmod()))?,
+                    ty,
                 })
             })
             .collect()
@@ -156,6 +156,41 @@ impl Resolver<'_, '_> {
         let schema = self.reader.column_schema(&class)?;
         let map = self.reader.partition_map(&class, &schema)?;
         Ok(map.ordered_slot() == Some(slot) && map.items.iter().map(|(id, _)| id).eq(leaves))
+    }
+
+    /// Inclusive integer intervals in the order used by this scan. An
+    /// unbounded endpoint stops at the domain limit of the partition key.
+    pub fn integer_leaf_ranges(self, table: &Relation, slot: usize) -> Result<Vec<(i64, i64)>> {
+        let class = self.reader.require::<Class>(table.oid())?;
+        let schema = self.reader.column_schema(&class)?;
+        let map = self.reader.partition_map(&class, &schema)?;
+        if map.ordered_slot() != Some(slot)
+            || !map.items.iter().map(|(id, _)| *id).eq(table.leaves().iter().map(|leaf| leaf.oid()))
+        {
+            return Ok(Vec::new());
+        }
+        let (min, max) = match map.types[0] {
+            Oid::INT2 => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            Oid::INT4 => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            Oid::INT8 => (i64::MIN, i64::MAX),
+            _ => return Ok(Vec::new()),
+        };
+        let mut ranges = Vec::with_capacity(map.items.len());
+        for (_, bound) in &map.items {
+            let Bound::Range(lower, upper) = bound else { return Ok(Vec::new()) };
+            let first = match lower.as_slice() {
+                [Datum::Min] => min,
+                [Datum::Number(n)] => *n,
+                _ => return Ok(Vec::new()),
+            };
+            let last = match upper.as_slice() {
+                [Datum::Max] => max,
+                [Datum::Number(n)] if *n > first => *n - 1,
+                _ => return Ok(Vec::new()),
+            };
+            ranges.push((first, last));
+        }
+        Ok(ranges)
     }
 
     /// Pair scans only if every key is routed to the same position on
@@ -203,7 +238,7 @@ impl Resolver<'_, '_> {
         Ok(selected)
     }
 
-    pub fn scan_subtrees(self, table: &Relation, filters: &[(&query::Expr, Datum)])
+    pub fn scan_subtrees(self, table: &Relation, filters: &[Equality<'_>])
         -> Result<Option<Vec<usize>>> {
         self.reader.scan_subtrees(table, filters)
     }
@@ -213,7 +248,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn join_subtrees(self, tables: [&Relation; 2], keys: &[[usize; 2]],
-        filters: [&[(&query::Expr, Datum)]; 2], choices: [&[crate::partition::JoinRestriction<'_>]; 2],
+        filters: [&[Equality<'_>]; 2], choices: [&[crate::partition::JoinRestriction<'_>]; 2],
         bounds: Option<query::PartitionJoinBounds>) -> Result<Vec<[Vec<usize>; 2]>> {
         self.reader.join_subtrees(tables, keys, filters, choices, bounds)
     }
@@ -252,9 +287,10 @@ impl Resolver<'_, '_> {
             key.name = format!("({}.*)::{}", identifier::quote(class.relname.clone()), key.type_name);
         }
         let bound = Bound::decode(class)?;
-        let types: Vec<_> = keys.iter().map(|k| k.ty).collect();
+        let types: Vec<_> = keys.iter().map(|k| key_input(&k.ty)).collect();
+        let members = keys.first().and_then(|key| key.ty.enum_members());
         bound
-            .validate(table.strategy()?, &types)
+            .validate(table.strategy()?, &types, members)
             .map_err(|_| Error::InvalidCatalog)?;
         Ok((table, keys, bound))
     }
@@ -369,11 +405,16 @@ fn combine(mut terms: Vec<String>, separator: &str) -> String {
     }
 }
 
-fn literal(value: &Datum, ty: Oid, cast: Option<&str>, style: DateStyle) -> Result<String> {
+fn literal(value: &Datum, declaration: &sql_types::SqlType, cast: Option<&str>, style: DateStyle) -> Result<String> {
+    let ty = key_input(declaration);
     let raw = match value {
         Datum::Null => return Ok("NULL".into()),
         Datum::Min => return Ok("MINVALUE".into()),
         Datum::Max => return Ok("MAXVALUE".into()),
+        Datum::Enum(member) => declaration.enum_members()
+            .and_then(|members| members.label(*member))
+            .ok_or(Error::InvalidCatalog)?
+            .replace('\'', "''"),
         Datum::Text(bytes) => std::str::from_utf8(bytes)
             .map_err(|_| Error::InvalidCatalog)?
             .replace('\'', "''"),
@@ -401,7 +442,7 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>, style: DateStyle) -> Resu
 
 impl Key {
     fn literal(&self, value: &Datum, cast: bool) -> Result<String> {
-        let mut text = literal(value, self.ty, cast.then_some(&self.type_name), self.date_style)?;
+        let mut text = literal(value, &self.ty, cast.then_some(&self.type_name), self.date_style)?;
         if cast {
             if let Some(collation) = &self.collation {
                 text.push_str(&format!(" COLLATE {collation}"));
@@ -411,7 +452,7 @@ impl Key {
     }
 
     fn operand(&self) -> String {
-        if self.ty != self.input || self.collation.is_some() {
+        if key_input(&self.ty) != self.input || self.collation.is_some() {
             format!("({})::{}", self.name, self.input.display_name())
         } else {
             self.name.clone()
@@ -420,7 +461,7 @@ impl Key {
 
     fn list_terms(&self, items: &[Datum]) -> Result<Vec<String>> {
         let has_null = items.contains(&Datum::Null);
-        let null_test = match (self.ty == Oid::RECORD, has_null) {
+        let null_test = match (key_input(&self.ty) == Oid::RECORD, has_null) {
             (true, false) => "IS DISTINCT FROM NULL",
             (true, true) => "IS NOT DISTINCT FROM NULL",
             (false, false) => "IS NOT NULL",
@@ -432,7 +473,7 @@ impl Key {
             .filter(|v| **v != Datum::Null)
             .map(|v| self.literal(v, true))
             .collect::<Result<Vec<_>>>()?;
-        if self.ty.category() == "A" && !values.is_empty() {
+        if key_input(&self.ty).category() == "A" && !values.is_empty() {
             // ANY over a multidimensional array would compare scalar elements.
             let comparisons = values.iter().map(|v| format!("({} = {v})", self.operand())).collect();
             terms.push(combine(comparisons, " OR "));

@@ -1,0 +1,17 @@
+QUERY PLAN
+Seq Scan on prepared_pairs
+  Filter: ((tag = 'one'::text) AND (pair = '{1,2}'::integer[]))
+tag	pair
+one	{1,2}
+label	pair	reused
+2	{3,NULL}	{3,NULL}
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+last_value
+4
+label	pair	reused
+ok	{3,4}	{3,4}
+count
+0
+n
+1

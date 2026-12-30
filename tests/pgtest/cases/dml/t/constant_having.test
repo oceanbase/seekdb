@@ -1,0 +1,16 @@
+--disable_query_log
+explain (costs off) select 1 as a, 2 as b having false;
+explain (analyze, verbose, buffers off, timing off, summary off, costs off)
+  select 1 as a, 2 as b having false;
+select 1 as a, 2 as b having false;
+create temp table inputs(x int);
+explain (costs off) select 3 as v from inputs having false;
+select 4 as v from inputs having true;
+select count(*) as n from inputs having count(*) = 0;
+select 5 as v from inputs group by grouping sets ((), ()) having true;
+insert into inputs values (1), (2);
+select 6 as v from inputs having count(*) = 2;
+select 7 as v from inputs having false order by max(x);
+create sequence ticks;
+select 8 as v having nextval('ticks') > 0;
+select nextval('ticks') as n;

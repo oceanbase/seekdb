@@ -41,7 +41,20 @@ macro_rules! implement_types {
     ($provider:ty) => {
         impl Types for $provider {
             fn input(&self, text: String, ty: Oid, typmod: i32) -> error::Result<ScalarValue> {
-                Ok(physical_expr::postgres_input(text, ty, typmod)?)
+                // Composite output spells these identifiers as names.
+                // Resolve them against the same catalog as the PL expression.
+                match ty {
+                    Oid::REGCLASS => self.lookup(|r| {
+                        let oid = binding::catalog::regclass_input(r, &text)?;
+                        Ok(ScalarValue::bigint(oid.into()))
+                    }),
+                    Oid::REGTYPE => self.lookup(|r| {
+                        let binder = binding::state::Binder::simple(r);
+                        let oid = binding::regtype_input(&binder, &text)?;
+                        Ok(ScalarValue::bigint(oid.into()))
+                    }),
+                    _ => Ok(physical_expr::postgres_input(text, ty, typmod)?),
+                }
             }
             fn output(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
                 if matches!(

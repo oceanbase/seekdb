@@ -465,6 +465,7 @@ pub(super) enum Access {
     Reverse(super::derived_probe::Reverse),
     Lookup,
     KeyProduct,
+    FilteredProduct,
     KeyAlternatives,
     Frequency,
     Composite(u64),

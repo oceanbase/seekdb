@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE key_expr (a int, b int NOT NULL, c int NOT NULL);
+INSERT INTO key_expr SELECT i,i,i FROM generate_series(1,1000) AS g(i);
+INSERT INTO key_expr VALUES (NULL,1,1);
+CREATE INDEX small_key ON key_expr ((a < 5 AND b IS NOT NULL AND c IS NOT NULL));
+CREATE INDEX required_key ON key_expr (a) WHERE b IS NOT NULL AND c IS NOT NULL;
+ANALYZE key_expr;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT * FROM key_expr WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE;
+SELECT a FROM key_expr WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE ORDER BY a;
+EXPLAIN (COSTS OFF) SELECT a FROM key_expr WHERE (a < 5) IS TRUE;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT * FROM key_expr WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL;
+SELECT a FROM key_expr WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL ORDER BY a;
+-- Dropping the constraint must invalidate the implication.
+ALTER TABLE key_expr ALTER COLUMN c DROP NOT NULL;
+INSERT INTO key_expr VALUES (0,1,NULL);
+SET enable_seqscan TO off;
+EXPLAIN (COSTS OFF) SELECT a FROM key_expr WHERE a < 3;
+SELECT a FROM key_expr WHERE a < 3 ORDER BY a;
+SELECT a FROM key_expr WHERE (a < 5) IS TRUE ORDER BY a;
+SELECT a FROM key_expr WHERE (a < 5 AND c IS NOT NULL) IS TRUE ORDER BY a;
+DROP TABLE key_expr;
+CREATE TABLE bool_key (id int, flag_nn boolean NOT NULL, flag_null boolean);
+INSERT INTO bool_key VALUES (1,true,true),(2,false,NULL),(3,false,false);
+CREATE INDEX key_nn ON bool_key(flag_nn);
+CREATE INDEX key_maybe ON bool_key(flag_null);
+ANALYZE bool_key;
+EXPLAIN (COSTS OFF) SELECT id FROM bool_key WHERE flag_nn IS NOT FALSE;
+SELECT id FROM bool_key WHERE flag_nn IS NOT FALSE;
+EXPLAIN (COSTS OFF) SELECT id FROM bool_key WHERE flag_nn IS NOT TRUE;
+SELECT id FROM bool_key WHERE flag_nn IS NOT TRUE ORDER BY id;
+-- A nullable BooleanTest may include NULL and cannot use one equality key.
+SELECT id FROM bool_key WHERE flag_null IS NOT FALSE ORDER BY id;
+SELECT id FROM bool_key WHERE flag_null IS NOT TRUE ORDER BY id;
+SELECT id FROM bool_key WHERE NOT flag_null;
+RESET enable_seqscan;
+DROP TABLE bool_key;

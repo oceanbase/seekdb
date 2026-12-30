@@ -15,7 +15,7 @@
 //! A matching row with all NULL fields is still a composite datum.
 //! Distinguish it from a missing outer-join input before constructing
 //! the record. Keep the marker out of the exposed record descriptor.
-use super::ReadTable;
+use super::{ReadCatalog, ScanBindings};
 use query::{ColumnIdentity, ColumnRef, Expr, Function, Query, RangeTableEntry, Source, Var};
 use sql_types::{ColumnDesc, Oid};
 
@@ -81,7 +81,7 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
     }
 }
 
-fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>) {
+fn block<C: ReadCatalog>(q: &mut Query<'_>, tables: &ScanBindings<'_, C>, scopes: &mut Vec<Scope>) {
     let nullable = rewrite::nullable_inputs(q);
     let has_lateral = q
         .relations
@@ -97,9 +97,7 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
             }
             let (identity, ty) = match entry {
                 RangeTableEntry::Table(r) if !r.returning_image => {
-                    let t = tables
-                        .iter()
-                        .find(|t| t.columns.id == r.id && t.columns.version == r.version)?;
+                    let t = tables.table(r)?;
                     let c = t
                         .columns
                         .columns
@@ -249,6 +247,6 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
     }
 }
 
-pub(super) fn guard<T>(q: &mut Query<'_>, tables: &[ReadTable<T>]) {
+pub(super) fn guard<C: ReadCatalog>(q: &mut Query<'_>, tables: &ScanBindings<'_, C>) {
     block(q, tables, &mut Vec::new());
 }

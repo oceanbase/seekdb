@@ -44,6 +44,7 @@ impl Origin {
                 function: query::Function::Sql { oid, .. },
                 ..
             } => Some(*oid),
+            query::Expr::Call { function: query::Function::UnnestArrays, .. } => Some(sql_types::postgres::builtins::procedure::UNNEST),
             _ => None,
         };
         Some(Self {
@@ -89,10 +90,7 @@ impl<'a> Description<'a> {
         let Node::FunctionScan { functions, .. } = node else {
             return None;
         };
-        let [member] = functions.as_slice() else {
-            return None;
-        };
-        let function = &member.expression;
+        let function = &functions.first()?.expression;
         let origin = origins.function_origin(function)?;
         let (schema, name) = match origin.oid {
             Some(oid) => access
@@ -143,6 +141,11 @@ impl<'a> Description<'a> {
                 Some(format!("{}({})", quote(name.clone()), args.join(", ")))
             };
             Some(match function.kind() {
+                _ if functions.len() > 1 => functions
+                    .iter()
+                    .map(|member| expressions::term(access, &member.expression, slots, outer, 0))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|calls| calls.join(", ")),
                 PhysicalExprKind::Call { arguments, .. } => call(arguments),
                 PhysicalExprKind::SessionCall { arguments, .. }
                 | PhysicalExprKind::SqlCall { arguments, .. } => call(arguments),
@@ -155,7 +158,7 @@ impl<'a> Description<'a> {
         };
         let input = self.push(
             Operator::Function {
-                name,
+                name: (functions.len() == 1).then_some(name),
                 schema,
                 alias,
                 call,

@@ -1,0 +1,85 @@
+effective_io_concurrency
+16
+QUERY PLAN
+Result
+Settings: effective_io_concurrency = '0'
+active_setting
+50
+changed
+0
+effective_io_concurrency
+50
+effective_io_concurrency
+0
+effective_io_concurrency
+0
+effective_io_concurrency
+16
+k	v
+0	0
+1	137
+2	274
+k	v
+0	0
+1	137
+2	274
+count	sum
+10000	49995000
+io_publish
+50
+effective_io_concurrency
+50
+io_local
+0
+effective_io_concurrency
+0
+effective_io_concurrency
+50
+event_id
+1
+effective_io_concurrency
+0
+effective_io_concurrency
+50
+effective_io_concurrency
+50
+count
+0
+wrap_io
+50
+effective_io_concurrency
+50
+outer_io
+28
+current_user
+io_caller
+is_null
+t
+effective_io_concurrency
+0
+val
+7
+effective_io_concurrency
+0
+effective_io_concurrency
+50
+effective_io_concurrency
+50
+enable_seqscan
+on
+val	depth
+7	0
+val	depth
+7	0
+effective_io_concurrency
+0
+ok
+t
+effective_io_concurrency
+0
+io_outer
+0
+effective_io_concurrency
+0
+arg	body
+0	0

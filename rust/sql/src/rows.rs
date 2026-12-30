@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
+mod partition;
 mod scan;
 mod single_copy;
 mod tuple;
@@ -169,7 +170,7 @@ pub(crate) struct CommonRows {
 
 pub(crate) struct Access<'a> {
     pub memory: &'a executor::MemoryBudget,
-    /// One pending settings image for the whole write attempt, including
+    /// One pending settings image for the whole statement attempt, including
     /// the statements executed to materialize WITH definitions.
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub transaction_micros: Option<i64>,
@@ -182,6 +183,8 @@ pub(crate) struct Access<'a> {
         &'a variables::SessionSettings,
     )>,
     pub path: catalog::SearchPath<'a>,
+    /// Set when planning relies on more than the schema of a refreshable snapshot.
+    pub snapshot_dependent: Option<&'a std::cell::Cell<bool>>,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
     pub statement: Option<&'a engine::Statement>,
@@ -223,6 +226,10 @@ impl catalog::ILiteralOutput for Access<'_> {
 }
 
 impl Access<'_> {
+    pub(crate) fn partition_pruning_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePartitionPruning))
+    }
+
     fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
         key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::PartitionJoinKey<'a>>>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
@@ -242,6 +249,7 @@ impl Access<'_> {
             layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
         }
         let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, slot.as_slice(), leaves.as_slice()));
+        let keys = if self.partition_pruning_enabled() { keys } else { i64::MIN..=i64::MAX };
         let selected = self.resolver()?.aligned_leaf_slots(sides, keys)?;
         if selected.is_empty() {
             return Ok(Vec::new());
@@ -252,12 +260,15 @@ impl Access<'_> {
     }
 
     pub(crate) fn null_scans(&self, table: &BindingId, column: &query::Expr) -> error::Result<Vec<BindingId>> {
-        if table.is_virtual() || self.binding(table)?.selected.is_some() { return Ok(vec![]) }
+        if !self.partition_pruning_enabled() || table.is_virtual() || self.binding(table)?.selected.is_some() {
+            return Ok(vec![]);
+        }
         let relation = self.resolve(table)?;
         if !relation.is_partitioned() || relation.has_row_security() || relation.codec().has_virtual_columns() {
             return Ok(vec![]);
         }
-        let Some(indices) = self.resolver()?.scan_subtrees(&relation, &[(column, catalog::partition::Datum::Null)])?
+        let key = catalog::partition::RestrictionKey { expression: column, collation: None };
+        let Some(indices) = self.resolver()?.scan_subtrees(&relation, &[(key, catalog::partition::Datum::Null)])?
             else { return Ok(vec![]) };
         let mut bindings = self.bindings.borrow_mut();
         Ok(indices.into_iter().map(|slot| {
@@ -342,6 +353,7 @@ impl Access<'_> {
             transaction_micros: self.transaction_micros,
             statement_settings: self.statement_settings,
             statement: self.statement,
+            snapshot_dependent: self.snapshot_dependent,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
@@ -805,17 +817,50 @@ impl ReadCatalog for &Access<'_> {
         })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
 
+    fn can_reorder_scan(&self, source: &Source) -> bool {
+        matches!(source, Source::Stored(table, _, None) if table.is_single_relation())
+    }
+
+    fn rows_at_most(&self, source: &query::RelationRef<'_>, limit: usize) -> error::Result<bool> {
+        // An optional planning probe must not create a predicate read,
+        // particularly when the statement is only being explained.
+        if self.owner.is_some_and(|tx| matches!(tx.isolation(), engine::Isolation::Serializable)) {
+            return Ok(false);
+        }
+        let relation = self.resolver()?.stored_relation(source)?.open_for_scan()?;
+        if relation.has_row_security() || relation.is_partitioned()
+            || relation.has_descendants() || relation.codec().has_virtual_columns()
+        {
+            return Ok(false);
+        }
+        let read = self.instance.engine().read(relation.leaf()?.base.tablet, &self.snapshot, None)?;
+        let bounded = read.rows_at_most(limit)?;
+        if bounded {
+            if let Some(dependent) = self.snapshot_dependent { dependent.set(true); }
+        }
+        Ok(bounded)
+    }
+
+    // Reading ahead can evaluate a row policy or virtual expression on
+    // rows that a short-circuiting probe would never visit.
+    fn can_prefilter_scan(&self, table: &BindingId) -> error::Result<bool> {
+        if table.is_virtual() { return Ok(false); }
+        let relation = &self.binding(table)?.table;
+        Ok(!relation.has_row_security() && !relation.is_partitioned()
+            && !relation.has_descendants() && !relation.codec().has_virtual_columns())
+    }
+
     fn is_working_table(&self, table: &BindingId) -> bool {
         table.common_slot().and_then(|slot| self.common.get(slot))
             .is_some_and(|entry| entry.implicit_suffix.is_some())
     }
 
-    fn prepare_scan(&mut self, source: Source, instance: usize, only: bool, filters: &[query::Predicate],
+    fn prepare_scan(&mut self, source: Source, instance: query::ScanSlot, only: bool, filters: &[query::Predicate],
         virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<BindingId>
     {
         let (source, snapshot, actor) = match source {
             Source::Common(version, slot) => {
-                let instance = u32::try_from(instance).map_err(|_| sql_error::invalid_row())?;
+                let instance = u32::try_from(instance.0).map_err(|_| sql_error::invalid_row())?;
                 return Ok(BindingId { version, source: ScanSource::Common { slot, instance } });
             }
             Source::Stored(source, snapshot, actor) => (source, snapshot, actor),
@@ -825,11 +870,14 @@ impl ReadCatalog for &Access<'_> {
         // Description needs the root's columns and permissions, never a leaf binding.
         // Each execution opens its own selection in the current catalog snapshot.
         let only = only || (source.is_partitioned() && matches!(parameters, ScanParameters::Describe));
-        let equal = match parameters {
-            ScanParameters::Execute(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
+        let branches = match parameters {
+            ScanParameters::Execute(values) if source.is_partitioned() && !only && self.partition_pruning_enabled() => {
+                partition::branches(filters, values)
+            }
             _ => Vec::new(),
         };
-        let table = source.open(resolver, only, &equal, virtuals)?;
+        let data = self.instance.catalog()?.resolver(&self.snapshot);
+        let table = source.open(resolver, data, only, &branches, virtuals)?;
         let table = resolver.with_search_path(self.path).secure_rows(table, actor, self.row_security())?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.
@@ -1090,6 +1138,21 @@ impl ReadCatalog for &Access<'_> {
         }
         Ok(Some(fraction.min(1.) as f32))
     }
+    fn integer_leaf_ranges(&self, table: &BindingId, column: u64) -> error::Result<Vec<(i64, i64)>> {
+        if !self.partition_pruning_enabled() || table.is_virtual() {
+            return Ok(Vec::new());
+        }
+        let binding = self.binding(table)?;
+        let relation = &binding.table;
+        if binding.selected.is_some() || !relation.is_partitioned() || relation.leaves().len() < 2
+            || relation.has_row_security() || relation.codec().has_virtual_columns() {
+            return Ok(Vec::new());
+        }
+        let Some(slot) = relation.codec().columns().iter().position(|c| c.id == column)
+            else { return Ok(Vec::new()) };
+        Ok(self.resolver()?.integer_leaf_ranges(relation, slot)?)
+    }
+
     fn partition_slot(&self, table: &BindingId) -> error::Result<Option<usize>> {
         Ok(match self.binding(table)?.selected.as_deref() {
             Some([slot]) => Some(*slot),
@@ -1111,6 +1174,12 @@ impl ReadCatalog for &Access<'_> {
         let slot = |side: usize, id| inputs[side].codec().columns().iter().position(|c| c.id == id);
         let Some(keys) = keys.iter().map(|[a,b]| Some([slot(0,*a)?,slot(1,*b)?]))
             .collect::<Option<Vec<_>>>() else { return Ok(vec![]) };
+        // Keep the join's routing keys and preserved sides even when every leaf must be considered.
+        let (filters, bounds) = if self.partition_pruning_enabled() {
+            (filters, bounds)
+        } else {
+            ([&[][..]; 2], bounds.map(|b| query::PartitionJoinBounds { interval: None, ..b }))
+        };
         let terms = filters.map(|tests| partition_equalities(tests, &[]));
         let choices = filters.map(partition_choices);
         let groups = self.resolver()?.join_subtrees(inputs.each_ref(), &keys,
@@ -1233,6 +1302,7 @@ impl ReadCatalog for &Access<'_> {
             scan_workers.push(if has_heap_locator(leaf) { requested.min(workers) } else { 0 });
         }
         Ok(Some(optimizer::physical_planner::PartitionParallelism {
+            parallel_append: settings.boolean(Key::EnableParallelAppend),
             workers, setup: cost(Key::ParallelSetupCost), transfer: cost(Key::ParallelTupleCost), scan_workers,
         }))
     }
@@ -1272,9 +1342,42 @@ impl ReadCatalog for &Access<'_> {
         tuple::extremum_leaves(self, table, column)
     }
 
+    fn ordered_partitions(&self, table: &BindingId, keys: &[u64], required: &[u64])
+        -> error::Result<Vec<(BindingId, optimizer::physical_planner::OrderedIndex<Oid>)>> {
+        if table.is_virtual() { return Ok(Vec::new()); }
+        let mut paths = Vec::new();
+        for (leaf, _) in self.leaf_scans(table)? {
+            let Some(index) = tuple::ordered_index(self, &leaf, keys, required, tuple::IndexUse::Leaf)?
+                else { return Ok(Vec::new()) };
+            if index.positions.first() != Some(&0) { return Ok(Vec::new()); }
+            paths.push((leaf, index));
+        }
+        Ok(paths)
+    }
+
     fn ordered_leaves(&self, table: &BindingId, key: &query::Expr)
         -> error::Result<Vec<(BindingId, Option<Oid>)>> {
         tuple::ordered_leaves(self, table, key)
+    }
+
+    fn parameter_prefix(&self, table: &BindingId, column: u64) -> error::Result<Option<(Oid, bool)>> {
+        if table.is_virtual() || self.binding(table)?.selected.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() || relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+            let target = relation.index_target(index.oid)?;
+            if target.parts.len() > 1 && tuple::default_prefix(target, relation.codec(), column)
+                && target.tablet != relation.leaf()?.base.tablet
+            {
+                let bitmap = self.settings.is_none_or(|(_, s)| s.boolean(variables::Key::EnableBitmapscan));
+                return Ok(Some((index.oid, bitmap)));
+            }
+        }
+        Ok(None)
     }
 
     fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<(Oid, usize)>> {
@@ -1352,9 +1455,9 @@ impl ReadCatalog for &Access<'_> {
         }
         // Prefer the compact covering key for a wide heap. Boundaries
         // must be in the index key domain, not heap locator numbers.
-        // Compare a 16-byte key/locator at the default random page
-        // cost (4) against a sequential heap read including its header.
-        if 24 + self.resolver()?.estimated_payload(relation.oid())? <= 16 * 4 {
+        // Compare a 16-byte key/locator against a sequential heap read including its header.
+        let heap_width = 24 + self.resolver()?.estimated_payload(relation.oid())?;
+        if heap_width as f64 <= 16.0 * settings.random_page_cost() {
             return Ok(None);
         }
         let participants = scan.splits.len() + 1 + usize::from(scan.leader_end.is_some());
@@ -1366,8 +1469,146 @@ impl ReadCatalog for &Access<'_> {
         Ok(Some(index.storage))
     }
 
+    fn parallel_index_range(&self, table: &BindingId, index: &Oid, lower: i64, upper: i64, slots: &[usize])
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
+        let Some((count, rows)) = self.parallel_workers_for(table, true, true, 1)? else { return Ok(None) };
+        let relation = self.resolve(table)?;
+        if lower >= upper || relation.primary_index_oid() == Some(*index)
+            || slots.iter().any(|&slot| slot >= relation.codec().layout().len()) {
+            return Ok(None);
+        }
+        let target = relation.index_target(*index)?;
+        if target.encoding != row_store::IndexEncoding::Signed || target.predicate.is_some() {
+            return Ok(None);
+        }
+        // Divide only at sampled keys inside this index range. With no useful
+        // split, a single serial cursor costs less than handing it to a worker.
+        let leader = self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::ParallelLeaderParticipation));
+        let bounds = self.resolver()?.integer_partitions(relation.oid(), target.column, count + usize::from(leader))?;
+        let mut bounds = bounds.into_iter().filter(|&n| n >= lower && n < upper).peekable();
+        if bounds.peek().is_none() { return Ok(None); }
+        let leader_end = if leader { bounds.next() } else { None };
+        Ok(Some(optimizer::physical_planner::ParallelScan {
+            estimated_rows: rows, splits: bounds.collect(), leader_end,
+        }))
+    }
+
     fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
         -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
+        let Some((count, rows)) = self.parallel_workers_for(table, index, bounded_output, branches)? else {
+            return Ok(None);
+        };
+        let relation = self.resolve(table)?;
+        let mut splits = Vec::new();
+        let mut leader_end = None;
+        if !index && has_heap_locator(&relation) {
+            // Divide the estimated locator span, always scanning both
+            // unbounded tails even when statistics are stale.
+            let leader = self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::ParallelLeaderParticipation));
+            let streams = count + usize::from(leader);
+            for i in 1..streams {
+                let end = (rows.max(streams as f64) * i as f64 / streams as f64) as i64;
+                if end == i64::MAX { break; }
+                if i == 1 && leader { leader_end = Some(end); }
+                else if splits.last().is_none_or(|&s| end > s) { splits.push(end); }
+            }
+        } else if !index && count > 1 {
+            // An explicit signed primary key has no known density.
+            splits.push(-1);
+        }
+        Ok(Some(optimizer::physical_planner::ParallelScan { estimated_rows: rows, splits, leader_end }))
+    }
+
+    fn seqscan_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSeqscan))
+    }
+    fn random_page_cost(&self) -> f64 {
+        self.settings.map_or_else(variables::SessionSettings::default_random_page_cost,
+            |(_, settings)| settings.random_page_cost())
+    }
+
+    fn sort_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
+    }
+
+    fn debug_worker(&self, root: &physical_plan::Operator<BindingId, Oid>) -> bool {
+        single_copy::enabled(self, root)
+    }
+
+    fn work_mem_bytes(&self) -> Option<usize> {
+        self.settings.map(|(_, settings)| settings.work_mem_bytes())
+    }
+
+    fn memoize_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableMemoize))
+    }
+
+    fn presorted_aggregate_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePresortedAggregate))
+    }
+
+    fn incremental_sort_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableIncrementalSort))
+    }
+    fn eager_aggregate_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableEagerAggregate))
+    }
+    fn hash_aggregation_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
+    }
+
+    fn tuple_index(
+        &mut self, table: &BindingId, filters: &mut Vec<query::Predicate>, output: Option<&[u64]>,
+        order: &[u64], bounded: bool,
+    ) -> error::Result<Option<(Oid, physical_plan::TupleSearch)>> {
+        tuple::choose(self, table, filters, output, order, bounded)
+    }
+
+    fn catalog_index(&self, table: &BindingId, encoding: row_store::IndexEncoding, slots: &[usize])
+        -> error::Result<Option<Oid>>
+    {
+        if table.is_virtual() || table.version.oid >= Oid::FIRST_USER {return Ok(None);}
+        let relation = self.resolve(table)?;
+        Ok(relation.catalog_index(encoding, slots))
+    }
+
+    fn find_index<V>(
+        &mut self,
+        table: &BindingId,
+        allowed: impl Fn(&[u8]) -> bool,
+        mut match_column: impl FnMut(u64, bool) -> Option<V>,
+    ) -> error::Result<Option<(Oid, V)>> {
+        if table.is_virtual() || self.binding(table)?.selected.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() {
+            return Ok(None);
+        }
+        let prefer_index = self.settings.is_some_and(|(_, settings)| {
+            matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
+        });
+        for index in relation.logical_indexes().filter(|i| !i.partial && allowed(i.name)) {
+            let use_range = if Some(index.oid) == relation.primary_index_oid() {
+                prefer_index && relation.codec().compact_primary()
+            } else {
+                let encoding = relation.index_target(index.oid)?.encoding;
+                if encoding.inverted() {
+                    continue;
+                }
+                prefer_index && encoding == row_store::IndexEncoding::Signed
+            };
+            if let Some(value) = match_column(index.column, use_range) {
+                return Ok(Some((index.oid, value)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Access<'_> {
+    fn parallel_workers_for(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
+        -> error::Result<Option<(usize, f64)>> {
         use variables::{Key, Value};
         let Some((_, settings)) = self.settings else { return Ok(None) };
         let integer = |key| match settings.get(key) {
@@ -1403,105 +1644,7 @@ impl ReadCatalog for &Access<'_> {
         if (requested.is_none() && pages < integer(min) as f64) || overhead >= (pages + 0.01 * rows) / 2. {
             return Ok(None);
         }
-        let mut splits = Vec::new();
-        let mut leader_end = None;
-        if !index && has_heap_locator(&relation) {
-            // Divide the estimated locator span, always scanning both
-            // unbounded tails even when statistics are stale.
-            let leader = settings.boolean(Key::ParallelLeaderParticipation);
-            let streams = count + usize::from(leader);
-            for i in 1..streams {
-                let end = (rows.max(streams as f64) * i as f64 / streams as f64) as i64;
-                if end == i64::MAX { break; }
-                if i == 1 && leader { leader_end = Some(end); }
-                else if splits.last().is_none_or(|&s| end > s) { splits.push(end); }
-            }
-        } else if !index && count > 1 {
-            // An explicit signed primary key has no known density.
-            splits.push(-1);
-        }
-        Ok(Some(optimizer::physical_planner::ParallelScan { splits, leader_end }))
-    }
-
-    fn seqscan_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSeqscan))
-    }
-
-    fn sort_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
-    }
-
-    fn debug_worker(&self, root: &physical_plan::Operator<BindingId, Oid>) -> bool {
-        single_copy::enabled(self, root)
-    }
-
-    fn work_mem_bytes(&self) -> Option<usize> {
-        self.settings.map(|(_, settings)| settings.work_mem_bytes())
-    }
-
-    fn memoize_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableMemoize))
-    }
-
-    fn presorted_aggregate_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePresortedAggregate))
-    }
-
-    fn incremental_sort_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableIncrementalSort))
-    }
-    fn eager_aggregate_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableEagerAggregate))
-    }
-    fn hash_aggregation_enabled(&self) -> bool {
-        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
-    }
-
-    fn tuple_index(
-        &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
-    ) -> error::Result<Option<(Oid, physical_plan::TupleSearch)>> {
-        tuple::choose(self, table, filters, order, bounded)
-    }
-
-    fn catalog_index(&self, table: &BindingId, encoding: row_store::IndexEncoding, slots: &[usize])
-        -> error::Result<Option<Oid>>
-    {
-        if table.is_virtual() || table.version.oid >= Oid::FIRST_USER {return Ok(None);}
-        let relation = self.resolve(table)?;
-        Ok(relation.catalog_index(encoding, slots))
-    }
-
-    fn find_index<V>(
-        &mut self,
-        table: &BindingId,
-        allowed: impl Fn(&[u8]) -> bool,
-        mut match_column: impl FnMut(u64, bool) -> Option<V>,
-    ) -> error::Result<Option<(Oid, V)>> {
-        if table.is_virtual() {
-            return Ok(None);
-        }
-        let relation = self.resolve(table)?;
-        if relation.has_descendants() {
-            return Ok(None);
-        }
-        let prefer_index = self.settings.is_some_and(|(_, settings)| {
-            matches!(settings.get(variables::Key::EnableSeqscan), Some(variables::Value::Bool(false)))
-        });
-        for index in relation.logical_indexes().filter(|i| !i.partial && allowed(i.name)) {
-            let use_range = if Some(index.oid) == relation.primary_index_oid() {
-                prefer_index && relation.codec().compact_primary()
-            } else {
-                let encoding = relation.index_target(index.oid)?.encoding;
-                if encoding.inverted() {
-                    continue;
-                }
-                prefer_index && encoding == row_store::IndexEncoding::Signed
-            };
-            if let Some(value) = match_column(index.column, use_range) {
-                return Ok(Some((index.oid, value)));
-            }
-        }
-        Ok(None)
+        Ok(Some((count, rows)))
     }
 }
 
@@ -1554,19 +1697,18 @@ pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
 }
 
 fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::JoinRestriction<'_>> {
-    use catalog::partition::{Datum, JoinRestriction};
+    use catalog::partition::{Datum, JoinRestriction, RestrictionKey};
     filters.iter().filter_map(|test| match test {
-        query::Predicate::NullTest { operand, negated: false, row_width: None } => Some(JoinRestriction::Values(operand, vec![Datum::Null])),
+        query::Predicate::NullTest { operand, negated: false, row_width: None } => Some(JoinRestriction::Values(
+            RestrictionKey { expression: operand, collation: None }, vec![Datum::Null],
+        )),
         query::Predicate::Membership { subject, values, operator, negated: false, .. }
             if optimizer::access::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
                 && test.is_immutable() => {
             let ty = subject.sql_type()?;
-            let subject = match subject {
-                query::Expr::Call { function: query::Function::Cast, operands, .. }
-                    if ty.oid() == Oid::TEXT && operands.len() == 1
-                        && operands[0].sql_type()?.oid() == Oid::TEXT
-                        && operands[0].sql_type()?.text_collation() == ty.text_collation() => &operands[0],
-                other => other,
+            let key = RestrictionKey {
+                expression: subject,
+                collation: query::input_collation(std::iter::once(subject).chain(values)),
             };
             let values = values.iter().map(|v| {
                 let input = v.sql_type()?;
@@ -1574,15 +1716,15 @@ fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::Jo
                 if v.depends_on_row() || input != ty && !text { return None; }
                 Datum::from_value(&crate::select::constant_value(v)?).ok()
             }).collect::<Option<Vec<_>>>()?;
-            Some(JoinRestriction::Values(subject, values))
+            Some(JoinRestriction::Values(key, values))
         }
         _ => optimizer::physical_planner::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
     }).collect()
 }
 
-fn partition_equalities<'a>(
+pub(crate) fn partition_equalities<'a>(
     filters: &'a [query::Predicate], parameters: &[values::ScalarValue],
-) -> Vec<(&'a query::Expr, catalog::partition::Datum)> {
+) -> Vec<catalog::partition::Equality<'a>> {
     let mut equal = Vec::new();
     for predicate in filters {
         let query::Predicate::Compare {
@@ -1590,24 +1732,11 @@ fn partition_equalities<'a>(
         } = predicate else { continue; };
         if optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
         let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
-        let text = key.sql_type().is_some_and(|t| t.oid() == Oid::TEXT)
-            && constant.sql_type().is_some_and(|t| matches!(t.oid(), Oid::TEXT | Oid::VARCHAR));
-        let key = match key {
-            query::Expr::Call { function: query::Function::Cast, operands, .. }
-                if text && operands.len() == 1 && operands[0].sql_type().is_some_and(|t|
-                    t.oid() == Oid::TEXT && Some(t.text_collation()) == key.sql_type().map(|k| k.text_collation())) => &operands[0],
-            other => other,
-        };
-        if !key.depends_on_row() || (!text && key.sql_type() != constant.sql_type()) {
-            continue;
-        }
-        let datum = |value: &values::ScalarValue| catalog::partition::Datum::from_value(value).ok();
-        let value = match constant {
-            query::Expr::Parameter(query::BoundParameter::Prepare { index, .. }
-                | query::BoundParameter::Value { index, .. }) => parameters.get(*index).and_then(datum),
-            _ => crate::select::constant_value(constant).as_ref().and_then(datum),
-        };
-        if let Some(datum) = value {
+        if let Some(datum) = partition::datum(key, constant, parameters) {
+            let key = catalog::partition::RestrictionKey {
+                expression: key,
+                collation: query::input_collation([left, right]),
+            };
             equal.push((key, datum));
         }
     }

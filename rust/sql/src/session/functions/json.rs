@@ -121,6 +121,7 @@ pub(in crate::session) fn json_value(
     if value.is_null() {
         return Ok("null".to_owned());
     }
+    value.check_record_output().map_err(physical_expr::Error::from)?;
     let ty = if ty == Oid::ANYARRAY { value.array_type().unwrap_or(ty) } else { ty };
     if !ty.is_builtin() {
         if let Some(access) = access {

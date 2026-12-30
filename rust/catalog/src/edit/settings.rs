@@ -26,6 +26,7 @@ impl ClusterEdit<'_> {
         database: Option<&str>,
         role: Option<&str>,
         change: SettingChange<'_>,
+        can_reset: impl Fn(&str) -> bool,
     ) -> Result<(), Error> {
         let w = self.shared();
         let db = match database {
@@ -50,7 +51,9 @@ impl ClusterEdit<'_> {
             SettingChange::Reset(key) => {
                 entries.remove(key);
             }
-            SettingChange::ResetAll => entries.clear(),
+            // Filter under the settings lock so restricted defaults are
+            // preserved even when another transaction just changed them.
+            SettingChange::ResetAll => entries.retain(|name, _| !can_reset(name)),
         }
         if entries.is_empty() {
             if let Some(old) = old {

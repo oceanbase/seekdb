@@ -1,0 +1,61 @@
+--disable_query_log
+-- Isolate the heap locator range so worker row counts do not depend on earlier tests.
+CREATE DATABASE explain_workers_db;
+--connect (isolated,,,,explain_workers_db)
+BEGIN;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL parallel_tuple_cost = 0;
+SET LOCAL min_parallel_table_scan_size = 0;
+SET LOCAL max_parallel_workers_per_gather = 4;
+SET LOCAL parallel_leader_participation = off;
+SET LOCAL max_parallel_workers = 2;
+CREATE TABLE worker_input(k int, v text) WITH (parallel_workers=4);
+INSERT INTO worker_input VALUES (7,'g'),(2,'b'),(8,'h'),(1,'a'),(4,'d'),(3,'c'),(6,'f'),(NULL,'i'),(5,'e');
+ANALYZE worker_input;
+SELECT * FROM worker_input ORDER BY k;
+--delimiter //
+CREATE FUNCTION worker_plan(cmd text) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  FOR doc IN EXECUTE cmd LOOP
+    RETURN doc->0->'Plan';
+  END LOOP;
+END;
+$$//
+--delimiter ;
+--replace_regex /("([^"]* )?Time": )[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?/\1TIME/
+SELECT worker_plan('EXPLAIN (ANALYZE, VERBOSE, TIMING ON, BUFFERS, COSTS OFF, FORMAT JSON)
+  SELECT * FROM worker_input ORDER BY k') AS plan;
+SET LOCAL parallel_leader_participation = on;
+EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF, FORMAT JSON)
+  SELECT count(*) FROM worker_input WHERE k>4;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF, FORMAT JSON)
+  SELECT count(*) FROM worker_input;
+SET LOCAL max_parallel_workers = 0;
+EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF, FORMAT JSON)
+  SELECT * FROM worker_input ORDER BY k;
+SELECT * FROM worker_input ORDER BY k;
+EXPLAIN (COSTS OFF) SELECT * FROM worker_input ORDER BY k DESC;
+EXPLAIN (COSTS OFF) SELECT * FROM worker_input ORDER BY v;
+-- Each worker sorts a 6 MiB row followed by an 11 MiB row. Decoding both
+-- into every first batch would make the leader retain 68 MiB before output.
+-- The 11 MiB row must still be emitted on the next pull.
+CREATE TABLE wide_worker(k int, v text) WITH (parallel_workers=4);
+INSERT INTO wide_worker VALUES (1, repeat('x', 6*1024*1024));
+INSERT INTO wide_worker VALUES (2, repeat('x', 11*1024*1024));
+INSERT INTO wide_worker VALUES (3, repeat('x', 6*1024*1024));
+INSERT INTO wide_worker VALUES (4, repeat('x', 11*1024*1024));
+INSERT INTO wide_worker VALUES (5, repeat('x', 6*1024*1024));
+INSERT INTO wide_worker VALUES (6, repeat('x', 11*1024*1024));
+INSERT INTO wide_worker VALUES (7, repeat('x', 6*1024*1024));
+INSERT INTO wide_worker VALUES (8, repeat('x', 11*1024*1024));
+ANALYZE wide_worker;
+SET LOCAL parallel_leader_participation = off;
+SET LOCAL max_parallel_workers_per_gather = 4;
+SET LOCAL max_parallel_workers = 4;
+SELECT doc->>'Node Type' AS ordered, doc->>'Workers Launched' AS launched, doc->>'Actual Rows' AS delivered
+FROM (SELECT worker_plan('EXPLAIN (ANALYZE, FORMAT JSON) SELECT k,v FROM wide_worker ORDER BY k') AS doc) s;
+ROLLBACK;
+--disconnect isolated
+--switch default
+DROP DATABASE explain_workers_db;

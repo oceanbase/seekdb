@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE bitmap_items(k int, suffix int, payload bigint);
+INSERT INTO bitmap_items SELECT i % 1000, i, i FROM generate_series(1,10000) g(i);
+CREATE INDEX bitmap_keys ON bitmap_items(k, suffix);
+ANALYZE bitmap_items;
+--delimiter //
+CREATE FUNCTION cost_lines(query_text text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE query_text LOOP
+    RETURN NEXT regexp_replace(line, 'cost=[0-9]+[.][0-9]+[.][.][0-9]+[.][0-9]+', 'cost=N..N', 'g');
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SELECT cost_lines('EXPLAIN (GENERIC_PLAN) SELECT payload FROM bitmap_items WHERE k = $1');
+SELECT cost_lines('EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT payload FROM bitmap_items WHERE k = $1');
+SET plan_cache_mode = force_generic_plan;
+PREPARE bitmap_query(int) AS SELECT suffix, payload FROM bitmap_items WHERE $1 = k;
+SELECT cost_lines('EXPLAIN EXECUTE bitmap_query(42)');
+DEALLOCATE bitmap_query;
+RESET plan_cache_mode;
+DROP FUNCTION cost_lines(text);
+DROP TABLE bitmap_items;

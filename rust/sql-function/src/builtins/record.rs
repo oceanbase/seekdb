@@ -59,8 +59,9 @@ pub fn record_mismatch<'a, E>(
 }
 
 pub(crate) fn record_send(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let bytes = call
-        .value(0)?
+    let value = call.value(0)?;
+    value.check_record_output()?;
+    let bytes = value
         .as_bytes()?
         .ok_or(FunctionError::TypeMismatch)?;
     let mut output = Vec::new();

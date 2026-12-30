@@ -1,0 +1,68 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION classify_doc(doc jsonb) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE description text;
+BEGIN
+  CASE jsonb_typeof(doc)
+    WHEN 'object' THEN
+      CASE
+        WHEN doc ? 'Plan' THEN description := 'plan';
+        ELSE description := 'object';
+      END CASE;
+    WHEN 'array' THEN description := 'array';
+    WHEN 'string', 'number' THEN description := 'scalar';
+    ELSE description := 'other';
+  END CASE;
+  RETURN description;
+END;
+$$//
+CREATE FUNCTION choose_case(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  CASE
+    WHEN n = 0 THEN RETURN 0;
+    WHEN n > 0 THEN RETURN 100 / n;
+  END CASE;
+  RETURN -1;
+END;
+$$//
+CREATE FUNCTION simple_case(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  CASE n WHEN NULL THEN RETURN -1; WHEN 1,2 THEN RETURN n; END CASE;
+  RETURN 0;
+END;
+$$//
+CREATE TEMP SEQUENCE case_calls//
+CREATE FUNCTION case_once() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  CASE nextval('case_calls')
+    WHEN 0 THEN RETURN 0;
+    WHEN 1 THEN RETURN 10;
+    WHEN nextval('case_calls') THEN RETURN 20;
+    ELSE RETURN 30;
+  END CASE;
+END;
+$$//
+--delimiter ;
+SELECT classify_doc('{"Plan": 1}'), classify_doc('{}'), classify_doc('[]');
+SELECT classify_doc('"s"'), classify_doc('12'), classify_doc('null'), classify_doc(NULL);
+SELECT choose_case(0), choose_case(2), simple_case(2);
+--error 20000
+SELECT choose_case(-1);
+--error 20000
+SELECT simple_case(NULL);
+SELECT case_once();
+SELECT last_value FROM case_calls;
+DROP FUNCTION case_once(), simple_case(int), choose_case(int), classify_doc(jsonb);
+--delimiter //
+CREATE FUNCTION case_candidates(x bigint) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  CASE x
+    WHEN 1, nextval('case_calls') THEN RETURN 1;
+    ELSE RETURN 2;
+  END CASE;
+END;
+$$//
+--delimiter ;
+SELECT case_candidates(1);
+SELECT last_value FROM case_calls;
+DROP FUNCTION case_candidates(bigint);

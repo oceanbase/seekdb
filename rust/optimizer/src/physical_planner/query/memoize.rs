@@ -36,25 +36,36 @@ impl Parameter {
         }
     }
 
-    fn visit(&mut self, plan: &LogicalPlan<'_>, in_cte: bool) -> bool {
+    fn visit(&mut self, plan: &LogicalPlan<'_>, in_cte: bool, catalog: &impl PlanCatalog) -> bool {
         match plan {
             LogicalPlan::Project { columns, input, .. } => {
                 columns
                     .iter()
                     .all(|t| (in_cte || t.expression.is_immutable()) && self.accepts(&t.expression))
-                    && self.visit(input, in_cte)
+                    && self.visit(input, in_cte, catalog)
             }
             LogicalPlan::Filter { predicates, input } => {
-                predicates.iter().all(|p| {
+                // An unbounded independent scan can have a huge result.
+                // For a top-level scan require a parameterized restriction.
+                if !predicates.iter().all(|p| {
                     (in_cte || p.is_immutable()) && !p.any_child(|expr| !self.accepts(expr))
-                }) && self.visit(input, in_cte)
+                }) {
+                    return false;
+                }
+                match &**input {
+                    LogicalPlan::Scan { table, lock: None, .. } if self.relation == 0 && !in_cte =>
+                        table.sampling.is_none() && table.snapshot.is_none()
+                            && !catalog.locks_rows() && catalog.can_reorder_scan(table)
+                            && predicates.iter().any(|p| p.any_child(Expr::references_outer)),
+                    _ => self.visit(input, in_cte, catalog),
+                }
             }
             LogicalPlan::Inline {
                 lateral: false,
                 input,
                 ..
             } if !in_cte => {
-                self.visit(input, true) && matches!(**input, LogicalPlan::Recursive { .. })
+                self.visit(input, true, catalog) && matches!(**input, LogicalPlan::Recursive { .. })
             }
             // The CTE is materialized once per parameter. Its own volatile
             // expressions run when populating it, unlike a volatile target
@@ -69,11 +80,11 @@ impl Parameter {
                     && filter
                         .iter()
                         .all(|p| !p.any_child(|expr| !self.accepts(expr)))
-                    && self.visit(&anchor.input, true)
+                    && self.visit(&anchor.input, true, catalog)
             }
             LogicalPlan::Scan { table, lock: None, .. } if self.relation > 0 && !in_cte =>
                 table.sampling.is_none() && table.snapshot.is_none(),
-            LogicalPlan::Limit { input, .. } if self.relation > 0 && !in_cte => self.visit(input,false),
+            LogicalPlan::Limit { input, .. } if !in_cte => self.visit(input, false, catalog),
             LogicalPlan::OneRow => in_cte,
             _ => false,
         }
@@ -87,7 +98,7 @@ pub(super) fn choose<C: PlanCatalog>(
     catalog: &C,
 ) -> Result<Option<u64>, C::Error> {
     let mut key = Parameter { relation, ..Default::default() };
-    if !key.visit(plan, false) {
+    if !key.visit(plan, false, catalog) {
         return Ok(None);
     }
     repeated_key(key, table, catalog)
@@ -106,6 +117,131 @@ fn repeated_key<C: PlanCatalog>(
             _ => None,
         },
     )
+}
+
+/// Include the join test in the cached result only when every dependency of
+/// both the subquery and the test is determined by a single repeated key.
+pub(super) struct ProjectedLookup {
+    column: u64,
+    output: query::OutputOrdinal,
+}
+
+impl ProjectedLookup {
+    pub(super) fn choose<C: PlanCatalog>(
+        mut input: &LogicalPlan<'_>,
+        driver: &RelationRef<'_>,
+        on: &[query::Predicate],
+        catalog: &C,
+    ) -> Result<Option<Self>, C::Error> {
+        let [test @ query::Predicate::Compare { left, right, operator, .. }] = on else {
+            return Ok(None);
+        };
+        if !test.is_immutable() || access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            return Ok(None);
+        }
+        let (field, argument) = match (left, right) {
+            (Expr::Column(ColumnRef::Column(v)), arg)
+            | (arg, Expr::Column(ColumnRef::Column(v))) if v.relation.0 == 1 => (v, arg),
+            _ => return Ok(None),
+        };
+        let query::ColumnIdentity::Output(output) = field.identity else { return Ok(None) };
+        if !argument.try_return_type().is_some_and(|ty| {
+            access::signed_key_pair(&ty, &field.column_type.sql_type)
+        }) {
+            return Ok(None);
+        }
+        let mut key = Parameter::default();
+        if let LogicalPlan::Limit { input: child, .. } = input {
+            input = child;
+        }
+        if let LogicalPlan::Order { input: child, keys } = input {
+            if !keys.iter().all(|item| item.expression.is_immutable() && key.accepts(&item.expression)) {
+                return Ok(None);
+            }
+            input = child;
+        }
+        if let LogicalPlan::Distinct { input: child, .. } = input {
+            input = child;
+        }
+        let LogicalPlan::Project { input, columns, .. } = input else { return Ok(None) };
+        if !columns.iter().all(|item| {
+            let expr = &item.expression;
+            expr.is_immutable() && !expr.contains_set_returning_call() && key.accepts(expr)
+        }) {
+            return Ok(None);
+        }
+        let source = match &**input {
+            LogicalPlan::Filter { predicates, input } => {
+                if !predicates.iter().all(|test| {
+                    test.is_immutable() && !test.any_child(|expr| !key.accepts(expr))
+                }) {
+                    return Ok(None);
+                }
+                &**input
+            }
+            other => other,
+        };
+        let LogicalPlan::Scan { table, lock: None, .. } = source else { return Ok(None) };
+        if catalog.locks_rows() || table.sampling.is_some() || table.snapshot.is_some()
+            || !catalog.can_reorder_scan(table)
+        {
+            return Ok(None);
+        }
+        // Derive an expression such as (driver.k + 1) from the original
+        // parameter, without evaluating it for an empty subquery.
+        fn derived(expr: &Expr, column: u64) -> bool {
+            match expr {
+                Expr::Column(ColumnRef::Column(var)) => {
+                    var.relation.0 == 0 && var.catalog_id().is_some_and(|id| id.0 == column)
+                }
+                Expr::SignedInteger { .. } => true,
+                Expr::Call { sql: None, operands, .. } => operands.iter().all(|e| derived(e, column)),
+                _ => false,
+            }
+        }
+        if !argument.depends_on_row() || !key.column.is_some_and(|column| derived(argument, column)) {
+            return Ok(None);
+        }
+        Ok(repeated_key(key, driver, catalog)?.map(|column| Self { column, output }))
+    }
+
+    pub(super) fn apply<T, I>(
+        &self,
+        node: &mut Operator<T, I>,
+        slots: &[Vec<u64>],
+        filters: &mut Vec<query::Predicate>,
+    ) -> Option<usize> {
+        use physical_plan::{InnerReuse, JoinMethod, JoinOutput};
+        let [driver, result] = slots else { return None };
+        let Operator::Join {
+            inner: Inner::Query(plan),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+            ..
+        } = node else { return None };
+        if !condition.lateral || !condition.on_probes.is_empty() || condition.parent_width != 0
+            || condition.left_nulls.is_some() || condition.reuse != InnerReuse::Scan
+            || condition.output != (JoinOutput::PreserveLeft { null_width: result.len() })
+        {
+            return None;
+        }
+        let [test] = condition.predicates.as_slice() else { return None };
+        let slot = InputSlot(driver.iter().position(|&id| id == self.column)?);
+        let predicate = lateral_join::filter(test, driver.len())?;
+        // Evaluate ON above DISTINCT and LIMIT, before null extension.
+        wrap_filter(&mut plan.root, vec![predicate]);
+        condition.predicates = Default::default();
+        condition.reuse = InnerReuse::MemoizeBinary { first: slot, second: None };
+        // Only this strict equality's own key cannot be NULL on a match.
+        if matches!(filters.as_slice(), [query::Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(var)), negated: false, row_width: None,
+        }] if var.relation.0 == 1 && var.identity == query::ColumnIdentity::Output(self.output)) {
+            filters.clear();
+            condition.output = JoinOutput::Anti;
+            return Some(result.len());
+        }
+        None
+    }
 }
 
 // Only plain integer comparisons are safe to bypass when a row fails
@@ -677,4 +813,186 @@ pub(super) fn forwarded_group<T, I>(
         };
     }
     Some(())
+}
+
+/// Match a built-in numeric comparison of scan columns, optionally
+/// converted from text. Keep the unconverted inputs as the binary key.
+fn numeric_parameter(test: &query::Predicate) -> Option<u64> {
+    use sql_types::Oid;
+    let query::Predicate::Compare {
+        left,
+        right,
+        operator: query::ComparisonOperator::Catalog(proc),
+        ..
+    } = test
+    else {
+        return None;
+    };
+    if proc.oid != sql_types::postgres::builtins::procedure::NUMERIC_EQ || !test.is_immutable() {
+        return None;
+    }
+    let input = |expr: &Expr| {
+        let (expr, expected) = match expr {
+            Expr::Call {
+                function: query::Function::Cast,
+                operands,
+                return_type,
+                sql: None,
+                ..
+            } if return_type.is_dynamic_numeric() && operands.len() == 1 => {
+                (&operands[0], Oid::TEXT)
+            }
+            _ => (expr, Oid::NUMERIC),
+        };
+        let Expr::Column(ColumnRef::Column(var)) = expr else {
+            return None;
+        };
+        (var.column_type.sql_type.builtin() == Some(expected))
+            .then_some((var.relation.0, var.catalog_id()?.0))
+    };
+    match (input(left)?, input(right)?) {
+        ((0, key), (1, _)) | ((1, _), (0, key)) => Some(key),
+        _ => None,
+    }
+}
+
+pub(super) fn numeric_pair<C: PlanCatalog>(
+    driver: &RelationRef<'_>,
+    inner: &RelationRef<'_>,
+    on: &[query::Predicate],
+    catalog: &C,
+) -> Result<Option<[u64; 2]>, C::Error> {
+    use crate::physical_planner::cost::{CPU_OPERATOR_COST, CPU_TUPLE_COST};
+    let [first, second] = on else { return Ok(None) };
+    let (Some(a), Some(b)) = (numeric_parameter(first), numeric_parameter(second)) else {
+        return Ok(None);
+    };
+    if a == b
+        || catalog.locks_rows()
+        || [driver, inner].iter().any(|table| {
+            table.sampling.is_some()
+                || table.snapshot.is_some()
+                || table.index_hints.is_some()
+                || !catalog.can_reorder_scan(table)
+        })
+        || catalog.strict_join_columns(driver, &[a, b])?
+    {
+        return Ok(None);
+    }
+    let (Some(rows), Some(scanned), Some(first), Some(second)) = (
+        catalog.analyzed_rows(driver)?,
+        catalog.analyzed_rows(inner)?,
+        catalog.estimated_groups(driver, a)?,
+        catalog.estimated_groups(driver, b)?,
+    ) else {
+        return Ok(None);
+    };
+    if first < 1. || second < 1. || first.max(second) >= rows || scanned < 1. {
+        return Ok(None);
+    }
+    // Estimate occupied pairs under independent uniform draws. Neither
+    // marginal alone proves that a pair repeats. Charge both key hashes
+    // against the saved scans and guard the full fanout against work_mem.
+    let pairs = f64::from(first) * f64::from(second);
+    let probes = f64::from(rows);
+    let misses = (pairs * (1. - (1. - 1. / pairs).powf(probes))).max(f64::from(first.max(second)));
+    if (probes - misses) * f64::from(scanned) * CPU_TUPLE_COST <= probes * 2. * CPU_OPERATOR_COST {
+        return Ok(None);
+    }
+    let (Some(width), Some(budget)) = (catalog.scan_width(inner), catalog.work_mem_bytes()) else {
+        return Ok(None);
+    };
+    Ok(scan_cost::fits_buffer(
+        rows * scanned,
+        catalog.estimated_payload(inner)?,
+        width,
+        budget,
+    )
+    .then_some([a, b]))
+}
+
+/// Only replace an unparameterized full rescan. Keep the original ON
+/// group intact, after BindOuter, so empty scans and short-circuiting
+/// still suppress the same cast errors. Cache only complete inner rows.
+pub(super) fn cache_pair<C: PlanCatalog>(
+    root: &mut Operator<C::Table, C::Index>,
+    slots: &[Vec<u64>],
+    columns: &[catalog_types::Column],
+    keys: [u64; 2],
+    catalog: &C,
+) -> Result<(), C::Error> {
+    use physical_plan::{
+        InnerReuse, JoinMethod, JoinOutput, PhysicalPlan, Projection, ProjectionItem,
+    };
+    let Operator::Join {
+        outer,
+        inner,
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = root
+    else {
+        return Ok(());
+    };
+    let Inner::Table(table) = inner else {
+        return Ok(());
+    };
+    if condition.reuse != InnerReuse::Scan
+        || !condition.on_probes.is_empty()
+        || condition.lateral
+        || condition.parent_width != 0
+        || condition.output != JoinOutput::Matches
+        || condition.left_nulls.is_some()
+        || super::shape::full_scan(outer).is_none()
+        || !catalog.can_prefilter_scan(table)?
+    {
+        return Ok(());
+    }
+    let [driver, scan] = slots else { return Ok(()) };
+    let [Some(first), Some(second)] =
+        keys.map(|id| driver.iter().position(|&field| field == id).map(InputSlot))
+    else {
+        return Ok(());
+    };
+    let Some(output) = scan
+        .iter()
+        .map(|id| {
+            columns
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.column_type.clone())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+    let source = std::mem::replace(
+        inner,
+        Inner::Query(Box::new(PhysicalPlan {
+            root: Operator::OneRow,
+            output: sql_types::RowLayout::new(output),
+        })),
+    );
+    let Inner::Query(plan) = inner else {
+        unreachable!()
+    };
+    let bound = Operator::BindOuter {
+        input: Box::new(super::outer_node(source)),
+    };
+    let filter = Operator::Filter {
+        input: Box::new(bound),
+        predicates: std::mem::take(&mut condition.predicates),
+    };
+    let items = (driver.len()..driver.len() + scan.len())
+        .map(|i| ProjectionItem::Forward(InputSlot(i)))
+        .collect();
+    plan.root = Operator::Projection {
+        input: Box::new(filter),
+        expressions: Projection::from_items(items, 0),
+    };
+    condition.lateral = true;
+    condition.reuse = InnerReuse::MemoizeBinary {
+        first,
+        second: Some(second),
+    };
+    Ok(())
 }

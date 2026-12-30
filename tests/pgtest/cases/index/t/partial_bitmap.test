@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE point_union (u int, k int, tag name);
+INSERT INTO point_union SELECT i,i+1,CASE WHEN i%100=10 THEN 'A' ELSE 'B' END
+ FROM generate_series(1,10000) g(i);
+CREATE INDEX union_u ON point_union(u) WHERE u < 20 OR u > 9800;
+CREATE INDEX union_k ON point_union(k) WHERE tag < 'B';
+ANALYZE point_union;
+INSERT INTO point_union VALUES (0,99,'C');
+SET enable_indexscan TO off;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT k FROM point_union WHERE k=11 AND tag < 'B';
+SELECT k FROM point_union WHERE k=11 AND tag < 'B';
+-- u=0 does not meet the common predicate. Both branches must be checked.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT u,k FROM point_union WHERE (k=11 OR u=0) AND tag < 'B';
+SELECT u,k FROM point_union WHERE (k=11 OR u=0) AND tag < 'B';
+-- The same predicate inside the first arm cannot remove u=0.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+ SELECT u,k FROM point_union WHERE (k=11 AND tag < 'B') OR u=0;
+SELECT u,k FROM point_union WHERE (k=11 AND tag < 'B') OR u=0 ORDER BY u;
+-- Both posting lists contain the same row.
+SELECT u,k FROM point_union WHERE (k=11 AND tag < 'B') OR u=10;
+-- Never use a condition from a sibling to prove eligibility.
+EXPLAIN (COSTS OFF) SELECT u,k FROM point_union WHERE k=12 OR (u=10 AND tag < 'B');
+SELECT u,k FROM point_union WHERE k=12 OR (u=10 AND tag < 'B') ORDER BY u;
+SET enable_bitmapscan TO off;
+EXPLAIN (COSTS OFF) SELECT u,k FROM point_union WHERE (k=11 AND tag < 'B') OR u=0;
+RESET enable_bitmapscan;
+RESET enable_indexscan;
+DROP TABLE point_union;

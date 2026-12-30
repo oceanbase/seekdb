@@ -71,6 +71,128 @@ fn append<T, I>(node: &mut Node<T, I>, width: usize, expr: Arc<PhysicalExpr>) ->
     InputSlot(width)
 }
 
+// Matching scans of the same table have comparable cardinality. Retain
+// only one signed key per input row, independent of heap payload width.
+pub(super) fn count_candidate<C: super::PlanCatalog>(
+    node: &super::LogicalPlan<'_>,
+    catalog: &C,
+) -> Result<bool, C::Error> {
+    use super::LogicalPlan;
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: query::JoinKind::Full,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return Ok(false);
+    };
+    let (
+        LogicalPlan::Scan {
+            table: a,
+            lock: None,
+            ..
+        },
+        LogicalPlan::Scan {
+            table: b,
+            lock: None,
+            ..
+        },
+    ) = (&**left, &**right)
+    else {
+        return Ok(false);
+    };
+    if a.id != b.id
+        || a.version != b.version
+        || a.only != b.only
+        || !on_probes.is_empty()
+        || !matches!(conditions.as_slice(), [test] if test.is_immutable())
+        || [a, b].iter().any(|t| {
+            t.sampling.is_some()
+                || t.partitions.is_some()
+                || t.snapshot.is_some()
+                || t.index_hints.is_some()
+        })
+    {
+        return Ok(false);
+    }
+    let Some(rows) = catalog.analyzed_rows(a)? else {
+        return Ok(false);
+    };
+    let bytes = catalog.single_key_build_bytes(rows.ceil() as usize);
+    Ok(bytes
+        <= physical_plan::InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES)
+            as f64)
+}
+
+// No column above this join is read. HashPairs emits one row per match
+// or unmatched input, so duplicate and NULL keys still count separately.
+pub(super) fn compact_count<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
+    use physical_plan::{InnerReuse, PhysicalPlan};
+    let [lhs, rhs] = slots else { return };
+    let Node::Join {
+        outer,
+        inner,
+        condition,
+        method,
+    } = root
+    else {
+        return;
+    };
+    if !matches!(method, JoinMethod::NestedLoop { probe: None })
+        || !matches!(inner, Inner::Table(_))
+        || !matches!(**outer, Node::Scan { .. })
+        || condition.lateral
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls != Some(lhs.len())
+        || !matches!(condition.output, JoinOutput::PreserveLeft { null_width } if null_width == rhs.len())
+        || !matches!(condition.reuse, InnerReuse::Scan | InnerReuse::Materialize)
+    {
+        return;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return;
+    };
+    let Some([x, y]) = keys(test, lhs.len(), rhs.len()) else {
+        return;
+    };
+    if x.input_slot().is_some() && y.input_slot().is_some() {
+        return;
+    }
+    let output = RowLayout::new(vec![ColumnDesc::new(y.result_type().clone(), true)]);
+    let source = std::mem::replace(
+        inner,
+        Inner::Query(Box::new(PhysicalPlan {
+            root: Node::OneRow,
+            output,
+        })),
+    );
+    let Inner::Query(plan) = inner else {
+        unreachable!()
+    };
+    plan.root = super::outer_node(source);
+    let key = |expr: Arc<PhysicalExpr>| match expr.input_slot() {
+        Some(slot) => Item::Forward(slot),
+        None => Item::Compute {
+            result_type: expr.result_type().clone(),
+            expr,
+        },
+    };
+    projection(outer, vec![key(x)]);
+    projection(&mut plan.root, vec![key(y)]);
+    condition.predicates = Default::default();
+    condition.reuse = InnerReuse::Scan;
+    condition.left_nulls = Some(1);
+    condition.output = JoinOutput::PreserveLeft { null_width: 1 };
+    *method = JoinMethod::HashPairs {
+        keys: vec![(InputSlot(0), InputSlot(0))],
+        build_left: false,
+        widths: (1, 1),
+    };
+}
+
 pub(super) fn hash<T, I>(root: &mut Node<T, I>, left: usize, right: usize) {
     let Node::Join {
         outer,

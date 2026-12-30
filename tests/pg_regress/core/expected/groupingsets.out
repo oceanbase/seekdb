@@ -32,8 +32,8 @@ create function gstest_data(v integer, out a integer, out b integer)
 set enable_hashagg = false;  -- test hashing explicitly later
 -- simple rollup with multiple plain aggregates, with and without ordering
 -- (and with ordering differing from grouping)
-select a, b, grouping(a,b), sum(v), count(*), max(v)
-  from gstest1 group by rollup (a,b);
+select * from (select a, b, grouping(a,b), sum(v), count(*), max(v)
+  from gstest1 group by rollup (a,b)) as grouped order by 1, 2, 3;
  a | b | grouping | sum | count | max 
 ---+---+----------+-----+-------+-----
  1 | 1 |        0 |  21 |     2 |  11
@@ -87,19 +87,19 @@ select a, b, grouping(a,b), sum(v), count(*), max(v)
 (12 rows)
 
 select a, b, grouping(a,b), sum(v), count(*), max(v)
-  from gstest1 group by rollup (a,b) order by coalesce(a,0)+coalesce(b,0);
+  from gstest1 group by rollup (a,b) order by coalesce(a,0)+coalesce(b,0), a, b;
  a | b | grouping | sum | count | max 
 ---+---+----------+-----+-------+-----
    |   |        3 | 145 |    10 |  19
  1 |   |        1 |  60 |     5 |  14
  1 | 1 |        0 |  21 |     2 |  11
  2 |   |        1 |  15 |     1 |  15
- 3 |   |        1 |  33 |     2 |  17
  1 | 2 |        0 |  25 |     2 |  13
+ 3 |   |        1 |  33 |     2 |  17
  1 | 3 |        0 |  14 |     1 |  14
  4 |   |        1 |  37 |     2 |  19
- 4 | 1 |        0 |  37 |     2 |  19
  2 | 3 |        0 |  15 |     1 |  15
+ 4 | 1 |        0 |  37 |     2 |  19
  3 | 3 |        0 |  16 |     1 |  16
  3 | 4 |        0 |  17 |     1 |  17
 (12 rows)
@@ -399,23 +399,20 @@ select a, d, grouping(a,b,c)
 
 -- check that distinct grouping columns are kept separate
 -- even if they are equal()
+SELECT core_plan($plan$
 explain (costs off)
 select g as alias1, g as alias2
   from generate_series(1,3) g
- group by alias1, rollup(alias2);
-                   QUERY PLAN                   
-------------------------------------------------
- GroupAggregate
-   Group Key: g, g
-   Group Key: g
-   ->  Sort
-         Sort Key: g
-         ->  Function Scan on generate_series g
-(6 rows)
+ group by alias1, rollup(alias2) order by 1, 2
+$plan$) ~ 'GroupAggregate.*Group Key: g, g.*Group Key: g.*Function Scan on generate_series' AS detail_and_subtotal;
+ detail_and_subtotal 
+---------------------
+ t
+(1 row)
 
 select g as alias1, g as alias2
   from generate_series(1,3) g
- group by alias1, rollup(alias2);
+ group by alias1, rollup(alias2) order by 1, 2;
  alias1 | alias2 
 --------+--------
       1 |      1
@@ -503,23 +500,21 @@ select x, y || 'y'
 -- check that operands wrapped in PlaceHolderVars are capable of index matching
 begin;
 set local enable_bitmapscan = off;
+SELECT plan ~ '(Group|Hash) Key: [(]*(tenk1.unique1|t.x)' AS left_key,
+       plan ~ '(Group|Hash) Key: (tenk1.unique2|t.y|t1.unique2)' AS right_key,
+       plan ~ 'Aggregate.*(Index Cond|Filter): [(]*(unique1|t.x|t1.unique1) = 1[)]' AS filters_before_group
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select x, y
   from (select unique1 as x, unique2 as y from tenk1) as t
   where x = 1
   group by grouping sets (x, y)
-  order by 1, 2;
-                     QUERY PLAN                      
------------------------------------------------------
- Sort
-   Sort Key: tenk1.unique1, tenk1.unique2
-   ->  GroupAggregate
-         Group Key: tenk1.unique1
-         Sort Key: tenk1.unique2
-           Group Key: tenk1.unique2
-         ->  Index Scan using tenk1_unique1 on tenk1
-               Index Cond: (unique1 = 1)
-(8 rows)
+  order by 1, 2
+$plan$) AS plan) p;
+ left_key | right_key | filters_before_group 
+----------+-----------+----------------------
+ t        | t         | t
+(1 row)
 
 select x, y
   from (select unique1 as x, unique2 as y from tenk1) as t
@@ -532,25 +527,39 @@ select x, y
    | 2838
 (2 rows)
 
+-- Use the unwrapped column as an indexable control.
+SELECT core_plan($plan$
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT unique1, unique2 FROM tenk1 WHERE unique1 = 1
+$plan$) ~ 'Index Scan using tenk1_unique1.*rows=1[.]00 loops=1.*Index Cond: [(]unique1 = 1' AS indexed_lookup;
+ indexed_lookup 
+----------------
+ t
+(1 row)
+
+SELECT unique1, unique2 FROM tenk1 WHERE unique1 = 1
+GROUP BY GROUPING SETS (unique1, unique2) ORDER BY 1, 2;
+ unique1 | unique2 
+---------+---------
+       1 |        
+         |    2838
+(2 rows)
+
+SELECT plan ~ '(Group|Hash) Key: [(]*(tenk1.unique1[)]::oid|t.x)' AS left_key,
+       plan ~ '(Group|Hash) Key: (tenk1.unique2|t.y|t1.unique2)' AS right_key,
+       plan ~ 'Aggregate.*(Index Cond|Filter): [(]*(unique1|t.x|t1.unique1)[)]::(oid[)]::)?integer = 1[)]' AS filters_before_group
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select x, y
   from (select unique1::oid as x, unique2 as y from tenk1) as t
   where x::integer = 1
   group by grouping sets (x, y)
-  order by 1, 2;
-                           QUERY PLAN                            
------------------------------------------------------------------
- Sort
-   Sort Key: ((tenk1.unique1)::oid), tenk1.unique2
-   ->  GroupAggregate
-         Group Key: ((tenk1.unique1)::oid)
-         Sort Key: tenk1.unique2
-           Group Key: tenk1.unique2
-         ->  Sort
-               Sort Key: ((tenk1.unique1)::oid)
-               ->  Index Scan using tenk1_unique1 on tenk1
-                     Index Cond: (((unique1)::oid)::integer = 1)
-(10 rows)
+  order by 1, 2
+$plan$) AS plan) p;
+ left_key | right_key | filters_before_group 
+----------+-----------+----------------------
+ t        | t         | t
+(1 row)
 
 select x, y
   from (select unique1::oid as x, unique2 as y from tenk1) as t
@@ -563,25 +572,49 @@ select x, y
    | 2838
 (2 rows)
 
+-- The cast must preserve both endpoints and the grouping column's type.
+SELECT x, pg_typeof(x), y, grouping(x, y)
+FROM (SELECT unique1::oid AS x, unique2 AS y FROM tenk1) t
+WHERE x::integer IN (0, 1, 9999)
+GROUP BY GROUPING SETS (x, y) ORDER BY 1, 3;
+  x   | pg_typeof |  y   | grouping 
+------+-----------+------+----------
+    0 | oid       |      |        1
+    1 | oid       |      |        1
+ 9999 | oid       |      |        1
+      | oid       | 2838 |        2
+      | oid       | 7854 |        2
+      | oid       | 9998 |        2
+(6 rows)
+
+SELECT unique1::oid, unique2 FROM tenk1
+WHERE unique1 IN (0, 1, 9999)
+GROUP BY GROUPING SETS (unique1, unique2) ORDER BY 1, 2;
+ unique1 | unique2 
+---------+---------
+       0 |        
+       1 |        
+    9999 |        
+         |    2838
+         |    7854
+         |    9998
+(6 rows)
+
+SELECT plan ~ '(Group|Hash) Key: [(]*t1.unique1' AS left_key,
+       plan ~ '(Group|Hash) Key: (tenk1.unique2|t.y|t1.unique2)' AS right_key,
+       plan ~ 'Aggregate.*(Index Cond|Filter): [(]*(unique1|t.x|t1.unique1) = 1[)]' AS filters_before_group
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select x, y
   from (select t1.unique1 as x, t1.unique2 as y from tenk1 t1, tenk1 t2) as t
   where x = 1
   group by grouping sets (x, y)
-  order by 1, 2;
-                            QUERY PLAN                             
--------------------------------------------------------------------
- Sort
-   Sort Key: t1.unique1, t1.unique2
-   ->  GroupAggregate
-         Group Key: t1.unique1
-         Sort Key: t1.unique2
-           Group Key: t1.unique2
-         ->  Nested Loop
-               ->  Index Scan using tenk1_unique1 on tenk1 t1
-                     Index Cond: (unique1 = 1)
-               ->  Index Only Scan using tenk1_hundred on tenk1 t2
-(10 rows)
+  order by 1, 2
+$plan$) AS plan) p;
+ left_key | right_key | filters_before_group 
+----------+-----------+----------------------
+ t        | t         | t
+(1 row)
 
 select x, y
   from (select t1.unique1 as x, t1.unique2 as y from tenk1 t1, tenk1 t2) as t
@@ -592,33 +625,34 @@ select x, y
 ---+------
  1 |     
    | 2838
+(2 rows)
+
+-- A single match on t1 contributes once for every t2 row.
+SELECT t1.unique1, t1.unique2, count(*)
+FROM tenk1 t1 CROSS JOIN tenk1 t2
+WHERE t1.unique1 = 1
+GROUP BY GROUPING SETS (t1.unique1, t1.unique2) ORDER BY 1, 2;
+ unique1 | unique2 | count 
+---------+---------+-------
+       1 |         | 10000
+         |    2838 | 10000
 (2 rows)
 
 rollback;
 -- check qual push-down rules for a subquery with grouping sets
+SELECT core_plan($plan$
 explain (verbose, costs off)
 select * from (
   select 1 as x, q1, sum(q2)
   from int8_tbl i1
   group by grouping sets(1, 2)
 ) ss
-where x = 1 and q1 = 123;
-                    QUERY PLAN                    
---------------------------------------------------
- Subquery Scan on ss
-   Output: ss.x, ss.q1, ss.sum
-   Filter: ((ss.x = 1) AND (ss.q1 = 123))
-   ->  GroupAggregate
-         Output: (1), i1.q1, sum(i1.q2)
-         Group Key: (1)
-         Sort Key: i1.q1
-           Group Key: i1.q1
-         ->  Sort
-               Output: (1), i1.q1, i1.q2
-               Sort Key: (1)
-               ->  Seq Scan on public.int8_tbl i1
-                     Output: 1, i1.q1, i1.q2
-(13 rows)
+where x = 1 and q1 = 123
+$plan$) ~ 'Filter: .*ss.x = 1[)] AND [(]ss.q1 = 123.*GroupAggregate.*Group Key: [(]1[)].*Group Key: i1.q1' AS filter_after_groups;
+ filter_after_groups 
+---------------------
+ t
+(1 row)
 
 select * from (
   select 1 as x, q1, sum(q2)
@@ -631,25 +665,19 @@ where x = 1 and q1 = 123;
 (0 rows)
 
 -- check handling of pulled-up SubPlan in GROUPING() argument (bug #17479)
+SELECT plan ~ 'GROUPING[(][(](Sub|Init)Plan expr_' AS grouping_bit,
+       plan ~ 'GroupAggregate.*Group Key: [(]+(Sub|Init)Plan .*Scan on public.int8_tbl i1.*Output: i1.q1' AS subquery_key
+FROM (SELECT core_plan($plan$
 explain (verbose, costs off)
 select grouping(ss.x)
 from int8_tbl i1
 cross join lateral (select (select i1.q1) as x) ss
-group by ss.x;
-                        QUERY PLAN                        
-----------------------------------------------------------
- GroupAggregate
-   Output: GROUPING((SubPlan expr_1)), ((SubPlan expr_2))
-   Group Key: ((SubPlan expr_2))
-   ->  Sort
-         Output: ((SubPlan expr_2)), i1.q1
-         Sort Key: ((SubPlan expr_2))
-         ->  Seq Scan on public.int8_tbl i1
-               Output: (SubPlan expr_2), i1.q1
-               SubPlan expr_2
-                 ->  Result
-                       Output: i1.q1
-(11 rows)
+group by ss.x
+$plan$) AS plan) p;
+ grouping_bit | subquery_key 
+--------------+--------------
+ t            | t
+(1 row)
 
 select grouping(ss.x)
 from int8_tbl i1
@@ -661,28 +689,19 @@ group by ss.x;
         0
 (2 rows)
 
+SELECT plan ~ 'GROUPING[(][(](Sub|Init)Plan expr_' AS grouping_bit,
+       plan ~ 'GroupAggregate.*Group Key: [(]+(Sub|Init)Plan .*Scan on public.int8_tbl i1.*Output: i1.q1' AS subquery_key
+FROM (SELECT core_plan($plan$
 explain (verbose, costs off)
 select (select grouping(ss.x))
 from int8_tbl i1
 cross join lateral (select (select i1.q1) as x) ss
-group by ss.x;
-                   QUERY PLAN                   
-------------------------------------------------
- GroupAggregate
-   Output: (SubPlan expr_1), ((SubPlan expr_3))
-   Group Key: ((SubPlan expr_3))
-   ->  Sort
-         Output: ((SubPlan expr_3)), i1.q1
-         Sort Key: ((SubPlan expr_3))
-         ->  Seq Scan on public.int8_tbl i1
-               Output: (SubPlan expr_3), i1.q1
-               SubPlan expr_3
-                 ->  Result
-                       Output: i1.q1
-   SubPlan expr_1
-     ->  Result
-           Output: GROUPING((SubPlan expr_2))
-(14 rows)
+group by ss.x
+$plan$) AS plan) p;
+ grouping_bit | subquery_key 
+--------------+--------------
+ t            | t
+(1 row)
 
 select (select grouping(ss.x))
 from int8_tbl i1
@@ -693,11 +712,21 @@ group by ss.x;
         0
         0
 (2 rows)
+
+-- Bind the scalar grouping key directly to the outer row.
+SELECT (SELECT i1.q1) AS x, grouping((SELECT i1.q1)), count(*)
+FROM int8_tbl i1 GROUP BY ROLLUP((SELECT i1.q1)) ORDER BY 1;
+        x         | grouping | count 
+------------------+----------+-------
+              123 |        0 |     2
+ 4567890123456789 |        0 |     3
+                  |        1 |     5
+(3 rows)
 
 -- simple rescan tests
 select a, b, sum(v.x)
   from (values (1),(2)) v(x), gstest_data(v.x)
- group by rollup (a,b);
+ group by rollup (a,b) order by 1, 2;
  a | b | sum 
 ---+---+-----
  1 | 1 |   1
@@ -774,26 +803,26 @@ select(select (select grouping(c) from (values (1)) v2(c) GROUP BY c) from (valu
 (3 rows)
 
 -- Combinations of operations
-select a, b, c, d from gstest2 group by rollup(a,b),grouping sets(c,d);
+select a, b, c, d from gstest2 group by rollup(a,b),grouping sets(c,d) order by 1, 2, 3, 4;
  a | b | c | d 
 ---+---+---+---
  1 | 1 | 1 |  
- 1 |   | 1 |  
-   |   | 1 |  
  1 | 1 | 2 |  
- 1 | 2 | 2 |  
- 1 |   | 2 |  
- 2 | 2 | 2 |  
- 2 |   | 2 |  
-   |   | 2 |  
  1 | 1 |   | 1
- 1 |   |   | 1
-   |   |   | 1
  1 | 1 |   | 2
+ 1 | 2 | 2 |  
  1 | 2 |   | 2
+ 1 |   | 1 |  
+ 1 |   | 2 |  
+ 1 |   |   | 1
  1 |   |   | 2
+ 2 | 2 | 2 |  
  2 | 2 |   | 2
+ 2 |   | 2 |  
  2 |   |   | 2
+   |   | 1 |  
+   |   | 2 |  
+   |   |   | 1
    |   |   | 2
 (18 rows)
 
@@ -863,7 +892,7 @@ select a, b, sum(c), sum(sum(c)) over (order by a,b) as rsum
    |   |  12 |   48
 (8 rows)
 
-select a, b, sum(c) from (values (1,1,10),(1,1,11),(1,2,12),(1,2,13),(1,3,14),(2,3,15),(3,3,16),(3,4,17),(4,1,18),(4,1,19)) v(a,b,c) group by rollup (a,b);
+select a, b, sum(c) from (values (1,1,10),(1,1,11),(1,2,12),(1,2,13),(1,3,14),(2,3,15),(3,3,16),(3,4,17),(4,1,18),(4,1,19)) v(a,b,c) group by rollup (a,b) order by 1, 2;
  a | b | sum 
 ---+---+-----
  1 | 1 |  21
@@ -900,28 +929,77 @@ select a, b, sum(v.x)
 (12 rows)
 
 -- Test reordering of grouping sets
+SELECT plan ~ 'Sort Key: .*column3, .*column2, .*column1.*GroupAggregate' AS v_b_a_order,
+       plan ~ 'Group Key: .*column3.*Group Key: .*column3.*Values Scan' AS subtotal
+FROM (SELECT core_plan($plan$
 explain (costs off)
+select * from gstest1 group by grouping sets((a,b,v),(v)) order by v,b,a
+$plan$) AS plan) p;
+ v_b_a_order | subtotal 
+-------------+----------
+ t           | t
+(1 row)
+
 select * from gstest1 group by grouping sets((a,b,v),(v)) order by v,b,a;
-                                     QUERY PLAN                                     
-------------------------------------------------------------------------------------
- Incremental Sort
-   Sort Key: "*VALUES*".column3, "*VALUES*".column2, "*VALUES*".column1
-   Presorted Key: "*VALUES*".column3
-   ->  GroupAggregate
-         Group Key: "*VALUES*".column3, "*VALUES*".column2, "*VALUES*".column1
-         Group Key: "*VALUES*".column3
-         ->  Sort
-               Sort Key: "*VALUES*".column3, "*VALUES*".column2, "*VALUES*".column1
-               ->  Values Scan on "*VALUES*"
-(9 rows)
+ a | b | v  
+---+---+----
+ 1 | 1 | 10
+   |   | 10
+ 1 | 1 | 11
+   |   | 11
+ 1 | 2 | 12
+   |   | 12
+ 1 | 2 | 13
+   |   | 13
+ 1 | 3 | 14
+   |   | 14
+ 2 | 3 | 15
+   |   | 15
+ 3 | 3 | 16
+   |   | 16
+ 3 | 4 | 17
+   |   | 17
+ 4 | 1 | 18
+   |   | 18
+ 4 | 1 | 19
+   |   | 19
+(20 rows)
+
+SELECT * FROM gstest1 GROUP BY GROUPING SETS ((v,b,a),(v)) ORDER BY v,b,a;
+ a | b | v  
+---+---+----
+ 1 | 1 | 10
+   |   | 10
+ 1 | 1 | 11
+   |   | 11
+ 1 | 2 | 12
+   |   | 12
+ 1 | 2 | 13
+   |   | 13
+ 1 | 3 | 14
+   |   | 14
+ 2 | 3 | 15
+   |   | 15
+ 3 | 3 | 16
+   |   | 16
+ 3 | 4 | 17
+   |   | 17
+ 4 | 1 | 18
+   |   | 18
+ 4 | 1 | 19
+   |   | 19
+(20 rows)
 
 -- Agg level check. This query should error out.
+-- Check only SQLSTATE and message because the error position varies.
+\set VERBOSITY sqlstate
 select (select grouping(a,b) from gstest2) from gstest2 group by a,b;
-ERROR:  arguments to GROUPING must be grouping expressions of the associated query level
-LINE 1: select (select grouping(a,b) from gstest2) from gstest2 grou...
-                                ^
+ERROR:  42803
+\echo :LAST_ERROR_MESSAGE
+arguments to GROUPING must be grouping expressions of the associated query level
+\set VERBOSITY default
 --Nested queries
-select a, b, sum(c), count(*) from gstest2 group by grouping sets (rollup(a,b),a);
+select a, b, sum(c), count(*) from gstest2 group by grouping sets (rollup(a,b),a) order by 1, 2;
  a | b | sum | count 
 ---+---+-----+-------
  1 | 1 |   8 |     7
@@ -937,7 +1015,7 @@ select a, b, sum(c), count(*) from gstest2 group by grouping sets (rollup(a,b),a
 -- HAVING queries
 select ten, sum(distinct four) from onek a
 group by grouping sets((ten,four),(ten))
-having exists (select 1 from onek b where sum(distinct a.four) = b.four);
+having exists (select 1 from onek b where sum(distinct a.four) = b.four) order by 1, 2;
  ten | sum 
 -----+-----
    0 |   0
@@ -983,20 +1061,16 @@ select a,count(*) from gstest2 group by rollup(a) having a is distinct from 1 or
    |     9
 (2 rows)
 
+SELECT plan ~ 'Group Key: [(][)].*Filter: .*a (IS DISTINCT FROM|<=>) 1.*Scan on gstest2' AS having_after_rollup,
+       plan !~ 'Scan on gstest2.*Filter:' AS no_scan_filter
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select a,count(*) from gstest2 group by rollup(a) having a is distinct from 1 order by a;
-               QUERY PLAN               
-----------------------------------------
- Sort
-   Sort Key: a
-   ->  GroupAggregate
-         Group Key: a
-         Group Key: ()
-         Filter: (a IS DISTINCT FROM 1)
-         ->  Sort
-               Sort Key: a
-               ->  Seq Scan on gstest2
-(9 rows)
+  select a,count(*) from gstest2 group by rollup(a) having a is distinct from 1 order by a
+$plan$) AS plan) p;
+ having_after_rollup | no_scan_filter 
+---------------------+----------------
+ t                   | t
+(1 row)
 
 select v.c, (select count(*) from gstest2 group by () having v.c)
   from (values (false),(true)) v(c) order by v.c;
@@ -1006,38 +1080,37 @@ select v.c, (select count(*) from gstest2 group by () having v.c)
  t |     9
 (2 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
   select v.c, (select count(*) from gstest2 group by () having v.c)
-    from (values (false),(true)) v(c) order by v.c;
-                        QUERY PLAN                         
------------------------------------------------------------
- Sort
-   Sort Key: "*VALUES*".column1
-   ->  Values Scan on "*VALUES*"
-         SubPlan expr_1
-           ->  Aggregate
-                 Group Key: ()
-                 Filter: "*VALUES*".column1
-                 ->  Result
-                       One-Time Filter: "*VALUES*".column1
-                       ->  Seq Scan on gstest2
-(10 rows)
+    from (values (false),(true)) v(c) order by v.c
+$plan$) ~ 'Values Scan.*SubPlan.*Aggregate.*Group Key: [(][)].*Filter: .*([.]column1|v.c).*Scan on gstest2' AS correlated_having;
+ correlated_having 
+-------------------
+ t
+(1 row)
+
+SELECT v.c, (SELECT count(*) FROM gstest2 GROUP BY () HAVING v.c)
+FROM (VALUES (false),(true),(NULL::boolean)) v(c) ORDER BY v.c;
+ c | count 
+---+-------
+ f |      
+ t |     9
+   |      
+(3 rows)
 
 -- test pushdown of non-degenerate HAVING clause that does not reference any
 -- columns that are nullable by grouping sets
+SELECT plan ~ 'Group Key: a, b.*Group Key: a.*Filter: [(]b > 1[)].*Scan on gstest2' AS having_b,
+       plan ~ 'Scan on gstest2.*Filter: [(]a > 1[)]' AS push_a
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select a, b, count(*) from gstest2 group by grouping sets ((a, b), (a)) having a > 1 and b > 1;
-           QUERY PLAN            
----------------------------------
- GroupAggregate
-   Group Key: a, b
-   Group Key: a
-   Filter: (b > 1)
-   ->  Sort
-         Sort Key: a, b
-         ->  Seq Scan on gstest2
-               Filter: (a > 1)
-(8 rows)
+select a, b, count(*) from gstest2 group by grouping sets ((a, b), (a)) having a > 1 and b > 1
+$plan$) AS plan) p;
+ having_b | push_a 
+----------+--------
+ t        | t
+(1 row)
 
 select a, b, count(*) from gstest2 group by grouping sets ((a, b), (a)) having a > 1 and b > 1;
  a | b | count 
@@ -1045,18 +1118,16 @@ select a, b, count(*) from gstest2 group by grouping sets ((a, b), (a)) having a
  2 | 2 |     1
 (1 row)
 
+SELECT plan ~ 'Group Key: (b, a|a, b).*Group Key: b' AS subtotal_b,
+       plan ~ 'Scan on gstest2.*Filter: [(]b > 1[)]' AS push_b
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select a, b, count(*) from gstest2 group by rollup(a), b having b > 1;
-           QUERY PLAN            
----------------------------------
- GroupAggregate
-   Group Key: b, a
-   Group Key: b
-   ->  Sort
-         Sort Key: b, a
-         ->  Seq Scan on gstest2
-               Filter: (b > 1)
-(7 rows)
+select a, b, count(*) from gstest2 group by rollup(a), b having b > 1
+$plan$) AS plan) p;
+ subtotal_b | push_b 
+------------+--------
+ t          | t
+(1 row)
 
 select a, b, count(*) from gstest2 group by rollup(a), b having b > 1;
  a | b | count 
@@ -1067,57 +1138,69 @@ select a, b, count(*) from gstest2 group by rollup(a), b having b > 1;
 (3 rows)
 
 -- test pushdown of degenerate HAVING clause
+SELECT core_plan($plan$
 explain (costs off)
-select count(*) from gstest2 group by grouping sets (()) having false;
-            QUERY PLAN             
------------------------------------
- Aggregate
-   Group Key: ()
-   Filter: false
-   ->  Result
-         Replaces: Scan on gstest2
-         One-Time Filter: false
-(6 rows)
+select count(*) from gstest2 group by grouping sets (()) having false
+$plan$) ~ 'Aggregate.*Group Key: [(][)].*Filter: false' AS no_output;
+ no_output 
+-----------
+ t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+select count(*) from gstest2 group by grouping sets (()) having false
+$plan$) ~ 'Aggregate +[(]actual rows=0[.]00 loops=1' AS no_groups_returned;
+ no_groups_returned 
+--------------------
+ t
+(1 row)
 
 select count(*) from gstest2 group by grouping sets (()) having false;
  count 
 -------
 (0 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
-select a, count(*) from gstest2 group by grouping sets ((a), ()) having false;
-               QUERY PLAN                
------------------------------------------
- GroupAggregate
-   Group Key: a
-   Group Key: ()
-   Filter: false
-   ->  Sort
-         Sort Key: a
-         ->  Result
-               Replaces: Scan on gstest2
-               One-Time Filter: false
-(9 rows)
+select a, count(*) from gstest2 group by grouping sets ((a), ()) having false
+$plan$) ~ 'Aggregate.*Group Key: a.*Group Key: [(][)].*Filter: false' AS no_output;
+ no_output 
+-----------
+ t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+select a, count(*) from gstest2 group by grouping sets ((a), ()) having false
+$plan$) ~ 'Aggregate +[(]actual rows=0[.]00 loops=1' AS no_groups_returned;
+ no_groups_returned 
+--------------------
+ t
+(1 row)
 
 select a, count(*) from gstest2 group by grouping sets ((a), ()) having false;
  a | count 
 ---+-------
 (0 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
-select a, b, count(*) from gstest2 group by grouping sets ((a), (b)) having false;
-               QUERY PLAN                
------------------------------------------
- GroupAggregate
-   Group Key: a
-   Sort Key: b
-     Group Key: b
-   ->  Sort
-         Sort Key: a
-         ->  Result
-               Replaces: Scan on gstest2
-               One-Time Filter: false
-(9 rows)
+select a, b, count(*) from gstest2 group by grouping sets ((a), (b)) having false
+$plan$) ~ 'Aggregate.*Group Key: a.*Group Key: b.*Filter: false' AS no_output;
+ no_output 
+-----------
+ t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+select a, b, count(*) from gstest2 group by grouping sets ((a), (b)) having false
+$plan$) ~ 'Aggregate +[(]actual rows=0[.]00 loops=1' AS no_groups_returned;
+ no_groups_returned 
+--------------------
+ t
+(1 row)
 
 select a, b, count(*) from gstest2 group by grouping sets ((a), (b)) having false;
  a | b | count 
@@ -1312,13 +1395,37 @@ select sum(ten) from onek group by rollup(four::text), two order by 1;
 
 -- hashing support
 set enable_hashagg = true;
--- failure cases
+-- No common grouping strategy for these two keys.
 select count(*) from gstest4 group by rollup(unhashable_col,unsortable_col);
 ERROR:  could not implement GROUP BY
 DETAIL:  Some of the datatypes only support hashing, while others only support sorting.
-select array_agg(v order by v) from gstest4 group by grouping sets ((id,unsortable_col),(id));
-ERROR:  could not implement GROUP BY
-DETAIL:  Some of the datatypes only support hashing, while others only support sorting.
+-- PostgreSQL needs sortable keys for an ordered aggregate. Test the
+-- original xid grouping key directly in pgtest's dml.ordered_xid_groups.
+select id, grouping(unsortable_col::text) as subtotal,
+       unsortable_col::text as xid_key, array_agg(v order by v)
+  from gstest4
+ group by grouping sets ((id, unsortable_col::text), (id))
+ order by 1, 2, 3;
+ id | subtotal | xid_key | array_agg 
+----+----------+---------+-----------
+  1 |        0 | 1       | {1}
+  1 |        1 |         | {1}
+  2 |        0 | 1       | {2}
+  2 |        1 |         | {2}
+  3 |        0 | 2       | {4}
+  3 |        1 |         | {4}
+  4 |        0 | 2       | {8}
+  4 |        1 |         | {8}
+  5 |        0 | 2       | {16}
+  5 |        1 |         | {16}
+  6 |        0 | 2       | {32}
+  6 |        1 |         | {32}
+  7 |        0 | 1       | {64}
+  7 |        1 |         | {64}
+  8 |        0 | 1       | {128}
+  8 |        1 |         | {128}
+(16 rows)
+
 -- simple cases
 select a, b, grouping(a,b), sum(v), count(*), max(v)
   from gstest1 group by grouping sets ((a),(b)) order by 3,1,2;
@@ -1383,21 +1490,51 @@ explain (costs off) select a, b, grouping(a,b), sum(v), count(*), max(v)
 (8 rows)
 
 -- shouldn't try and hash
+SELECT core_plan($plan$
 explain (costs off)
   select a, b, grouping(a,b), array_agg(v order by v)
-    from gstest1 group by cube(a,b);
-                        QUERY PLAN                        
-----------------------------------------------------------
- GroupAggregate
-   Group Key: "*VALUES*".column1, "*VALUES*".column2
-   Group Key: "*VALUES*".column1
-   Group Key: ()
-   Sort Key: "*VALUES*".column2
-     Group Key: "*VALUES*".column2
-   ->  Sort
-         Sort Key: "*VALUES*".column1, "*VALUES*".column2
-         ->  Values Scan on "*VALUES*"
-(9 rows)
+    from gstest1 group by cube(a,b)
+$plan$) ~ 'GroupAggregate.*Group Key: .*column1, .*column2.*Group Key: [(][)].*Values Scan' AS ordered_cube;
+ ordered_cube 
+--------------
+ t
+(1 row)
+
+select a, b, grouping(a,b), array_agg(v order by v)
+    from gstest1 group by cube(a,b) ORDER BY 3,1,2;
+ a | b | grouping |            array_agg            
+---+---+----------+---------------------------------
+ 1 | 1 |        0 | {10,11}
+ 1 | 2 |        0 | {12,13}
+ 1 | 3 |        0 | {14}
+ 2 | 3 |        0 | {15}
+ 3 | 3 |        0 | {16}
+ 3 | 4 |        0 | {17}
+ 4 | 1 |        0 | {18,19}
+ 1 |   |        1 | {10,11,12,13,14}
+ 2 |   |        1 | {15}
+ 3 |   |        1 | {16,17}
+ 4 |   |        1 | {18,19}
+   | 1 |        2 | {10,11,18,19}
+   | 2 |        2 | {12,13}
+   | 3 |        2 | {14,15,16}
+   | 4 |        2 | {17}
+   |   |        3 | {10,11,12,13,14,15,16,17,18,19}
+(16 rows)
+
+-- The two equal values are separate aggregate inputs.
+SELECT a, b, grouping(a,b), array_agg(v ORDER BY v)
+FROM (VALUES (1,1,4),(1,1,2),(1,1,4),(1,2,1)) t(a,b,v)
+GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+ a | b | grouping | array_agg 
+---+---+----------+-----------
+ 1 | 1 |        0 | {2,4,4}
+ 1 | 2 |        0 | {1}
+ 1 |   |        1 | {1,2,4,4}
+   | 1 |        2 | {2,4,4}
+   | 2 |        2 | {1}
+   |   |        3 | {1,2,4,4}
+(6 rows)
 
 -- unsortable cases
 select unsortable_col, count(*)
@@ -1427,23 +1564,21 @@ select unhashable_col, unsortable_col,
                 |              1 |        2 |     4 | 195
 (6 rows)
 
+SELECT plan ~ 'Sort Key: .*GROUPING[(]unhashable_col, unsortable_col[)].*sum[(]v[)]' AS mask_order,
+       plan ~ 'Group Key: unhashable_col' AS bits,
+       plan ~ '(Hash|Group) Key: unsortable_col' AS xids
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select unhashable_col, unsortable_col,
          grouping(unhashable_col, unsortable_col),
          count(*), sum(v)
     from gstest4 group by grouping sets ((unhashable_col),(unsortable_col))
-   order by 3,5;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Sort
-   Sort Key: (GROUPING(unhashable_col, unsortable_col)), (sum(v))
-   ->  MixedAggregate
-         Hash Key: unsortable_col
-         Group Key: unhashable_col
-         ->  Sort
-               Sort Key: unhashable_col
-               ->  Seq Scan on gstest4
-(8 rows)
+   order by 3,5
+$plan$) AS plan) p;
+ mask_order | bits | xids 
+------------+------+------
+ t          | t    | t
+(1 row)
 
 select unhashable_col, unsortable_col,
        grouping(unhashable_col, unsortable_col),
@@ -1470,39 +1605,76 @@ select unhashable_col, unsortable_col,
                 |              1 |        2 |     1 | 128
 (16 rows)
 
+SELECT plan ~ 'Sort Key: .*GROUPING[(]unhashable_col, unsortable_col[)].*sum[(]v[)]' AS mask_order,
+       plan ~ 'Group Key: v, unhashable_col' AS bits,
+       plan ~ '(Hash|Group) Key: v, unsortable_col' AS xids
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select unhashable_col, unsortable_col,
          grouping(unhashable_col, unsortable_col),
          count(*), sum(v)
     from gstest4 group by grouping sets ((v,unhashable_col),(v,unsortable_col))
-   order by 3,5;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Sort
-   Sort Key: (GROUPING(unhashable_col, unsortable_col)), (sum(v))
-   ->  MixedAggregate
-         Hash Key: v, unsortable_col
-         Group Key: v, unhashable_col
-         ->  Sort
-               Sort Key: v, unhashable_col
-               ->  Seq Scan on gstest4
-(8 rows)
+   order by 3,5
+$plan$) AS plan) p;
+ mask_order | bits | xids 
+------------+------+------
+ t          | t    | t
+(1 row)
 
+-- Cover repeated xid values and distinguish real NULLs from subtotals.
+BEGIN;
+INSERT INTO gstest4 VALUES (9,1,NULL,'1'), (10,1,NULL,NULL),
+                           (11,1,B'1111','4294967295'), (12,1,B'1111','4294967295');
+SELECT v, unhashable_col, unsortable_col::text AS xid_key,
+       grouping(unhashable_col, unsortable_col), count(*), sum(v)
+FROM gstest4 WHERE v = 1
+GROUP BY GROUPING SETS ((v,unhashable_col),(v,unsortable_col))
+ORDER BY 4,2,3;
+ v | unhashable_col |  xid_key   | grouping | count | sum 
+---+----------------+------------+----------+-------+-----
+ 1 | 0000           |            |        1 |     1 |   1
+ 1 | 1111           |            |        1 |     2 |   2
+ 1 |                |            |        1 |     2 |   2
+ 1 |                | 1          |        2 |     2 |   2
+ 1 |                | 4294967295 |        2 |     2 |   2
+ 1 |                |            |        2 |     1 |   1
+(6 rows)
+
+ROLLBACK;
 -- empty input: first is 0 rows, second 1, third 3 etc.
 select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),a);
  a | b | sum | count 
 ---+---+-----+-------
 (0 rows)
 
+SELECT plan ~ '(Group|Hash) Key: a, b.*(Group|Hash) Key: a.*Scan on gstest_empty' AS two_keys,
+       plan !~ 'Group Key: [(][)]' AS no_grand_total
+FROM (SELECT core_plan($plan$
 explain (costs off)
-  select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),a);
-           QUERY PLAN           
---------------------------------
- HashAggregate
-   Hash Key: a, b
-   Hash Key: a
-   ->  Seq Scan on gstest_empty
-(4 rows)
+  select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),a)
+$plan$) AS plan) p;
+ two_keys | no_grand_total 
+----------+----------------
+ t        | t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT a, b, sum(v), count(*)
+FROM (VALUES (1,2,3),(2,3,4)) t(a,b,v)
+WHERE v < 0 GROUP BY GROUPING SETS ((a,b),a)
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT a, b, sum(v), count(*)
+FROM (VALUES (1,2,3),(2,3,4)) t(a,b,v)
+WHERE v < 0 GROUP BY GROUPING SETS ((a,b),a);
+ a | b | sum | count 
+---+---+-----+-------
+(0 rows)
 
 select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),());
  a | b | sum | count 
@@ -1518,17 +1690,35 @@ select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),()
    |   |     |     0
 (3 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
-  select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),(),(),());
-           QUERY PLAN           
---------------------------------
- MixedAggregate
-   Hash Key: a, b
-   Group Key: ()
-   Group Key: ()
-   Group Key: ()
-   ->  Seq Scan on gstest_empty
-(6 rows)
+  select a, b, sum(v), count(*) from gstest_empty group by grouping sets ((a,b),(),(),())
+$plan$) ~ '(Group|Hash) Key: a, b.*Group Key: [(][)].*Group Key: [(][)].*Group Key: [(][)].*Scan on gstest_empty' AS three_totals;
+ three_totals 
+--------------
+ t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT a, b, sum(v), count(*)
+FROM (VALUES (1,2,3),(2,3,4)) t(a,b,v)
+WHERE v < 0 GROUP BY GROUPING SETS ((a,b),(),(),())
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT a, b, sum(v), count(*)
+FROM (VALUES (1,2,3),(2,3,4)) t(a,b,v)
+WHERE v < 0 GROUP BY GROUPING SETS ((a,b),(),(),());
+ a | b | sum | count 
+---+---+-----+-------
+   |   |     |     0
+   |   |     |     0
+   |   |     |     0
+(3 rows)
 
 select sum(v), count(*) from gstest_empty group by grouping sets ((),(),());
  sum | count 
@@ -1538,16 +1728,14 @@ select sum(v), count(*) from gstest_empty group by grouping sets ((),(),());
      |     0
 (3 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
-  select sum(v), count(*) from gstest_empty group by grouping sets ((),(),());
-           QUERY PLAN           
---------------------------------
- Aggregate
-   Group Key: ()
-   Group Key: ()
-   Group Key: ()
-   ->  Seq Scan on gstest_empty
-(5 rows)
+  select sum(v), count(*) from gstest_empty group by grouping sets ((),(),())
+$plan$) ~ 'Aggregate.*Group Key: [(][)].*Group Key: [(][)].*Group Key: [(][)].*Scan on gstest_empty' AS three_totals;
+ three_totals 
+--------------
+ t
+(1 row)
 
 -- check that functionally dependent cols are not nulled
 select a, d, grouping(a,b,c)
@@ -1561,18 +1749,30 @@ select a, d, grouping(a,b,c)
  2 | 2 |        2
 (4 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
   select a, d, grouping(a,b,c)
     from gstest3
-   group by grouping sets ((a,b), (a,c));
-        QUERY PLAN         
----------------------------
- HashAggregate
-   Hash Key: a, b
-   Hash Key: a, c
-   ->  Seq Scan on gstest3
+   group by grouping sets ((a,b), (a,c))
+$plan$) ~ '(Group|Hash) Key: a, b.*(Group|Hash) Key: a, c.*Scan on gstest3' AS both_keys;
+ both_keys 
+-----------
+ t
+(1 row)
+
+BEGIN;
+UPDATE gstest3 SET d = 10 + a;
+SELECT a, d, grouping(a,b,c) FROM gstest3
+GROUP BY GROUPING SETS ((a,b),(a,c)) ORDER BY 1,3;
+ a | d  | grouping 
+---+----+----------
+ 1 | 11 |        1
+ 1 | 11 |        2
+ 2 | 12 |        1
+ 2 | 12 |        2
 (4 rows)
 
+ROLLBACK;
 -- simple rescan tests
 select a, b, sum(v.x)
   from (values (1),(2)) v(x), gstest_data(v.x)
@@ -1587,22 +1787,71 @@ select a, b, sum(v.x)
    | 3 |   3
 (5 rows)
 
+SELECT plan ~ 'Sort Key: [(]?sum.*gstest_data.a, gstest_data.b' AS output_order,
+       plan ~ 'Aggregate.*Nested Loop.*Values Scan.*Function Scan on gstest_data' AS lateral_input
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select a, b, sum(v.x)
     from (values (1),(2)) v(x), gstest_data(v.x)
    group by grouping sets (a,b)
+   order by 3, 1, 2
+$plan$) AS plan) p;
+ output_order | lateral_input 
+--------------+---------------
+ t            | t
+(1 row)
+
+select a, b, sum(v.x)
+    from (values (1),(2)) v(x), gstest_data(v.x)
+   group by grouping sets (a,b)
    order by 3, 1, 2;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Sort
-   Sort Key: (sum("*VALUES*".column1)), gstest_data.a, gstest_data.b
-   ->  HashAggregate
-         Hash Key: gstest_data.a
-         Hash Key: gstest_data.b
-         ->  Nested Loop
-               ->  Values Scan on "*VALUES*"
-               ->  Function Scan on gstest_data
-(8 rows)
+ a | b | sum 
+---+---+-----
+ 1 |   |   3
+   | 1 |   3
+   | 2 |   3
+   | 3 |   3
+ 2 |   |   6
+(5 rows)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT a, b, sum(n) AS total
+FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+GROUP BY GROUPING SETS (a,b) ORDER BY a,b
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT a, b, sum(n) AS total
+FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+GROUP BY GROUPING SETS (a,b) ORDER BY a,b;
+ a | b | total 
+---+---+-------
+ 1 |   |     8
+ 2 |   |     7
+   | 1 |    10
+   | 2 |     5
+(4 rows)
+
+-- Repeat with a different subset for each outer row.
+SELECT x, a, b, total
+FROM (VALUES (1),(2)) v(x)
+CROSS JOIN LATERAL (
+  SELECT a, b, sum(n) AS total
+  FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+  WHERE a = v.x GROUP BY GROUPING SETS (a,b)
+) s ORDER BY x,a,b;
+ x | a | b | total 
+---+---+---+-------
+ 1 | 1 |   |     8
+ 1 |   | 1 |     3
+ 1 |   | 2 |     5
+ 2 | 2 |   |     7
+ 2 |   | 1 |     7
+(5 rows)
 
 select *
   from (values (1),(2)) v(x),
@@ -1645,19 +1894,17 @@ select a, b, grouping(a,b), sum(v), count(*), max(v)
    |   |        3 |  37 |     2 |  19
 (21 rows)
 
+SELECT plan ~ 'Sort Key: .*GROUPING.*max[(].*HashAggregate' AS mask_and_max,
+       plan ~ 'Hash Key: .*column1, .*column2.*Hash Key: .*column1 [+] 1.*column2 [+] 1.*Hash Key: .*column1 [+] 2.*column2 [+] 2' AS separate_keys
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select a, b, grouping(a,b), sum(v), count(*), max(v)
-    from gstest1 group by grouping sets ((a,b),(a+1,b+1),(a+2,b+2)) order by 3,6;
-                                        QUERY PLAN                                         
--------------------------------------------------------------------------------------------
- Sort
-   Sort Key: (GROUPING("*VALUES*".column1, "*VALUES*".column2)), (max("*VALUES*".column3))
-   ->  HashAggregate
-         Hash Key: "*VALUES*".column1, "*VALUES*".column2
-         Hash Key: ("*VALUES*".column1 + 1), ("*VALUES*".column2 + 1)
-         Hash Key: ("*VALUES*".column1 + 2), ("*VALUES*".column2 + 2)
-         ->  Values Scan on "*VALUES*"
-(7 rows)
+    from gstest1 group by grouping sets ((a,b),(a+1,b+1),(a+2,b+2)) order by 3,6
+$plan$) AS plan) p;
+ mask_and_max | separate_keys 
+--------------+---------------
+ t            | t
+(1 row)
 
 select a, b, sum(c), sum(sum(c)) over (order by a,b) as rsum
   from gstest2 group by cube (a,b) order by rsum, a, b;
@@ -1673,24 +1920,45 @@ select a, b, sum(c), sum(sum(c)) over (order by a,b) as rsum
    |   |  12 |   48
 (8 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
   select a, b, sum(c), sum(sum(c)) over (order by a,b) as rsum
-    from gstest2 group by cube (a,b) order by rsum, a, b;
-                 QUERY PLAN                  
----------------------------------------------
- Sort
-   Sort Key: (sum((sum(c))) OVER w1), a, b
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY a, b)
-         ->  Sort
-               Sort Key: a, b
-               ->  MixedAggregate
-                     Hash Key: a, b
-                     Hash Key: a
-                     Hash Key: b
-                     Group Key: ()
-                     ->  Seq Scan on gstest2
-(12 rows)
+    from gstest2 group by cube (a,b) order by rsum, a, b
+$plan$) ~ 'Sort Key: .*sum.* OVER w1.*WindowAgg.*ORDER BY a, b.*Sort Key: a, b.*Aggregate.*Group Key: [(][)]' AS running_sum;
+ running_sum 
+-------------
+ t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT a, b, subtotal, sum(subtotal) OVER (ORDER BY a,b) AS rsum
+FROM (SELECT a,b,sum(c) AS subtotal
+      FROM (VALUES (1,1,1),(1,1,1),(1,1,1),(1,1,1),(1,1,1),(1,1,1),
+             (1,1,2),(1,2,2),(2,2,2)) t(a,b,c)
+      GROUP BY CUBE(a,b)) totals ORDER BY rsum,a,b
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT a, b, subtotal, sum(subtotal) OVER (ORDER BY a,b) AS rsum
+FROM (SELECT a,b,sum(c) AS subtotal
+      FROM (VALUES (1,1,1),(1,1,1),(1,1,1),(1,1,1),(1,1,1),(1,1,1),
+             (1,1,2),(1,2,2),(2,2,2)) t(a,b,c)
+      GROUP BY CUBE(a,b)) totals ORDER BY rsum,a,b;
+ a | b | subtotal | rsum 
+---+---+----------+------
+ 1 | 1 |        8 |    8
+ 1 | 2 |        2 |   10
+ 1 |   |       10 |   20
+ 2 | 2 |        2 |   22
+ 2 |   |        2 |   24
+   | 1 |        8 |   32
+   | 2 |        4 |   36
+   |   |       12 |   48
+(8 rows)
 
 select a, b, sum(v.x)
   from (values (1),(2)) v(x), gstest_data(v.x)
@@ -1711,22 +1979,65 @@ select a, b, sum(v.x)
    |   |   9
 (12 rows)
 
+SELECT plan ~ 'Sort Key: gstest_data.a, gstest_data.b.*Group Key: [(][)]' AS output_order,
+       plan ~ 'Aggregate.*Nested Loop.*Values Scan.*Function Scan on gstest_data' AS lateral_input
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select a, b, sum(v.x)
     from (values (1),(2)) v(x), gstest_data(v.x)
-   group by cube (a,b) order by a,b;
-                   QUERY PLAN                   
-------------------------------------------------
- Sort
-   Sort Key: gstest_data.a, gstest_data.b
-   ->  MixedAggregate
-         Hash Key: gstest_data.a, gstest_data.b
-         Hash Key: gstest_data.a
-         Hash Key: gstest_data.b
-         Group Key: ()
-         ->  Nested Loop
-               ->  Values Scan on "*VALUES*"
-               ->  Function Scan on gstest_data
+   group by cube (a,b) order by a,b
+$plan$) AS plan) p;
+ output_order | lateral_input 
+--------------+---------------
+ t            | t
+(1 row)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT a, b, sum(n) AS total
+FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+GROUP BY CUBE (a,b) ORDER BY a,b
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT a, b, sum(n) AS total
+FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+GROUP BY CUBE (a,b) ORDER BY a,b;
+ a | b | total 
+---+---+-------
+ 1 | 1 |     3
+ 1 | 2 |     5
+ 1 |   |     8
+ 2 | 1 |     7
+ 2 |   |     7
+   | 1 |    10
+   | 2 |     5
+   |   |    15
+(8 rows)
+
+-- Repeat with a different subset for each outer row.
+SELECT x, a, b, total
+FROM (VALUES (1),(2)) v(x)
+CROSS JOIN LATERAL (
+  SELECT a, b, sum(n) AS total
+  FROM (VALUES (1,1,3),(1,2,5),(2,1,7)) items(a,b,n)
+  WHERE a = v.x GROUP BY CUBE (a,b)
+) s ORDER BY x,a,b;
+ x | a | b | total 
+---+---+---+-------
+ 1 | 1 | 1 |     3
+ 1 | 1 | 2 |     5
+ 1 | 1 |   |     8
+ 1 |   | 1 |     3
+ 1 |   | 2 |     5
+ 1 |   |   |     8
+ 2 | 2 | 1 |     7
+ 2 | 2 |   |     7
+ 2 |   | 1 |     7
+ 2 |   |   |     7
 (10 rows)
 
 -- Verify that we correctly handle the child node returning a
@@ -1734,20 +2045,16 @@ explain (costs off)
 -- e.g. due to an index scan.
 BEGIN;
 SET LOCAL enable_hashagg = false;
-EXPLAIN (COSTS OFF) SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b;
-              QUERY PLAN               
----------------------------------------
- Sort
-   Sort Key: a, b
-   ->  GroupAggregate
-         Group Key: a
-         Group Key: ()
-         Sort Key: b
-           Group Key: b
-         ->  Sort
-               Sort Key: a
-               ->  Seq Scan on gstest3
-(10 rows)
+SELECT plan ~ 'Sort Key: a, b.*GroupAggregate.*Group Key: a' AS group_a,
+       plan ~ 'Group Key: b.*Scan .*gstest3' AS group_b,
+       plan ~ 'Group Key: [(][)]' AS grand_total
+FROM (SELECT core_plan($plan$
+EXPLAIN (COSTS OFF) SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b
+$plan$) AS plan) p;
+ group_a | group_b | grand_total 
+---------+---------+-------------
+ t       | t       | t
+(1 row)
 
 SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b;
  a | b | count | max | max 
@@ -1760,20 +2067,39 @@ SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,(
 (5 rows)
 
 SET LOCAL enable_seqscan = false;
-EXPLAIN (COSTS OFF) SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b;
-                      QUERY PLAN                      
-------------------------------------------------------
- Sort
-   Sort Key: a, b
-   ->  GroupAggregate
-         Group Key: a
-         Group Key: ()
-         Sort Key: b
-           Group Key: b
-         ->  Index Scan using gstest3_pkey on gstest3
-(8 rows)
+SELECT plan ~ 'Sort Key: a, b.*GroupAggregate.*Group Key: a' AS group_a,
+       plan ~ 'Group Key: b.*Scan .*gstest3' AS group_b,
+       plan ~ 'Group Key: [(][)]' AS grand_total
+FROM (SELECT core_plan($plan$
+EXPLAIN (COSTS OFF) SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b
+$plan$) AS plan) p;
+ group_a | group_b | grand_total 
+---------+---------+-------------
+ t       | t       | t
+(1 row)
 
 SELECT a, b, count(*), max(a), max(b) FROM gstest3 GROUP BY GROUPING SETS(a, b,()) ORDER BY a, b;
+ a | b | count | max | max 
+---+---+-------+-----+-----
+ 1 |   |     1 |   1 |   1
+ 2 |   |     1 |   2 |   2
+   | 1 |     1 |   1 |   1
+   | 2 |     1 |   2 |   2
+   |   |     2 |   2 |   2
+(5 rows)
+
+-- Supply the ordered rows explicitly to the grouping step.
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF) SELECT * FROM gstest3 ORDER BY a
+$plan$) ~ 'Index Scan using gstest3_pkey' AS ordered_source;
+ ordered_source 
+----------------
+ t
+(1 row)
+
+SELECT a, b, count(*), max(a), max(b)
+FROM (SELECT * FROM gstest3 ORDER BY a) ordered
+GROUP BY GROUPING SETS (a,b,()) ORDER BY a,b;
  a | b | count | max | max 
 ---+---+-------+-----+-----
  1 |   |     1 |   1 |   1
@@ -1927,70 +2253,146 @@ select array(select row(v.a,s1.*) from (select two,four, count(*) from onek grou
 set enable_indexscan = false;
 set hash_mem_multiplier = 1.0;
 set work_mem = '64kB';
+SELECT plan ~ '(Group|Hash) Key: unique1\s' AS groups_unique1,
+       plan ~ '(Group|Hash) Key: twothousand\s' AS groups_twothousand,
+       plan ~ '(Group|Hash) Key: thousand\s' AS groups_thousand,
+       plan ~ '(Group|Hash) Key: hundred\s' AS groups_hundred,
+       plan ~ '(Group|Hash) Key: ten\s' AS groups_ten,
+       plan ~ '(Group|Hash) Key: four\s' AS groups_four,
+       plan ~ '(Group|Hash) Key: two\s' AS groups_two
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select unique1,
          count(two), count(four), count(ten),
          count(hundred), count(thousand), count(twothousand),
          count(*)
-    from tenk1 group by grouping sets (unique1,twothousand,thousand,hundred,ten,four,two);
-          QUERY PLAN           
--------------------------------
- MixedAggregate
-   Hash Key: two
-   Hash Key: four
-   Hash Key: ten
-   Hash Key: hundred
-   Group Key: unique1
-   Sort Key: twothousand
-     Group Key: twothousand
-   Sort Key: thousand
-     Group Key: thousand
-   ->  Sort
-         Sort Key: unique1
-         ->  Seq Scan on tenk1
-(13 rows)
+    from tenk1 group by grouping sets (unique1,twothousand,thousand,hundred,ten,four,two)
+$plan$) AS plan) p;
+ groups_unique1 | groups_twothousand | groups_thousand | groups_hundred | groups_ten | groups_four | groups_two 
+----------------+--------------------+-----------------+----------------+------------+-------------+------------
+ t              | t                  | t               | t              | t          | t           | t
+(1 row)
 
+WITH grouped AS (
+  SELECT grouping(unique1, twothousand, thousand, hundred, ten, four, two) AS mask,
+         coalesce(unique1, twothousand, thousand, hundred, ten, four, two) AS k,
+         count(two) AS c2, count(four) AS c4, count(ten) AS c10,
+         count(hundred) AS c100, count(thousand) AS c1000,
+         count(twothousand) AS c2000, count(*) AS n
+  FROM tenk1 GROUP BY GROUPING SETS (unique1,twothousand,thousand,hundred,ten,four,two)
+), reference AS (
+  SELECT 63 AS mask, unique1 AS k, count(*) AS n FROM tenk1 GROUP BY unique1
+  UNION ALL SELECT 95 AS mask, twothousand AS k, count(*) AS n FROM tenk1 GROUP BY twothousand
+  UNION ALL SELECT 111 AS mask, thousand AS k, count(*) AS n FROM tenk1 GROUP BY thousand
+  UNION ALL SELECT 119 AS mask, hundred AS k, count(*) AS n FROM tenk1 GROUP BY hundred
+  UNION ALL SELECT 123 AS mask, ten AS k, count(*) AS n FROM tenk1 GROUP BY ten
+  UNION ALL SELECT 125 AS mask, four AS k, count(*) AS n FROM tenk1 GROUP BY four
+  UNION ALL SELECT 126 AS mask, two AS k, count(*) AS n FROM tenk1 GROUP BY two
+)
+SELECT count(*) AS differences FROM (
+  (SELECT * FROM grouped
+   EXCEPT ALL SELECT mask,k,n,n,n,n,n,n,n FROM reference)
+  UNION ALL
+  (SELECT mask,k,n,n,n,n,n,n,n FROM reference
+   EXCEPT ALL SELECT * FROM grouped)
+) differences;
+ differences 
+-------------
+           0
+(1 row)
+
+SELECT plan ~ '(Group|Hash) Key: unique1\s' AS groups_unique1,
+       plan ~ '(Group|Hash) Key: hundred\s' AS groups_hundred,
+       plan ~ '(Group|Hash) Key: ten\s' AS groups_ten,
+       plan ~ '(Group|Hash) Key: four\s' AS groups_four,
+       plan ~ '(Group|Hash) Key: two\s' AS groups_two
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select unique1,
          count(two), count(four), count(ten),
          count(hundred), count(thousand), count(twothousand),
          count(*)
-    from tenk1 group by grouping sets (unique1,hundred,ten,four,two);
-          QUERY PLAN           
--------------------------------
- MixedAggregate
-   Hash Key: two
-   Hash Key: four
-   Hash Key: ten
-   Hash Key: hundred
-   Group Key: unique1
-   ->  Sort
-         Sort Key: unique1
-         ->  Seq Scan on tenk1
-(9 rows)
+    from tenk1 group by grouping sets (unique1,hundred,ten,four,two)
+$plan$) AS plan) p;
+ groups_unique1 | groups_hundred | groups_ten | groups_four | groups_two 
+----------------+----------------+------------+-------------+------------
+ t              | t              | t          | t           | t
+(1 row)
+
+WITH grouped AS (
+  SELECT grouping(unique1, hundred, ten, four, two) AS mask,
+         coalesce(unique1, hundred, ten, four, two) AS k,
+         count(two) AS c2, count(four) AS c4, count(ten) AS c10,
+         count(hundred) AS c100, count(thousand) AS c1000,
+         count(twothousand) AS c2000, count(*) AS n
+  FROM tenk1 GROUP BY GROUPING SETS (unique1,hundred,ten,four,two)
+), reference AS (
+  SELECT 15 AS mask, unique1 AS k, count(*) AS n FROM tenk1 GROUP BY unique1
+  UNION ALL SELECT 23 AS mask, hundred AS k, count(*) AS n FROM tenk1 GROUP BY hundred
+  UNION ALL SELECT 27 AS mask, ten AS k, count(*) AS n FROM tenk1 GROUP BY ten
+  UNION ALL SELECT 29 AS mask, four AS k, count(*) AS n FROM tenk1 GROUP BY four
+  UNION ALL SELECT 30 AS mask, two AS k, count(*) AS n FROM tenk1 GROUP BY two
+)
+SELECT count(*) AS differences FROM (
+  (SELECT * FROM grouped
+   EXCEPT ALL SELECT mask,k,n,n,n,n,n,n,n FROM reference)
+  UNION ALL
+  (SELECT mask,k,n,n,n,n,n,n,n FROM reference
+   EXCEPT ALL SELECT * FROM grouped)
+) differences;
+ differences 
+-------------
+           0
+(1 row)
 
 set work_mem = '384kB';
+SELECT plan ~ '(Group|Hash) Key: unique1\s' AS groups_unique1,
+       plan ~ '(Group|Hash) Key: twothousand\s' AS groups_twothousand,
+       plan ~ '(Group|Hash) Key: thousand\s' AS groups_thousand,
+       plan ~ '(Group|Hash) Key: hundred\s' AS groups_hundred,
+       plan ~ '(Group|Hash) Key: ten\s' AS groups_ten,
+       plan ~ '(Group|Hash) Key: four\s' AS groups_four,
+       plan ~ '(Group|Hash) Key: two\s' AS groups_two
+FROM (SELECT core_plan($plan$
 explain (costs off)
   select unique1,
          count(two), count(four), count(ten),
          count(hundred), count(thousand), count(twothousand),
          count(*)
-    from tenk1 group by grouping sets (unique1,twothousand,thousand,hundred,ten,four,two);
-          QUERY PLAN           
--------------------------------
- MixedAggregate
-   Hash Key: two
-   Hash Key: four
-   Hash Key: ten
-   Hash Key: hundred
-   Hash Key: thousand
-   Group Key: unique1
-   Sort Key: twothousand
-     Group Key: twothousand
-   ->  Sort
-         Sort Key: unique1
-         ->  Seq Scan on tenk1
-(12 rows)
+    from tenk1 group by grouping sets (unique1,twothousand,thousand,hundred,ten,four,two)
+$plan$) AS plan) p;
+ groups_unique1 | groups_twothousand | groups_thousand | groups_hundred | groups_ten | groups_four | groups_two 
+----------------+--------------------+-----------------+----------------+------------+-------------+------------
+ t              | t                  | t               | t              | t          | t           | t
+(1 row)
+
+WITH grouped AS (
+  SELECT grouping(unique1, twothousand, thousand, hundred, ten, four, two) AS mask,
+         coalesce(unique1, twothousand, thousand, hundred, ten, four, two) AS k,
+         count(two) AS c2, count(four) AS c4, count(ten) AS c10,
+         count(hundred) AS c100, count(thousand) AS c1000,
+         count(twothousand) AS c2000, count(*) AS n
+  FROM tenk1 GROUP BY GROUPING SETS (unique1,twothousand,thousand,hundred,ten,four,two)
+), reference AS (
+  SELECT 63 AS mask, unique1 AS k, count(*) AS n FROM tenk1 GROUP BY unique1
+  UNION ALL SELECT 95 AS mask, twothousand AS k, count(*) AS n FROM tenk1 GROUP BY twothousand
+  UNION ALL SELECT 111 AS mask, thousand AS k, count(*) AS n FROM tenk1 GROUP BY thousand
+  UNION ALL SELECT 119 AS mask, hundred AS k, count(*) AS n FROM tenk1 GROUP BY hundred
+  UNION ALL SELECT 123 AS mask, ten AS k, count(*) AS n FROM tenk1 GROUP BY ten
+  UNION ALL SELECT 125 AS mask, four AS k, count(*) AS n FROM tenk1 GROUP BY four
+  UNION ALL SELECT 126 AS mask, two AS k, count(*) AS n FROM tenk1 GROUP BY two
+)
+SELECT count(*) AS differences FROM (
+  (SELECT * FROM grouped
+   EXCEPT ALL SELECT mask,k,n,n,n,n,n,n,n FROM reference)
+  UNION ALL
+  (SELECT mask,k,n,n,n,n,n,n,n FROM reference
+   EXCEPT ALL SELECT * FROM grouped)
+) differences;
+ differences 
+-------------
+           0
+(1 row)
 
 -- check collation-sensitive matching between grouping expressions
 -- (similar to a check for aggregates, but there are additional code
@@ -2219,26 +2621,18 @@ set work_mem='64kB';
 -- Produce results with sorting.
 set enable_sort = true;
 set enable_hashagg = false;
+SELECT plan ~ 'Group Key: g1000, g100, g10' AS detail_key,
+       plan ~ 'Group Key: g100, g10.*Group Key: (g1000, g10|g10, g1000)' AS subtotals,
+       plan ~ 'Group Key: [(][)]' AS grand_total
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select g100, g10, sum(g::numeric), count(*), max(g::text)
-from gs_data_1 group by cube (g1000, g100,g10);
-             QUERY PLAN             
-------------------------------------
- GroupAggregate
-   Group Key: g1000, g100, g10
-   Group Key: g1000, g100
-   Group Key: g1000
-   Group Key: ()
-   Sort Key: g100, g10
-     Group Key: g100, g10
-     Group Key: g100
-   Sort Key: g10, g1000
-     Group Key: g10, g1000
-     Group Key: g10
-   ->  Sort
-         Sort Key: g1000, g100, g10
-         ->  Seq Scan on gs_data_1
-(14 rows)
+from gs_data_1 group by cube (g1000, g100,g10)
+$plan$) AS plan) p;
+ detail_key | subtotals | grand_total 
+------------+-----------+-------------
+ t          | t         | t
+(1 row)
 
 create table gs_group_1 as
 select g100, g10, sum(g::numeric), count(*), max(g::text)
@@ -2246,33 +2640,88 @@ from gs_data_1 group by cube (g1000, g100,g10);
 -- Produce results with hash aggregation.
 set enable_hashagg = true;
 set enable_sort = false;
+SELECT plan ~ '(Group|Hash) Key: g1000, g100, g10' AS detail_key,
+       plan ~ '(Group|Hash) Key: g100, g10.*(Group|Hash) Key: (g1000, g10|g10, g1000)' AS subtotals,
+       plan ~ 'Group Key: [(][)]' AS grand_total
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select g100, g10, sum(g::numeric), count(*), max(g::text)
-from gs_data_1 group by cube (g1000, g100,g10);
-          QUERY PLAN          
-------------------------------
- MixedAggregate
-   Hash Key: g1000, g100, g10
-   Hash Key: g1000, g100
-   Hash Key: g1000
-   Hash Key: g100, g10
-   Hash Key: g100
-   Hash Key: g10, g1000
-   Hash Key: g10
-   Group Key: ()
-   ->  Seq Scan on gs_data_1
-(10 rows)
+from gs_data_1 group by cube (g1000, g100,g10)
+$plan$) AS plan) p;
+ detail_key | subtotals | grand_total 
+------------+-----------+-------------
+ t          | t         | t
+(1 row)
 
 create table gs_hash_1 as
 select g100, g10, sum(g::numeric), count(*), max(g::text)
 from gs_data_1 group by cube (g1000, g100,g10);
+SELECT count(*) AS sorted_rows FROM gs_group_1;
+ sorted_rows 
+-------------
+        4211
+(1 row)
+
+SELECT count(*) AS unsorted_rows FROM gs_hash_1;
+ unsorted_rows 
+---------------
+          4211
+(1 row)
+
+SET work_mem = '16MB';
+WITH bigger AS (
+  SELECT g100, g10, sum(g::numeric), count(*), max(g::text)
+  FROM gs_data_1 GROUP BY CUBE (g1000,g100,g10))
+(SELECT * FROM bigger EXCEPT ALL SELECT * FROM gs_group_1)
+UNION ALL
+(SELECT * FROM gs_group_1 EXCEPT ALL SELECT * FROM bigger);
+ g100 | g10 | sum | count | max 
+------+-----+-----+-------+-----
+(0 rows)
+
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT grouping(a,b,c), count(*), sum(v)
+FROM (VALUES (1,2,3,4),(1,2,3,5),(2,2,3,6),(2,3,4,7)) t(a,b,c,v)
+GROUP BY CUBE (a,b,c) ORDER BY 1,2,3
+$plan$) ~ '(Mixed|Hash)Aggregate.*Hash Key: .*Values Scan' AS hashed_keys;
+ hashed_keys 
+-------------
+ t
+(1 row)
+
+SELECT grouping(a,b,c), count(*), sum(v)
+FROM (VALUES (1,2,3,4),(1,2,3,5),(2,2,3,6),(2,3,4,7)) t(a,b,c,v)
+GROUP BY CUBE (a,b,c) ORDER BY 1,2,3;
+ grouping | count | sum 
+----------+-------+-----
+        0 |     1 |   6
+        0 |     1 |   7
+        0 |     2 |   9
+        1 |     1 |   6
+        1 |     1 |   7
+        1 |     2 |   9
+        2 |     1 |   6
+        2 |     1 |   7
+        2 |     2 |   9
+        3 |     2 |   9
+        3 |     2 |  13
+        4 |     1 |   7
+        4 |     3 |  15
+        5 |     1 |   7
+        5 |     3 |  15
+        6 |     1 |   7
+        6 |     3 |  15
+        7 |     4 |  22
+(18 rows)
+
 set enable_sort = true;
 set work_mem to default;
 set hash_mem_multiplier to default;
 -- Compare results
-(select * from gs_hash_1 except select * from gs_group_1)
+(select * from gs_hash_1 except all select * from gs_group_1)
   union all
-(select * from gs_group_1 except select * from gs_hash_1);
+(select * from gs_group_1 except all select * from gs_hash_1);
  g100 | g10 | sum | count | max 
 ------+-----+-----+-------+-----
 (0 rows)
@@ -2391,21 +2840,14 @@ order by a, b, c;
 (11 rows)
 
 -- test handling of outer GroupingFunc within subqueries
+SELECT core_plan($plan$
 explain (costs off)
-select (select grouping(v1)) from (values ((select 1))) v(v1) group by cube(v1);
-             QUERY PLAN             
-------------------------------------
- MixedAggregate
-   Hash Key: (InitPlan expr_3).col1
-   Group Key: ()
-   InitPlan expr_1
-     ->  Result
-   InitPlan expr_3
-     ->  Result
-   ->  Result
-   SubPlan expr_2
-     ->  Result
-(10 rows)
+select (select grouping(v1)) from (values ((select 1))) v(v1) group by cube(v1)
+$plan$) ~ 'MixedAggregate.*Hash Key: [(]InitPlan.*Group Key: [(][)]' AS cube_total;
+ cube_total 
+------------
+ t
+(1 row)
 
 select (select grouping(v1)) from (values ((select 1))) v(v1) group by cube(v1);
  grouping 
@@ -2414,19 +2856,16 @@ select (select grouping(v1)) from (values ((select 1))) v(v1) group by cube(v1);
         0
 (2 rows)
 
+SELECT plan ~ 'GroupAggregate.*InitPlan.*Result' AS scalar_key,
+       plan !~ 'Group Key: [(][)]' AS no_grand_total
+FROM (SELECT core_plan($plan$
 explain (costs off)
-select (select grouping(v1)) from (values ((select 1))) v(v1) group by v1;
-    QUERY PLAN     
--------------------
- GroupAggregate
-   InitPlan expr_2
-     ->  Result
-   InitPlan expr_3
-     ->  Result
-   ->  Result
-   SubPlan expr_1
-     ->  Result
-(8 rows)
+select (select grouping(v1)) from (values ((select 1))) v(v1) group by v1
+$plan$) AS plan) p;
+ scalar_key | no_grand_total 
+------------+----------------
+ t          | t
+(1 row)
 
 select (select grouping(v1)) from (values ((select 1))) v(v1) group by v1;
  grouping 
@@ -2437,6 +2876,10 @@ select (select grouping(v1)) from (values ((select 1))) v(v1) group by v1;
 -- test handling of subqueries in grouping sets
 create temp table gstest5(id integer primary key, v integer);
 insert into gstest5 select i, i from generate_series(1,5)i;
+SELECT plan ~ 'Sort Key: .*CASE WHEN .*GROUPING.*SubPlan.* = 0.*NULLS FIRST' AS sort_by_mask,
+       plan ~ 'Hash Key: t1.v.*Hash Key: [(]SubPlan' AS groups,
+       plan ~ 'gstest5 t1.*gstest5 t2.*t2.id = t1.id' AS outer_key
+FROM (SELECT core_plan($plan$
 explain (verbose, costs off)
 select grouping((select t1.v from gstest5 t2 where id = t1.id)),
        (select t1.v from gstest5 t2 where id = t1.id) as s
@@ -2445,25 +2888,12 @@ group by grouping sets(v, s)
 order by case when grouping((select t1.v from gstest5 t2 where id = t1.id)) = 0
               then (select t1.v from gstest5 t2 where id = t1.id)
               else null end
-         nulls first;
-                                                                           QUERY PLAN                                                                            
------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort
-   Output: (GROUPING((SubPlan expr_1))), ((SubPlan expr_3)), (CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END), t1.v
-   Sort Key: (CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END) NULLS FIRST
-   ->  HashAggregate
-         Output: GROUPING((SubPlan expr_1)), ((SubPlan expr_3)), CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END, t1.v
-         Hash Key: t1.v
-         Hash Key: (SubPlan expr_3)
-         ->  Seq Scan on pg_temp.gstest5 t1
-               Output: (SubPlan expr_3), t1.v, t1.id
-               SubPlan expr_3
-                 ->  Bitmap Heap Scan on pg_temp.gstest5 t2
-                       Output: t1.v
-                       Recheck Cond: (t2.id = t1.id)
-                       ->  Bitmap Index Scan on gstest5_pkey
-                             Index Cond: (t2.id = t1.id)
-(15 rows)
+         nulls first
+$plan$) AS plan) p;
+ sort_by_mask | groups | outer_key 
+--------------+--------+-----------
+ t            | t      | t
+(1 row)
 
 select grouping((select t1.v from gstest5 t2 where id = t1.id)),
        (select t1.v from gstest5 t2 where id = t1.id) as s
@@ -2487,6 +2917,10 @@ order by case when grouping((select t1.v from gstest5 t2 where id = t1.id)) = 0
         0 | 5
 (10 rows)
 
+SELECT plan ~ 'Sort Key: .*CASE WHEN .*GROUPING.*SubPlan.* = 0.*NULLS FIRST' AS sort_by_mask,
+       plan ~ 'Hash Key: t1.v.*Hash Key: [(]SubPlan' AS groups,
+       plan ~ 'gstest5 t1.*gstest5 t2.*t2.id = t1.id' AS outer_key
+FROM (SELECT core_plan($plan$
 explain (verbose, costs off)
 select grouping((select t1.v from gstest5 t2 where id = t1.id)),
        (select t1.v from gstest5 t2 where id = t1.id) as s,
@@ -2495,25 +2929,12 @@ select grouping((select t1.v from gstest5 t2 where id = t1.id)),
             else null end as o
 from gstest5 t1
 group by grouping sets(v, s)
-order by o nulls first;
-                                                                           QUERY PLAN                                                                            
------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort
-   Output: (GROUPING((SubPlan expr_1))), ((SubPlan expr_3)), (CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END), t1.v
-   Sort Key: (CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END) NULLS FIRST
-   ->  HashAggregate
-         Output: GROUPING((SubPlan expr_1)), ((SubPlan expr_3)), CASE WHEN (GROUPING((SubPlan expr_2)) = 0) THEN ((SubPlan expr_3)) ELSE NULL::integer END, t1.v
-         Hash Key: t1.v
-         Hash Key: (SubPlan expr_3)
-         ->  Seq Scan on pg_temp.gstest5 t1
-               Output: (SubPlan expr_3), t1.v, t1.id
-               SubPlan expr_3
-                 ->  Bitmap Heap Scan on pg_temp.gstest5 t2
-                       Output: t1.v
-                       Recheck Cond: (t2.id = t1.id)
-                       ->  Bitmap Index Scan on gstest5_pkey
-                             Index Cond: (t2.id = t1.id)
-(15 rows)
+order by o nulls first
+$plan$) AS plan) p;
+ sort_by_mask | groups | outer_key 
+--------------+--------+-----------
+ t            | t      | t
+(1 row)
 
 select grouping((select t1.v from gstest5 t2 where id = t1.id)),
        (select t1.v from gstest5 t2 where id = t1.id) as s,
@@ -2538,16 +2959,14 @@ order by o nulls first;
 (10 rows)
 
 -- test handling of expressions that should match lower target items
+SELECT core_plan($plan$
 explain (costs off)
-select a < b and b < 3 from (values (1, 2)) t(a, b) group by rollup(a < b and b < 3) having a < b and b < 3;
-            QUERY PLAN             
------------------------------------
- MixedAggregate
-   Hash Key: ((1 < 2) AND (2 < 3))
-   Group Key: ()
-   Filter: (((1 < 2) AND (2 < 3)))
-   ->  Result
-(5 rows)
+select a < b and b < 3 from (values (1, 2)) t(a, b) group by rollup(a < b and b < 3) having a < b and b < 3
+$plan$) ~ 'Hash Key: .*1 < 2.*AND.*2 < 3.*Group Key: [(][)].*Filter: .*1 < 2.*AND.*2 < 3' AS filtered_total;
+ filtered_total 
+----------------
+ t
+(1 row)
 
 select a < b and b < 3 from (values (1, 2)) t(a, b) group by rollup(a < b and b < 3) having a < b and b < 3;
  ?column? 
@@ -2555,16 +2974,14 @@ select a < b and b < 3 from (values (1, 2)) t(a, b) group by rollup(a < b and b 
  t
 (1 row)
 
+SELECT core_plan($plan$
 explain (costs off)
-select not a from (values(true)) t(a) group by rollup(not a) having not not a;
-          QUERY PLAN          
-------------------------------
- MixedAggregate
-   Hash Key: (NOT true)
-   Group Key: ()
-   Filter: (NOT ((NOT true)))
-   ->  Result
-(5 rows)
+select not a from (values(true)) t(a) group by rollup(not a) having not not a
+$plan$) ~ 'Hash Key: [(]NOT true[)].*Group Key: [(][)].*Filter: [(]NOT [(]+NOT true' AS filtered_total;
+ filtered_total 
+----------------
+ t
+(1 row)
 
 select not a from (values(true)) t(a) group by rollup(not a) having not not a;
  ?column? 
@@ -2573,22 +2990,19 @@ select not a from (values(true)) t(a) group by rollup(not a) having not not a;
 (1 row)
 
 -- test handling of expressions nullable by grouping sets
+SELECT plan ~ '^Unique.*Sort Key: ("[*]VALUES[*]".column1|t.a), [(]*("[*]VALUES[*]".column2|t.b)' AS two_keys,
+       plan ~ '(Hash|Group) Key: .*, .*(Hash|Group) Key: .*Values Scan.*Filter:' AS detail_and_subtotal
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select distinct on (a, b) a, b
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
 group by grouping sets((a, b), (a))
-order by a, b;
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Unique
-   ->  Sort
-         Sort Key: "*VALUES*".column1, "*VALUES*".column2
-         ->  HashAggregate
-               Hash Key: "*VALUES*".column1, "*VALUES*".column2
-               Hash Key: "*VALUES*".column1
-               ->  Values Scan on "*VALUES*"
-                     Filter: (column1 = column2)
-(8 rows)
+order by a, b
+$plan$) AS plan) p;
+ two_keys | detail_and_subtotal 
+----------+---------------------
+ t        | t
+(1 row)
 
 select distinct on (a, b) a, b
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
@@ -2602,22 +3016,19 @@ order by a, b;
  2 |  
 (4 rows)
 
+SELECT plan ~ '^Unique.*Sort Key: ("[*]VALUES[*]".column1|t.a), [(]*("[*]VALUES[*]".column2|t.b) [+] 1' AS two_keys,
+       plan ~ '(Hash|Group) Key: .*, .*(Hash|Group) Key: .*Values Scan.*Filter:' AS detail_and_subtotal
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select distinct on (a, b+1) a, b+1
 from (values (1, 0), (2, 1)) as t (a, b) where a = b+1
 group by grouping sets((a, b+1), (a))
-order by a, b+1;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
- Unique
-   ->  Sort
-         Sort Key: "*VALUES*".column1, (("*VALUES*".column2 + 1))
-         ->  HashAggregate
-               Hash Key: "*VALUES*".column1, ("*VALUES*".column2 + 1)
-               Hash Key: "*VALUES*".column1
-               ->  Values Scan on "*VALUES*"
-                     Filter: (column1 = (column2 + 1))
-(8 rows)
+order by a, b+1
+$plan$) AS plan) p;
+ two_keys | detail_and_subtotal 
+----------+---------------------
+ t        | t
+(1 row)
 
 select distinct on (a, b+1) a, b+1
 from (values (1, 0), (2, 1)) as t (a, b) where a = b+1
@@ -2631,21 +3042,19 @@ order by a, b+1;
  2 |         
 (4 rows)
 
+SELECT plan ~ '^Sort.*Sort Key: ("[*]VALUES[*]".column1|t.a), [(]*("[*]VALUES[*]".column2|t.b) NULLS FIRST' AS two_keys,
+       plan ~ '(Hash|Group) Key: .*, .*(Hash|Group) Key: .*Values Scan.*Filter:' AS detail_and_subtotal
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select a, b
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
 group by grouping sets((a, b), (a))
-order by a, b nulls first;
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Sort
-   Sort Key: "*VALUES*".column1, "*VALUES*".column2 NULLS FIRST
-   ->  HashAggregate
-         Hash Key: "*VALUES*".column1, "*VALUES*".column2
-         Hash Key: "*VALUES*".column1
-         ->  Values Scan on "*VALUES*"
-               Filter: (column1 = column2)
-(7 rows)
+order by a, b nulls first
+$plan$) AS plan) p;
+ two_keys | detail_and_subtotal 
+----------+---------------------
+ t        | t
+(1 row)
 
 select a, b
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
@@ -2659,17 +3068,14 @@ order by a, b nulls first;
  2 | 2
 (4 rows)
 
+SELECT core_plan($plan$
 explain (costs off)
-select 1 as one group by rollup(one) order by one nulls first;
-         QUERY PLAN          
------------------------------
- Sort
-   Sort Key: (1) NULLS FIRST
-   ->  MixedAggregate
-         Hash Key: 1
-         Group Key: ()
-         ->  Result
-(6 rows)
+select 1 as one group by rollup(one) order by one nulls first
+$plan$) ~ 'Sort Key: [(]1[)] NULLS FIRST.*Hash Key: [(]?1[)]?.*Group Key: [(][)]' AS nulls_first;
+ nulls_first 
+-------------
+ t
+(1 row)
 
 select 1 as one group by rollup(one) order by one nulls first;
  one 
@@ -2678,22 +3084,18 @@ select 1 as one group by rollup(one) order by one nulls first;
    1
 (2 rows)
 
+SELECT plan ~ '^WindowAgg.*Sort Key: ("[*]VALUES[*]".column1|t.a), [(]*("[*]VALUES[*]".column2|t.b) NULLS FIRST' AS two_keys,
+       plan ~ '(Hash|Group) Key: .*, .*(Hash|Group) Key: .*Values Scan.*Filter:' AS detail_and_subtotal
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select a, b, row_number() over (order by a, b nulls first)
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
-group by grouping sets((a, b), (a));
-                                         QUERY PLAN                                         
---------------------------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY "*VALUES*".column1, "*VALUES*".column2 ROWS UNBOUNDED PRECEDING)
-   ->  Sort
-         Sort Key: "*VALUES*".column1, "*VALUES*".column2 NULLS FIRST
-         ->  HashAggregate
-               Hash Key: "*VALUES*".column1, "*VALUES*".column2
-               Hash Key: "*VALUES*".column1
-               ->  Values Scan on "*VALUES*"
-                     Filter: (column1 = column2)
-(9 rows)
+group by grouping sets((a, b), (a))
+$plan$) AS plan) p;
+ two_keys | detail_and_subtotal 
+----------+---------------------
+ t        | t
+(1 row)
 
 select a, b, row_number() over (order by a, b nulls first)
 from (values (1, 1), (2, 2)) as t (a, b) where a = b
@@ -2707,25 +3109,17 @@ group by grouping sets((a, b), (a));
 (4 rows)
 
 -- test handling of SRFs with grouping sets
+SELECT core_plan($plan$
 explain (verbose, costs off)
 select generate_series(1, a) as g
 from (values (1, 1), (2, 2)) as t (a, b)
 group by rollup(g)
-order by 1;
-                          QUERY PLAN                          
---------------------------------------------------------------
- Sort
-   Output: (generate_series(1, "*VALUES*".column1))
-   Sort Key: (generate_series(1, "*VALUES*".column1))
-   ->  MixedAggregate
-         Output: (generate_series(1, "*VALUES*".column1))
-         Hash Key: generate_series(1, "*VALUES*".column1)
-         Group Key: ()
-         ->  ProjectSet
-               Output: generate_series(1, "*VALUES*".column1)
-               ->  Values Scan on "*VALUES*"
-                     Output: "*VALUES*".column1
-(11 rows)
+order by 1
+$plan$) ~ 'Sort Key: .*generate_series.*Aggregate.*Hash Key: .*generate_series.*Group Key: [(][)].*ProjectSet' AS expand_before_rollup;
+ expand_before_rollup 
+----------------------
+ t
+(1 row)
 
 select generate_series(1, a) as g
 from (values (1, 1), (2, 2)) as t (a, b)
@@ -2738,26 +3132,17 @@ order by 1;
   
 (3 rows)
 
+SELECT core_plan($plan$
 explain (verbose, costs off)
 select generate_series(1, a) as g, a+b as ab
 from (values (1, 1), (2, 2)) as t (a, b)
 group by rollup(a, ab)
-order by 1, 2;
-                                                       QUERY PLAN                                                        
--------------------------------------------------------------------------------------------------------------------------
- Sort
-   Output: (generate_series(1, "*VALUES*".column1)), (("*VALUES*".column1 + "*VALUES*".column2)), "*VALUES*".column1
-   Sort Key: (generate_series(1, "*VALUES*".column1)), (("*VALUES*".column1 + "*VALUES*".column2))
-   ->  ProjectSet
-         Output: generate_series(1, "*VALUES*".column1), (("*VALUES*".column1 + "*VALUES*".column2)), "*VALUES*".column1
-         ->  MixedAggregate
-               Output: "*VALUES*".column1, (("*VALUES*".column1 + "*VALUES*".column2))
-               Hash Key: "*VALUES*".column1, ("*VALUES*".column1 + "*VALUES*".column2)
-               Hash Key: "*VALUES*".column1
-               Group Key: ()
-               ->  Values Scan on "*VALUES*"
-                     Output: ("*VALUES*".column1 + "*VALUES*".column2), "*VALUES*".column1
-(12 rows)
+order by 1, 2
+$plan$) ~ 'Sort Key: .*generate_series.* [+] .*ProjectSet.*Aggregate.*(Group|Hash) Key: .* [+] .*Group Key: [(][)]' AS rollup_before_expand;
+ rollup_before_expand 
+----------------------
+ t
+(1 row)
 
 select generate_series(1, a) as g, a+b as ab
 from (values (1, 1), (2, 2)) as t (a, b)

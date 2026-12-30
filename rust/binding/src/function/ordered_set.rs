@@ -55,6 +55,7 @@ impl<'sql> CallInput<'sql> {
             || !matches!(
                 location,
                 ColumnScope::FieldList | ColumnScope::Having | ColumnScope::Order
+                    | ColumnScope::Limit | ColumnScope::Offset
             )
         {
             return Err(crate::diagnostic::grouping());

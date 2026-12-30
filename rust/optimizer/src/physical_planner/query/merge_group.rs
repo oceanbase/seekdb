@@ -499,9 +499,24 @@ pub(super) fn count_runs<C: PlanCatalog>(
     };
     let key = SortKey { slot: b, ..keys[0] };
     driver_order[0] = SortKey { slot: a, ..key };
+    let local_layout = rhs.output.clone().into();
+    // The partial count has moved to a new layout and output slot.
+    // Preserve its SQL origin for EXPLAIN before swapping the join inputs.
+    if let Some(observe) = catalog.target_observer() {
+        observe(
+            &local_layout,
+            InputSlot(1),
+            sql_types::postgres::builtins::procedure::COUNT_STAR,
+            crate::physical_planner::TargetOrigin::Aggregate {
+                filter: None,
+                star: true,
+                order: Some(Vec::new()),
+            },
+        );
+    }
     let local = Node::Aggregate {
         input: std::mem::replace(lookup, Box::new(Node::OneRow)),
-        input_layout: rhs.output.clone().into(),
+        input_layout: local_layout,
         hashed: false,
         keys: vec![key],
         sets: vec![],

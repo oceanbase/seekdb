@@ -56,9 +56,6 @@ impl CatalogEdit<'_> {
         if entry.indisunique == 0 {
             return Err(Error::IndexNotUnique(index.into()));
         }
-        if primary && entry.indnullsnotdistinct != 0 {
-            return Err(Error::PrimaryNullsNotDistinct);
-        }
         if entry.indpred.is_some() || entry.indexprs.is_some() || entry.indisvalid == 0 {
             return Err(Error::UnsupportedConstraint);
         }

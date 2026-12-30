@@ -121,7 +121,7 @@ impl CatalogEdit<'_> {
             return Ok(None);
         }
         let relation = if edit.class.relkind == "p" {
-            read.open_partition_scan(&edit.class, read.column_schema(&edit.class)?, true, &[], Default::default())?
+            read.open_partition_scan(&edit.class, read.column_schema(&edit.class)?, true, &[], Default::default(), None)?
         } else {
             read.cached_relation(&edit.class, || read.open(&edit.class))?
         };

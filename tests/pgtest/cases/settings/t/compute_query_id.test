@@ -1,0 +1,99 @@
+--disable_query_log
+SHOW compute_query_id;
+SET compute_query_id = on;
+BEGIN;
+SET LOCAL compute_query_id = off;
+SELECT current_setting('compute_query_id') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('compute_query_id', 'on', true) AS changed;
+ROLLBACK TO local_value;
+SHOW compute_query_id;
+COMMIT;
+SHOW compute_query_id;
+--error 22023
+SET compute_query_id = 'bad';
+SHOW compute_query_id;
+RESET compute_query_id;
+SHOW compute_query_id;
+SET compute_query_id='yes';
+SHOW compute_query_id;
+SET compute_query_id=0;
+SHOW compute_query_id;
+--error 22023
+SET compute_query_id='reg';
+RESET compute_query_id;
+CREATE ROLE query_reader;
+SET ROLE query_reader;
+--error 42501
+SET compute_query_id='on';
+--error 42501
+RESET compute_query_id;
+--error 42501
+SELECT set_config('compute_query_id','on',false);
+RESET ROLE;
+DROP ROLE query_reader;
+CREATE TABLE qi_data(k int, v text);
+INSERT INTO qi_data VALUES(1,'v');
+--delimiter //
+CREATE FUNCTION show_query_id(command text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  line text;
+BEGIN
+  FOR line IN EXECUTE 'EXPLAIN (VERBOSE, COSTS OFF) ' || command LOOP
+    IF line LIKE 'Query Identifier: %' THEN
+      RETURN line;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END$$//
+--delimiter ;
+SELECT show_query_id('SELECT 1') IS NULL AS auto_hidden;
+--error 22023
+SET compute_query_id=regress;
+SHOW compute_query_id;
+SET compute_query_id=on;
+SELECT show_query_id('SELECT 1') IS NOT NULL AS visible;
+SELECT show_query_id('SELECT 1') = show_query_id('SELECT 99') AS same_literals;
+SELECT show_query_id('SELECT 1') <> show_query_id('SELECT 1::bigint') AS different_type;
+SELECT show_query_id('SELECT 1+2') <> show_query_id('SELECT 1-2') AS different_operator;
+SELECT show_query_id('SELECT * FROM qi_data WHERE k=1') = show_query_id('select  * from qi_data /*comment*/ where k=2') AS same_query;
+SELECT show_query_id('SELECT * FROM qi_data') = show_query_id('DECLARE qi_cursor CURSOR FOR SELECT * FROM qi_data') AS cursor_id;
+SELECT show_query_id('SELECT 1') = show_query_id('CREATE TABLE qi_ctas AS SELECT 2') AS ctas_id;
+PREPARE qi_read(int) AS SELECT * FROM qi_data WHERE k=$1;
+SELECT show_query_id('EXECUTE qi_read(1)') = show_query_id('EXECUTE qi_read(4)') AS prepared_id;
+DEALLOCATE qi_read;
+--connect observed
+SET compute_query_id=on;
+--let $observed_pid = `SELECT pg_backend_pid()`
+--let $answer = `WITH q AS (SELECT 2 AS n) SELECT n FROM q`
+--switch default
+--let $live_id = `SELECT query_id FROM pg_stat_activity WHERE pid=$observed_pid`
+--eval SELECT show_query_id('WITH q AS (SELECT 1 AS n) SELECT n FROM q') = 'Query Identifier: $live_id' AS activity_agrees
+--switch observed
+--let $ignored = `SHOW work_mem`
+--switch default
+--let $work_mem_id = `SELECT query_id FROM pg_stat_activity WHERE pid=$observed_pid`
+--switch observed
+--let $ignored = `SHOW random_page_cost`
+--switch default
+--eval SELECT query_id::text <> '$work_mem_id' AS distinct_utility_ids FROM pg_stat_activity WHERE pid=$observed_pid
+--switch observed
+BEGIN;
+--switch default
+--eval SELECT query_id IS NOT NULL AS transaction_id FROM pg_stat_activity WHERE pid=$observed_pid
+--switch observed
+ROLLBACK;
+--switch default
+--disconnect observed
+PREPARE qi_live(int) AS SELECT query_id FROM pg_stat_activity WHERE pid=pg_backend_pid() AND $1>0;
+--let $first_id = `EXECUTE qi_live(1)`
+--let $second_id = `EXECUTE qi_live(2)`
+--let $again_id = `EXECUTE qi_live(1)`
+--eval SELECT '$first_id' <> '$second_id' AND '$first_id' = '$again_id' AS execution_id
+DEALLOCATE qi_live;
+SELECT show_query_id('DELETE FROM qi_data WHERE k=1') IS NOT NULL AS delete_id;
+SET compute_query_id=off;
+SELECT show_query_id('SELECT 1') IS NULL AS off_hidden;
+DROP FUNCTION show_query_id(text);
+DROP TABLE qi_data;
+RESET compute_query_id;

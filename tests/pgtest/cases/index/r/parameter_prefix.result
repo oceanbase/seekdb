@@ -1,0 +1,97 @@
+QUERY PLAN
+Bitmap Heap Scan on prefix_data
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_keys
+        Index Cond: (k = $1)
+count
+10
+count
+10
+count
+10
+count
+10
+count
+10
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on prefix_data
+        Recheck Cond: (k = $1)
+        ->  Bitmap Index Scan on prefix_keys
+              Index Cond: (k = $1)
+generic_plans	custom_plans
+1	5
+QUERY PLAN
+Primary Key Lookup on redundant_keys
+  Filter: (k = $1)
+QUERY PLAN
+Bitmap Heap Scan on prefix_data (actual rows=10.00 loops=1)
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_keys (actual rows=10.00 loops=1)
+        Index Cond: (k = $1)
+QUERY PLAN
+Bitmap Heap Scan on prefix_data (actual rows=0.00 loops=1)
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_keys (never executed)
+        Index Cond: (k = $1)
+QUERY PLAN
+Result
+  ->  Aggregate
+        ->  Bitmap Heap Scan on prefix_data
+              Recheck Cond: (k = $2)
+              ->  Bitmap Index Scan on prefix_keys
+                    Index Cond: (k = $2)
+count	amount
+10	45051
+count	amount
+10	45421
+count	amount
+0	NULL
+count	amount
+0	NULL
+count	amount
+10	45001
+QUERY PLAN
+Bitmap Heap Scan on prefix_data
+  Recheck Cond: (k = 42)
+  ->  Bitmap Index Scan on prefix_keys
+        Index Cond: (k = 42)
+QUERY PLAN
+Index Scan using prefix_keys on prefix_data (actual rows=10.00 loops=1)
+  Index Cond: (k = $1)
+count	amount
+10	45421
+count	amount
+0	NULL
+QUERY PLAN
+Seq Scan on prefix_data
+  Filter: (k = $1)
+QUERY PLAN
+Bitmap Heap Scan on prefix_data
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_keys
+        Index Cond: (k = $1)
+QUERY PLAN
+Seq Scan on prefix_data
+  Filter: (suffix = $1)
+QUERY PLAN
+Seq Scan on prefix_data
+  Filter: (suffix = $1)
+QUERY PLAN
+Seq Scan on prefix_data
+  Filter: (k = $1)
+count	amount
+10	45051
+QUERY PLAN
+Seq Scan on skew_prefix
+  Filter: (k = 1)
+QUERY PLAN
+Index Only Scan using skew_a on skew_prefix
+  Index Cond: (k = 9999)
+id
+9999
+QUERY PLAN
+Bitmap Heap Scan on prefix_stats
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on prefix_s
+        Index Cond: (k = $1)

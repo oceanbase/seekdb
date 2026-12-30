@@ -32,6 +32,7 @@ pub(super) mod probe_hash;
 pub(super) mod aggregate_lookup;
 pub(super) mod unit;
 pub(super) mod restrict;
+pub(super) mod range;
 pub(super) mod parameter_gate;
 pub(super) mod computed;
 pub(super) mod gates;
@@ -487,7 +488,7 @@ pub(super) fn reduce<T, I>(
 }
 
 // Map the fixed prefix of a joined tuple to a parameterized child.
-fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
+pub(super) fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
     let ty = expr.result_type().clone();
     if let Some(slot) = expr.input_slot() {
         return if slot.0 < width {

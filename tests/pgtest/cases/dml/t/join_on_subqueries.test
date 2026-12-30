@@ -29,3 +29,33 @@ ROLLBACK TO probe_error;
 --error 21000
 SELECT a.k FROM lhs a JOIN rhs b ON a.k=(SELECT k FROM lookup);
 ROLLBACK;
+BEGIN;
+CREATE TEMP TABLE owners(label name, k int);
+CREATE TEMP TABLE offers(v int, title text, n int);
+CREATE TEMP TABLE pairs(k int, v int);
+INSERT INTO owners VALUES ('x',7), ('x',7), ('y',8), ('z',9), ('nil',NULL);
+INSERT INTO offers VALUES (1,'p',101), (1,'p',101), (2,'q',102), (NULL,'n',104);
+INSERT INTO pairs VALUES (7,1), (7,1), (7,2), (8,1), (9,3), (9,4), (9,NULL), (NULL,1);
+ANALYZE owners;
+ANALYZE offers;
+ANALYZE pairs;
+-- Each matching (owner, offer) is emitted once, regardless of duplicate witnesses.
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, SUMMARY OFF, TIMING OFF)
+SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
+SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v) ORDER BY a.label,b.v;
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, SUMMARY OFF, TIMING OFF)
+SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
+SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k) ORDER BY a.label,b.v;
+-- Growth on either build side invalidates its analyzed bound.
+INSERT INTO owners VALUES ('new',10);
+EXPLAIN (COSTS OFF)
+SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
+ANALYZE owners;
+INSERT INTO pairs VALUES (10,1);
+EXPLAIN (COSTS OFF)
+SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
+DELETE FROM owners WHERE k=10;
+-- A missing offer must null-extend each duplicate owner exactly once.
+DELETE FROM offers;
+SELECT a.label,b.title FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k) ORDER BY 1;
+ROLLBACK;

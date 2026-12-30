@@ -59,6 +59,7 @@ impl TextCollation {
         self.compare_with_padding(left, right, Padding::Preserve)
     }
 
+    #[inline]
     pub fn sort_key(self, bytes: &[u8], padding: Padding) -> &[u8] {
         match padding {
             Padding::Preserve => bytes,

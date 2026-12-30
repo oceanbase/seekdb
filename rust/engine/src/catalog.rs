@@ -385,6 +385,27 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
+// A locked index must describe both the transaction's fixed view and
+// the table being published. Compare ordered streams through the last
+// row, including inserts and deletes at either end.
+fn visit_index_rows(
+    mut rows: crate::TabletScan,
+    fixed: Option<crate::TabletScan>,
+    mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
+) -> error::Result<()> {
+    let Some(mut fixed) = fixed else {
+        return rows.try_for_each_row(|primary, _, row| visit(primary, row));
+    };
+    loop {
+        let row = rows.next().transpose()?;
+        if fixed.next().transpose()? != row {
+            return Err(error::transaction::Failure::StaleWrite.into());
+        }
+        let Some((primary, row)) = row else { return Ok(()) };
+        visit(&primary, &row.value)?;
+    }
+}
+
 impl NewIndex for StagedTablet<'_> {
     fn backfill(
         self,
@@ -417,19 +438,25 @@ impl NewIndex for StagedTablet<'_> {
         };
         drop(pin);
         let initial = storage.read(tablet, &snapshot, None)?;
-        let rows = initial.scan(ScanRange {
-            lower: Unbounded,
-            upper: Unbounded,
-            reverse: false,
-            limit: usize::MAX,
-        })?;
-
-        rows.try_for_each_row(|primary, _, value| {
-            for entry in project(primary, value)? {
+        let all = || ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+        };
+        let fixed = if online.is_none() && tx.isolation() != Isolation::ReadCommitted {
+            let fixed = storage.snapshot(Some(tx))?;
+            if fixed.version() != snapshot.version() {
+                Some(storage.read(tablet, &fixed, None)?.scan(all())?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
+            for entry in project(primary, row)? {
                 if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
-                        return duplicate(self.id(), primary, value, error);
+                        return duplicate(self.id(), primary, row, error);
                     }
                     return Err(error);
                 }
@@ -450,9 +477,6 @@ impl NewIndex for StagedTablet<'_> {
             let view = storage.snapshot(None)?;
             let source = storage.read(tablet, &view, None)?;
             let index = storage.read(self.id(), &view, None)?;
-            let all = || ScanRange {
-                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-            };
             let mut expected = 0usize;
             for row in source.scan(all())? {
                 let (primary, row) = row?;

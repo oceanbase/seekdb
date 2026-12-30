@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE required_values (a int NOT NULL, b int, flag boolean NOT NULL);
+INSERT INTO required_values VALUES (1, NULL, true), (2, 7, false);
+CREATE INDEX required_values_a ON required_values(a);
+ANALYZE required_values;
+EXPLAIN (COSTS OFF) SELECT * FROM required_values WHERE a IS NOT NULL OR b = 7;
+EXPLAIN (COSTS OFF) SELECT * FROM required_values WHERE a IS NULL OR flag IS UNKNOWN;
+EXPLAIN (COSTS OFF) SELECT * FROM required_values WHERE a IS NULL OR b IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM required_values WHERE a IS NOT DISTINCT FROM NULL::int;
+EXPLAIN (COSTS OFF) SELECT * FROM required_values WHERE flag IS NOT TRUE;
+SELECT a FROM required_values WHERE a IS NULL OR b IS NULL;
+SELECT a FROM required_values WHERE b IS DISTINCT FROM 7;
+SELECT a FROM required_values WHERE flag IS NOT TRUE;
+SELECT a FROM required_values WHERE a IS DISTINCT FROM 1;
+SELECT a FROM required_values WHERE b IS NOT DISTINCT FROM NULL::int;
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT a, flag FROM required_values WHERE a IS NOT DISTINCT FROM 1;
+SELECT a, flag FROM required_values WHERE a IS NOT DISTINCT FROM 1;
+RESET enable_seqscan;
+SET enable_nestloop = off;
+EXPLAIN (COSTS OFF) SELECT l.a FROM required_values l JOIN required_values r ON l.a IS NOT DISTINCT FROM r.a;
+SELECT l.a FROM required_values l JOIN required_values r ON l.a IS NOT DISTINCT FROM r.a ORDER BY 1;
+RESET enable_nestloop;
+-- The current join sees non-null inputs, its parent can see null-extended rows.
+SELECT l.a, r.a IS NULL AS unmatched FROM required_values l LEFT JOIN required_values r ON l.a IS NULL ORDER BY 1;
+SELECT l.a FROM required_values l LEFT JOIN required_values r ON l.a = r.b WHERE r.a IS NULL ORDER BY 1;
+SELECT l.a, s.a FROM required_values l LEFT JOIN required_values r ON l.a = r.b
+    LEFT JOIN required_values s ON r.a IS NULL AND s.a = 1 ORDER BY 1;
+CREATE TABLE required_parent (a int);
+CREATE TABLE nullable_child () INHERITS (required_parent);
+ALTER TABLE ONLY required_parent ALTER a SET NOT NULL;
+INSERT INTO nullable_child VALUES (NULL);
+SELECT count(*) FROM required_parent WHERE a IS NULL;
+SELECT count(*) FROM ONLY required_parent WHERE a IS NULL;
+DROP TABLE nullable_child, required_parent;
+DROP TABLE required_values;
+CREATE TABLE unverified(a int);
+INSERT INTO unverified VALUES(NULL), (1);
+ALTER TABLE unverified ADD CONSTRAINT require_a NOT NULL a NOT VALID;
+SELECT count(*) FROM unverified WHERE a IS NULL;
+SELECT count(*) FROM unverified WHERE a IS NOT NULL;
+SELECT count(*) FROM unverified WHERE a IS DISTINCT FROM 1;
+DROP TABLE unverified;

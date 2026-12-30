@@ -11,6 +11,20 @@ Seq Scan on demo
 QUERY PLAN
 Seq Scan on demo (actual rows=2.00 loops=1)
 QUERY PLAN
+[{"Plan":{"Alias":"demo","Node Type":"Seq Scan","Relation Name":"demo"}}]
+QUERY PLAN
+Seq Scan on demo
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+node_type
+Seq Scan
+measured
+2
+QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 is_called
 f
@@ -18,3 +32,10 @@ QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
 nextval
 2
+QUERY PLAN
+- Plan:
+    Node Type: "Result"
+    Startup Cost: 0.0
+    Total Cost: 0.01
+    Plan Rows: 1
+    Plan Width: 4

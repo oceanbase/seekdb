@@ -1,12 +1,15 @@
 QUERY PLAN
-Nested Loop Semi Join
-  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
+Result
+  Filter: (ANY (a.k = c.k))
   ->  Seq Scan on lhs a
-  ->  Materialize
-        ->  Seq Scan on rhs b
-  SubPlan array_1
-    ->  Seq Scan on lookup c
-          Filter: (c.v = b.v)
+  SubPlan any_2
+    ->  Hash
+          ->  Result
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on lookup c
+                SubPlan any_1
+                  ->  Hash
+                        ->  Seq Scan on rhs b
 k	v
 1	1
 1	5
@@ -16,3 +19,109 @@ k	v
 9	2
 k	v
 k	v
+1	1
+1	1
+1	5
+2	2
+k	v
+1	1
+1	1
+2	2
+k	v
+count
+7
+k	v
+k	v
+QUERY PLAN
+Nested Loop Semi Join
+  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
+  ->  Seq Scan on lhs a
+  ->  Materialize
+        ->  Seq Scan on rhs b
+  SubPlan array_1
+    ->  Seq Scan on lookup c
+          Filter: (c.v = b.v)
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  Filter: (ANY (a.k = c.k))
+  ->  Seq Scan on lhs a (actual rows=0.00 loops=1)
+  SubPlan any_2
+    ->  Hash (never executed)
+          ->  Result (never executed)
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on lookup c (never executed)
+                SubPlan any_1
+                  ->  Hash (never executed)
+                        ->  Seq Scan on rhs b (never executed)
+QUERY PLAN
+Result (actual rows=2.00 loops=1)
+  Filter: (ANY (a.k = c.k))
+  Rows Removed by Filter: 3
+  ->  Seq Scan on lhs a (actual rows=5.00 loops=1)
+  SubPlan any_2
+    ->  Hash (actual rows=1.00 loops=1)
+          ->  Result (actual rows=4096.00 loops=1)
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on lookup c (actual rows=4096.00 loops=1)
+                SubPlan any_1
+                  ->  Hash (actual rows=1.00 loops=1)
+                        ->  Seq Scan on rhs b (actual rows=3.00 loops=1)
+k	v
+1	1
+1	2
+4096	3
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  SubPlan Build Fallbacks: 1 (rescan)
+  Filter: (ANY (a.k = c.k))
+  Rows Removed by Filter: 2
+  ->  Seq Scan on lhs a (actual rows=2.00 loops=1)
+  SubPlan any_2
+    ->  Hash
+          ->  Result (actual rows=8191.00 loops=2)
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on lookup c (actual rows=8191.00 loops=2)
+                SubPlan any_1
+                  ->  Hash (actual rows=1.00 loops=2)
+                        ->  Seq Scan on rhs b (actual rows=3.00 loops=2)
+QUERY PLAN
+Nested Loop Semi Join
+  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
+  ->  Seq Scan on member_driver a
+  ->  Materialize
+        ->  Seq Scan on member_build b
+  SubPlan array_1
+    ->  Seq Scan on member_lookup c
+          Filter: (c.v = b.v)
+k
+1
+1
+256
+QUERY PLAN
+Result
+  Filter: (ANY (a.k = c.k))
+  ->  Seq Scan on member_driver a
+  SubPlan any_2
+    ->  Hash
+          ->  Result
+                Filter: (ANY (c.v = b.v))
+                ->  Seq Scan on member_lookup c
+                SubPlan any_1
+                  ->  Hash
+                        ->  Seq Scan on member_build b
+k
+1
+1
+256
+k
+1
+1
+256
+k
+1
+1
+256
+k
+1
+1
+256
