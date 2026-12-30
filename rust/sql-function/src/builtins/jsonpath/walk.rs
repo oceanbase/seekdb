@@ -244,13 +244,22 @@ impl<'d> Execution<'d> {
                 "jsonpath array accessor can only be applied to an array",
             ));
         }
-        let len = if array {
-            self.child_count(&v.raw)? as i64
+        // Lax literal ranges can stop as soon as the upper bound is
+        // reached. Only strict bounds and expressions using last need
+        // the cardinality before the first result.
+        let length = if !array {
+            Some(1)
+        } else if self.lax
+            && indexes.iter().all(|(lo, hi)| {
+                matches!(lo, Expr::Literal(_)) && matches!(hi, None | Some(Expr::Literal(_)))
+            })
+        {
+            None
         } else {
-            1
+            Some(self.child_count(&v.raw)? as i64)
         };
         let scope = Scope {
-            last: Some(len - 1),
+            last: length.map(|n| n - 1),
             ..scope
         };
         for (start, end) in indexes {
@@ -260,13 +269,13 @@ impl<'d> Execution<'d> {
             } else {
                 lo
             };
-            if !self.lax && (lo < 0 || hi >= len || lo > hi) {
+            if !self.lax && (lo < 0 || length.is_some_and(|n| hi >= n) || lo > hi) {
                 return Err(fail(
                     SqlState::INVALID_SQL_JSON_SUBSCRIPT,
                     "jsonpath array subscript is out of bounds",
                 ));
             }
-            if hi < 0 || lo >= len || lo > hi {
+            if hi < 0 || length.is_some_and(|n| lo >= n) || lo > hi {
                 continue;
             }
             if !array {
