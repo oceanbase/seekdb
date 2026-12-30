@@ -249,7 +249,9 @@ impl<'d> Execution<'d> {
                         quote(&string::replace_text(&s, set, to))
                     }
                     "split_part" => {
-                        let field=args[1].parse::<i32>().map_err(|_|fail(invalid,"field position of jsonpath item method .split_part() is out of range for type integer"))?;
+                        let field = args[1].parse::<i32>().map_err(|_| {
+                            fail(invalid, "field position of jsonpath item method .split_part() is out of range for type integer")
+                        })?;
                         if field == 0 {
                             return Err(fail(invalid,"field position of jsonpath item method .split_part() must not be zero"));
                         }

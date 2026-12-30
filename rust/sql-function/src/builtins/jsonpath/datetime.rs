@@ -267,7 +267,10 @@ pub(super) fn parse(
         _ => {}
     }
     if let Some(precision) = args.first() {
-        let p=precision.parse::<i32>().map_err(|_|fail(SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION,format!("time precision of jsonpath item method .{name}() is out of range for type integer")))?;
+        let p = precision.parse::<i32>().map_err(|_| {
+            fail(SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION,
+                format!("time precision of jsonpath item method .{name}() is out of range for type integer"))
+        })?;
         if p > 6 {
             let ty = if name.starts_with("timestamp") {
                 "TIMESTAMP"

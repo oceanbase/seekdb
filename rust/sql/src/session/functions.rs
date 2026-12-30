@@ -1642,7 +1642,7 @@ impl ExecutionServices for Calls<'_> {
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::JsonbPathQuery { tz } = function {
-            return sql_function::jsonb_path_rows(arguments, tz, self.context().functions);
+            return sql_function::jsonb_path_rows(arguments, tz, self.context().functions, set.reserve);
         }
         if let SessionFunction::Stored(call) = function {
             let rows = self

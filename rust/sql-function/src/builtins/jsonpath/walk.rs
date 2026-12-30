@@ -17,7 +17,9 @@
 use super::*;
 use serde_json::value::RawValue;
 
-const STRIDE: usize = 10_000_000_000;
+// PostgreSQL keyvalue() IDs combine the base document number with
+// the byte offset in a single jsonb datum. The former can exceed usize.
+const STRIDE: u64 = 10_000_000_000;
 
 fn token<'a>(input: &mut &'a str) -> Result<&'a RawValue> {
     let mut stream = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
@@ -31,10 +33,10 @@ fn token<'a>(input: &mut &'a str) -> Result<&'a RawValue> {
 
 impl<'d> Execution<'d> {
     // Input is normalized jsonb. Retain the original token slices and order.
-    fn children(
+    fn children<'s>(
         &self,
-        raw: &str,
-        mut visit: impl FnMut(Option<&str>, &RawValue) -> Result<bool>,
+        raw: &'s str,
+        mut visit: impl FnMut(Option<&'s str>, &'s RawValue) -> Result<bool>,
     ) -> Result<bool> {
         let mut rest = raw[1..raw.len() - 1].trim();
         while !rest.is_empty() {
@@ -77,7 +79,8 @@ impl<'d> Execution<'d> {
         value: &Item<'d>,
         visit: &mut dyn FnMut(Option<&str>, Item<'d>) -> Result<bool>,
     ) -> Result<bool> {
-        let mut offset = value.id;
+        let base = value.id / STRIDE * STRIDE;
+        let mut offset = (value.id % STRIDE) as usize;
         if self.ids {
             offset += 4;
             self.children(&value.raw, |key, _| {
@@ -88,22 +91,22 @@ impl<'d> Execution<'d> {
                 Ok(false)
             })?;
         }
-        self.children(&value.raw, |key, child| {
-            let fragment = child.get();
-            let raw = match &value.raw {
-                Cow::Borrowed(source) => {
-                    let start = fragment.as_ptr() as usize - source.as_ptr() as usize;
-                    Cow::Borrowed(&source[start..start + fragment.len()])
-                }
-                Cow::Owned(_) => Cow::Owned(fragment.to_owned()),
-            };
+        let mut emit = |key: Option<&str>, child: &RawValue, raw: Cow<'d, str>| {
             let mut next = Item::new(raw);
             if self.ids {
-                next.id = offset.next_multiple_of(4);
+                next.id = base + offset.next_multiple_of(4) as u64;
                 offset = pg::end_offset(child, offset, 0).map_err(|_| Error::InvalidText)?;
             }
             visit(key, next)
-        })
+        };
+        match &value.raw {
+            Cow::Borrowed(source) => {
+                self.children(source, |k, v| emit(k, v, Cow::Borrowed(v.get())))
+            }
+            Cow::Owned(source) => {
+                self.children(source, |k, v| emit(k, v, Cow::Owned(v.get().to_owned())))
+            }
+        }
     }
 
     pub(super) fn visit(
@@ -165,7 +168,10 @@ impl<'d> Execution<'d> {
             }),
             Expr::Binary(op, a, b) => {
                 let operand = |e: &Expr, side: &str| {
-                    self.singleton(e,scope,true)?.ok_or_else(||fail(SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,format!("{side} operand of jsonpath operator {op} is not a single numeric value")))
+                    self.singleton(e, scope, true)?.ok_or_else(|| {
+                        fail(SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,
+                            format!("{side} operand of jsonpath operator {op} is not a single numeric value"))
+                    })
                 };
                 let n = methods::calculate(op, &operand(a, "left")?, &operand(b, "right")?)?;
                 emit(Item::new(n.to_sql_text()))
@@ -403,7 +409,7 @@ impl<'d> Execution<'d> {
                         r#"{{"id": {id}, "key": {key}, "value": {}}}"#,
                         c.raw
                     ));
-                    pair.id = self.next_id.get() * STRIDE;
+                    pair.id = self.next_id.get() as u64 * STRIDE;
                     self.next_id.set(self.next_id.get() + 1);
                     next(pair)
                 })

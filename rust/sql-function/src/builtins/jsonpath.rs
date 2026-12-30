@@ -131,7 +131,7 @@ pub(super) fn input(raw: &str) -> Result<String> {
 #[derive(Clone)]
 struct Item<'d> {
     raw: Cow<'d, str>,
-    id: usize,
+    id: u64,
     date: Option<datetime::Temporal>,
 }
 impl<'d> Item<'d> {
@@ -233,20 +233,19 @@ impl Execution<'_> {
     fn check(&self) -> Result<()> {
         let tick = self.ticks.get().wrapping_add(1);
         self.ticks.set(tick);
-        if tick % 64 == 0 {
+        if tick.is_multiple_of(64) {
             self.context.control.check()?
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
+enum Mode<'a> {
     Exists,
     Match,
     First,
     Array,
-    Rows,
+    Rows(&'a mut dyn FnMut(&str) -> Result<()>),
 }
 
 fn output(raw: &str) -> Result<ScalarValue> {
@@ -259,9 +258,9 @@ fn output(raw: &str) -> Result<ScalarValue> {
 fn run(
     args: &[ScalarValue],
     context: FunctionContext<'_>,
-    mode: Mode,
+    mut mode: Mode<'_>,
     tz: bool,
-) -> Result<Vec<ScalarValue>> {
+) -> Result<ScalarValue> {
     context.control.check()?;
     let (doc, path, vars, silent) = match args {
         [doc, path] => (doc, path, "{}", true),
@@ -296,24 +295,23 @@ fn run(
     if exec.ids {
         exec.next_id.set(1 + exec.child_count(vars)?);
     }
-    if mode == Mode::Exists {
+    if matches!(mode, Mode::Exists) {
         return match exec.exists(&path.expr, Scope::default()) {
-            Ok(found) => Ok(vec![ScalarValue::boolean(found)]),
-            Err(e) if silent && soft(&e) => Ok(vec![ScalarValue::NULL]),
+            Ok(found) => Ok(ScalarValue::boolean(found)),
+            Err(e) if silent && soft(&e) => Ok(ScalarValue::NULL),
             Err(e) => Err(e),
         };
     }
     let mut held = exec.reserve(0)?;
     let mut count = 0usize;
     let mut first = ScalarValue::NULL;
-    let mut rows = Vec::new();
     let mut array = String::new();
-    if mode == Mode::Array {
+    if matches!(mode, Mode::Array) {
         array.push('[')
     }
     let outcome = exec.visit(&path.expr, Scope::default(), &mut |value| {
         count += 1;
-        match mode {
+        match &mut mode {
             Mode::Match if count == 1 => {
                 first = match &*value.raw {
                     "true" => ScalarValue::boolean(true),
@@ -336,9 +334,9 @@ fn run(
                 }
                 array.push_str(&value.raw);
             }
-            Mode::Rows => {
+            Mode::Rows(push) => {
                 held.add(size_of::<ScalarValue>() + value.raw.len())?;
-                rows.push(output(&value.raw)?);
+                push(&value.raw)?;
             }
             _ => {}
         }
@@ -351,7 +349,7 @@ fn run(
         }
     }
     let value = match mode {
-        Mode::Rows => return Ok(rows),
+        Mode::Rows(_) => ScalarValue::NULL,
         Mode::Array => {
             array.push(']');
             output(&array)?
@@ -368,7 +366,7 @@ fn run(
         }
         Mode::Match | Mode::First => first,
     };
-    Ok(vec![value])
+    Ok(value)
 }
 
 pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue> {
@@ -387,16 +385,23 @@ pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue
             | JSONB_PATH_QUERY_FIRST_TZ
             | JSONB_PATH_QUERY_ARRAY_TZ
     );
-    run(call.arguments(), *call.context(), mode, tz)?
-        .pop()
-        .ok_or(Error::InvalidProgram)
+    run(call.arguments(), *call.context(), mode, tz)
 }
 
 pub fn jsonb_path_rows(
     args: &[ScalarValue],
     tz: bool,
     context: FunctionContext<'_>,
+    reserve: &mut dyn FnMut(usize) -> bool,
 ) -> Result<SetRows> {
-    let rows = run(args, context, Mode::Rows, tz)?;
+    let mut rows = Vec::new();
+    let mut push = |raw: &str| {
+        if !reserve(size_of::<ScalarValue>() + raw.len()) {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        rows.push(output(raw)?);
+        Ok(())
+    };
+    run(args, context, Mode::Rows(&mut push), tz)?;
     Ok(Box::new(rows.into_iter().map(|v| Ok(vec![v]))))
 }
