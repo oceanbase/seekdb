@@ -38,6 +38,31 @@ pub(crate) fn drop_behavior(node: &Node) -> DropBehavior {
     }
 }
 
+fn unsupported_typed_table(node: &Node) -> error::Error {
+    for element in node.typed_table_elements().into_iter().flatten() {
+        for attr in element.partition_column_options().into_iter().flatten() {
+            match attr.kind() {
+                NodeKind::IdentityColumn => {
+                    return sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "identity columns are not supported on typed tables",
+                    )
+                    .into();
+                }
+                NodeKind::GeneratedColumn => {
+                    return sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "generated columns are not supported on typed tables",
+                    )
+                    .into();
+                }
+                _ => {}
+            }
+        }
+    }
+    sql_error::unsupported()
+}
+
 /// Query syntax is borrowed from the parsed statement. The active SQL
 /// environment supplies the settings for binding and planning it.
 #[derive(Clone, Copy)]
@@ -284,7 +309,8 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             }
             Operation::Function(functions, drop_behavior(node))
         }
-        NodeKind::UnsupportedTypedTable | NodeKind::UnsupportedCluster => return Err(sql_error::unsupported()),
+        NodeKind::UnsupportedTypedTable => return Err(unsupported_typed_table(node)),
+        NodeKind::UnsupportedCluster => return Err(sql_error::unsupported()),
         NodeKind::AlterView => {
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
