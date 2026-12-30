@@ -149,6 +149,10 @@ python3 tools/deploy/sdb.py wait-ready \
 
 The helper starts seekdb directly. A new data directory initializes automatically. Pass repeated `--parameter key=value` options to `start` when you need server settings. `start` returns after spawning the process. `wait-ready` uses `mysql` to run `SELECT 1`. Use `wait-ready --client /path/to/mysql` if the client is outside your path.
 
+After a successful query, `wait-ready` checks that the managed process is still
+running. If its PID disappeared or changed during the query, run `wait-ready`
+again once the instance has finished restarting.
+
 Connect to seekdb over TCP.
 
 ```bash

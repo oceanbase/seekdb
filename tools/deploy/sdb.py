@@ -213,18 +213,21 @@ def command_wait_ready(args):
             return 1
 
         if result is not None and result.returncode == 0:
-            if managed_pid is None:
-                try:
-                    managed_pid = inspect_instance_process(base_dir, expected_binary)
-                except (OSError, RuntimeError) as exc:
-                    _error("managed seekdb process is unavailable: {}".format(exc))
-                    return 1
-            if managed_pid is None:
+            # The managed process may have exited or restarted during SELECT 1.
+            try:
+                current_pid = inspect_instance_process(base_dir, expected_binary)
+            except (OSError, RuntimeError) as exc:
+                _error("managed seekdb process is unavailable: {}".format(exc))
+                return 1
+            if current_pid is None:
                 _error(
                     "endpoint {}:{} responded without a managed seekdb process".format(
                         args.host, args.port
                     )
                 )
+                return 1
+            if managed_pid is not None and current_pid != managed_pid:
+                _error("managed seekdb process changed during readiness check")
                 return 1
             print("ready")
             return 0
