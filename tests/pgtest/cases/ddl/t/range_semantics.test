@@ -195,6 +195,13 @@ SET TIME ZONE 'UTC';
 SELECT lower(r) AS start_at, lower(m) AS multi_start,
        '2024-01-01 00:15+00'::timestamptz <@ m AS included
 FROM booked_slots WHERE id=2;
+-- A single NULL range propagates through the constructor and cast.
+INSERT INTO booked_slots VALUES (3, NULL, '{}');
+UPDATE booked_slots SET m = booking_spans(r);
+SELECT id, m IS NULL AS missing, r::booking_spans IS NULL AS cast_missing
+FROM booked_slots WHERE id IN (1, 3) ORDER BY id;
+--error 22004
+SELECT booking_spans(r, NULL::booking_span) FROM booked_slots WHERE id=1;
 DROP TABLE booked_slots;
 DROP TYPE booking_span;
 RESET TIME ZONE;

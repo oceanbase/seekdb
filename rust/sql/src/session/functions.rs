@@ -1065,6 +1065,10 @@ Ok(self.access.resolver()?.constraint_definition(
                 let ty = resolver.function_type(oid)?;
                 let order = ty.range_order().ok_or_else(sql_error::invalid_row)?;
                 let owner = ty.multirange_owner();
+                // The single-range overload is strict. Variadic NULL members are errors.
+                if owner.is_some() && matches!(args, [arg] if arg.is_null()) {
+                    return Ok(ScalarValue::NULL);
+                }
                 // Only an external literal needs session input. A multirange constructor
                 // receives already stored ranges, even when there is just one member.
                 if let [arg] = args {
