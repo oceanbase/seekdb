@@ -90,6 +90,7 @@ def install_fixture(package, invalid_limit=False):
     functions["single-width"]["independent"] = False
     functions["segment-width"]["max_rows"] = 3
     functions["work"]["max_rows"] = 1
+    functions["pages"]["max_rows"] = 1
     functions["report"]["max_rows"] = 2
     functions["report-single"]["independent"] = False
     functions["wide"].update(max_rows=1, independent=False)
@@ -459,6 +460,14 @@ def check(client):
     assert Counter(widths) == {(1,): 4, (None,): 2}, widths
     for length, expected in [(61120, "2"), (61121, "3")]:
         assert client.execute(f"SELECT page_count(repeat('x', {length}))").fetchone() == (expected,)
+    # Each segment contains one row. The guest observes its actual memory size.
+    assert client.execute("""
+        SELECT page_count(repeat('x', 10000+i)) FROM generate_series(1,200) g(i)
+    """).fetchall() == [("2",)] * 200
+    # A later row that needs another page must fit before the first call.
+    assert client.execute("""
+        SELECT page_count(repeat('x', 61118+i)) FROM generate_series(1,3) g(i)
+    """).fetchall() == [("3",)] * 3
     client.execute("""
         CREATE TABLE tiny_strings(id int PRIMARY KEY, value text);
         INSERT INTO tiny_strings VALUES (1, 'a'), (2, 'b'), (3, 'c');

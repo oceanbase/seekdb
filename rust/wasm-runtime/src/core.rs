@@ -764,7 +764,8 @@ impl<B: OutputBuffer> BatchExecution<B> {
         };
         let fixed = args.iter().all(|kind| !kind.variable());
         let mut largest = min_pages;
-        let mut first_pages = min_pages;
+        let limit = if independent { self.signature.max_rows } else { 1 };
+        let mut prefix_pages = min_pages;
         let mut single = vec![0; args.len()];
         for row in 0..count {
             if row.is_multiple_of(64) {
@@ -774,14 +775,16 @@ impl<B: OutputBuffer> BatchExecution<B> {
             add_row(input, row, args, &mut single)?;
             if !fixed {
                 let need = required(1, &single)?;
-                if row == 0 {
-                    first_pages = need;
-                }
                 largest = largest.max(need);
                 for (width, &additional) in widths.iter_mut().zip(&single) {
                     *width = width
                         .checked_add(additional)
                         .context("input byte size overflow")?;
+                }
+                // The budget covers all segments. Only the first legal prefix
+                // and the largest single row need to fit in a fresh instance.
+                if row + 1 == count.min(limit) {
+                    prefix_pages = required(row + 1, &widths)?;
                 }
             }
         }
@@ -790,10 +793,8 @@ impl<B: OutputBuffer> BatchExecution<B> {
             guest.pages
         } else if fixed {
             required(self.signature.max_rows, &widths)?.min(allowed)
-        } else if independent {
-            required(count, &widths)?.min(allowed)
         } else {
-            first_pages
+            prefix_pages.min(allowed)
         };
         if independent {
             pages = pages.max(largest);
@@ -806,11 +807,6 @@ impl<B: OutputBuffer> BatchExecution<B> {
         while start < count {
             widths.fill(0);
             let mut end = start;
-            let limit = if independent {
-                self.signature.max_rows
-            } else {
-                1
-            };
             while end < count && end - start < limit {
                 add_row(input, end, args, &mut widths)?;
                 if required(end - start + 1, &widths)? > pages {
