@@ -34,6 +34,9 @@ SELECT * FROM commit_ddl;
 DROP TABLE commit_ddl;
 --error 22023
 SET synchronous_commit='invalid';
+--error 22023
+SET synchronous_commit='local';
+SHOW synchronous_commit;
 RESET synchronous_commit;
 SHOW synchronous_commit;
 DROP TABLE commit_jobs;
