@@ -53,6 +53,7 @@ impl Session {
             settings: Some((self.config.as_ref(), self.execution_settings())),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
+            snapshot_dependent: None,
             bindings: Default::default(),
             common: &[],
             transition_tables: &[],
@@ -233,7 +234,10 @@ impl Session {
             let access = if def.volatility == sql_types::postgres::routines::Volatility::Volatile
                 && def.result.oid() != Oid::VOID
             {
-                current = self.access_for(Some(owner), None)?;
+                current = Access {
+                    statement_settings: Some(settings),
+                    ..self.access_for(Some(owner), None)?
+                };
                 &current
             } else {
                 access

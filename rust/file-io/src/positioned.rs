@@ -12,10 +12,94 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Transfer;
+use crate::{ExclusiveFile, Transfer};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
+
+/// A locked data file with independent buffered read handles on Linux.
+/// Writes, durability operations and direct I/O use the original descriptor.
+pub struct PositionedFile {
+    // Drop the optional handles before releasing the exclusive claim.
+    #[cfg(target_os = "linux")]
+    readers: [OnceLock<Option<File>>; 15],
+    #[cfg(target_os = "linux")]
+    first_reader: OnceLock<usize>,
+    owner: Arc<ExclusiveFile>,
+    direct_io: bool,
+}
+
+impl PositionedFile {
+    pub fn new(file: ExclusiveFile, direct_io: bool) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            readers: Default::default(),
+            #[cfg(target_os = "linux")]
+            first_reader: OnceLock::new(),
+            owner: Arc::new(file),
+            direct_io,
+        }
+    }
+
+    pub fn owner(&self) -> &Arc<ExclusiveFile> {
+        &self.owner
+    }
+
+    pub fn as_file(&self) -> &File {
+        self.owner.as_file()
+    }
+
+    pub fn direct_io(&self) -> bool {
+        self.direct_io
+    }
+
+    pub fn read_up_to_at(&self, bytes: &mut [u8], offset: u64) -> Transfer {
+        let file = self.as_file();
+        #[cfg(target_os = "linux")]
+        let file = if self.direct_io || bytes.is_empty() {
+            file
+        } else {
+            self.buffered_reader().unwrap_or(file)
+        };
+        read_up_to_at(file, bytes, offset)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn buffered_reader(&self) -> Option<&File> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Keep only a number in TLS. The first reader uses the original file,
+        // and thread churn cannot grow the set of open descriptors.
+        thread_local! {
+            static READER: usize = {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            };
+        }
+        let id = READER.with(|id| *id);
+        let first = *self.first_reader.get_or_init(|| id);
+        let slot = id.wrapping_sub(first) % (self.readers.len() + 1);
+        let reader = self.readers.get(slot.checked_sub(1)?)?;
+        reader.get_or_init(|| self.reopen().ok()).as_ref()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reopen(&self) -> io::Result<File> {
+        use std::os::fd::AsRawFd;
+
+        // dup would still contend on the same open file description. Reopen
+        // the pinned inode even if the original pathname has been replaced.
+        let file = self.as_file();
+        let reader = File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        if crate::FileIdentity::of(&reader)? != crate::FileIdentity::of(file)? {
+            return Err(io::Error::other("reopened data file identity changed"));
+        }
+        Ok(reader)
+    }
+}
 
 fn check_range(offset: u64, length: usize) -> io::Result<()> {
     if length != 0

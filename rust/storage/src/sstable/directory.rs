@@ -13,17 +13,68 @@
 // limitations under the License.
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
+use super::codec::{Reader, Scratch};
+use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 use crate::sstable::{index::Entry, macro_block, Result};
-use crate::io::{IndexCharge, VerifiedSpan};
+
+use std::sync::{Arc, RwLock};
 
 pub(super) const INDEX_BUDGET: usize = 4 << 20;
+
+// The owning index already pins the block. Share its budget for immutable
+// directories, leaving at least half the file budget available for eviction.
+pub(super) enum Slot {
+    Resident(Box<Directory>),
+    Replaceable(RwLock<Option<Box<Directory>>>),
+}
+
+impl crate::io::IndexVictim for Slot {
+    fn try_evict(&self) -> bool {
+        let Self::Replaceable(lock) = self else {
+            return false;
+        };
+        let Ok(mut guard) = lock.try_write() else {
+            return false;
+        };
+        guard.take();
+        true
+    }
+}
+
+pub(super) enum Cached<'a> {
+    Resident(&'a Directory),
+    Replaceable(std::sync::RwLockReadGuard<'a, Option<Box<Directory>>>),
+}
+
+impl std::ops::Deref for Cached<'_> {
+    type Target = Directory;
+
+    fn deref(&self) -> &Directory {
+        match self {
+            Self::Resident(dir) => dir,
+            Self::Replaceable(guard) => guard.as_ref().unwrap(),
+        }
+    }
+}
+
+impl Slot {
+    pub(super) fn get(&self) -> Option<Cached<'_>> {
+        match self {
+            Self::Resident(dir) => Some(Cached::Resident(dir)),
+            Self::Replaceable(lock) => {
+                let guard = lock.read().unwrap();
+                guard.is_some().then_some(Cached::Replaceable(guard))
+            }
+        }
+    }
+}
 
 struct Child {
     key: std::ops::Range<u32>,
     span: VerifiedSpan,
+    filter: std::ops::Range<u32>,
 }
 
-#[derive(Default)]
 struct Entries {
     keys: Vec<u8>,
     children: Vec<Child>,
@@ -31,6 +82,7 @@ struct Entries {
 
 pub(super) struct Directory {
     entries: Entries,
+    pub(super) reader: SpanReader,
     _charge: IndexCharge,
 }
 
@@ -39,50 +91,148 @@ impl Entries {
         &self.keys[child.key.start as usize..child.key.end as usize]
     }
 
-    fn read(&self, item: &Entry<'_>, lo: &[u8], hi: &[u8]) -> Result<Option<Vec<u8>>> {
-        let i = self.children.partition_point(|child| self.key(child) < lo);
-        let Some(child) = self.children.get(i) else {
-            return Ok(None);
-        };
-        // Equality can continue into the next child for a repeated physical key.
-        if hi >= self.key(child) {
-            return Ok(None);
+    fn read(&self, reader: &SpanReader, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
+        let first = self.children.partition_point(|child| self.key(child) < lo);
+        if first == self.children.len() {
+            return Ok(Read::Done);
         }
-        Ok(Some(item.object.read_span(&child.span)?))
+        let end = match probe {
+            Probe::First(point, visit) => {
+                let filter = &self.children[first].filter;
+                if point.is_some_and(|row| {
+                    !super::bloom::may_contain(
+                        &self.keys[filter.start as usize..filter.end as usize],
+                        row,
+                    )
+                }) {
+                    return Ok(Read::Done);
+                }
+                if point.is_some() {
+                    visit_point(reader, &self.children[first].span, visit)?;
+                    return Ok(Read::Done);
+                }
+                first + 1
+            }
+            // Include the following child when a repeated physical key spans a fence.
+            Probe::Through(hi) => {
+                let last = self.children.partition_point(|child| self.key(child) <= hi);
+                (last + 1).min(self.children.len())
+            }
+        };
+        if first == 0 && end == self.children.len() {
+            return Ok(Read::Whole);
+        }
+        let spans = self.children[first..end].iter().map(|child| &child.span);
+        Ok(Read::Children(reader.read_spans(spans)?))
     }
 }
 
-pub(super) fn read(item: &Entry<'_>, lo: &[u8], hi: &[u8]) -> Result<Option<Vec<u8>>> {
-    if let Some(dir) = item.directory.get() {
-        return dir.entries.read(item, lo, hi);
+// Scans retain their coalesced reads and cannot displace a point working set.
+fn visit_point(
+    reader: &SpanReader,
+    span: &VerifiedSpan,
+    visit: impl FnOnce(&Reader<'_>) -> Result<()>,
+) -> Result<()> {
+    use crate::io::span_cache::Lookup;
+
+    let id = reader.object.reference().first;
+    let cache = reader.cache();
+    let mut buffer = Vec::new();
+    let mut scratch = Scratch::default();
+    match cache.lookup(id, span) {
+        Lookup::Hit(bytes) => visit(&Reader::open(&bytes, &mut buffer, &mut scratch)?),
+        miss => {
+            let batch = reader.read_spans(std::iter::once(span))?;
+            let (block, plain) = Reader::open_with_bytes(batch.get(0), &mut buffer, &mut scratch)?;
+            visit(&block)?;
+            if matches!(miss, Lookup::Admit) {
+                cache.insert(id, span, plain);
+            }
+            Ok(())
+        }
     }
-    let Some(suffix) = item.object.read_suffix()? else {
-        return Ok(None);
+}
+
+pub(super) enum Probe<'a> {
+    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
+    Through(&'a [u8]),
+}
+
+pub(super) enum Read {
+    Whole,
+    Children(crate::io::SpanBatch),
+    // Point probes consume their only candidate while the cache pin is live.
+    Done,
+}
+
+pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read> {
+    if let super::index::Object::Cached(dir) = &item.object {
+        return dir.entries.read(&dir.reader, lo, probe);
+    }
+    let Some(reader) = item.object.span_reader()? else {
+        return Ok(Read::Whole);
     };
-    let mut entries = Entries::default();
+    let Some(suffix) = reader.read_suffix()? else {
+        return Ok(Read::Whole);
+    };
+    let mut keys = Vec::new();
+    let mut children = Vec::new();
     macro_block::directory(
         &suffix,
         item.object.reference().length.get() as usize,
-        |key, span| {
-            let start = entries.keys.len() as u32;
-            entries.keys.extend_from_slice(key);
-            entries.children.push(Child {
-                key: start..entries.keys.len() as u32,
+        |key, span, filter| {
+            let start = keys.len() as u32;
+            keys.extend_from_slice(key);
+            let end = keys.len() as u32;
+            keys.extend_from_slice(filter);
+            children.push(Child {
+                key: start..end,
+                filter: end..keys.len() as u32,
                 span,
             });
         },
     )?;
-    entries.children.shrink_to_fit();
-    entries.keys.shrink_to_fit();
-    let bytes =
-        size_of::<Directory>() + entries.keys.capacity() + entries.children.capacity() * size_of::<Child>();
+    children.shrink_to_fit();
+    keys.shrink_to_fit();
+    let entries = Entries { keys, children };
+    let bytes = size_of::<Directory>()
+        + entries.keys.capacity()
+        + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
-    let result = entries.read(item, lo, hi)?;
-    if let Some(charge) = item.object.charge_index(bytes, INDEX_BUDGET) {
-        let _ = item.directory.set(Box::new(Directory {
-            entries,
-            _charge: charge,
-        }));
+    let result = entries.read(&reader, lo, probe)?;
+    let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
+    // Publish only verified data. If another reader won the race, dropping
+    // the unused directory returns its budget and block lease.
+    // Reserve the next quarter for index pages shared by many directories.
+    if item.directory.get().is_none() {
+        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4) {
+            let dir = Directory {
+                entries,
+                reader,
+                _charge: charge,
+            };
+            let _ = item.directory.set(Arc::new(Slot::Resident(Box::new(dir))));
+            return Ok(result);
+        }
+    }
+    let slot = item
+        .directory
+        .get_or_init(|| Arc::new(Slot::Replaceable(RwLock::default())));
+    let Slot::Replaceable(lock) = slot.as_ref() else {
+        return Ok(result);
+    };
+    let Ok(mut guard) = lock.try_write() else {
+        return Ok(result);
+    };
+    if guard.is_none() {
+        let victim = Arc::downgrade(slot);
+        if let Some(charge) = reader.cache_charge(cost, INDEX_BUDGET, victim) {
+            *guard = Some(Box::new(Directory {
+                entries,
+                reader,
+                _charge: charge,
+            }));
+        }
     }
     Ok(result)
 }

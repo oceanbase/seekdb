@@ -606,7 +606,7 @@ fn convert_representation(
     result: &SqlType,
 ) -> Result<ScalarValue, FunctionError> {
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
-    let view = value.view(source_type)?;
+    let view = value.output_view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     // Preserve dimensions and NULLs. Convert the stored values directly, so a
     // time zone or a non-ISO DateStyle never gets applied in an intermediate cast.

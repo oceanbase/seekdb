@@ -244,6 +244,23 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
     }
     let product = match input.as_mut() {
         Node::Scan { .. } => false,
+        // Range planning may already have moved the comparison into the join.
+        Node::Join {
+            condition: c,
+            method: JoinMethod::NestedLoop { probe: None },
+            inner: Inner::Table(_),
+            ..
+        } if !c.lateral
+            && c.reuse == InnerReuse::Materialize
+            && c.on_probes.is_empty()
+            && c.output == JoinOutput::Matches
+            && c.parent_width == 0
+            && c.left_nulls.is_none()
+            && matches!(c.predicates.as_slice(), [test]
+                if physical_plan::integer_slot_comparison(test).is_some()) =>
+        {
+            true
+        }
         Node::Filter { input, predicates } => {
             let Node::Join {
                 condition: c,
@@ -274,10 +291,7 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
         }
         _ => return None,
     };
-    if product {
-        let Node::Filter { input: join, .. } = input.as_mut() else {
-            unreachable!()
-        };
+    if let Node::Filter { input: join, .. } = input.as_mut() {
         **input = std::mem::replace(join.as_mut(), Node::OneRow);
     }
     hash(bottom, lower, local, (a, b), product);

@@ -14,6 +14,7 @@ WindowAgg
 QUERY PLAN
 WindowAgg (actual rows=6.00 loops=1)
   Window: w1 AS (PARTITION BY g ORDER BY v DESC NULLS LAST ROWS UNBOUNDED PRECEDING)
+  Storage: Memory  Maximum Storage: 1kB
   ->  Sort (actual rows=6.00 loops=1)
         Sort Key: g, v DESC NULLS LAST
         Sort Method: heapsort  Memory: 1kB
@@ -37,6 +38,7 @@ WindowAgg
 QUERY PLAN
 WindowAgg (actual rows=4.00 loops=1)
   Window: w2 AS (ORDER BY scores.g, scores.k ROWS UNBOUNDED PRECEDING)
+  Storage: Memory  Maximum Storage: 1kB
   Filter: (row_number() OVER w1 <= 2)
   Rows Removed by Filter: 2
   ->  WindowAgg (actual rows=6.00 loops=1)
@@ -109,6 +111,7 @@ WindowAgg
 QUERY PLAN
 WindowAgg (actual rows=6.00 loops=1)
   Window: w1 AS (PARTITION BY g)
+  Storage: Memory  Maximum Storage: 1kB
   ->  Sort (actual rows=6.00 loops=1)
         Sort Key: g
         Sort Method: heapsort  Memory: 1kB
@@ -131,6 +134,7 @@ WindowAgg
 QUERY PLAN
 WindowAgg (actual rows=6.00 loops=1)
   Window: w1 AS (PARTITION BY g ORDER BY v GROUPS BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING EXCLUDE TIES)
+  Storage: Memory  Maximum Storage: 1kB
   ->  Sort (actual rows=6.00 loops=1)
         Sort Key: g, v
         Sort Method: heapsort  Memory: 1kB
@@ -155,6 +159,7 @@ WindowAgg
 QUERY PLAN
 WindowAgg (actual rows=6.00 loops=1)
   Window: w1 AS (PARTITION BY g ORDER BY k)
+  Storage: Memory  Maximum Storage: 1kB
   ->  Sort (actual rows=6.00 loops=1)
         Sort Key: g, k
         Sort Method: heapsort  Memory: 1kB

@@ -1,0 +1,43 @@
+--disable_query_log
+begin;
+set local enable_hashjoin=off;
+create temp table keys_in (seq int, k int);
+create temp table map_out (id int, label int);
+insert into keys_in select i,i%3 from generate_series(1,1000) i;
+insert into keys_in values(1001,null),(1002,null),(1003,-1),(1004,-1);
+insert into map_out select i, i+1 from generate_series(0,3999) i;
+insert into map_out values(1,33),(null,42);
+create index map_out_id on map_out(id);
+analyze keys_in;
+analyze map_out;
+
+-- A filtered driver, duplicate matches, missing keys and NULLs.
+explain (analyze,costs off,buffers off,timing off,summary off)
+select count(*),sum(m.label) from map_out m join keys_in k on m.id=k.k where k.seq<=1004;
+select count(*),sum(m.label) from map_out m join keys_in k on m.id=k.k where k.seq<=1004;
+explain (analyze,costs off,buffers off,timing off,summary off)
+select count(*),sum(m.label) from keys_in k left join lateral
+(select label from map_out where id=k.k offset 0) m on true;
+select count(*),sum(m.label) from keys_in k left join lateral
+(select label from map_out where id=k.k offset 0) m on true;
+
+-- Two independent outer values cannot share a single-key result.
+explain (costs off) select count(*),sum(m.v) from keys_in k,
+lateral (select label+k.seq as v from map_out where id=k.k offset 0) m where k.seq<=10;
+select count(*),sum(m.v) from keys_in k,
+lateral (select label+k.seq as v from map_out where id=k.k offset 0) m where k.seq<=10;
+-- A volatile target executes once per result, including repeated keys.
+create temp sequence probes;
+select count(*),sum(m.v) from keys_in k,
+lateral (select nextval('probes') as v from map_out where id=k.k offset 0) m where k.seq<=10;
+set local enable_memoize=off;
+explain (costs off) select count(*),sum(m.label) from keys_in k left join lateral
+(select label from map_out where id=k.k offset 0) m on true;
+select count(*),sum(m.label) from keys_in k left join lateral
+(select label from map_out where id=k.k offset 0) m on true;
+select count(*),sum(m.label) from map_out m join keys_in k on m.id=k.k where k.seq<=1004;
+-- A cached miss must not survive a write and the next statement.
+set local enable_memoize=on;
+insert into map_out values(-1,100);
+select count(*),sum(m.label) from map_out m join keys_in k on m.id=k.k where k.seq<=1004;
+rollback;

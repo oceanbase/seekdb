@@ -1,0 +1,76 @@
+--disable_query_log
+SHOW max_parallel_workers;
+SET max_parallel_workers = 0;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+BEGIN;
+SET LOCAL max_parallel_workers = 3;
+SELECT current_setting('max_parallel_workers') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('max_parallel_workers', '0', true) AS changed;
+ROLLBACK TO local_value;
+SHOW max_parallel_workers;
+COMMIT;
+SHOW max_parallel_workers;
+--error 22023
+SET max_parallel_workers = '-1';
+--error 22023
+SET max_parallel_workers = '1025';
+--error 22023
+SET max_parallel_workers = 'abc';
+SHOW max_parallel_workers;
+RESET max_parallel_workers;
+SHOW max_parallel_workers;
+BEGIN;
+CREATE TABLE mp_data(v int) WITH (parallel_workers=4);
+INSERT INTO mp_data SELECT i%7 FROM generate_series(1,10000)i;
+ANALYZE mp_data;
+SET LOCAL min_parallel_table_scan_size=0;
+SET LOCAL parallel_setup_cost=0;
+SET LOCAL parallel_tuple_cost=0;
+SET LOCAL max_parallel_workers_per_gather=4;
+SET LOCAL parallel_leader_participation=off;
+SET LOCAL plan_cache_mode=force_generic_plan;
+PREPARE mp_read AS SELECT DISTINCT v FROM mp_data;
+EXECUTE mp_read;
+SET LOCAL max_parallel_workers=0;
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE mp_read;
+EXECUTE mp_read;
+SET LOCAL max_parallel_workers=1;
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE mp_read;
+EXECUTE mp_read;
+DEALLOCATE mp_read;
+--delimiter //
+CREATE FUNCTION mp_no_workers() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  SET LOCAL max_parallel_workers=0;
+  RETURN 1;
+END $$//
+--delimiter ;
+PREPARE mp_source(int) AS SELECT DISTINCT v FROM mp_data;
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF) CREATE TABLE mp_result AS EXECUTE mp_source(mp_no_workers());
+SELECT count(*) AS copied FROM mp_result;
+DEALLOCATE mp_source;
+SET LOCAL max_parallel_workers=1;
+--delimiter //
+DO $$
+DECLARE
+  line text;
+  reported boolean := false;
+BEGIN
+  SET LOCAL max_parallel_workers=0;
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF) CREATE TABLE mp_copy AS SELECT DISTINCT v FROM mp_data'
+  LOOP
+    IF line LIKE '%Workers Launched:%' THEN
+      IF line NOT LIKE '%Workers Launched: 0' THEN
+        RAISE EXCEPTION 'unexpected workers: %', line;
+      END IF;
+      reported := true;
+    END IF;
+  END LOOP;
+  IF NOT reported THEN
+    RAISE EXCEPTION 'missing worker count';
+  END IF;
+END $$//
+--delimiter ;
+SELECT count(*) AS copied FROM mp_copy;
+ROLLBACK;

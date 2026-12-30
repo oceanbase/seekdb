@@ -1,0 +1,59 @@
+--disable_query_log
+CREATE TABLE null_inputs (a int NOT NULL, b int, c int);
+INSERT INTO null_inputs VALUES (1, 5, 1), (2, NULL, 1), (3, NULL, NULL), (4, 0, NULL);
+
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE COALESCE(NULL, b, NULL, a) > 1;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE COALESCE(b, a, b * a) > 1;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE COALESCE(a, b) > 1;
+SELECT a FROM null_inputs WHERE COALESCE(NULL, b, NULL, a, b * a) > 1 ORDER BY a;
+SELECT a FROM null_inputs WHERE COALESCE(a, b) > 1 ORDER BY a;
+SELECT a FROM null_inputs WHERE COALESCE(a, b::bigint) + 2147483647 > 2147483648 ORDER BY a;
+SELECT a FROM null_inputs WHERE pg_typeof(COALESCE(NULL::bigint, NULL)) = 'bigint'::regtype
+  AND COALESCE(NULL::bigint, NULL) IS NULL ORDER BY a;
+
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE COALESCE(b, a) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE GREATEST(b, a) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE LEAST(a, c) IS NOT NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE (CASE WHEN c > 0 THEN a ELSE a END) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE ARRAY[b] IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE (b IS NULL) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE ((a > 1) IS TRUE) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE (a::oid) IS NULL;
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM null_inputs WHERE COALESCE(b, a) IS NULL;
+EXPLAIN (COSTS OFF) SELECT * FROM null_inputs WHERE COALESCE(b, a) IS NOT NULL AND b * c > 0;
+
+SELECT a FROM null_inputs WHERE COALESCE(b, c) IS NULL ORDER BY a;
+SELECT a FROM null_inputs WHERE GREATEST(b, c) IS NULL ORDER BY a;
+SELECT a FROM null_inputs WHERE (CASE WHEN c > 0 THEN b ELSE a END) IS NULL ORDER BY a;
+SELECT a FROM null_inputs WHERE (CASE WHEN c > 0 THEN a END) IS NULL ORDER BY a;
+SELECT a, ARRAY[b] FROM null_inputs WHERE ARRAY[b] IS NOT NULL AND b IS NULL ORDER BY a;
+SELECT a FROM null_inputs WHERE (b > 1) IS NULL ORDER BY a;
+SELECT a FROM null_inputs WHERE COALESCE(b, a) IS NULL OR b = 0 ORDER BY a;
+SELECT l.a FROM null_inputs l LEFT JOIN null_inputs r ON r.a = l.b
+  WHERE COALESCE(r.a, l.a) = 4 ORDER BY l.a;
+SELECT l.a FROM null_inputs l LEFT JOIN null_inputs r ON r.a = l.a AND r.a = 2
+  WHERE COALESCE(r.a, r.b) IS NULL ORDER BY l.a;
+
+CREATE SEQUENCE eval_ticks;
+SELECT a FROM null_inputs WHERE COALESCE(b, nextval('eval_ticks')::int, a) IS NULL;
+SELECT currval('eval_ticks') AS calls;
+SELECT a FROM null_inputs WHERE (CASE WHEN nextval('eval_ticks') > 0 THEN a ELSE a END) IS NULL;
+SELECT currval('eval_ticks') AS calls;
+SELECT a FROM null_inputs WHERE COALESCE(a, nextval('eval_ticks')::int, 10 / b) > 3 ORDER BY a;
+SELECT currval('eval_ticks') AS calls;
+--error 22012
+SELECT a FROM null_inputs WHERE GREATEST(a, 10 / b) IS NULL;
+--error 22012
+SELECT a FROM null_inputs WHERE ARRAY[10 / b] IS NULL;
+--error 22012
+SELECT a FROM null_inputs WHERE (CASE WHEN 10 / b > 0 THEN a ELSE a END) IS NULL;
+--error 22012
+SELECT a FROM null_inputs WHERE 10 / (a - a) = 2 OR COALESCE(b, a) IS NOT NULL;
+--error 22012
+SELECT a FROM null_inputs WHERE 10 / (a - a) = 2 AND COALESCE(b, a) IS NULL;
+--error 22003
+SELECT a FROM null_inputs WHERE ((a::bigint + 4294967296)::oid) IS NULL;
+SELECT a FROM null_inputs WHERE COALESCE(a, (SELECT b FROM null_inputs WHERE a=2)) > 1 ORDER BY a;
+SELECT a FROM null_inputs WHERE COALESCE(a, 1 + (SELECT b FROM null_inputs WHERE a=2)) > 1 ORDER BY a;
+DROP SEQUENCE eval_ticks;
+DROP TABLE null_inputs;

@@ -79,6 +79,13 @@ impl<'a> ObjectNames<'a> {
     pub fn binary_cursor(self) -> bool { self.binary_cursor }
 }
 
+/// Encodes a row without sending it and returns its DataRow payload size.
+/// Columns carry the current batch's procedure labels, names use its snapshot.
+pub type RowSerializer = Box<
+    dyn FnMut(&[crate::SelectColumn], &[ScalarValue], ObjectNames<'_>) -> error::Result<u64>,
+>;
+type RowSerializerFactory = fn(&Session, &[crate::SelectColumn], bool) -> error::Result<RowSerializer>;
+
 #[derive(Default)]
 struct SavedLabels {
     objects: std::collections::BTreeMap<(Oid, u32), String>,
@@ -148,8 +155,6 @@ pub enum Reply {
 // Bound the input and output rows held before the next socket write.
 // Large or unknown payloads and ordered diagnostics stay row-at-a-time.
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
-    const MAX_ROWS: usize = 1024;
-    const MEMORY_BUDGET: usize = 64 * 1024;
     let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
         return Ok(NonZeroUsize::MIN);
     };
@@ -172,7 +177,26 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
             return Ok(NonZeroUsize::MIN);
         }
     }
-    Ok(NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
+    Ok(bounded_batch_size(row_bytes))
+}
+
+fn bounded_batch_size(row_bytes: usize) -> NonZeroUsize {
+    const MAX_ROWS: usize = 1024;
+    const MEMORY_BUDGET: usize = 64 * 1024;
+    NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
+}
+
+// Replaying a materialized product only allocates the projected output.
+// Keep variable payloads and values requiring catalog lookups row-at-a-time.
+fn replay_batch_size(columns: &[crate::SelectColumn]) -> NonZeroUsize {
+    if columns.iter().any(|column| !matches!(
+        column.descriptor.sql_type.builtin(),
+        Some(Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4 | Oid::FLOAT8)
+    )) {
+        return NonZeroUsize::MIN;
+    }
+    // Vec<Row> can have spare capacity as it grows.
+    bounded_batch_size(2 * size_of::<Vec<ScalarValue>>() + columns.len() * size_of::<ScalarValue>())
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
@@ -318,8 +342,11 @@ pub struct Session {
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     security_restricted: std::cell::Cell<bool>,
+    security_definer: std::cell::Cell<bool>,
+    procedural_argument: std::cell::Cell<bool>,
     trigger_depth: std::cell::Cell<i32>,
     trigger_conditions: trigger::Conditions,
+    row_serializer_factory: Option<RowSerializerFactory>,
     execution_roles: authorization::ExecutionRoles,
     pub(crate) activity: nested::RelationActivity,
     nested_command: std::cell::Cell<u64>,
@@ -429,12 +456,30 @@ impl Session {
             routine_stack: Default::default(),
             block_depth: Default::default(),
             security_restricted: Default::default(),
+            security_definer: Default::default(),
+            procedural_argument: Default::default(),
             trigger_depth: Default::default(),
             trigger_conditions: Default::default(),
+            row_serializer_factory: None,
             execution_roles: Default::default(),
             activity: Default::default(),
             nested_command: Default::default(),
         }
+    }
+
+    /// Install the connection's wire encoder for EXPLAIN (SERIALIZE).
+    pub fn with_row_serializer(mut self, factory: RowSerializerFactory) -> Self {
+        self.row_serializer_factory = Some(factory);
+        self
+    }
+
+    fn row_serializer(&self, columns: &[crate::SelectColumn], binary: bool) -> error::Result<RowSerializer> {
+        let factory = self.row_serializer_factory.ok_or_else(sql_error::unsupported)?;
+        factory(self, columns, binary)
+    }
+
+    fn object_names<'a>(&'a self, access: &'a Access<'a>) -> ObjectNames<'a> {
+        ObjectNames::new(Some(Labels::Live(access)))
     }
 
     pub fn register_backend(&mut self, pid: i32) {
@@ -573,6 +618,15 @@ impl Session {
     fn compile_settings_for(current: &SessionSettings) -> crate::CompileSettings {
         let Some(Setting::Text(style)) = current.get(Key::DateStyle) else { unreachable!() };
         let mut settings = crate::CompileSettings::default();
+        Self::apply_planner_settings(&mut settings, current);
+        settings.date_order = crate::temporal::DateOrder::from_style(style);
+        settings.has_zone_history = matches!(current.get(Key::TimeZone),
+            Some(Setting::TimeZone(variables::TimeZone::Named { .. })));
+        settings.standard_conforming_strings = current.boolean(Key::StandardStrings);
+        settings
+    }
+
+    fn apply_planner_settings(settings: &mut crate::CompileSettings, current: &SessionSettings) {
         settings.index_scan = current.boolean(Key::EnableIndexscan);
         settings.index_only_scan = current.boolean(Key::EnableIndexonlyscan);
         settings.bitmap_scan = current.boolean(Key::EnableBitmapscan);
@@ -587,17 +641,14 @@ impl Session {
         settings.joins = optimizer::physical_planner::JoinMethods {
             partitionwise: current.boolean(Key::EnablePartitionwiseJoin),
             nested_loop: current.boolean(Key::EnableNestloop),
+            materialize: current.boolean(Key::EnableMaterial),
             hash: current.boolean(Key::EnableHashjoin),
+            parallel_hash: current.boolean(Key::EnableParallelHash),
             merge: current.boolean(Key::EnableMergejoin),
         };
         // The only parallel scan implemented today uses two worker ranges.
         settings.parallel_scan = matches!(current.get(Key::MaxParallelWorkersPerGather),
             Some(Setting::Integer(workers)) if *workers >= 2);
-        settings.date_order = crate::temporal::DateOrder::from_style(style);
-        settings.has_zone_history = matches!(current.get(Key::TimeZone),
-            Some(Setting::TimeZone(variables::TimeZone::Named { .. })));
-        settings.standard_conforming_strings = current.boolean(Key::StandardStrings);
-        settings
     }
 
     /// Undo failed work before the frontend receives the error. The wire
@@ -847,7 +898,7 @@ impl Session {
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
             }
-            Statement::Ddl(command) if count == 0 && let Some(options) = command.creation().and_then(|c| c.explain()) => {
+            Statement::Ddl(command) if count == 0 && let Some(options) = command.explain_options() => {
                 (Vec::new(), explain::plan_columns(options))
             }
             Statement::Session(SessionCommand::Execute { name, args, explain: None }) if count == 0 => {
@@ -934,9 +985,10 @@ impl Session {
         statement: Option<&'a engine::Statement>,
     ) -> error::Result<Access<'a>> {
         let engine = self.instance.engine();
-        let snapshot = match statement {
-            Some(statement) => engine.statement_snapshot(statement)?,
-            None => engine.snapshot(owner)?,
+        let snapshot = match (statement, &self.worker) {
+            (Some(statement), _) => engine.statement_snapshot(statement)?,
+            (None, Some(worker)) => worker.snapshot.clone(),
+            (None, None) => engine.snapshot(owner)?,
         };
         Ok(Access {
             memory: &self.memory,
@@ -947,6 +999,7 @@ impl Session {
             path: self.search_path(),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
+            snapshot_dependent: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
             instance: &self.instance,
@@ -977,7 +1030,11 @@ impl Session {
     }
 
     fn force_generic_plan(&self) -> bool {
-        matches!(self.settings.get(Key::PlanCacheMode),
+        Self::force_generic_plan_for(&self.settings)
+    }
+
+    fn force_generic_plan_for(settings: &SessionSettings) -> bool {
+        matches!(settings.get(Key::PlanCacheMode),
             Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
@@ -990,8 +1047,7 @@ impl Session {
     ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
         let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
-        let identify = track && activity.is_some()
-            && matches!(self.settings.get(Key::ComputeQueryId), Some(Setting::Text(value)) if value == "on");
+        let identify = track && activity.is_some() && self.settings.compute_query_id();
         self.notices.get_mut().clear();
         if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
@@ -1034,17 +1090,13 @@ impl Session {
             }
         }
         let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
-        if let Some(activity) = activity.as_ref().filter(|_| identify) {
-            let id = match &statement {
-                Statement::Select { query, .. } => query.node.query_id(),
-                Statement::Write(write) => write.node.query_id(),
-                _ => {
-                    use std::hash::{DefaultHasher, Hash, Hasher};
-                    let mut hash = DefaultHasher::new();
-                    query.hash(&mut hash);
-                    hash.finish() as i64
-                }
-            };
+        // Both activity and EXPLAIN describe the query before CTE rewrites.
+        let verbose = matches!(&statement,
+            Statement::Select { explain: Some(parser::query::ExplainFormat::Postgres(options)), .. }
+            if options.verbose);
+        let query_id = (identify || (verbose && self.settings.compute_query_id()))
+            .then(|| parsed.query_id(&statement));
+        if let (Some(activity), Some(id)) = (activity.as_ref().filter(|_| identify), query_id) {
             activity.identify(id);
         }
         if failed_transaction {
@@ -1209,77 +1261,33 @@ impl Session {
             }
             Statement::Session(SessionCommand::Execute { name, args, explain }) => {
                 let statement = self.require_statement(name, args.len())?;
-                let values = self.execute_arguments(&self.read_access()?, &statement.metadata, args)
+                let access = self.read_access()?;
+                let arguments = self.bind_execute_arguments(&access, &statement.metadata, args)
                     .map_err(|err| parsed.locate(err))?;
-                let parsed = statement.parse(settings)?;
-                match parsed.classify()? {
-                    Statement::Select { query, explain: None } => {
-                        if !statement.metadata.write_targets.is_empty() {
-                            let prepared = Some((&statement.metadata, values.as_slice()));
-                            if let Some(options) = explain {
-                                let rows = self.explain_query(query, prepared, options)?;
-                                return self.emit_rows(rows, &mut emit);
+                // Materialize arguments once, before any plan rebind or execution retry.
+                // A language handler must run in the prepared command's transaction.
+                if arguments.requires_transaction {
+                    drop(access);
+                    self.with_transaction(|session| {
+                        let changes = AttemptSettings::default();
+                        let values = arguments.evaluate(session, &session.read_access()?, Some(&changes))
+                            .map_err(|err| parsed.locate(err))?;
+                        // PL SET must be visible to the prepared command and each
+                        // of its retries. Keep the pre-argument state on failure.
+                        let previous = changes.into_inner()
+                            .map(|settings| std::mem::replace(&mut session.settings, *settings));
+                        let result = session.execute_named(&statement, values, explain, &mut emit);
+                        if result.is_err() {
+                            if let Some(previous) = previous {
+                                session.settings = previous;
                             }
-                            return self.materialized_query(query, prepared, &mut emit);
                         }
-                        let types = statement.metadata.binding_parameters();
-                        if let Some(options) = explain {
-                            let compile = |access: &Access<'_>| {
-                                let (plan, origins, choice) = prepared::plan(access, query, &statement.metadata, &values, true)?;
-                                Ok((plan, origins.ok_or_else(sql_error::invalid_row)?, choice))
-                            };
-                            let rows = if options.analyze {
-                                self.mode_fixed = true;
-                                let implicit = self.active.is_none();
-                                self.with_statement(implicit, |session, access, _, control, pending| {
-                                    let start = options.summary.then(std::time::Instant::now);
-                                    let (plan, origins, choice) = compile(access)?;
-                                    let bound = crate::relation_names::bind(access, types, &values)?;
-                                    let mut run = explain::Analysis::new(session, control, pending, &bound, options);
-                                    explain::Summary::planned(&mut run.summary, start);
-                                    let description = origins.prepared(access, &plan, &choice, &values, options, Some(&mut run))?;
-                                    run.output(description)
-                                })?
-                            } else {
-                                self.with_read_access(
-                                    |access, _| explain::Summary::planning(options.summary, || compile(access)),
-                                    |_, access, ((plan, origins, choice), summary)| {
-                                        let description = origins.prepared(access, &plan, &choice, &values, options, None)?;
-                                        description.rows(options.json, None, summary.as_ref())
-                                    },
-                                )?
-                            };
-                            return self.emit_rows(rows, &mut emit);
-                        }
-                        self.execute_read(&mut emit, |access, _| {
-                            let (plan, _, choice) =
-                                prepared::plan(access, query, &statement.metadata, &values, false)?;
-                            let values =
-                                crate::relation_names::bind(access, types, &values)?.into_owned();
-                            Ok(ReadExecution::Prepared(plan, values, choice))
-                        }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
-                            // The recompiled SQL belongs to PREPARE. Its offset
-                            // cannot be applied to the current EXECUTE text.
-                            Ok(located) => located.diagnostic.into(),
-                            Err(error) => error,
-                        })
-                    }
-                    Statement::Write(write) if matches!(write.node.kind(), parser::NodeKind::Insert | parser::NodeKind::Update | parser::NodeKind::Delete | parser::NodeKind::Merge) && let Some(options) = explain => {
-                        let rows = self.explain_named_write(write, &statement.metadata, &values, options)?;
-                        self.emit_rows(rows, &mut emit)
-                    }
-                    _ if explain.is_some() => Err(sql_error::unsupported()),
-                    Statement::Ddl(command) if values.is_empty() && command.creation().is_some() => {
-                        self.ddl(command, &parsed)
-                    }
-                    Statement::Write(write) => {
-                        self.mode_fixed = true;
-                        statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
-                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
-                            .map(|(reply, _)| reply)
-                            .map_err(|err| parsed.locate(err))
-                    }
-                    _ => Err(sql_error::unsupported()),
+                        result
+                    })
+                } else {
+                    let values = arguments.evaluate(self, &access, None).map_err(|err| parsed.locate(err))?;
+                    drop(access);
+                    self.execute_named(&statement, values, explain, &mut emit)
                 }
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
@@ -1324,6 +1332,12 @@ impl Session {
                         "ALTER SYSTEM cannot run inside a transaction block").into());
                 }
                 if changes.is_empty() {
+                    if !self.execution_settings().superuser() {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "permission denied to perform ALTER SYSTEM RESET ALL",
+                        ).into());
+                    }
                     self.config.reset_all().map_err(crate::diagnostic::configuration)?;
                 } else {
                     self.set_globals(changes)?;
@@ -1358,15 +1372,28 @@ impl Session {
                 Reply::Plan(rows) => self.emit_rows(rows, &mut emit),
                 reply => Ok(reply),
             },
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
-                if options.analyze && query.node.as_query().is_none() {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } if options.analyze => {
+                let output = explain::PlanOutput::identified(options, query_id);
+                if query.node.as_query().is_none() {
                     self.mode_fixed = true;
-                    self.write(query.analyzed_write(options), prepared, &mut emit)
+                    self.write(query.analyzed_write(options), prepared, Some(output), &mut emit)
                         .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
                 } else {
-                    let rows = self.explain_query(query, prepared, options).map_err(|err| parsed.locate(err))?;
+                    let rows = self.explain_query(query, prepared, output).map_err(|err| parsed.locate(err))?;
                     self.emit_rows(rows, &mut emit)
                 }
+            }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
+                if prepared.is_none() && !options.generic_plan {
+                    parsed.check_parameters(0)?;
+                }
+                let params = execution_parameters(prepared);
+                let output = explain::PlanOutput::identified(options, query_id);
+                let rows = self.with_read_access(
+                    |access, _| explain::describe(access, query, params, output),
+                    |_, _, rows| Ok(rows),
+                ).map_err(|err| parsed.locate(err))?;
+                self.emit_rows(rows, &mut emit)
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
@@ -1381,7 +1408,78 @@ impl Session {
                 self.mode_fixed = true;
                 let positioned = self.positioned_write(write.node)?;
                 let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
-                self.write(write, prepared, &mut emit).map(|(reply, _)| reply)
+                self.write(write, prepared, None, &mut emit).map(|(reply, _)| reply)
+                    .map_err(|err| parsed.locate(err))
+            }
+            _ => Err(sql_error::unsupported()),
+        }
+    }
+
+    fn execute_named(
+        &mut self,
+        statement: &PreparedStatement,
+        values: Vec<ScalarValue>,
+        explain: Option<parser::query::PgExplainOptions>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        let parsed = statement.parse(self.compile_settings())?;
+        // EXPLAIN EXECUTE describes the prepared statement before argument substitution.
+        let explain = explain.zip(parsed.syntax_root()).map(|(options, node)| {
+            explain::PlanOutput::for_session(Some(&self.settings), node, options)
+        });
+        match parsed.classify()? {
+            Statement::Select { query, explain: None } => {
+                if !statement.metadata.write_targets.is_empty() {
+                    let prepared = Some((&statement.metadata, values.as_slice()));
+                    if let Some(output) = explain {
+                        let rows = self.explain_query(query, prepared, output)?;
+                        return self.emit_rows(rows, emit);
+                    }
+                    return self.materialized_query(query, prepared, emit);
+                }
+                let types = statement.metadata.binding_parameters();
+                if let Some(output) = explain {
+                    let compile = |access: &Access<'_>| prepared::ExplainedRead::compile(
+                        access, query, &statement.metadata, &values, output,
+                    );
+                    let rows = if output.options.analyze {
+                        self.mode_fixed = true;
+                        let implicit = self.active.is_none();
+                        self.with_statement(implicit, |session, access, _, control, pending| {
+                            compile(access)?.analyze(session, access, control, pending)
+                        })?
+                    } else {
+                        self.with_read_access(
+                            |access, _| compile(access),
+                            |_, access, plan| plan.describe(access),
+                        )?
+                    };
+                    return self.emit_rows(rows, emit);
+                }
+                self.execute_read(emit, |access, _| {
+                    let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
+                    let values = crate::relation_names::bind(access, types, &values)?.into_owned();
+                    Ok(ReadExecution::Prepared(plan, values, choice))
+                }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+                    // The recompiled SQL belongs to PREPARE. Its offset
+                    // cannot be applied to the current EXECUTE text.
+                    Ok(located) => located.diagnostic.into(),
+                    Err(error) => error,
+                })
+            }
+            Statement::Write(write) if let Some(output) = explain => {
+                let rows = self.explain_named_write(write, &statement.metadata, &values, output)?;
+                self.emit_rows(rows, emit)
+            }
+            _ if explain.is_some() => Err(sql_error::unsupported()),
+            Statement::Ddl(command) if values.is_empty() && command.creation().is_some() => {
+                self.ddl(command, &parsed)
+            }
+            Statement::Write(write) => {
+                self.mode_fixed = true;
+                statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
+                self.write(write, Some((&statement.metadata, &values)), None, emit)
+                    .map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
@@ -1392,17 +1490,17 @@ impl Session {
         &mut self,
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
-        options: parser::query::PgExplainOptions,
+        output: explain::PlanOutput,
     ) -> error::Result<QueryRows> {
         let params = execution_parameters(prepared);
-        if options.analyze {
+        if output.options.analyze {
             self.mode_fixed = true;
             self.with_statement(self.active.is_none(), |session, access, writer, control, pending| {
-                session.analyze_query(access, writer, control, pending, query, params, options, write_targets(prepared))
+                session.analyze_query(access, writer, control, pending, query, params, output, write_targets(prepared))
             })
         } else {
             self.with_read_access(
-                |access, _| explain::describe(access, query, params.0, options),
+                |access, _| explain::describe(access, query, params, output),
                 |_, _, rows| Ok(rows),
             )
         }
@@ -1530,8 +1628,12 @@ impl Session {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
         let probe = self.cancellation_probe();
-        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let active_workers = self.instance.active_workers.clone();
+        let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
+        // SQL wrappers may keep the same snapshot. Give nested evaluations
+        // one settings frame even when no fresh Access is required.
+        let settings = AttemptSettings::default();
         let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
             if let ReadExecution::Prepared(_, _, choice) = &execution {
@@ -1548,12 +1650,12 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
-            functions.run_read(plan, parameters, control, mode, |batch| {
+            functions.run_read(plan, parameters, control, mode, Some(|batch: Vec<Vec<ScalarValue>>| {
                 records.validate_live(access)?;
                 let output = functions.output_columns(columns, &batch)?;
-                emit(&output, batch, ObjectNames::new(Some(Labels::Live(access))))
-            })?;
-            Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
+                emit(&output, batch, session.object_names(access))
+            }))?;
+            Ok::<_, error::Error>((columns.to_vec(), settings.take()))
         };
         // Even a single read can observe one side of a serialization
         // cycle. Its predicates must survive until overlapping writers end.
@@ -1568,7 +1670,8 @@ impl Session {
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
-                statement_settings: None,
+                statement_settings: Some(&settings),
+                snapshot_dependent: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 instance: &self.instance,
@@ -1597,7 +1700,7 @@ impl Session {
         let output = self.read_with_checks(&compile, |session, access, execution| {
             if execution.parts().0.locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
-        }, Some(&checks))?;
+        }, Some((&checks, &settings)))?;
         let Some((columns, changes)) = output else {
             return self.locking_read(emit, compile);
         };
@@ -1621,13 +1724,14 @@ impl Session {
         &mut self,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
-        checks: Option<&RefCell<crate::rows::DeferredChecks>>,
+        attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
         let temporary = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(!temporary)?);
         }
         let result = (|| {
+            let snapshot_dependent = std::cell::Cell::new(false);
             let mut access = Access {
                 memory: &self.memory,
                 statement: None,
@@ -1637,7 +1741,8 @@ impl Session {
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
-                statement_settings: None,
+                statement_settings: attempt.map(|(_, settings)| settings),
+                snapshot_dependent: Some(&snapshot_dependent),
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 owner: self.active.as_ref(),
@@ -1662,19 +1767,29 @@ impl Session {
                         break;
                     }
                     access.bindings.get_mut().clear();
+                    snapshot_dependent.set(false);
                     access.snapshot = current;
                     execution = compile(&access, &mut self.point_reads);
                 }
             }
-            let execution = execution?;
+            let mut execution = execution?;
             if refresh {
-                access.snapshot = self.instance.engine().snapshot(owner)?;
+                // Waiting for a table lock may let data change without any
+                // catalog invalidation. Validate bounded builds on exactly
+                // the snapshot that will be executed, under the retained locks.
+                let current = self.instance.engine().snapshot(owner)?;
+                let replan = snapshot_dependent.get() && current.version() != access.snapshot.version();
+                access.snapshot = current;
+                if replan {
+                    access.bindings.get_mut().clear();
+                    execution = compile(&access, &mut self.point_reads)?;
+                }
             }
             self.activity.constraints.attempt(|| run(self, &access, execution))
         })();
         if temporary {
             let command = if result.is_ok() {
-                if let Some(checks) = checks { self.deferred.append(checks.take()); }
+                if let Some((checks, _)) = attempt { self.deferred.append(checks.take()); }
                 TransactionCommand::Commit
             } else {
                 TransactionCommand::Rollback
@@ -1689,6 +1804,7 @@ impl Session {
     fn set_globals(&self, assignments: Vec<VariableAssignment<'_>>) -> error::Result<()> {
         let changes = assignments.into_iter().map(|assignment| {
             let key = Key::named(assignment.name).ok_or_else(|| crate::diagnostic::unknown_variable(assignment.name))?;
+            self.check_parameter_access(key)?;
             let value = Self::setting_input(assignment.value)?;
             Ok(Change::new(key, value))
         }).collect::<error::Result<Vec<_>>>()?;
@@ -1712,7 +1828,7 @@ impl Session {
     }
 
     fn check_parameter_access(&self, key: Key) -> error::Result<()> {
-        if (key.superuser_only() || key == Key::MaxStackDepth) && !self.execution_settings().superuser() {
+        if key.superuser_only() && !self.execution_settings().superuser() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"permission denied to set parameter "{}""#, key.name()),
@@ -1955,9 +2071,19 @@ impl Session {
         &mut self,
         run: impl FnOnce(&Self, &Transaction) -> error::Result<T>,
     ) -> error::Result<T> {
+        self.with_transaction(|session| {
+            let tx = session.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            run(session, tx)
+        })
+    }
+
+    fn with_transaction<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> error::Result<T>,
+    ) -> error::Result<T> {
         let implicit = self.active.is_none();
         if implicit { self.begin()?; }
-        let result = self.active.as_ref().ok_or_else(sql_error::invalid_row).and_then(|tx| run(self, tx));
+        let result = run(self);
         if implicit { self.finish_simple_block(result.is_ok())?; }
         result
     }

@@ -26,6 +26,12 @@ pub struct TraversalKey {
 }
 
 impl TraversalKey {
+    pub fn heap_bytes(&self) -> usize {
+        self.slots.capacity() * size_of::<usize>()
+            + self.fields.capacity() * size_of::<SqlType>()
+            + self.layout.record_heap_bytes()
+    }
+
     pub fn slots(&self) -> &[usize] { &self.slots }
 
     pub fn new(slots: Vec<usize>, mut fields: Vec<(String, SqlType)>, breadth: bool) -> Option<Self> {

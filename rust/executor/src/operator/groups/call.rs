@@ -19,14 +19,10 @@ use crate::operator::memory::Reservation;
 use physical_plan::AggregateCall;
 use sql_function::{AggregateState, FunctionContext};
 
-#[derive(Clone)]
-pub(super) struct Accumulator(AggregateState);
+#[derive(Clone, Default)]
+pub(super) struct Accumulator(Option<AggregateState>);
 
 impl Accumulator {
-    pub(super) fn new(call: &AggregateCall) -> Self {
-        Self(call.function().initial.clone())
-    }
-
     pub(super) fn advance(
         &mut self,
         call: &AggregateCall,
@@ -34,8 +30,15 @@ impl Accumulator {
         context: &FunctionContext<'_>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        let previous = std::mem::take(&mut self.0);
-        memory.release(previous.retained_bytes());
+        // A heap-backed initial value belongs to the plan. Only a state
+        // saved by an earlier advance has charged this group.
+        let (previous, charged) = match self.0.take() {
+            Some(state) => {
+                let bytes = state.retained_bytes();
+                (state, bytes)
+            }
+            None => (call.function().initial.clone(), 0),
+        };
         let mut inputs = call
             .inputs()
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
@@ -45,12 +48,18 @@ impl Accumulator {
             .function()
             .advance_inputs(previous, first, second, Some(context))
             .map_err(Error::from)?;
-        memory.grow(next.retained_bytes())?;
-        self.0 = next;
+        let retained = next.retained_bytes();
+        if retained > charged {
+            memory.grow(retained - charged)?;
+        } else {
+            memory.release(charged - retained);
+        }
+        self.0 = Some(next);
         Ok(())
     }
 
     pub(super) fn finish(self, call: &AggregateCall) -> Result<ScalarValue, Error> {
-        Ok(call.function().finish(self.0)?)
+        let state = self.0.unwrap_or_else(|| call.function().initial.clone());
+        Ok(call.function().finish(state)?)
     }
 }

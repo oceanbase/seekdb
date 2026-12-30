@@ -111,6 +111,16 @@ pub(crate) enum ProjectionCell<'a> {
     Decoded { offset: usize, length: usize },
 }
 
+impl<'a> ProjectionCell<'a> {
+    #[inline]
+    pub(in crate::sstable) fn resolve(self, decoded: &'a [u8]) -> Result<Cell<'a>> {
+        match self {
+            Self::Borrowed(cell) => Ok(cell),
+            Self::Decoded { offset, length } => Ok(Cell::Bytes(checked_slice(decoded, offset, length)?)),
+        }
+    }
+}
+
 impl<'a> Projection<'a> {
     pub(crate) fn new(row_count: usize, column_count: usize, cells: Vec<Cell<'a>>) -> Self {
         Self {
@@ -133,16 +143,10 @@ impl<'a> Projection<'a> {
         if row >= self.row_count || column >= self.column_count {
             return Err(Error::InvalidArgument);
         }
-        match self
-            .cells
+        self.cells
             .get(row * self.column_count + column)
             .ok_or(Error::InvalidData)?
-        {
-            ProjectionCell::Borrowed(cell) => Ok(*cell),
-            ProjectionCell::Decoded { offset, length } => {
-                Ok(Cell::Bytes(checked_slice(&self.decoded, *offset, *length)?))
-            }
-        }
+            .resolve(&self.decoded)
     }
 }
 

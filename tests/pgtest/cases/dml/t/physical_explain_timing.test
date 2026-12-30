@@ -1,12 +1,12 @@
 --disable_query_log
 begin;
 -- PG19 explain.sql checks the same WindowAgg at different cardinalities.
---replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/ /Maximum Storage: [1-9][0-9]*kB/Maximum Storage: NkB/
 explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,10) a(n);
 set local work_mem to 64;
---replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/ /Maximum Storage: [1-9][0-9]*kB/Maximum Storage: NkB/
 explain (analyze,buffers off,costs off) select sum(n) over() from generate_series(1,2500) a(n);
---replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
+--replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/ /Maximum Storage: [1-9][0-9]*kB/Maximum Storage: NkB/
 explain (analyze,buffers off,costs off) select sum(n) over(partition by m) from (SELECT n < 3 as m, n from generate_series(1,2500) a(n));
 create temp sequence seq_clock;
 --replace_regex /time=[0-9]+[.][0-9]{3}[.][.][0-9]+[.][0-9]{3}/time=START..END/ /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/

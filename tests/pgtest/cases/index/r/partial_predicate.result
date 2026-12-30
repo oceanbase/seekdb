@@ -1,0 +1,173 @@
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k <= 9)
+n	k
+10	-9
+5	-1
+3	5
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k >= 981)
+k	n
+981	9
+999	1
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k = 5)
+n
+3
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k <= -2)
+k
+-9
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k = 5)
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k = 5)
+k
+5
+k
+5
+QUERY PLAN
+Index Scan using onek2_partial on onek2
+  Index Cond: (k <= 9)
+  Filter: (k < 20)
+QUERY PLAN
+Index Scan using onek2_partial on onek2 (actual rows=1.00 loops=1)
+  Index Cond: ((k >= 1) AND (k <= 9))
+QUERY PLAN
+Index Scan using onek2_partial on onek2 (actual rows=1.00 loops=1)
+  Index Cond: ((k >= 1) AND (k <= 9))
+k
+5
+QUERY PLAN
+Index Scan using onek2_full on onek2 (actual rows=1.00 loops=1)
+  Index Cond: ((k >= 999) AND (k <= 9999999999))
+  Filter: ((k > 980) AND ((k >= 999) AND (k <= 9999999999)))
+QUERY PLAN
+Seq Scan on onek2
+  Disabled: true
+  Filter: (k < 30)
+k
+-9
+-1
+5
+10
+19
+19
+20
+25
+QUERY PLAN
+Seq Scan on onek2
+  Disabled: true
+  Filter: (k <= 20)
+k
+-9
+-1
+5
+10
+19
+19
+20
+QUERY PLAN
+Seq Scan on onek2
+  Disabled: true
+  Filter: (k >= 980)
+k
+980
+981
+999
+QUERY PLAN
+Seq Scan on onek2
+  Disabled: true
+  Filter: (k IS NULL)
+n
+4
+QUERY PLAN
+Seq Scan on onek2
+  Disabled: true
+  Filter: ((n < 10) AND (k < 30))
+n	k
+5	-1
+3	5
+8	19
+2	20
+7	25
+QUERY PLAN
+Index Scan using partial_cost_k on partial_cost
+  Index Cond: (k <= 9)
+QUERY PLAN
+Index Scan using partial_cost_tag on partial_cost
+  Index Cond: (k = 44)
+  Filter: (tag = 'ATAAAA'::text)
+k	tag
+44	ATAAAA
+k	tag
+45	BHAAAA
+QUERY PLAN
+Seq Scan on partial_cost
+  Disabled: true
+  Filter: ((k = 45) AND (tag = 'BHAAAA'::text))
+k	tag
+45	BHAAAA
+QUERY PLAN
+Index Scan using partial_cost_k on partial_cost
+  Index Cond: (k >= 9999)
+k
+9999
+10000
+QUERY PLAN
+Seq Scan on partial_cost
+  Disabled: true
+  Filter: (k < 10)
+QUERY PLAN
+Index Scan using partial_cost_tag on partial_cost (actual rows=3.00 loops=1)
+  Index Cond: (k >= 9992)
+  Filter: (tag = 'ATAAAA'::text)
+QUERY PLAN
+Index Scan using partial_pk_pkey on partial_pk
+  Index Cond: (id = 5)
+  Filter: (k > 0)
+QUERY PLAN
+Index Scan using partial_pk_u_key on partial_pk
+  Index Cond: (u = 42)
+  Filter: (k > 0)
+QUERY PLAN
+Primary Key Range Scan on partial_pk (actual rows=1.00 loops=1)
+  Disabled: true
+  Filter: ((k > 0) AND (id >= $1))
+QUERY PLAN
+Index Scan using partial_pk_u_key on partial_pk (actual rows=1.00 loops=1)
+  Index Cond: (u = 42)
+  Filter: (k = 1)
+QUERY PLAN
+Seq Scan on partial_pk
+  Filter: (k = 1)
+QUERY PLAN
+Index Scan using flagged_active on flagged (actual rows=1.00 loops=1)
+  Index Cond: (k = 42)
+QUERY PLAN
+Index Scan using flagged_active on flagged
+  Index Cond: (k = 42)
+QUERY PLAN
+Index Scan using flagged_active on flagged
+  Index Cond: (k = 42)
+QUERY PLAN
+Index Scan using flagged_exact on flagged (actual rows=1.00 loops=1)
+  Index Cond: (k = 42)
+QUERY PLAN
+Index Scan using narrow_v on competing (actual rows=1.00 loops=1)
+  Index Cond: (v >= 128)
+  Filter: (k > 0)
+QUERY PLAN
+Result
+  Replaces: Scan on excluded
+  One-Time Filter: false
+k
+k
+k
+k
+9223372036854775807

@@ -35,7 +35,7 @@ pub(super) fn bind(
             return Ok(Datum::Null);
         }
         let assigned = binding::assignment_expression(&lookup, value, map.key_type(i))
-            .map_err(|error| diagnostic::cast(error, map, i, item))?;
+            .map_err(|error| diagnostic::cast(error, resolver, map, i, item))?;
         access.with_evaluator(|evaluator| Ok(Datum::from_value(&evaluator.scalar(&assigned)?)?))
     };
     let invalid =

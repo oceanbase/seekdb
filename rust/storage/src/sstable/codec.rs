@@ -17,8 +17,8 @@
 use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
-    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, Projection, Result,
-    WriterConfig,
+    Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow,
+    Projection, Result, RowRange, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -128,16 +128,18 @@ impl BlockPolicy {
             Compression::Zstd => zstd::compress(raw, dst).ok(),
             Compression::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
         };
-        let compression =
-            if let Some(size) = size.filter(|&n| n < raw.len() && n + HEADER < flat.len()) {
-                out.truncate(HEADER + size);
-                self.compression
-            } else if encoded.is_some() {
-                out[HEADER..].copy_from_slice(raw);
-                Compression::Off
-            } else {
-                return Ok(Cow::Borrowed(flat));
-            };
+        // Pay the per-read decompression cost only for at least 1/8 savings.
+        // Compare complete representations: only plain Flat omits the envelope.
+        let plain = if encoded.is_some() { HEADER + raw.len() } else { flat.len() };
+        let compression = if let Some(size) = size.filter(|&n| HEADER + n <= plain * 7 / 8) {
+            out.truncate(HEADER + size);
+            self.compression
+        } else if encoded.is_some() {
+            out[HEADER..].copy_from_slice(raw);
+            Compression::Off
+        } else {
+            return Ok(Cow::Borrowed(flat));
+        };
         out[..4].copy_from_slice(MAGIC);
         out[4] = encoded.is_some() as u8;
         out[5] = compression as u8;
@@ -155,83 +157,195 @@ pub enum Micro<'a> {
     },
 }
 
-/// Narrow the payload projection before decoding non-key columns. Keep both
-/// physical endpoints for macro-index validation. The row cursor enforces
-/// the exact range for both flat and encoded blocks before emitting rows.
-fn projection_rows(block: &Block<'_>, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<Vec<u32>> {
-    let count = block.row_count();
-    if count < 4 || matches!(bounds, (Bound::Unbounded, Bound::Unbounded)) {
-        return Ok((0..count as u32).collect());
-    }
-    let range = crate::sstable::micro_block::RowRange::new(0, count)?;
-    let find = |key: &[u8], lower| {
-        block.find_rowkey_bound_by::<Error>(1, lower, range, |row| Ok(key.cmp(row.get(0)?.bytes()?)))
-            .map(|bound| bound.row as u32)
-    };
-    let first = match bounds.0 {
-        Bound::Included(key) => find(key, true)?,
-        Bound::Excluded(key) => find(key, false)?,
-        Bound::Unbounded => 0,
-    };
-    let end = match bounds.1 {
-        Bound::Included(key) => find(key, false)?,
-        Bound::Excluded(key) => find(key, true)?,
-        Bound::Unbounded => count as u32,
-    };
-    let last = count as u32 - 1;
-    Ok(std::iter::once(0).chain(first.max(1)..end.min(last)).chain([last]).collect())
+pub(super) enum Selection<'a> {
+    // A verified directory has already selected the only candidate child.
+    // The cursor still checks the upper bound before returning this row.
+    First(&'a [u8]),
+    Range((Bound<&'a [u8]>, Bound<&'a [u8]>)),
 }
 
-impl<'a> Micro<'a> {
+/// A scan borrows one physical row at a time. Keep the decoded byte budget
+/// across the whole micro-block, including nested column references.
+#[derive(Default)]
+pub(super) struct Scratch {
+    decoder: zstd::Decoder,
+    decoded: Vec<u8>,
+    visiting: Vec<usize>,
+}
+
+impl Scratch {
+    pub(super) fn reset(&mut self) {
+        self.decoded.clear();
+        self.visiting.clear();
+    }
+}
+
+pub(super) enum Row<'b, 'a> {
+    Flat(FlatRow<'a>),
+    Encoded(&'b Block<'a>, RowRef<'a>, &'b mut Scratch),
+}
+
+impl Row<'_, '_> {
+    #[inline(always)]
+    pub(super) fn cell(&mut self, column: usize) -> Result<Cell<'_>> {
+        match self {
+            Self::Flat(row) => row.cell(column),
+            Self::Encoded(block, row, scratch) => {
+                let cell = block.project_cell_with_scratch(
+                    *row, column, &mut scratch.decoded, &mut scratch.visiting,
+                )?;
+                cell.resolve(&scratch.decoded)
+            }
+        }
+    }
+}
+
+pub(super) enum Reader<'a> {
+    Flat(FlatBlock<'a>),
+    Encoded(Block<'a>),
+}
+
+/// Keep the encoding tag but normalize compressed children to the plain
+/// envelope so the cache is independent of the calling query's selection.
+fn expand<'a>(
+    bytes: &'a [u8],
+    scratch: &'a mut Vec<u8>,
+    decoder: &mut zstd::Decoder,
+) -> Result<&'a [u8]> {
+    if !bytes.starts_with(MAGIC) {
+        return Ok(bytes);
+    }
+    let body = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
+    let len = u32::from_le_bytes(bytes[6..HEADER].try_into().unwrap()) as usize;
+    if !(1..=MAX_BYTES).contains(&len) || bytes[4] > 1 || body.len() > len {
+        return Err(Error::InvalidData);
+    }
+    match bytes[5] {
+        0 if len == body.len() => Ok(bytes),
+        kind @ (1 | 2) => {
+            scratch.resize(HEADER + len, 0);
+            scratch[..HEADER].copy_from_slice(&bytes[..HEADER]);
+            scratch[5] = 0;
+            let output = &mut scratch[HEADER..];
+            let actual = if kind == 1 {
+                decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?
+            } else {
+                zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
+            };
+            if actual != len {
+                return Err(Error::InvalidData);
+            }
+            Ok(scratch)
+        }
+        _ => Err(Error::InvalidData),
+    }
+}
+
+impl<'a> Reader<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
-        scratch: &'a mut Vec<u8>,
-        selected: Option<&[u32]>,
-        bounds: (Bound<&[u8]>, Bound<&[u8]>),
+        buffer: &'a mut Vec<u8>,
+        scratch: &mut Scratch,
     ) -> Result<Self> {
+        Self::open_with_bytes(bytes, buffer, scratch).map(|(reader, _)| reader)
+    }
+
+    /// The point cache retains the expanded envelope, independent of the projection.
+    pub(super) fn open_with_bytes(
+        bytes: &'a [u8],
+        buffer: &'a mut Vec<u8>,
+        scratch: &mut Scratch,
+    ) -> Result<(Self, &'a [u8])> {
+        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
+        Ok((Self::expanded(bytes)?, bytes))
+    }
+
+    fn expanded(bytes: &'a [u8]) -> Result<Self> {
         if !bytes.starts_with(MAGIC) {
             return FlatBlock::new(bytes).map(Self::Flat);
         }
-        let body = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
-        let len = u32::from_le_bytes(bytes[6..HEADER].try_into().unwrap()) as usize;
-        if !(1..=MAX_BYTES).contains(&len) || bytes[4] > 1 || body.len() > len {
-            return Err(Error::InvalidData);
-        }
-        let raw = match bytes[5] {
-            0 if len == body.len() => body,
-            kind @ (1 | 2) => {
-                scratch.resize(len, 0);
-                let actual = if kind == 1 {
-                    zstd::decompress(body, scratch.as_mut_slice())
-                        .map_err(|_| Error::InvalidData)?
-                } else {
-                    zlib::zlib_decompress_complete(body, scratch).map_err(|_| Error::InvalidData)?
-                };
-                if actual != len {
-                    return Err(Error::InvalidData);
-                }
-                scratch.as_slice()
-            }
-            _ => return Err(Error::InvalidData),
-        };
+        let raw = bytes.get(HEADER..).ok_or(Error::InvalidData)?;
         if bytes[4] == 0 {
             return FlatBlock::new(raw).map(Self::Flat);
         }
         let block = Block::new(raw)?.with_decode_limit(MAX_BYTES * 2);
         let width = block.column_count();
-        if width < 3 || width > 128 || block.row_count().saturating_mul(width) > MAX_CELLS {
+        if !(3..=128).contains(&width) || block.row_count().saturating_mul(width) > MAX_CELLS {
             return Err(Error::InvalidData);
         }
-        let columns =
-            selected.map_or_else(|| (0..width as u32).collect::<Vec<_>>(), |ids| ids.to_vec());
-        let rows = projection_rows(&block, bounds)?;
-        let data = block.project(&rows, &columns)?;
-        Ok(Self::Encoded {
-            width,
-            columns,
-            data,
-        })
+        Ok(Self::Encoded(block))
     }
+
+    pub(super) fn row_count(&self) -> usize {
+        match self {
+            Self::Flat(block) => block.row_count(),
+            Self::Encoded(block) => block.row_count(),
+        }
+    }
+
+    pub(super) fn column_count(&self) -> usize {
+        match self {
+            Self::Flat(block) => block.column_count(),
+            Self::Encoded(block) => block.column_count(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn row<'b>(&'b self, id: usize, scratch: &'b mut Scratch) -> Result<Row<'b, 'a>> {
+        match self {
+            Self::Flat(block) => Ok(Row::Flat(block.row(id)?)),
+            Self::Encoded(block) => Ok(Row::Encoded(block, block.row(id)?, scratch)),
+        }
+    }
+
+    pub(super) fn positions(&self, selection: Selection<'_>) -> Result<std::ops::Range<usize>> {
+        let Self::Encoded(block) = self else {
+            // The cursor applies both exact bounds to flat rows.
+            return Ok(0..self.row_count());
+        };
+        let count = block.row_count();
+        // Native SSTables store the full physical key in one binary column.
+        let bound = |key: &[u8], lower, start| {
+            let range = RowRange::new(start, count)?;
+            block.find_rowkey_bound_by::<Error>(1, lower, range, |row| {
+                Ok(key.cmp(row.get(0)?.bytes()?))
+            }).map(|bound| bound.row)
+        };
+        let (lo, hi) = match selection {
+            Selection::First(key) => {
+                let row = bound(key, true, 0)?;
+                return Ok(row..(row + 1).min(count));
+            }
+            Selection::Range(bounds) => bounds,
+        };
+        let first = match lo {
+            Bound::Included(key) => bound(key, true, 0)?,
+            Bound::Excluded(key) => bound(key, false, 0)?,
+            Bound::Unbounded => 0,
+        };
+        let end = match hi {
+            Bound::Included(key) => bound(key, false, first)?,
+            Bound::Excluded(key) => bound(key, true, first)?,
+            Bound::Unbounded => count,
+        };
+        Ok(first..end)
+    }
+
+    /// Index inspection and physical block reuse require random access.
+    pub(super) fn project(self, selected: Option<&[u32]>) -> Result<Micro<'a>> {
+        let block = match self {
+            Self::Flat(block) => return Ok(Micro::Flat(block)),
+            Self::Encoded(block) => block,
+        };
+        let width = block.column_count();
+        let columns = selected.map_or_else(|| (0..width as u32).collect(), <[u32]>::to_vec);
+        let rows = (0..block.row_count() as u32).collect::<Vec<_>>();
+        let data = block.project(&rows, &columns)?;
+        Ok(Micro::Encoded { width, columns, data })
+    }
+}
+
+impl Micro<'_> {
     pub fn row_count(&self) -> usize {
         match self {
             Self::Flat(b) => b.row_count(),
@@ -249,9 +363,11 @@ impl<'a> Micro<'a> {
             Self::Flat(b) => b.cell(row, column),
             Self::Encoded { data, columns, .. } => data.get(
                 row,
-                columns
-                    .binary_search(&(column as u32))
-                    .map_err(|_| Error::InvalidArgument)?,
+                if columns.get(column) == Some(&(column as u32)) {
+                    column
+                } else {
+                    columns.binary_search(&(column as u32)).map_err(|_| Error::InvalidArgument)?
+                },
             ),
         }
     }

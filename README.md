@@ -554,7 +554,7 @@ seekdb's hybrid retrieval + multi-model engine also fits classic AI workloads:
 
 ### Build from Source
 
-Before building, please install the required toolchain and dependencies for your operating system. See [Install Toolchain](docs/developer-guide/en/toolchain.md) for detailed instructions.
+Before building, please install the required toolchain and dependencies for your operating system.
 
 ```bash
 git clone --branch seekrust https://github.com/oceanbase/seekdb.git

@@ -14,7 +14,7 @@
 
 pub mod fragment;
 mod cursor;
-pub use cursor::{CursorCommand, CursorMotion};
+pub use cursor::{CursorCommand, CursorMotion, CursorOption};
 mod budget;
 mod prefix;
 mod ast;

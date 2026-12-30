@@ -1,0 +1,19 @@
+label	k	x	id	label
+same	2	20	20	same
+same	2	20	20	same
+v	id	label	v
+1	20	same	1
+1	20	same	1
+count
+0
+count
+3075
+count
+3075
+QUERY PLAN
+Nested Loop (actual rows=3075.00 loops=1)
+  Join Filter: (range_keys.v < a.k)
+  Rows Removed by Join Filter: 3075
+  ->  Seq Scan on range_driver a (actual rows=3.00 loops=1)
+  ->  Materialize (actual rows=2050.00 loops=3)
+        ->  Seq Scan on range_keys (actual rows=2050.00 loops=1)

@@ -16,8 +16,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
+use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 use storage::io::{BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget, UnmarkedBlockFile};
 use transaction::TabletId;
 
@@ -61,7 +62,9 @@ pub(crate) struct Store {
     metadata: crate::kv::Store,
     data: BlockFile,
     publication: Arc<Mutex<Space>>,
-    state: RwLock<State>,
+    // Readers share one manifest image but update separate lock counters.
+    // Publication still takes exclusive access to the entire image.
+    state: ShardedLock<State>,
 }
 
 fn needs_history(view: &TabletView) -> bool {
@@ -135,7 +138,7 @@ impl Store {
             metadata,
             data,
             publication: space,
-            state: RwLock::new(State {
+            state: ShardedLock::new(State {
                 unmaterialized: Default::default(),
                 views: cache::Cache::new(16 << 20),
                 dependencies: Default::default(),
@@ -149,12 +152,16 @@ impl Store {
         scan_ids(&snapshot, Key::HistoryCandidate, after, None, limit)
     }
 
+    pub(super) fn cache_usage(&self) -> storage::io::CacheUsage {
+        self.data.cache_usage()
+    }
+
     pub fn data_file(&self) -> Result<&BlockFile> {
         let _state = self.read_state()?;
         Ok(&self.data)
     }
 
-    fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+    fn read_state(&self) -> Result<ShardedLockReadGuard<'_, State>> {
         let state = self.state.read().map_err(|_| Error::Fenced)?;
         if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);
@@ -167,12 +174,16 @@ impl Store {
         self.pin_with_private(tablet, || Ok(None))
     }
 
+    pub(super) fn cached_view(&self, tablet: TabletId) -> Result<Option<Arc<TabletView>>> {
+        Ok(self.read_state()?.views.get(tablet))
+    }
+
     pub(super) fn pin_with_private(
         &self,
         tablet: TabletId,
         private: impl FnOnce() -> std::result::Result<Option<Arc<TabletView>>, super::Error>,
     ) -> std::result::Result<Arc<TabletView>, super::Error> {
-        if let Some(view) = self.read_state()?.views.get(tablet) {
+        if let Some(view) = self.cached_view(tablet)? {
             return Ok(view);
         }
         // A transaction-private view must never enter the shared cache.
@@ -196,7 +207,7 @@ impl Store {
     // The publication mutex pairs the snapshot and cache generation. No
     // cache lock spans IO. Racing first pins reuse the winner's identity.
     fn load(&self, tablet: TabletId, snapshot: &crate::kv::Snapshot) -> Result<Option<Arc<TabletView>>> {
-        if let Some(view) = self.read_state()?.views.get(tablet) {
+        if let Some(view) = self.cached_view(tablet)? {
             return Ok(Some(view));
         }
         self.materialize(tablet, |k| snapshot.get(&k.for_tablet(tablet)))
@@ -396,7 +407,7 @@ impl Store {
         Ok(guard)
     }
 
-    fn write_state(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
+    fn write_state(&self) -> Result<ShardedLockWriteGuard<'_, State>> {
         let state = self.state.write().map_err(|_| Error::Fenced)?;
         if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);

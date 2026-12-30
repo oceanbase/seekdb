@@ -504,6 +504,30 @@ fn forward_alias<'s, C: Catalog>(
     Ok(())
 }
 
+// Without grouping keys or aggregate inputs, HAVING tests one candidate
+// even on empty input. Only reject that row at the statement root. Keep
+// computed grouping inputs and any other predicates on their normal path.
+pub(super) fn empty_having(q: &Query<'_>) -> bool {
+    matches!(q.having.as_slice(), [Predicate::Truth(Expr::Boolean(false))])
+        && q.grouping.is_none()
+        && q.filter.is_empty()
+        && q.relations.len() <= 1
+        && q.relations.iter().all(plain_table)
+        && q.set.is_none()
+        && q.limit.is_none()
+        && q.order.is_empty()
+        && !q.options.distinct
+        && !q.options.row_presence
+        && !q.locks_rows()
+        && q.named_window_columns.is_empty()
+        && q.subqueries.is_empty()
+        && q.common_tables.is_empty()
+        && q.projection.iter().all(|target| {
+            let expr = &target.expression;
+            independent(expr, 0) && expr.is_immutable() && !expr.contains_set_returning_call()
+        })
+}
+
 // Only conditions on live inner-join inputs are global requirements.
 // Reuse the statement gate so authorization and output binding still run.
 fn impossible_bounds(q: &Query<'_>) -> bool {
@@ -535,7 +559,8 @@ fn impossible_bounds(q: &Query<'_>) -> bool {
 }
 
 pub(super) fn empty_filter<C: Catalog>(catalog: C, q: &Query<'_>) -> Result<bool, C::Error> {
-    if !rejects_source(q, true) {
+    let reject_group = empty_having(q);
+    if !reject_group && !rejects_source(q, true) {
         return Ok(false);
     }
     // The gate replaces the entire source, including siblings of an
@@ -553,7 +578,7 @@ pub(super) fn empty_filter<C: Catalog>(catalog: C, q: &Query<'_>) -> Result<bool
             infer_bounds = false;
         }
     }
-    Ok(infer_bounds || rejects_source(q, false))
+    Ok(reject_group || infer_bounds || rejects_source(q, false))
 }
 
 fn rejects_source(q: &Query<'_>, infer_bounds: bool) -> bool {

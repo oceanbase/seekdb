@@ -57,9 +57,14 @@ pub(super) fn same_group(
     row: &[ScalarValue],
     keys: &[BoundSortKey<'_>],
 ) -> Result<bool, Error> {
-    for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
-        let slot = key.slot.0;
-        let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
+    for (value, bound) in previous.iter().zip(keys) {
+        let next = row.get(bound.key.slot.0).ok_or(Error::MissingInput)?;
+        if let Some(order) = bound.simple_order(value, next)? {
+            if !order.is_eq() { return Ok(false); }
+            continue;
+        }
+        let declaration = bound.declaration;
+        let next = next.view(declaration)?;
         if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
@@ -174,6 +179,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
+    mut storage: Option<&mut crate::operator::WindowStats>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
@@ -191,14 +197,21 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     let mut state_memory = budget.reserve();
     let mut pending = Vec::<Vec<ScalarValue>>::new().into_iter();
     let mut ready = Vec::<Vec<ScalarValue>>::new().into_iter();
+    // The input layout supplies the declarations on replay. Unsupported
+    // payloads stay in memory under the existing statement reservation.
+    let spill = budget.spill.as_ref().zip(budget.sort_target).filter(|_| {
+        !layout.is_empty() && layout.columns().iter().all(|column| column.sql_type.accepts_signed(0))
+    });
+    let mut disk = None::<crate::operator::spill::SignedSpool>;
     let mut end = false;
     let mut memory = budget.reserve();
     let bytes = |row: &Vec<ScalarValue>| row_bytes(row).saturating_add(size_of::<Vec<ScalarValue>>());
     run(&mut |max| {
-        if ready.len() == 0 {
+        if ready.len() == 0 && disk.is_none() {
             totals.clear();
             result_memory.resize(0)?;
             let mut rows = Vec::new();
+            let mut buffered = 0;
             let mut key: Option<Vec<ScalarValue>> = None;
             let mut key_memory = budget.reserve();
             loop {
@@ -237,23 +250,52 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
                     key = Some(values);
                 }
                 group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
+                buffered += bytes(row);
                 rows.push(pending.next().unwrap());
+                if let Some((budget, _)) = spill.filter(|(_, target)| buffered > *target) {
+                    if disk.is_none() {
+                        disk = Some(crate::operator::spill::SignedSpool::new(budget, layout.len())?);
+                    }
+                    // Encoded spill records can be smaller than their in-memory rows.
+                    if let Some(storage) = &mut storage {
+                        storage.observe(buffered as u64, false);
+                    }
+                    disk.as_mut().unwrap().write(std::mem::take(&mut rows), check)?;
+                    memory.release(buffered);
+                    buffered = 0;
+                }
             }
-            if rows.is_empty() {
+            if let Some(file) = &mut disk {
+                if !rows.is_empty() {
+                    file.write(std::mem::take(&mut rows), check)?;
+                    memory.release(buffered);
+                }
+                if let Some(storage) = &mut storage {
+                    storage.observe(file.bytes(), true);
+                }
+            } else if rows.is_empty() {
                 return Ok(None);
+            } else if let Some(storage) = &mut storage {
+                storage.observe(buffered as u64, false);
             }
-            totals = group.window_result(expressions,eval)?;
+            totals = group.window_result(expressions, eval)?;
             result_memory.resize(row_bytes(&totals))?;
             ready = rows.into_iter();
         }
         check()?;
-        let mut result = Vec::with_capacity(max.get().min(ready.len()));
-        for mut row in ready.by_ref().take(max.get()) {
-            memory.release(bytes(&row));
+        let mut result = if let Some(file) = &mut disk {
+            let result = file.read(max.get())?;
+            if file.exhausted() {
+                disk = None;
+            }
+            result
+        } else {
+            ready.by_ref().take(max.get()).inspect(|row| memory.release(bytes(row))).collect()
+        };
+        for row in &mut result {
             for (total, slot) in totals.iter().zip(outputs) {
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
             }
-            result.push(row);
         }
         Ok(Some(result))
     })
@@ -500,7 +542,7 @@ impl Group {
                     }
                     continue;
                 }
-                AggregateExpr::Extremum{slot,maximum}=>{
+                AggregateExpr::Extremum { slot, maximum, .. } => {
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
                     if let State::Value(prev)=state {
@@ -614,7 +656,7 @@ impl Group {
                 }
                 AggregateExpr::Call(call) => {
                     if matches!(state, State::Empty) {
-                        *state = State::Call(call::Accumulator::new(call));
+                        *state = State::Call(call::Accumulator::default());
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
                     accumulator.advance(call, row, &eval.functions, memory)?;
@@ -764,7 +806,7 @@ impl Group {
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
                 let accumulator = match state {
-                    State::Empty => call::Accumulator::new(call),
+                    State::Empty => call::Accumulator::default(),
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };
@@ -1149,7 +1191,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
 /// Input order within each bucket is unchanged.
 pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
-    include_total: bool,
+    sets: &[physical_plan::GroupingSet],
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
@@ -1161,42 +1203,50 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     let mut pending = None;
     let mut payload = budget.reserve();
-    // A rollup with one nonempty set advances its grand total in the
-    // same pass, even when the input is empty or a group key is NULL.
-    let mut total = include_total.then(|| Group::new(&[], &[], exprs)).transpose()?;
-    if let Some(group) = &total { payload.grow(group.bytes())?; }
     run(&mut |max| {
         if pending.is_none() {
-            let mut groups = tuple_hash::Table::new(budget);
+            // Every occurrence owns its states, even for duplicate grouping
+            // sets. Empty sets need a total before the first input row.
+            let mut tables = Vec::new();
+            let mut totals = Vec::new();
+            if sets.is_empty() {
+                tables.push((keys, tuple_hash::Table::new(budget)));
+            }
+            for set in sets {
+                if set.key_count == 0 {
+                    let group = Group::new(&[], &[], exprs)?;
+                    payload.grow(group.bytes())?;
+                    totals.push(group);
+                } else {
+                    tables.push((&set.order[..set.key_count], tuple_hash::Table::new(budget)));
+                }
+            }
+            payload.grow(size_of_val(tables.as_slice()) + size_of_val(totals.as_slice()))?;
             while let Some(batch) = child(max)? {
                 for row in batch {
                     check()?;
-                    let group = groups.get_or_insert::<E>(&row, layout, keys, || {
-                        let group = Group::new(&row, keys, exprs)?;
-                        let bytes = group.bytes();
-                        Ok((group, bytes))
-                    })?;
-                    group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    if let Some(group) = &mut total {
+                    for (keys, groups) in &mut tables {
+                        let group = groups.get_or_insert::<E>(&row, layout, keys, || {
+                            let group = Group::new(&row, keys, exprs)?;
+                            let bytes = group.bytes();
+                            Ok((group, bytes))
+                        })?;
+                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                    }
+                    for group in &mut totals {
                         group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
                     }
                 }
             }
-            pending = Some(groups.into_groups());
+            let keyed = tables.into_iter().flat_map(|(keys, groups)| {
+                groups.into_groups().map(move |group| (keys, group))
+            });
+            pending = Some(totals.into_iter().map(|group| (&[][..], group)).chain(keyed));
         }
         let mut out = Vec::new();
-        for group in pending
-            .as_mut()
-            .ok_or(Error::InvalidProgram)?
-            .take(max.get())
-        {
+        for (keys, group) in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
             check()?;
             out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
-        }
-        if out.len() < max.get() {
-            if let Some(group) = total.take() {
-                out.push(group.finish(&mut payload, params, eval, &[], exprs, layout, check)?);
-            }
         }
         Ok((!out.is_empty()).then_some(out))
     })

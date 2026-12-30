@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TEMP TABLE group_source(a int,b int);
+INSERT INTO group_source VALUES(1,3),(1,4),(NULL,1);
+-- A scalar subquery can refer to the current, parent or grandparent group.
+SELECT (SELECT (SELECT grouping(c) FROM (VALUES(1)) v2(c) GROUP BY c)
+        FROM (VALUES(1,2)) v1(a,b) GROUP BY a,b)
+FROM group_source GROUP BY ROLLUP(a,b) ORDER BY 1;
+SELECT (SELECT (SELECT grouping(a,b) FROM (VALUES(1)) v2(c))
+        FROM (VALUES(1,2)) v1(a,b) GROUP BY a,b)
+FROM (VALUES(6,7)) v3(e,f) GROUP BY CUBE(e+1,f+1) ORDER BY 1;
+SELECT (SELECT (SELECT grouping(e,f) FROM (VALUES(1)) v2(c))
+        FROM (VALUES(1,2)) v1(a,b) GROUP BY a,b)
+FROM (VALUES(6,7)) v3(e,f) GROUP BY ROLLUP(e,f) ORDER BY 1;
+SELECT a,b,(SELECT grouping(a,b)) AS mask FROM group_source
+GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+SELECT (SELECT grouping(a) WHERE false) AS mask FROM group_source GROUP BY ROLLUP(a);
+--error 21000
+SELECT (SELECT grouping(a) FROM (VALUES(1),(2)) v(x)) FROM group_source GROUP BY ROLLUP(a);
+--error 42803
+SELECT (SELECT grouping(a,b) FROM group_source) FROM group_source GROUP BY a,b;
+--error 42803
+SELECT (SELECT grouping(a)) FROM group_source GROUP BY b;
+--error 42803
+SELECT (SELECT grouping(a,x) FROM (VALUES(1)) v(x) GROUP BY x) FROM group_source GROUP BY a;
+SELECT (SELECT grouping(s.x)) AS mask FROM group_source t
+CROSS JOIN LATERAL (SELECT (SELECT t.a) AS x) s GROUP BY s.x;
+CREATE TEMP TABLE group_left(a int,b int,v int);
+CREATE TEMP TABLE group_right(a int,b int,c int);
+INSERT INTO group_left VALUES (1,1,10),(1,1,12),(2,1,3);
+INSERT INTO group_right VALUES (1,1,5),(3,2,7);
+SELECT (SELECT a) AS x,(SELECT b) AS y,(SELECT grouping(a,b)) AS mask,
+       (SELECT sum(l.v)) AS total,(SELECT max(r.c)) AS largest
+FROM group_left l FULL JOIN group_right r USING(a,b)
+GROUP BY GROUPING SETS((a,b),()) ORDER BY 3,1,2;
+DROP TABLE group_source,group_left,group_right;
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) WHERE (SELECT grouping(a))=0 GROUP BY ROLLUP(a);
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) WHERE (SELECT (SELECT grouping(a)))=0 GROUP BY ROLLUP(a);
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) JOIN (VALUES(1)) w(b)
+  ON (SELECT grouping(a))=0 GROUP BY ROLLUP(a);
+--error 42803
+SELECT sum((SELECT grouping(a))) FROM (VALUES(1),(2)) v(a) GROUP BY ROLLUP(a);
+SELECT a FROM (VALUES(1),(2)) v(a) GROUP BY ROLLUP(a) HAVING (SELECT grouping(a))=0 ORDER BY a;
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) GROUP BY ROLLUP(a) LIMIT (SELECT grouping(a));
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) GROUP BY ROLLUP(a) OFFSET (SELECT grouping(a));
+SELECT a FROM (VALUES(1),(2)) v(a) GROUP BY ROLLUP(a) ORDER BY (SELECT grouping(a)),a;
+--error 42803
+SELECT a FROM (VALUES(1),(2)) v(a) GROUP BY a,(SELECT grouping(a));

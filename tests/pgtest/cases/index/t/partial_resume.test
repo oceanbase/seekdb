@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE partial_stream (k int, tag name);
+CREATE INDEX stream_keys ON partial_stream(k) WHERE tag < 'B';
+INSERT INTO partial_stream VALUES (2,'A'),(NULL,'A'),(0,'A'),(-1,'A'),(1,'A'),(1,'A'),(3,'B');
+SET enable_seqscan TO off;
+-- The first Append arm can stop on the first matching index tuple.
+SELECT k FROM partial_stream WHERE k>=0 AND tag<'B' UNION ALL SELECT 7 LIMIT 1;
+SELECT k FROM partial_stream WHERE tag<'B' UNION ALL SELECT 7 LIMIT 1;
+-- Keep the original snapshot and restart after the physical key, even
+-- when two entries have the same logical key.
+BEGIN;
+DECLARE stream_range NO SCROLL CURSOR FOR SELECT k FROM partial_stream WHERE k>=0 AND tag<'B';
+FETCH FORWARD 2 FROM stream_range;
+UPDATE partial_stream SET tag='C' WHERE k=2;
+FETCH ALL FROM stream_range;
+CLOSE stream_range;
+ROLLBACK;
+BEGIN;
+DECLARE stream_all NO SCROLL CURSOR FOR SELECT k FROM partial_stream WHERE tag<'B';
+FETCH NEXT FROM stream_all;
+FETCH ALL FROM stream_all;
+CLOSE stream_all;
+COMMIT;
+DROP TABLE partial_stream;
+-- Wide primary locators are retained once across overlapping point probes.
+CREATE TABLE partial_wide (id text PRIMARY KEY, k int, u int, tag name);
+INSERT INTO partial_wide
+ SELECT repeat('x',512)||i::text, i%2, i%3, 'A' FROM generate_series(1,120) AS g(i);
+INSERT INTO partial_wide VALUES ('omitted',1,1,'B');
+CREATE INDEX wide_k ON partial_wide(k) WHERE tag < 'B';
+CREATE INDEX wide_u ON partial_wide(u) WHERE tag < 'B';
+SET enable_indexscan TO off;
+SELECT count(*) AS matched FROM partial_wide WHERE k=1 AND tag<'B';
+SELECT count(*) AS matched FROM partial_wide WHERE (k=1 OR u=1) AND tag<'B';
+SELECT k FROM partial_wide WHERE k=1 AND tag<'B' UNION ALL SELECT 7 LIMIT 1;
+RESET enable_indexscan;
+RESET enable_seqscan;
+DROP TABLE partial_wide;

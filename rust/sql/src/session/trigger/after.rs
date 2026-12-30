@@ -328,7 +328,7 @@ impl AfterQueue {
                         } else {
                             &writer.transitions
                         };
-                        row.fire(session, writer.tx, pending, &table, tables)?;
+                        row.fire(session, writer.tx, pending, writer.statement_settings, &table, tables)?;
                     }
                     Event::Statement { index, generation } => {
                         let batch = &mut self.batches[index];

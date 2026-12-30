@@ -18,6 +18,7 @@ use super::*;
 use physical_plan::SortKey;
 use std::sync::mpsc::sync_channel;
 
+/// False requests a leader retry. In that case the caller has not seen any rows.
 pub(super) fn gather<R: StatementReader>(
     owner: &Operator<R::Table, R::Index>,
     input: &Operator<R::Table, R::Index>,
@@ -29,22 +30,25 @@ pub(super) fn gather<R: StatementReader>(
     control: ExecContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
-) -> Result<(), R::Error> {
+) -> Result<bool, R::Error> {
     if workers == 0 {
         return Err(Error::InvalidProgram.into());
     }
+    let private_count = matches!(input, Operator::Aggregate { input, keys, sets, .. }
+        if keys.is_empty() && sets.is_empty() && matches!(input.unary_input(),
+            Some(Operator::Join { method: physical_plan::JoinMethod::CountedHash { .. }, .. })));
+    let retry = AtomicBool::new(false);
+    let mut partials = Vec::new();
     let bound = match input {
         Operator::Sort { input_layout, .. } => SortKey::bind_all(keys, input_layout)?,
         _ if keys.is_empty() => vec![],
         _ => return Err(Error::InvalidProgram.into()),
     };
     let stop = AtomicBool::new(false);
-    let interrupted =
-        |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
-    let worker_control = control
-        .participant(workers + 1)
-        .with_cancellation_probe(&interrupted);
-    std::thread::scope(|scope| {
+    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let worker_control = control.participant(workers + 1).without_workers().with_cancellation_probe(&interrupted);
+    let result = std::thread::scope(|scope| {
+        let retry = &retry;
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
         for id in 0..workers {
@@ -54,14 +58,24 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let (budget, exhausted) = if private_count {
+                        let (budget, exhausted) = memory.private_count_worker(workers + 1, worker_control);
+                        (Some(budget), Some(exhausted))
+                    } else {
+                        (None, None)
+                    };
                     let result = run_worker(
                         input,
                         parameters,
-                        Some((id, owners)),
+                        Some(PartitionWorker { id, count: workers, owners }),
                         open(),
                         worker_control,
+                        budget,
                         &mut |pull| crate::operator::streams::publish(pull, &tx),
                     );
+                    if result.is_err() && exhausted.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                        retry.store(true, Ordering::Relaxed);
+                    }
                     let _ = tx.send(result.map(|()| None));
                 })
                 .map_err(|_| R::worker_unavailable())?;
@@ -73,6 +87,14 @@ pub(super) fn gather<R: StatementReader>(
         let compare = |a: &[ScalarValue], b: &[ScalarValue]| {
             crate::operator::sort::compare_rows(a, b, &bound)
         };
+        // A private count emits one partial per worker. Keep them here
+        // until all builds succeed so a serial retry cannot double-count.
+        let mut collect = |pull: &mut Pull<'_, R::Error>| {
+            while let Some(batch) = pull(NonZeroUsize::MIN)? {
+                partials.extend(batch);
+            }
+            Ok(())
+        };
         crate::operator::streams::combine(
             streams,
             if bound.is_empty() {
@@ -83,7 +105,14 @@ pub(super) fn gather<R: StatementReader>(
             R::worker_unavailable,
             memory,
             control,
-            run,
+            if private_count { &mut collect } else { run },
         )
-    })
+    });
+    if result.is_err() && retry.load(Ordering::Relaxed) { return Ok(false); }
+    result?;
+    if private_count {
+        let mut rows = partials.into_iter();
+        send_rows(Scan(|| Ok(rows.next())), run)?;
+    }
+    Ok(true)
 }

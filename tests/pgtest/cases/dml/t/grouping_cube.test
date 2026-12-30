@@ -1,0 +1,71 @@
+--disable_query_log
+CREATE TEMP TABLE cube_input(a int, b int, v int);
+INSERT INTO cube_input VALUES (1,1,7),(1,1,2),(1,2,3),(2,2,5),(NULL,2,1);
+SELECT a, b, grouping(a,b) AS mask, array_agg(v ORDER BY v) AS vals
+FROM cube_input GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+SELECT a, b, v, grouping(a,b,v) AS mask, count(*)
+FROM cube_input GROUP BY CUBE((a,b),v) ORDER BY 4,1,2,3;
+SELECT sum(v) FROM cube_input
+GROUP BY GROUPING SETS ((), GROUPING SETS (((a,b)), (a,(a,b)), ROLLUP(a), CUBE(b)))
+ORDER BY 1;
+SELECT a, b, grouping(a,b) AS mask, sum(v) FROM cube_input
+GROUP BY a, ROLLUP(b), GROUPING SETS (a,()) ORDER BY 3,1,2;
+SELECT a, b, grouping(a,b) AS mask, sum(v) FROM cube_input
+GROUP BY DISTINCT a, ROLLUP(b), GROUPING SETS (a,()) ORDER BY 3,1,2;
+SELECT a, b, sum(v), sum(sum(v)) OVER (ORDER BY a,b) AS running_sum
+FROM cube_input GROUP BY CUBE(a,b) ORDER BY 4,1,2,3;
+SELECT count(*) FROM cube_input WHERE false GROUP BY GROUPING SETS(CUBE(a),());
+SELECT (a+b)*v AS k, count(*) FROM cube_input GROUP BY (a+b)*v, ROLLUP(a) ORDER BY 1,2;
+SELECT g AS x, g AS y FROM generate_series(1,2) g GROUP BY x, ROLLUP(y) ORDER BY x,y;
+SELECT g AS x, g AS y FROM generate_series(1,2) g GROUP BY 1, ROLLUP(2) ORDER BY x,y;
+SELECT g AS x, g AS y, count(*)+1 AS n FROM generate_series(1,2) g
+GROUP BY x, ROLLUP(y) ORDER BY x,y;
+SELECT g AS x, g AS y, count(*) OVER () AS n FROM generate_series(1,2) g
+GROUP BY x, ROLLUP(y) ORDER BY x,y;
+SELECT g, g FROM generate_series(1,2) g GROUP BY g, ROLLUP(g) ORDER BY 1,2;
+
+-- Compare multiplicities as well as the values produced under both settings.
+BEGIN;
+SET LOCAL enable_hashagg = off;
+CREATE TEMP TABLE cube_sort AS SELECT a, b, sum(v) AS s FROM cube_input GROUP BY CUBE(a,b,a);
+SET LOCAL enable_hashagg = on;
+SET LOCAL enable_sort = off;
+CREATE TEMP TABLE cube_hash AS SELECT a, b, sum(v) AS s FROM cube_input GROUP BY CUBE(a,b,a);
+SELECT count(*) FROM cube_sort;
+SELECT count(*) FROM cube_hash;
+(SELECT * FROM cube_sort EXCEPT ALL SELECT * FROM cube_hash)
+UNION ALL
+(SELECT * FROM cube_hash EXCEPT ALL SELECT * FROM cube_sort);
+ROLLBACK;
+
+SELECT count(*) FROM (SELECT count(*) FROM (VALUES(1)) t(a)
+  GROUP BY CUBE(a,a,a,a,a,a,a,a,a,a,a,a)) q;
+--error 54011
+SELECT count(*) FROM cube_input GROUP BY CUBE(a,a,a,a,a,a,a,a,a,a,a,a,a);
+--error 54001
+SELECT count(*) FROM cube_input GROUP BY CUBE(a,a,a,a,a,a,a,a,a,a,a,a), CUBE(b);
+--error 54001
+SELECT count(*) FROM cube_input GROUP BY GROUPING SETS(CUBE(a,a,a,a,a,a,a,a,a,a,a,a),());
+DROP TABLE cube_input;
+SELECT g AS x, grouping(g) AS mask FROM generate_series(1,2) g
+GROUP BY DISTINCT g, ROLLUP(1) ORDER BY 1,2;
+SELECT g AS x, g AS y, grouping(g) AS mask FROM generate_series(1,2) g
+GROUP BY y, ROLLUP(g) ORDER BY 1,2,3;
+SELECT g AS x, g AS y FROM generate_series(1,2) g
+GROUP BY DISTINCT g, ROLLUP(y) ORDER BY 1,2;
+SELECT g+1 AS x FROM generate_series(1,2) g
+GROUP BY DISTINCT g+1, ROLLUP(x) ORDER BY 1;
+--error 42803
+SELECT g, count(*) FROM generate_series(1,2) g GROUP BY CUBE(ROW(g,g));
+SELECT count(*) FROM (VALUES(1)) t(a) WHERE false GROUP BY CUBE(ROW());
+SELECT ROW(a,b) AS r, count(*) FROM (VALUES(NULL::int,NULL::int),(1,1)) t(a,b)
+GROUP BY CUBE(ROW(a,b)) ORDER BY r NULLS LAST;
+SELECT g AS x, g AS y, g+1 AS z, sum(g) OVER () AS s, grouping(g) AS mask
+FROM generate_series(1,2) g GROUP BY y, ROLLUP(x) HAVING g IS NOT NULL
+ORDER BY 1,2,3,4,5;
+SELECT g AS x, g AS y, g AS z, coalesce(g,10) AS v, grouping(g) AS mask
+FROM generate_series(1,2) g GROUP BY CUBE(2,1) ORDER BY 1,2,3,4,5;
+SELECT g AS x, g AS y, grouping(g) AS mask FROM generate_series(1,2) g
+GROUP BY CUBE(y,x) HAVING g IS NULL ORDER BY 1,2,3;
+SELECT g AS x, g AS y, grouping(g) AS mask FROM generate_series(1,2) g
+GROUP BY y, ROLLUP(x) HAVING g IS NULL OR count(*)<1 ORDER BY 1,2,3;

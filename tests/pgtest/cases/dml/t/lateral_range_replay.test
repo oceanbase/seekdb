@@ -1,0 +1,49 @@
+--disable_query_log
+create table range_outer(id int, k int);
+create table range_inner(v int);
+insert into range_outer values(10,2),(20,1),(30,null),(40,2);
+insert into range_inner values(2),(1),(null),(1);
+analyze range_outer;
+analyze range_inner;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from range_outer a, range_inner b where a.k > b.v;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from range_outer a left join lateral
+  (select a.id as x, v from range_inner order by 1) b on true where a.k > b.v;
+select a.id, b.x, b.v from range_outer a left join lateral
+  (select a.id as x, v from range_inner order by 1) b on true
+where b.v < a.k order by a.id;
+select a.id, b.x, b.v from range_outer a left join lateral
+  (select a.id as x, v from range_inner order by 1) b on a.k > b.v order by a.id;
+select a.id, b.x, b.v from range_outer a left join lateral
+  (select a.id as x, v from range_inner where v < a.k order by 1) b on true order by a.id;
+select a.id, b.x, b.v from range_outer a left join lateral
+  (select a.id as x, v from range_inner order by 1, v desc nulls last limit 1) b on true
+order by a.id;
+set enable_material = off;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from range_outer a, range_inner b where a.k > b.v;
+reset enable_material;
+drop table range_inner;
+drop table range_outer;
+set work_mem = '64MB';
+create table l(k int);
+create table r(v int);
+insert into l values (100001), (100002);
+insert into r select generate_series(1,100000);
+analyze l;
+analyze r;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from l join r on l.k > r.v limit 1;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from l, r where l.k > r.v limit 2;
+explain (analyze, costs off, timing off, summary off, buffers off)
+select * from l, r where l.k > r.v limit 1 offset 1;
+set plan_cache_mode = force_generic_plan;
+prepare range_page(bigint) as select * from l, r where l.k > r.v limit $1;
+explain (analyze, costs off, timing off, summary off, buffers off) execute range_page(1);
+deallocate range_page;
+reset plan_cache_mode;
+drop table r;
+drop table l;
+reset work_mem;

@@ -50,6 +50,7 @@ impl RowStore {
             engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),
             directory: Default::default(),
             backends: Default::default(),
+            active_workers: Default::default(),
             connection: None,
         })
     }

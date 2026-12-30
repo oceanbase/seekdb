@@ -52,13 +52,31 @@ SELECT count(*) FROM
 
 SET work_mem='64kB';
 
+-- Keep the access path, de-duplication strategy and parallel workers.
+-- A projection can add a Result node and change how the sort key is printed.
+CREATE FUNCTION pg_temp.explain_distinct(query text) RETURNS SETOF text
+LANGUAGE plpgsql AS $$
+DECLARE
+    line text;
+BEGIN
+    FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP
+        line := ltrim(line, ' ->');
+        IF line = 'Result' THEN
+            CONTINUE;
+        END IF;
+        -- Keep the key expression. The identity function below returns its input.
+        line := regexp_replace(line, '^Sort Key: \((\(.*\))\)$', 'Sort Key: \1');
+        RETURN NEXT replace(line, 'distinct_func(1)', '1');
+    END LOOP;
+END;
+$$;
+
 -- Produce results with sorting.
 
 SET enable_hashagg=FALSE;
 
 
-EXPLAIN (costs off)
-SELECT DISTINCT g%1000 FROM generate_series(0,9999) g;
+SELECT * FROM pg_temp.explain_distinct('SELECT DISTINCT g%1000 FROM generate_series(0,9999) g');
 
 CREATE TABLE distinct_group_1 AS
 SELECT DISTINCT g%1000 FROM generate_series(0,9999) g;
@@ -82,8 +100,7 @@ SET enable_hashagg=TRUE;
 SET enable_sort=FALSE;
 
 
-EXPLAIN (costs off)
-SELECT DISTINCT g%1000 FROM generate_series(0,9999) g;
+SELECT * FROM pg_temp.explain_distinct('SELECT DISTINCT g%1000 FROM generate_series(0,9999) g');
 
 CREATE TABLE distinct_hash_1 AS
 SELECT DISTINCT g%1000 FROM generate_series(0,9999) g;
@@ -96,15 +113,19 @@ SET enable_sort=TRUE;
 
 SET work_mem TO DEFAULT;
 
--- Compare results
+-- Check cardinality and multiplicity as well as the set of keys.
+SELECT (SELECT count(*) FROM distinct_group_1) AS sorted_int,
+       (SELECT count(*) FROM distinct_hash_1) AS hashed_int,
+       (SELECT count(*) FROM distinct_group_2) AS sorted_text,
+       (SELECT count(*) FROM distinct_hash_2) AS hashed_text;
 
-(SELECT * FROM distinct_hash_1 EXCEPT SELECT * FROM distinct_group_1)
+(SELECT * FROM distinct_hash_1 EXCEPT ALL SELECT * FROM distinct_group_1)
   UNION ALL
-(SELECT * FROM distinct_group_1 EXCEPT SELECT * FROM distinct_hash_1);
+(SELECT * FROM distinct_group_1 EXCEPT ALL SELECT * FROM distinct_hash_1);
 
-(SELECT * FROM distinct_hash_1 EXCEPT SELECT * FROM distinct_group_1)
+(SELECT * FROM distinct_hash_2 EXCEPT ALL SELECT * FROM distinct_group_2)
   UNION ALL
-(SELECT * FROM distinct_group_1 EXCEPT SELECT * FROM distinct_hash_1);
+(SELECT * FROM distinct_group_2 EXCEPT ALL SELECT * FROM distinct_hash_2);
 
 DROP TABLE distinct_hash_1;
 DROP TABLE distinct_hash_2;
@@ -131,8 +152,7 @@ CREATE OR REPLACE FUNCTION distinct_func(a INT) RETURNS INT AS $$
 $$ LANGUAGE plpgsql PARALLEL UNSAFE;
 
 -- Ensure we don't do parallel distinct with a parallel unsafe function
-EXPLAIN (COSTS OFF)
-SELECT DISTINCT distinct_func(1) FROM tenk1;
+SELECT * FROM pg_temp.explain_distinct('SELECT DISTINCT distinct_func(1) FROM tenk1');
 
 -- make the function parallel safe
 CREATE OR REPLACE FUNCTION distinct_func(a INT) RETURNS INT AS $$
@@ -142,8 +162,7 @@ CREATE OR REPLACE FUNCTION distinct_func(a INT) RETURNS INT AS $$
 $$ LANGUAGE plpgsql PARALLEL SAFE;
 
 -- Ensure we do parallel distinct now that the function is parallel safe
-EXPLAIN (COSTS OFF)
-SELECT DISTINCT distinct_func(1) FROM tenk1;
+SELECT * FROM pg_temp.explain_distinct('SELECT DISTINCT distinct_func(1) FROM tenk1');
 
 RESET max_parallel_workers_per_gather;
 RESET min_parallel_table_scan_size;

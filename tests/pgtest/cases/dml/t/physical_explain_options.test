@@ -8,6 +8,31 @@ explain (format json,costs 0,verbose true) select * from demo;
 explain (format json,analyze true,verbose on,buffers false,costs false,timing false,summary false) select * from demo;
 explain (costs off,format text,verbose 0) select * from demo;
 explain (timing off,format text,analyze 1,buffers off,summary off,costs off) select * from demo;
+explain (format 'json',costs off) select * from demo;
+explain (format JSON,format 'text',costs off) select * from demo;
+explain (format "json",costs off) select 1;
+explain (format 'text',format E'jso\x6e',costs off) select 1;
+explain (format yaml,format JsOn,costs off) select 1;
+--delimiter //
+create function dynamic_plan(cmd text) returns setof json language plpgsql as $$
+declare whole_plan json;
+begin
+  for whole_plan in execute 'explain (analyze, format ''json'') ' || cmd loop
+    return next whole_plan;
+  end loop;
+end;
+$$//
+create function strict_plan(cmd text) returns jsonb language plpgsql as $$
+declare elements jsonb;
+begin
+  execute 'explain (analyze, costs off, summary off, timing off, buffers off, format ''json'') ' || cmd into strict elements;
+  return elements;
+end;
+$$//
+--delimiter ;
+select json_extract_path_text(p, '0', 'Plan', 'Node Type') as node_type
+from dynamic_plan('select * from demo') as plans(p);
+select jsonb_extract_path_text(strict_plan('select * from demo'), '0', 'Plan', 'Actual Rows')::numeric::int as measured;
 create temp sequence ticks;
 explain (analyze,format json,analyze false) select nextval('ticks');
 select is_called from ticks;
@@ -16,3 +41,22 @@ select nextval('ticks');
 --error 22023
 explain (format json,timing on) select * from demo;
 rollback;
+--error 22023
+explain (format 'JsOn') select 1;
+--error 22023
+explain (format "JsOn") select 1;
+--error 22023
+explain (costs off,format 'TEXT') select 1;
+--error 22023
+explain (format 'jsonx',format json) select 1;
+--error 22023
+explain (format jsonx) select 1;
+--error 22023
+explain (format 'bad') execute missing_plan;
+--error 22023
+explain (format 'bad') create temp table invalid_format as select 1;
+--error 0A000
+explain (format json,format xml) select 1;
+explain (format 'yaml') select 1;
+--error 42601
+explain (format `json`) select 1;

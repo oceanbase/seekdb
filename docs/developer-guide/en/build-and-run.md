@@ -1,6 +1,6 @@
 # Build and run seekdb
 
-Install the [host dependencies](toolchain.md) and the PostgreSQL client `psql`.
+Install the host dependencies and the PostgreSQL client `psql`.
 
 ## Build
 

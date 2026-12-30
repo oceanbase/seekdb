@@ -19,18 +19,21 @@ use parser::{Node, TableReference};
 use storage_row::RowRead;
 
 pub(crate) struct TableMaintenance<'sql> {
-    table: Option<TableReference<'sql>>,
+    tables: Vec<(TableReference<'sql>, Vec<&'sql str>)>,
     pub(crate) vacuum: bool,
     full: bool,
     analyze: bool,
-    columns: Vec<&'sql str>,
 }
 
 impl<'sql> TableMaintenance<'sql> {
     pub(crate) fn parse(node: &'sql Node) -> error::Result<Self> {
-        let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
-        let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
-        Ok(Self { table: name.map(Into::into), vacuum, analyze, full, columns })
+        let (vacuum, analyze, full) = node.maintenance_options();
+        let mut tables = Vec::new();
+        for (name, fields) in node.maintenance_tables() {
+            let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
+            tables.push((name.into(), columns));
+        }
+        Ok(Self { tables, vacuum, analyze, full })
     }
 
     pub(crate) fn execute(
@@ -40,11 +43,11 @@ impl<'sql> TableMaintenance<'sql> {
         notices: &mut Notices,
     ) -> error::Result<&'static str> {
         let target = statistics_target.ok_or(catalog::Error::InvalidCatalog)?;
-        let mut maintain = |name: TableName<'_>| -> error::Result<()> {
+        let mut maintain = |name: TableName<'_>, columns: &[&str]| -> error::Result<()> {
             if self.full {
-                ddl.vacuum_full(name, &self.columns)?;
+                ddl.vacuum_full(name, columns)?;
             }
-            if !ddl.maintain_table(name, &self.columns, self.analyze.then_some(target))? {
+            if !ddl.maintain_table(name, columns, self.analyze.then_some(target))? {
                 let operation = if self.vacuum { "vacuum" } else { "analyze" };
                 notices.warning(
                     sql_error::SqlState::WARNING,
@@ -53,12 +56,17 @@ impl<'sql> TableMaintenance<'sql> {
             }
             Ok(())
         };
-        if let Some(table) = self.table {
-            maintain(ddl.lookup_name(table)?)?;
-        } else {
+        if self.tables.is_empty() {
             let tables = ddl.resolve(|resolver| Ok(resolver.maintenance_tables(ddl.actor)?))?;
             for (schema, table) in tables {
-                maintain(TableName { schema: &schema, table: &table })?;
+                maintain(TableName { schema: &schema, table: &table }, &[])?;
+            }
+        } else {
+            let targets = self.tables.into_iter()
+                .map(|(table, columns)| ddl.lookup_name(table).map(|name| (name, columns)))
+                .collect::<error::Result<Vec<_>>>()?;
+            for (name, columns) in targets {
+                maintain(name, &columns)?;
             }
         }
         Ok(if self.vacuum { "VACUUM" } else { "ANALYZE" })

@@ -1,0 +1,81 @@
+QUERY PLAN
+Nested Loop Left Join (actual rows=6.00 loops=1)
+  ->  Seq Scan on drivers d (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=3.00 loops=2)
+        ->  Hash Join (actual rows=3.00 loops=1)
+              Hash Cond: ((b.g = c.g) AND (b.k = min(c.k)))
+              ->  Seq Scan on offers b (actual rows=13.00 loops=1)
+              ->  Hash (actual rows=4.00 loops=1)
+                    ->  HashAggregate (actual rows=4.00 loops=1)
+                          Group Key: c.g
+                          ->  Seq Scan on prices c (actual rows=9.00 loops=1)
+d	n
+1	1
+1	2
+1	5
+2	1
+2	2
+2	5
+d	n
+1	3
+1	6
+1	7
+2	3
+2	6
+2	7
+count
+6
+d	n
+1	1
+1	2
+1	5
+2	1
+2	2
+2	5
+d	n
+1	3
+1	6
+1	7
+2	3
+2	6
+2	7
+d	n
+1	3
+1	6
+1	7
+2	3
+2	6
+2	7
+d	n
+1	NULL
+2	NULL
+QUERY PLAN
+Nested Loop Left Join (actual rows=26.00 loops=1)
+  ->  Seq Scan on drivers d (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=13.00 loops=2)
+        ->  Nested Loop (actual rows=13.00 loops=1)
+              ->  Seq Scan on offers b (actual rows=13.00 loops=1)
+              ->  Memoize (actual rows=1.00 loops=13)
+                    Cache Key: b.k, b.g
+                    Cache Mode: binary
+                    Hits: 12  Misses: 1  Overflows: 0
+                    ->  Result (actual rows=1.00 loops=1)
+                          Filter: ((InitPlan minmax_1).col1 = b.k)
+                          ->  Result (actual rows=1.00 loops=1)
+                                Replaces: MinMaxAggregate
+                                InitPlan minmax_1
+                                  ->  Limit (actual rows=1.00 loops=1)
+                                        ->  Index Scan using price_key on prices c (actual rows=1.00 loops=1)
+                                              Index Cond: ((k >= -2147483648) AND (k <= 2147483647))
+                                              Filter: (g = b.g)
+QUERY PLAN
+Nested Loop Left Join (actual rows=2.00 loops=1)
+  ->  Seq Scan on drivers d (actual rows=2.00 loops=1)
+  ->  Materialize (actual rows=0.00 loops=2)
+        ->  Hash Join (actual rows=0.00 loops=1)
+              Hash Cond: ((b.g = c.g) AND (b.k = min(c.k)))
+              ->  Seq Scan on offers b (actual rows=64.00 loops=1)
+              ->  Hash (actual rows=1.00 loops=1)
+                    ->  HashAggregate (actual rows=1.00 loops=1)
+                          Group Key: c.g
+                          ->  Seq Scan on prices c (actual rows=4096.00 loops=1)

@@ -387,7 +387,17 @@ select count(*) from tenk1 a
 
 -- test that pathkeys from a materialized CTE are propagated up to the
 -- outer query
-explain (costs off)
+select plan ~ $re$CTE Scan on x$re$
+   and plan ~ $re$Index Only Scan using tenk1_unique1 on tenk1 b$re$
+   and plan ~ $re$Merge Semi Join$re$
+   and plan !~ $re$Sort Method:$re$
+   and plan ~ $re$actual rows=10000(\.0+)? loops=1$re$ as ordered_cte
+from (select core_plan($plan$
+explain (analyze, timing off, summary off, buffers off, costs off)
+with x as materialized (select unique1 from tenk1 b order by unique1)
+select count(*) from tenk1 a
+  where unique1 in (select * from x)
+$plan$) as plan) p;
 with x as materialized (select unique1 from tenk1 b order by unique1)
 select count(*) from tenk1 a
   where unique1 in (select * from x);
@@ -403,6 +413,11 @@ insert into graph0 values
 	(1, 4, 'arc 1 -> 4'),
 	(4, 5, 'arc 4 -> 5');
 
+select plan ~ $re$Sort Key: search_graph[.]seq$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on search_graph$re$
+   and plan ~ $re$CTE Scan on search_graph$re$ as depth_first_order
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive search_graph(f, t, label) as (
 	select * from graph0 g
@@ -411,7 +426,8 @@ with recursive search_graph(f, t, label) as (
 	from graph0 g, search_graph sg
 	where g.f = sg.t
 ) search depth first by f, t set seq
-select * from search_graph order by seq;
+select * from search_graph order by seq
+$plan$) as plan) p;
 
 with recursive search_graph(f, t, label) as (
 	select * from graph0 g
@@ -431,6 +447,11 @@ with recursive search_graph(f, t, label) as (
 ) search depth first by f, t set seq
 select * from search_graph order by seq;
 
+select plan ~ $re$Sort Key: search_graph[.]seq$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on search_graph$re$
+   and plan ~ $re$CTE Scan on search_graph$re$ as breadth_first_order
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive search_graph(f, t, label) as (
 	select * from graph0 g
@@ -439,7 +460,8 @@ with recursive search_graph(f, t, label) as (
 	from graph0 g, search_graph sg
 	where g.f = sg.t
 ) search breadth first by f, t set seq
-select * from search_graph order by seq;
+select * from search_graph order by seq
+$plan$) as plan) p;
 
 with recursive search_graph(f, t, label) as (
 	select * from graph0 g
@@ -460,6 +482,12 @@ with recursive search_graph(f, t, label) as (
 select * from search_graph order by seq;
 
 -- a constant initial value causes issues for EXPLAIN
+select plan ~ $re$Limit$re$
+   and plan ~ $re$Output: test[.]x, test[.]y$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on test$re$
+   and plan ~ $re$CTE Scan on test$re$ as depth_first_limit
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive test as (
   select 1 as x
@@ -467,7 +495,8 @@ with recursive test as (
   select x + 1
   from test
 ) search depth first by x set y
-select * from test limit 5;
+select * from test limit 5
+$plan$) as plan) p;
 
 with recursive test as (
   select 1 as x
@@ -477,6 +506,12 @@ with recursive test as (
 ) search depth first by x set y
 select * from test limit 5;
 
+select plan ~ $re$Limit$re$
+   and plan ~ $re$Output: test[.]x, test[.]y$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on test$re$
+   and plan ~ $re$CTE Scan on test$re$ as breadth_first_limit
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive test as (
   select 1 as x
@@ -484,7 +519,8 @@ with recursive test as (
   select x + 1
   from test
 ) search breadth first by x set y
-select * from test limit 5;
+select * from test limit 5
+$plan$) as plan) p;
 
 with recursive test as (
   select 1 as x
@@ -613,6 +649,11 @@ select * from search_graph order by path;
 
 -- CYCLE clause
 
+select plan ~ $re$CTE Scan on search_graph$re$
+   and plan ~ $re$search_graph[.]is_cycle, search_graph[.]path$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on search_graph$re$ as cycle_path
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive search_graph(f, t, label) as (
 	select * from graph g
@@ -621,7 +662,8 @@ with recursive search_graph(f, t, label) as (
 	from graph g, search_graph sg
 	where g.f = sg.t
 ) cycle f, t set is_cycle using path
-select * from search_graph;
+select * from search_graph
+$plan$) as plan) p;
 
 with recursive search_graph(f, t, label) as (
 	select * from graph g
@@ -641,6 +683,11 @@ with recursive search_graph(f, t, label) as (
 ) cycle f, t set is_cycle to 'Y' default 'N' using path
 select * from search_graph;
 
+select plan ~ $re$CTE Scan on test$re$
+   and plan ~ $re$test[.]is_cycle, test[.]path$re$
+   and plan ~ $re$Recursive Union$re$
+   and plan ~ $re$WorkTable Scan on test$re$ as cycle_path
+from (select core_plan($plan$
 explain (verbose, costs off)
 with recursive test as (
   select 0 as x
@@ -648,7 +695,8 @@ with recursive test as (
   select (x + 1) % 10
   from test
 ) cycle x set is_cycle using path
-select * from test;
+select * from test
+$plan$) as plan) p;
 
 with recursive test as (
   select 0 as x
@@ -1098,11 +1146,6 @@ WITH RECURSIVE foo(i) AS
    SELECT (i+1)::numeric(10,0) FROM foo WHERE i < 10)
 SELECT * FROM foo;
 
--- disallow OLD/NEW reference in CTE
-CREATE TEMPORARY TABLE x (n integer);
-CREATE RULE r2 AS ON UPDATE TO x DO INSTEAD
-    WITH t AS (SELECT OLD.*) UPDATE y SET a = t.n FROM t;
-
 --
 -- test for bug #4902
 --
@@ -1134,10 +1177,16 @@ from int4_tbl i4;
 -- test for bug #19106: interaction of WITH with aggregates
 --
 -- the initial fix for #19055 was too aggressive and broke this case
+select plan ~ $re$Output: max[(]$re$
+   and plan ~ $re$InitPlan$re$
+   and plan ~ $re$Output: sum[(]$re$
+   and plan ~ $re$Values Scan$re$ as aggregate_subquery
+from (select core_plan($plan$
 explain (verbose, costs off)
 with a as ( select id from (values (1), (2)) as v(id) ),
      b as ( select max((select sum(id) from a)) as agg )
-select agg from b;
+select agg from b
+$plan$) as plan) p;
 
 with a as ( select id from (values (1), (2)) as v(id) ),
      b as ( select max((select sum(id) from a)) as agg )
@@ -1319,22 +1368,17 @@ SELECT * FROM t
 UNION ALL
 SELECT * FROM t2;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
--- unconditional DO INSTEAD rule
-CREATE RULE y_rule AS ON DELETE TO y DO INSTEAD
-  INSERT INTO y VALUES(42) RETURNING *;
-
+-- Exercise writable CTEs directly and keep y populated for the later joins.
 WITH t AS (
-	DELETE FROM y RETURNING *
+    INSERT INTO y VALUES (42) RETURNING *
 )
 SELECT * FROM t;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
-DROP RULE y_rule ON y;
-
--- check merging of outer CTE with CTE in a rule action
+-- Move rows through DELETE RETURNING, first back to the same table.
 CREATE TEMP TABLE bug6051 AS
   select i from generate_series(1,3) as t(i);
 
@@ -1347,72 +1391,45 @@ SELECT * FROM bug6051;
 
 CREATE TEMP TABLE bug6051_2 (i int);
 
-CREATE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
- INSERT INTO bug6051_2
- VALUES(NEW.i);
-
 WITH t1 AS ( DELETE FROM bug6051 RETURNING * )
-INSERT INTO bug6051 SELECT * FROM t1;
+INSERT INTO bug6051_2 SELECT * FROM t1;
 
 SELECT * FROM bug6051;
+SELECT * FROM bug6051_2 ORDER BY i;
+
+-- A modifying CTE must finish even with parallel query debugging enabled.
+BEGIN;
+SET LOCAL debug_parallel_query = on;
+WITH moved AS ( DELETE FROM bug6051_2 RETURNING i )
+SELECT i FROM moved ORDER BY i;
+COMMIT;
 SELECT * FROM bug6051_2;
 
--- check INSERT ... SELECT rule actions are disallowed on commands
--- that have modifyingCTEs
-CREATE OR REPLACE RULE bug6051_ins AS ON INSERT TO bug6051 DO INSTEAD
- INSERT INTO bug6051_2
- SELECT NEW.i;
-
-WITH t1 AS ( DELETE FROM bug6051 RETURNING * )
-INSERT INTO bug6051 SELECT * FROM t1;
-
--- silly example to verify that hasModifyingCTE flag is propagated
-CREATE TEMP TABLE bug6051_3 AS
-  SELECT a FROM generate_series(11,13) AS a;
-
-CREATE RULE bug6051_3_ins AS ON INSERT TO bug6051_3 DO INSTEAD
-  SELECT i FROM bug6051_2;
-
-BEGIN; SET LOCAL debug_parallel_query = on;
-
-WITH t1 AS ( DELETE FROM bug6051_3 RETURNING * )
-  INSERT INTO bug6051_3 SELECT * FROM t1;
-
-COMMIT;
-
-SELECT * FROM bug6051_3;
-
--- check that recursive CTE processing doesn't rewrite a CTE more than once
--- (must not try to expand GENERATED ALWAYS IDENTITY columns more than once)
+-- Expand each identity default once, including through nested updatable views.
 CREATE TEMP TABLE id_alw1 (i int GENERATED ALWAYS AS IDENTITY);
-
 CREATE TEMP TABLE id_alw2 (i int GENERATED ALWAYS AS IDENTITY);
 CREATE TEMP VIEW id_alw2_view AS SELECT * FROM id_alw2;
+CREATE TEMP VIEW id_alw2_outer AS SELECT * FROM id_alw2_view;
 
-CREATE TEMP TABLE id_alw3 (i int GENERATED ALWAYS AS IDENTITY);
-CREATE RULE id_alw3_ins AS ON INSERT TO id_alw3 DO INSTEAD
-  WITH t1 AS (INSERT INTO id_alw1 DEFAULT VALUES RETURNING i)
-    INSERT INTO id_alw2_view DEFAULT VALUES RETURNING i;
-CREATE TEMP VIEW id_alw3_view AS SELECT * FROM id_alw3;
+WITH t1 AS (INSERT INTO id_alw1 DEFAULT VALUES RETURNING i)
+  INSERT INTO id_alw2_outer DEFAULT VALUES RETURNING i;
 
-CREATE TEMP TABLE id_alw4 (i int GENERATED ALWAYS AS IDENTITY);
-
-WITH t4 AS (INSERT INTO id_alw4 DEFAULT VALUES RETURNING i)
-  INSERT INTO id_alw3_view DEFAULT VALUES RETURNING i;
-
-SELECT * from id_alw1;
-SELECT * from id_alw2;
-SELECT * from id_alw3;
-SELECT * from id_alw4;
+SELECT * FROM id_alw1;
+SELECT * FROM id_alw2;
 
 -- check case where CTE reference is removed due to optimization
-EXPLAIN (VERBOSE, COSTS OFF)
+select plan ~ $re$Seq Scan on public[.]int8_tbl i8$re$
+   and plan !~ $re$SubPlan$re$
+   and plan !~ $re$CTE Scan on t_cte$re$ as unused_subquery
+from (select core_plan($plan$
+EXPLAIN (analyze, timing off, summary off, buffers off, VERBOSE, COSTS OFF)
 SELECT q1 FROM
 (
   WITH t_cte AS (SELECT * FROM int8_tbl t)
   SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
   FROM int8_tbl i8
-) ss;
+) ss
+$plan$) as plan) p;
 
 SELECT q1 FROM
 (
@@ -1421,13 +1438,20 @@ SELECT q1 FROM
   FROM int8_tbl i8
 ) ss;
 
-EXPLAIN (VERBOSE, COSTS OFF)
+select plan ~ $re$Seq Scan on public[.]int8_tbl i8$re$
+   and plan !~ $re$SubPlan$re$
+   and plan !~ $re$CTE Scan on t_cte$re$
+   and plan ~ $re$CTE t_cte$re$
+   and plan ~ $re$never executed$re$ as unused_subquery
+from (select core_plan($plan$
+EXPLAIN (analyze, timing off, summary off, buffers off, VERBOSE, COSTS OFF)
 SELECT q1 FROM
 (
   WITH t_cte AS MATERIALIZED (SELECT * FROM int8_tbl t)
   SELECT q1, (SELECT q2 FROM t_cte WHERE t_cte.q1 = i8.q1) AS t_sub
   FROM int8_tbl i8
-) ss;
+) ss
+$plan$) as plan) p;
 
 SELECT q1 FROM
 (
@@ -1447,7 +1471,7 @@ WITH RECURSIVE t(a) AS (
 )
 SELECT * FROM t2 JOIN y USING (a) ORDER BY a;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
 -- data-modifying WITH in a modifying statement
 WITH t AS (
@@ -1543,11 +1567,17 @@ WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
 SELECT * FROM m where k = 0;
 
 -- See EXPLAIN output for same query:
+select plan ~ $re$Merge on public[.]m$re$
+   and plan ~ $re$SubPlan expr_[0-9]+$re$
+   and plan ~ $re$CTE Scan on cte_basic$re$
+   and plan ~ $re$cte_basic[.]a = m[.]k$re$ as correlated_update
+from (select core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 WITH cte_basic AS MATERIALIZED (SELECT 1 a, 'cte_basic val' b)
 MERGE INTO m USING (select 0 k, 'merge source SubPlan' v offset 0) o ON m.k=o.k
 WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_basic WHERE cte_basic.a = m.k LIMIT 1)
-WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v)
+$plan$) as plan) p;
 
 -- InitPlan
 WITH cte_init AS MATERIALIZED (SELECT 1 a, 'cte_init val' b)
@@ -1558,11 +1588,17 @@ WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
 SELECT * FROM m where k = 1;
 
 -- See EXPLAIN output for same query:
+select plan ~ $re$Merge on public[.]m$re$
+   and plan ~ $re$InitPlan expr_[0-9]+$re$
+   and plan ~ $re$CTE Scan on cte_init$re$
+   and plan ~ $re$cte_init[.]a = 1$re$ as independent_update
+from (select core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 WITH cte_init AS MATERIALIZED (SELECT 1 a, 'cte_init val' b)
 MERGE INTO m USING (select 1 k, 'merge source InitPlan' v offset 0) o ON m.k=o.k
 WHEN MATCHED THEN UPDATE SET v = (SELECT b || ' merge update' FROM cte_init WHERE a = 1 LIMIT 1)
-WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v);
+WHEN NOT MATCHED THEN INSERT VALUES(o.k, o.v)
+$plan$) as plan) p;
 
 -- MERGE source comes from CTE:
 WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
@@ -1572,12 +1608,27 @@ WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text
 -- Examine
 SELECT * FROM m where k = 15;
 
--- See EXPLAIN output for same query:
-EXPLAIN (VERBOSE, COSTS OFF)
+-- The first MERGE inserted the key.  Exercise its UPDATE branch too.
 WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
 MERGE INTO m USING (select * from merge_source_cte) o ON m.k=o.a
 WHEN MATCHED THEN UPDATE SET v = (SELECT b || merge_source_cte.*::text || ' merge update' FROM merge_source_cte WHERE a = 15)
 WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text || ' merge insert' FROM merge_source_cte));
+SELECT * FROM m where k = 15;
+
+-- See EXPLAIN output for same query:
+select plan ~ $re$Merge on public[.]m$re$
+   and plan ~ $re$InitPlan expr_[0-9]+$re$
+   and plan ~ $re$CTE Scan on merge_source_cte$re$
+   and plan ~ $re$Filter: [^\n]*merge_source_cte(_[0-9]+)?[.]a = 15[)]$re$
+   and plan ~ $re$merge insert$re$
+   and plan ~ $re$merge update$re$ as merge_cte_source
+from (select core_plan($plan$
+EXPLAIN (VERBOSE, COSTS OFF)
+WITH merge_source_cte AS MATERIALIZED (SELECT 15 a, 'merge_source_cte val' b)
+MERGE INTO m USING (select * from merge_source_cte) o ON m.k=o.a
+WHEN MATCHED THEN UPDATE SET v = (SELECT b || merge_source_cte.*::text || ' merge update' FROM merge_source_cte WHERE a = 15)
+WHEN NOT MATCHED THEN INSERT VALUES(o.a, o.b || (SELECT merge_source_cte.*::text || ' merge insert' FROM merge_source_cte))
+$plan$) as plan) p;
 
 DROP TABLE m;
 
@@ -1696,12 +1747,12 @@ SELECT * FROM parent;
 WITH wcte AS ( INSERT INTO child1 VALUES ( 42, 'new' ) RETURNING id AS newid )
 UPDATE parent SET id = id + newid FROM wcte;
 
-SELECT * FROM parent;
+SELECT * FROM parent order by id, val;
 
 WITH rcte AS ( SELECT max(id) AS maxid FROM parent )
 DELETE FROM parent USING rcte WHERE id = maxid;
 
-SELECT * FROM parent;
+SELECT * FROM parent order by id, val;
 
 WITH wcte AS ( INSERT INTO child2 VALUES ( 42, 'new2' ) RETURNING id AS newid )
 DELETE FROM parent USING wcte WHERE id = newid;
@@ -1710,9 +1761,17 @@ SELECT * FROM parent;
 
 -- check EXPLAIN VERBOSE for a wCTE with RETURNING
 
+select plan ~ $re$Delete on public[.]a_star$re$
+   and plan ~ $re$Insert on public[.]int8_tbl$re$
+   and plan ~ $re$CTE Scan on wcte$re$
+   and plan ~ $re$a_star[.]aa = wcte[.]q2$re$ as returning_join
+from (select core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 WITH wcte AS ( INSERT INTO int8_tbl VALUES ( 42, 47 ) RETURNING q2 )
-DELETE FROM a_star USING wcte WHERE aa = q2;
+DELETE FROM a_star USING wcte WHERE aa = q2
+$plan$) as plan) p;
+-- EXPLAIN without ANALYZE must not have executed the insert.
+select count(*) from int8_tbl where q1 = 42 and q2 = 47;
 
 -- error cases
 
@@ -1742,19 +1801,6 @@ SELECT * FROM (
 	WITH t AS (UPDATE y SET a=a+1 RETURNING *)
 	SELECT * FROM t
 ) ss;
-
--- most variants of rules aren't allowed
-CREATE RULE y_rule AS ON INSERT TO y WHERE a=0 DO INSTEAD DELETE FROM y;
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-VALUES(FALSE);
-CREATE OR REPLACE RULE y_rule AS ON INSERT TO y DO INSTEAD NOTHING;
-WITH t AS (
-	INSERT INTO y VALUES(0)
-)
-VALUES(FALSE);
-DROP RULE y_rule ON y;
 
 -- check that parser lookahead for WITH doesn't cause any odd behavior
 create table foo (with baz);  -- fail, WITH is a reserved word

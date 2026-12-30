@@ -47,13 +47,17 @@ impl Engine {
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot> {
+        self.statement_snapshot_ref(statement).cloned()
+    }
+
+    pub fn statement_snapshot_ref<'a>(&self, statement: &'a Statement) -> Result<&'a Snapshot> {
         let snapshot = &statement.snapshot;
         self.reader.check_owner(&snapshot.handles.reader.owner)?;
         snapshot.validate_view()?;
         if self.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
-        Ok(snapshot.clone())
+        Ok(snapshot)
     }
 
     /// Refresh the transaction's own writes without advancing the statement's committed snapshot.
@@ -177,7 +181,7 @@ impl Engine {
                 .savepoints
                 .as_ref()
                 .is_some_and(|points| !points.boundaries.is_empty())
-            || state.live.locks_by_transaction.contains_key(&tx.id)
+            || state.transactions[&tx.id].grant_count() != 0
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
             || state.live.lock_waits.advisory.count(tx.id) != 0
@@ -371,11 +375,7 @@ impl Engine {
             index,
             SavepointEntry {
                 sequence: entry.current_sequence(),
-                row_lock_count: state
-                    .live
-                    .locks_by_transaction
-                    .get(&tx.id)
-                    .map_or(0, Vec::len),
+                row_lock_count: entry.grant_count(),
                 advisory_lock_count: state.live.lock_waits.advisory.count(tx.id),
                 object_lock_count: state
                     .live

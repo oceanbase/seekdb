@@ -29,7 +29,7 @@ mod counter;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
-use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
+use storage::sstable::{append_pending_identity, decode_key, row_end, row_namespace, row_prefix};
 mod sstable_manifest;
 mod checkpoint_records;
 pub(crate) use publication::Backfill;
@@ -169,6 +169,10 @@ pub(crate) fn layout_key(tablet: TabletId) -> [u8; 5] {
 }
 
 impl TabletStore {
+    pub(super) fn cache_usage(&self) -> storage::io::CacheUsage {
+        self.tables.cache_usage()
+    }
+
     pub(crate) fn read_layout(&self, root: TabletId, tablet: TabletId, snapshot: &transaction::Snapshot)
         -> Result<Option<storage_row::Layout>, Error>
     {
@@ -178,7 +182,6 @@ impl TabletStore {
 }
 
 pub(crate) struct TabletStore {
-    pub(crate) memory: transaction::TabletMemory,
     store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     retirement_epoch: AtomicU64,
@@ -192,6 +195,7 @@ pub(crate) struct TabletStore {
 pub(crate) struct InstalledFlush {
     coverage: TabletPublication,
     boundary: TabletFreezeBoundary,
+    committed_floor: Option<u64>,
 }
 
 impl InstalledFlush {
@@ -204,9 +208,10 @@ impl InstalledFlush {
         engine: &transaction::Engine,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool), Error> {
-        engine
-            .evict_published_tablet_rows(&self.boundary, self.coverage, budget)
-            .map_err(Error::transaction)
+        match self.committed_floor {
+            Some(floor) => engine.evict_published_history(&self.boundary, self.coverage, budget, floor),
+            None => engine.evict_published_tablet_rows(&self.boundary, self.coverage, budget),
+        }.map_err(Error::transaction)
     }
 }
 
@@ -239,9 +244,13 @@ pub(crate) struct TabletView {
 #[derive(Clone)]
 pub struct TabletRead {
     columns: Option<Arc<[u32]>>,
-    physical: Arc<TabletView>,
-    overlay: Arc<transaction::PhysicalReadLease>,
+    pin: Arc<ReadPin>,
     version: u64,
+}
+
+struct ReadPin {
+    physical: Arc<TabletView>,
+    overlay: transaction::PhysicalReadLease,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -339,20 +348,23 @@ impl BlockSampleScan {
 impl TabletRead {
     /// Pin the same physical generation and create independent scan state.
     pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
-        let physical = self.physical.clone();
+        let physical = self.pin.physical.clone();
         let columns = self.columns.clone();
         let version = self.version;
-        let overlay = self.overlay.worker_factory();
+        let overlay = self.pin.overlay.worker_factory();
         move || Ok(Self {
-            columns: columns.clone(), physical: physical.clone(), version,
-            overlay: Arc::new(overlay().map_err(Error::transaction)?),
+            columns: columns.clone(), version,
+            pin: Arc::new(ReadPin {
+                physical: physical.clone(),
+                overlay: overlay().map_err(Error::transaction)?,
+            }),
         })
     }
 
     /// Encoded bytes in this pinned generation, including SSTable indexes
     /// and overflow blocks. Excludes the in-memory overlay and free space.
     pub fn sstable_bytes(&self) -> u64 {
-        self.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
+        self.pin.physical.tables.iter().map(|table| table.encoded_bytes()).sum()
     }
 
     pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
@@ -360,7 +372,7 @@ impl TabletRead {
     /// Resolve point reads in request order against the pinned transaction and root.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<VisibleRow>>, Error> {
         let Some(changes) = self
-            .overlay
+            .pin.overlay
             .read_live_changes(keys)
             .map_err(Error::transaction)?
         else {
@@ -378,7 +390,7 @@ impl TabletRead {
         change: Option<PointChange>,
     ) -> Result<Option<VisibleRow>, Error> {
         let Some(change) = change.filter(|change| {
-            !matches!(change.version, VisibleVersion::Committed { version } if version < self.physical.index_baseline())
+            !matches!(change.version, VisibleVersion::Committed { version } if version < self.pin.physical.index_baseline())
         }) else {
             return Ok(self
                 .physical_row(key, self.version)?
@@ -390,27 +402,32 @@ impl TabletRead {
         self.materialize_change(key, change)
     }
 
+    #[inline(always)]
     fn materialize_change(&self, key: &[u8], change: PointChange) -> Result<Option<VisibleRow>, Error> {
-        let value = if change.is_delta {
-            let base = self.physical_delta_base(key, &change, true)?
-                .and_then(visible_row)
-                .ok_or(Error::transaction(
-                    transaction::Error::PhysicalMergeRequired,
-                ))?;
-            Some(Arc::from(
-                transaction::apply_column_delta(
-                    &base.value,
-                    change.value.as_deref().ok_or(Error::InvalidExport)?,
-                )
-                .map_err(Error::transaction)?,
-            ))
-        } else {
-            change.value.map(Arc::from)
-        };
-        Ok(value.map(|value| VisibleRow {
-            version: change.version,
-            value,
+        let version = change.version;
+        Ok(self.change_bytes(key, change)?.map(|value| VisibleRow {
+            version,
+            value: Arc::from(value),
         }))
+    }
+
+    #[inline(always)]
+    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<Vec<u8>>, Error> {
+        if change.is_delta {
+            return self.resolve_delta(key, &change).map(Some);
+        }
+        Ok(change.value)
+    }
+
+    fn resolve_delta(&self, key: &[u8], change: &PointChange) -> Result<Vec<u8>, Error> {
+        let base = self.physical_delta_base(key, change, true)?
+            .and_then(visible_row)
+            .ok_or(Error::transaction(transaction::Error::PhysicalMergeRequired))?;
+        transaction::apply_column_delta(
+            &base.value,
+            change.value.as_deref().ok_or(Error::InvalidExport)?,
+        )
+        .map_err(Error::transaction)
     }
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
@@ -425,7 +442,7 @@ impl TabletRead {
 
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
-            after: self.physical.index_baseline().saturating_sub(1),
+            after: self.pin.physical.index_baseline().saturating_sub(1),
             through: self.version,
             base_only: false,
         };
@@ -433,31 +450,33 @@ impl TabletRead {
             ScanScope::All => (),
             ScanScope::Base => {
                 window.base_only = true;
-                window.through = window.through.min(self.physical.major_baseline()?.unwrap_or(0));
+                window.through = window.through.min(self.pin.physical.major_baseline()?.unwrap_or(0));
             }
-            ScanScope::Incremental => window.after = window.after.max(self.physical.major_baseline()?.unwrap_or(0)),
+            ScanScope::Incremental => window.after = window.after.max(self.pin.physical.major_baseline()?.unwrap_or(0)),
         }
         Ok(window)
     }
 
     fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
-        self.overlay.observe_range(&range);
-        let live = self
-            .overlay
-            .read_live_changes(&[])
-            .map_err(Error::transaction)?
-            .is_some();
+        let live = self.pin.overlay.begin_scan(&range).map_err(Error::transaction)?;
         Ok(TabletScan {
             read: self.clone(),
             include_values: true,
             window,
-            disk: None,
+            disk: if window.through <= window.after || self.pin.physical.tables.is_empty() {
+                ScanDisk::Done
+            } else {
+                ScanDisk::Unopened
+            },
             lower: range.lower.map(<[u8]>::to_vec),
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
             limit: range.limit,
-            disk_row: None,
-            disk_done: window.through <= window.after,
+            // The committed merge drops duplicate heads before yielding a
+            // winner. There can be no later sibling if each input is unique.
+            single_version: self.pin.physical.tables.iter().all(|table| {
+                table.is_single_version() && !table.needs_sequence_merge()
+            }),
             overlay_done: window.base_only,
             done: !live,
             overlay: Vec::new().into_iter().peekable(),
@@ -476,6 +495,49 @@ impl TabletRead {
     pub fn count_rows(&self, row_budget: usize) -> Result<Option<usize>, Error> {
         let (rows, complete) = self.count_range_rows(Bound::Unbounded, Bound::Unbounded, row_budget)?;
         Ok(complete.then_some(rows))
+    }
+
+    /// Prove a row bound for an optional plan without merging version chains.
+    /// A visible row needs either an uncovered resident image or a physical
+    /// record. Counting every disk version (even a delete) can only overcount.
+    pub fn rows_at_most(&self, limit: usize) -> Result<bool, Error> {
+        // Reject a large or fragmented root before reading any data blocks.
+        let mut blocks = 64usize;
+        let mut bytes = blocks as u64 * TABLE_BLOCK_BYTES;
+        for table in &self.pin.physical.tables {
+            if table.macroblock_count() > blocks || table.reference().length.get() > bytes {
+                return Ok(false);
+            }
+            blocks -= table.macroblock_count();
+            let Some(left) = bytes.checked_sub(table.encoded_bytes()) else { return Ok(false) };
+            bytes = left;
+        }
+
+        // Charge all resident versions against the work limit, even those
+        // already covered by a flush. Only uncovered rows add to the bound.
+        let range = ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: false, limit,
+        };
+        let (resident, complete) = self.pin.overlay.bounded_uncovered_rows(range, limit)
+            .map_err(Error::transaction)?;
+        if !complete { return Ok(false); }
+        let mut remaining = limit - resident;
+        let mut scratch = Vec::new();
+        for table in &self.pin.physical.tables {
+            // Each macroblock contains at least one physical version.
+            if table.macroblock_count() > remaining { return Ok(false); }
+            for index in 0..table.macroblock_count() {
+                let data = table.read_macroblock(index).map_err(Error::sstable)?;
+                let block = data.open().map_err(Error::sstable)?;
+                for position in 0..block.microblock_count() {
+                    let micro = block.projected(position, &mut scratch, Some(&[0]))
+                        .map_err(|error| Error::sstable(error.into()))?;
+                    let Some(left) = remaining.checked_sub(micro.row_count()) else { return Ok(false) };
+                    remaining = left;
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Return a lower bound when the visible-row budget is exhausted.
@@ -501,19 +563,22 @@ impl TabletRead {
 
     fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
         let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
-        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+        if self.pin.physical.tables.iter().all(|table| !table.has_pending()) {
             return Ok(None);
         }
         Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
     }
 
     fn physical_delta_base(&self, key: &[u8], change: &PointChange, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
-        if self.physical.tables.iter().all(|table| !table.needs_sequence_merge()) {
+        if self.pin.physical.tables.iter().all(|table| !table.needs_sequence_merge()) {
             return self.physical_row_projection(key, change.base_version.checked_sub(1).unwrap_or(self.version), include_values);
         }
-        let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
-        let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values, self.columns.clone())
+        let before = disk_rows::VersionSelection::Before(
+            if change.base_version == 0 { u64::MAX } else { change.base_version },
+            change.base_sequence,
+        );
+        let bounds = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.pin.project_disk_rows(bounds, false, before, include_values, self.columns.clone())
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -556,13 +621,13 @@ impl TabletRead {
         }
         let mut starts = Vec::new();
         if window.through > window.after {
-            let bounds = self.physical.key_range(lower, upper);
+            let bounds = self.pin.physical.key_range(lower, upper);
             let keep = |key: &[u8]| match decode_key(key) {
                 Ok((_, transaction::FrozenRowVersion::Committed { version }
                     | transaction::FrozenRowVersion::Resolved { version, .. })) => window.contains(version),
                 _ => true,
             };
-            starts = self.physical.sample_block_starts(&bounds, keep)?;
+            starts = self.pin.physical.sample_block_starts(&bounds, keep)?;
             let lower = bounds.start.as_ref().map(Vec::as_slice);
             let upper = bounds.end.as_ref().map(Vec::as_slice);
             starts.retain(|key| {
@@ -617,18 +682,20 @@ impl TabletRead {
 
     fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let upper = upper_version.min(self.version);
-        self.physical.check_history(upper)?;
-        let baseline = self.physical.index_baseline();
-        if upper < baseline || self.physical.tables.is_empty() {
+        self.pin.physical.check_history(upper)?;
+        let baseline = self.pin.physical.index_baseline();
+        if upper < baseline || self.pin.physical.tables.is_empty() {
             return Ok(None);
         }
-        if !self.physical.tables.iter().any(|table| table.has_pending()) {
+        if !self.pin.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
-            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
-                .next().transpose().map(|row| row.filter(|row| row.version >= baseline));
+            return self.pin.physical.point_row(key, upper, include_values, self.columns.clone())
+                .map(|row| row.filter(|row| row.version >= baseline));
         }
-        let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
+        let range = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.pin.project_disk_rows(
+            range, false, disk_rows::VersionSelection::All, include_values, self.columns.clone(),
+        ).find(|row| {
             row.as_ref().map_or(true, |row| (baseline <= row.version && row.version <= upper) || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
@@ -641,63 +708,184 @@ impl Iterator for KeyScan {
     fn next(&mut self) -> Option<Self::Item> { self.0.next_key() }
 }
 
+/// Visibility of a row returned to a scan callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanVersion {
+    /// Written by the transaction that owns the snapshot.
+    OwnWrite,
+    /// Visible at the indicated commit version.
+    Committed { version: u64 },
+}
+
+impl ScanVersion {
+    fn from_visible(version: VisibleVersion) -> Self {
+        match version {
+            VisibleVersion::OwnWrite => Self::OwnWrite,
+            VisibleVersion::Committed { version } => Self::Committed { version },
+        }
+    }
+}
+
 pub struct TabletScan {
     include_values: bool,
     read: TabletRead,
     window: ScanWindow,
-    disk: Option<std::iter::Peekable<disk_rows::Rows>>,
+    disk: ScanDisk,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
     limit: usize,
-    disk_row: Option<PhysicalRow>,
-    disk_done: bool,
+    single_version: bool,
     overlay_done: bool,
     done: bool,
-    overlay: std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>,
+    overlay: OverlayPage,
     resume: Option<Vec<u8>>,
     returned: usize,
 }
 
-enum ScanCandidate {
-    Disk(PhysicalRow),
+type OverlayPage = std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>;
+
+enum ScanDisk {
+    Unopened,
+    // The merged head stays in its microblock until it wins against memory.
+    Batches(disk_rows::CommittedRows),
+    // Resolving several versions of a key can advance past its original block.
+    Versions(Box<VersionCursor>),
+    Done,
+}
+
+struct VersionCursor {
+    rows: std::iter::Peekable<disk_rows::Rows>,
+    head: Option<PhysicalRow>,
+}
+
+enum ScanCandidate<'a> {
+    Batch(storage::sstable::RowBatch<'a>),
+    Resolved(PhysicalRow),
     Memory(Vec<u8>, PointChange),
 }
 
-impl TabletScan {
-    fn advance_disk(&mut self) -> Result<(), Error> {
-        if self.disk_done || self.disk_row.is_some() {
-            return Ok(());
+impl ScanCandidate<'_> {
+    #[inline(always)]
+    fn into_row(self, read: &TabletRead) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
+        match self {
+            Self::Batch(mut batch) => Ok(visible_entry(batch.next().unwrap().map_err(Error::sstable)?)),
+            Self::Resolved(row) => Ok(visible_entry(row)),
+            Self::Memory(key, change) => Ok(read.materialize_change(&key, change)?.map(|row| (key, row))),
         }
-        let disk = self.disk.get_or_insert_with(|| {
-            let bounds = self.read.physical.key_range(
-                self.lower.as_ref().map(Vec::as_slice),
-                self.upper.as_ref().map(Vec::as_slice),
-            );
-            self.read.physical.project_disk_rows(
-                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values, self.read.columns.clone(),
-            ).peekable()
-        });
-        while let Some(row) = disk.next().transpose()? {
-            if !self.window.contains(row.version) {
-                continue;
+    }
+}
+
+impl ScanDisk {
+    // Keep the winning batch or memory change in the consumer's frame.
+    #[inline(always)]
+    fn next_candidate(
+        &mut self,
+        overlay: &mut OverlayPage,
+        reverse: bool,
+        window: ScanWindow,
+    ) -> Result<Option<ScanCandidate<'_>>, Error> {
+        // Equal keys consume both inputs. Memory wins ties and own writes.
+        let mut merge_order = |key: &[u8], version: u64| {
+            let Some((memory, change)) = overlay.peek() else { return Ordering::Less };
+            let order = key.cmp(memory);
+            if order.is_eq() && matches!(change.version, VisibleVersion::Committed { version: v } if version > v) {
+                overlay.next();
+                return Ordering::Less;
             }
-            // Select the latest eligible version of this key in either
-            // traversal direction before merging it with the memtable.
-            let mut latest = row;
-            while disk.peek().is_some_and(|next| {
-                next.as_ref().is_ok_and(|next| next.key == latest.key)
-            }) {
-                let row = disk.next().unwrap()?;
-                if row.version > latest.version && self.window.contains(row.version) {
-                    latest = row;
+            if reverse { order.reverse() } else { order }
+        };
+        match self {
+            Self::Batches(rows) => {
+                if let Some((mut batch, version)) = rows.next_batch()? {
+                    match merge_order(batch.head().unwrap().0, version) {
+                        Ordering::Less => return Ok(Some(ScanCandidate::Batch(batch))),
+                        Ordering::Equal => batch.discard(),
+                        Ordering::Greater => {}
+                    }
                 }
             }
-            self.disk_row = Some(latest);
-            return Ok(());
+            Self::Versions(cursor) => {
+                let VersionCursor { rows, head } = cursor.as_mut();
+                if head.is_none() {
+                    *head = latest_visible(rows, window)?;
+                }
+                if let Some(row) = head {
+                    match merge_order(&row.key, row.version) {
+                        Ordering::Less => return Ok(head.take().map(ScanCandidate::Resolved)),
+                        Ordering::Equal => *head = None,
+                        Ordering::Greater => {}
+                    }
+                }
+            }
+            Self::Done => {}
+            Self::Unopened => unreachable!(),
         }
-        self.disk_done = true;
+        Ok(overlay.next().map(|(key, change)| ScanCandidate::Memory(key, change)))
+    }
+}
+
+impl TabletScan {
+    fn disk_rows(&self) -> disk_rows::Rows {
+        let bounds = self.read.pin.physical.key_range(
+            self.lower.as_ref().map(Vec::as_slice),
+            self.upper.as_ref().map(Vec::as_slice),
+        );
+        self.read.pin.project_disk_rows(
+            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window),
+            self.include_values, self.read.columns.clone(),
+        )
+    }
+
+    /// Visit the remaining visible rows. The slices live through one call
+    /// only. The first error stops the scan and releases the pinned inputs.
+    pub fn try_for_each_row<E: From<Error>>(
+        mut self,
+        mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.done || self.returned == self.limit { return Ok(()); }
+        // An uninterrupted batch can be drained without merging each row again.
+        self.open_disk();
+        if matches!(self.disk, ScanDisk::Batches(_)) {
+            self.load_overlay()?;
+            if self.overlay.peek().is_none() {
+                if let ScanDisk::Batches(rows) = &mut self.disk {
+                    return rows.visit(self.limit - self.returned, &mut visit);
+                }
+            }
+        }
+        while let Some(result) = self.next_with(&mut visit)? {
+            result?;
+        }
         Ok(())
+    }
+
+    /// Consume at most one visible row. The callback cannot retain the slices.
+    /// Calls may alternate with Iterator::next on the same snapshot and limit.
+    #[inline]
+    pub fn next_with<T>(
+        &mut self,
+        mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
+    ) -> Result<Option<T>, Error> {
+        self.pull(|candidate, read| match candidate {
+            ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
+                value.map(|bytes| visit(key, ScanVersion::Committed { version }, bytes))
+            }).unwrap().map_err(Error::sstable),
+            ScanCandidate::Resolved(row) => Ok(visible_entry(row)
+                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), &row.value))),
+            ScanCandidate::Memory(key, change) => {
+                let version = ScanVersion::from_visible(change.version);
+                Ok(read.change_bytes(&key, change)?.map(|bytes| visit(&key, version, &bytes)))
+            }
+        })
+    }
+
+    fn open_disk(&mut self) {
+        if !matches!(self.disk, ScanDisk::Unopened) { return; }
+        self.disk = match self.disk_rows() {
+            disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
+            rows => ScanDisk::Versions(Box::new(VersionCursor { rows: rows.peekable(), head: None })),
+        };
     }
 
     fn load_overlay(&mut self) -> Result<(), Error> {
@@ -720,7 +908,7 @@ impl TabletScan {
         }
         let page = self
             .read
-            .overlay
+            .pin.overlay
             .project_point_changes(range, self.include_values)
             .map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
@@ -729,99 +917,64 @@ impl TabletScan {
         Ok(())
     }
 
-    fn next_change(&mut self) -> Result<Option<ScanCandidate>, Error> {
-        if self.done {
-            return Ok(None);
-        }
+    #[inline(always)]
+    fn pull<T>(
+        &mut self,
+        mut consume: impl FnMut(ScanCandidate<'_>, &TabletRead) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        if self.done || self.returned == self.limit { return Ok(None); }
+        // Any early error terminates this cursor. Only a delivered row reopens it.
+        self.done = true;
+        self.open_disk();
         loop {
-            self.advance_disk()?;
             self.load_overlay()?;
-            let order = match (self.disk_row.as_ref(), self.overlay.peek()) {
-                (Some(disk), Some((memory, _))) => {
-                    let order = disk.key.cmp(memory);
-                    if self.reverse {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => {
-                    self.done = true;
-                    return Ok(None);
-                }
+            let Some(candidate) = self.disk.next_candidate(&mut self.overlay, self.reverse, self.window)? else {
+                return Ok(None);
             };
-            if order == Ordering::Less {
-                return Ok(self.disk_row.take().map(ScanCandidate::Disk));
-            }
-            let (key, change) = self.overlay.next().unwrap();
-            if order == Ordering::Equal {
-                // advance_disk resolved pending writes against this snapshot.
-                // Keep the overlay for ties and the reader's own writes.
-                let disk = self.disk_row.take().unwrap();
-                if matches!(change.version, VisibleVersion::Committed { version } if disk.version > version) {
-                    return Ok(Some(ScanCandidate::Disk(disk)));
+            if let ScanCandidate::Memory(_, change) = &candidate {
+                if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
+                    continue;
                 }
             }
-            if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
-                continue;
+            if let Some(value) = consume(candidate, &self.read)? {
+                self.returned += 1;
+                self.done = false;
+                return Ok(Some(value));
             }
-            return Ok(Some(ScanCandidate::Memory(key, change)));
         }
     }
 
     fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
-        if self.done {
-            return None;
-        }
-        let result = self.advance_key().transpose();
-        self.done = !matches!(result, Some(Ok(_)));
-        result
+        self.pull(|candidate, read| match candidate {
+            ScanCandidate::Memory(key, change) => Ok(read.resolve_presence(&key, &change)?.then_some(key)),
+            disk => Ok(disk.into_row(read)?.map(|(key, _)| key)),
+        }).transpose()
     }
+}
 
-    fn advance_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        while self.returned < self.limit {
-            let key = match self.next_change()? {
-                Some(ScanCandidate::Disk(row)) if matches!(row.data, FrozenTabletData::Value(_)) => row.key,
-                Some(ScanCandidate::Memory(key, change)) if self.read.resolve_presence(&key, &change)? => key,
-                Some(_) => continue,
-                None => return Ok(None),
-            };
-            self.returned += 1;
-            return Ok(Some(key));
-        }
-        Ok(None)
-    }
-
-    fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
-        while self.returned < self.limit {
-            let row = match self.next_change()? {
-                Some(ScanCandidate::Disk(row)) => visible_entry(row),
-                Some(ScanCandidate::Memory(key, change)) => {
-                    self.read.materialize_change(&key, change)?.map(|row| (key, row))
-                }
-                None => return Ok(None),
-            };
-            if row.is_some() {
-                self.returned += 1;
-                return Ok(row);
+fn latest_visible(
+    rows: &mut std::iter::Peekable<disk_rows::Rows>,
+    window: ScanWindow,
+) -> Result<Option<PhysicalRow>, Error> {
+    while let Some(row) = rows.next().transpose()? {
+        if !window.contains(row.version) { continue; }
+        let mut latest = row;
+        while rows.peek().is_some_and(|next| next.as_ref().is_ok_and(|next| next.key == latest.key)) {
+            let row = rows.next().unwrap()?;
+            if row.version > latest.version && window.contains(row.version) {
+                latest = row;
             }
         }
-        Ok(None)
+        return Ok(Some(latest));
     }
+    Ok(None)
 }
 
 impl Iterator for TabletScan {
     type Item = Result<(Vec<u8>, VisibleRow), Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let result = self.next_row().transpose();
-        self.done = !matches!(result, Some(Ok(_)));
-        result
+        self.pull(|candidate, read| candidate.into_row(read)).transpose()
     }
 }
 
@@ -869,7 +1022,6 @@ impl TabletStore {
         )?;
         Ok(Self {
             store,
-            memory: Default::default(),
             recovery_publisher: Mutex::new(()),
             retirement_epoch: AtomicU64::new(0),
             layout,
@@ -1007,8 +1159,8 @@ impl TabletStore {
         self.tables.pin_all()
     }
 
-    /// Probe committed storage and pass the same physical coverage to the
-    /// transaction engine's insert admission. The lease stays live through admission.
+    /// Committed tables can be probed without registering a reader. Admission
+    /// rechecks their coverage before reserving the active generation.
     pub fn insert_batch(
         &self,
         engine: &transaction::Engine,
@@ -1017,12 +1169,31 @@ impl TabletStore {
         target: transaction::WriteTarget,
         mutations: &[transaction::Mutation<'_>],
     ) -> Result<(), Error> {
-        let snapshot = engine.statement_snapshot(statement).map_err(Error::transaction)?;
-        self.with_insert_base(&snapshot, target.tablet, mutations, |base| {
+        let snapshot = engine.statement_snapshot_ref(statement).map_err(Error::transaction)?;
+        let version = snapshot.version();
+        // An immutable view suffices for committed images. Pending images
+        // need the transaction overlay, as does a retry after publication.
+        if let Some(view) = self.tables.cached_view(target.tablet)? {
+            if view.backfill.is_none() && !view.tables.iter().any(|table| table.has_pending()) {
+                view.check_history(version)?;
+                let rows = Self::probe_insert_rows(mutations, |key| {
+                    if view.coverage.is_none() { return Ok(None); }
+                    view.read_version_at(key, version)
+                })?;
+                let base = view.insert_base(version, &rows);
+                match engine.insert_statement_batch(tx, statement, target, mutations, base) {
+                    Err(transaction::Error::PhysicalMergeRequired) => {}
+                    result => return result.map_err(Error::transaction),
+                }
+            }
+        }
+        self.with_insert_base(snapshot, target.tablet, mutations, |base| {
             engine.insert_statement_batch(tx, statement, target, mutations, base)
         })?.map_err(Error::transaction)
     }
 
+    /// Keep the physical lease alive through admission, including private
+    /// index runs that can precede the first published redo coverage.
     pub fn with_insert_base<R>(
         &self,
         snapshot: &transaction::Snapshot,
@@ -1031,32 +1202,20 @@ impl TabletStore {
         insert: impl FnOnce(transaction::InsertBase<'_>) -> R,
     ) -> Result<R, Error> {
         let read = self.pin_read(tablet, snapshot)?;
-        let rows: Vec<_> = mutations
-            .iter()
-            .map(|row| {
-                let present = read
-                    .physical_row(row.key(), snapshot.version())?
-                    .and_then(visible_row)
-                    .is_some();
-                Ok(if present {
-                    transaction::BaseRow::Present
-                } else {
-                    transaction::BaseRow::Absent
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        let physical_through = read
-            .physical
-            .coverage
-            .map_or(0, |root| root.through)
-            .max(read.physical.index_baseline())
-            .min(snapshot.version());
-        Ok(insert(transaction::InsertBase {
-            upper_version: 0,
-            physical_after: 0,
-            physical_through,
-            rows: &rows,
-        }))
+        let rows = Self::probe_insert_rows(mutations, |key| read.physical_row(key, read.version))?;
+        // Private keys affect presence, not coverage of committed history.
+        // Admission still checks the original statement snapshot.
+        Ok(insert(read.pin.physical.insert_base(snapshot.version(), &rows)))
+    }
+
+    fn probe_insert_rows(
+        mutations: &[transaction::Mutation<'_>],
+        get: impl Fn(&[u8]) -> Result<Option<PhysicalRow>, Error>,
+    ) -> Result<Vec<transaction::BaseRow>, Error> {
+        mutations.iter().map(|row| {
+            let present = get(row.key())?.and_then(visible_row).is_some();
+            Ok(if present { transaction::BaseRow::Present } else { transaction::BaseRow::Absent })
+        }).collect()
     }
 
     /// Reacquire a root when a publication made it stale during lease acquisition.
@@ -1088,7 +1247,7 @@ impl TabletStore {
         columns.push(storage_row::Layout::GENERATION);
         columns.sort_unstable();
         columns.dedup();
-        Arc::get_mut(&mut read.overlay).ok_or(Error::InvalidExport)?.set_projection(&columns);
+        Arc::get_mut(&mut read.pin).ok_or(Error::InvalidExport)?.overlay.set_projection(&columns);
         read.columns = Some(columns.into());
         Ok(read)
     }
@@ -1127,11 +1286,11 @@ impl TabletStore {
                         (physical, metadata) = pin()?;
                         continue;
                     }
+                    let version = physical.read_version(snapshot);
                     return Ok((TabletRead {
                         columns: None,
-                        physical,
-                        overlay: Arc::new(overlay),
-                        version: snapshot.version(),
+                        pin: Arc::new(ReadPin { physical, overlay }),
+                        version,
                     }, metadata));
                 }
                 Err(Error::Transaction(error))
@@ -1218,10 +1377,38 @@ impl TabletView {
         &self,
         snapshot: &transaction::Snapshot,
     ) -> Result<transaction::PhysicalReadLease, Error> {
+        if matches!(self.backfill, Some(Backfill::Published(version)) if snapshot.version() < version.get()) {
+            return Err(Error::transaction(error::transaction::Failure::StaleWrite.into()));
+        }
         self.check_history(snapshot.version())?;
         snapshot
             .pin_physical(self.tablet, self.coverage)
             .map_err(Error::transaction)
+    }
+
+    // A locked build has checked the source against the owner's fixed
+    // snapshot. Its private runs carry the later marker SCN. Read exactly
+    // that baseline in this tablet, leaving the MVCC overlay unchanged.
+    fn read_version(&self, snapshot: &transaction::Snapshot) -> u64 {
+        if let Some(Backfill::Ready(version)) = self.backfill {
+            let base = backfill_log::Baseline { tablet: self.tablet, version };
+            if snapshot.version() < version.get() && snapshot.owns_storage_effect(transaction::StorageEffect {
+                kind: effects::FINISH_BACKFILL, payload: &base.encode(),
+            }) {
+                return version.get();
+            }
+        }
+        snapshot.version()
+    }
+
+    fn insert_base<'a>(&self, version: u64, rows: &'a [transaction::BaseRow]) -> transaction::InsertBase<'a> {
+        transaction::InsertBase {
+            publication: self.coverage,
+            upper_version: 0,
+            physical_after: 0,
+            physical_through: self.flushed_through().max(self.index_baseline()).min(version),
+            rows,
+        }
     }
 
     fn index_baseline(&self) -> u64 {
@@ -1237,7 +1424,7 @@ impl TabletView {
         if upper == 0 {
             return Ok(None);
         }
-        self.disk_rows(point_range(self.tablet, key, upper), false).next().transpose()
+        self.point_row(key, upper, true, None)
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {
@@ -1265,19 +1452,11 @@ impl TabletView {
 }
 
 fn point_range(tablet: TabletId, key: &[u8], version: u64) -> crate::kv::Range {
-    let mut start = row_prefix(tablet, key);
-    let end = Bound::Excluded(row_end(tablet, key));
-    start.extend_from_slice(&(!version).to_be_bytes());
+    let (start, end) = storage::sstable::row_point_bounds(tablet, key, version);
     crate::kv::Range {
         start: Bound::Included(start),
-        end,
+        end: Bound::Excluded(end),
     }
-}
-
-fn row_end(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut end = row_prefix(tablet, row);
-    *end.last_mut().unwrap() = 1;
-    end
 }
 
 #[derive(Default, PartialEq)]

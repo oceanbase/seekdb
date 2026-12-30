@@ -1,0 +1,42 @@
+--disable_query_log
+BEGIN;
+SET LOCAL application_name = 'irrelevant';
+SET LOCAL plan_cache_mode = force_generic_plan;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+EXPLAIN (SETTINGS, SETTINGS OFF, COSTS OFF) SELECT 1;
+--delimiter //
+CREATE FUNCTION settings_value(cmd text, key_name text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  FOR doc IN EXECUTE cmd LOOP
+    RETURN jsonb_extract_path_text(doc, '0', 'Settings', key_name);
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SELECT settings_value('explain (settings, format json) select 1', 'plan_cache_mode') AS cache_mode;
+SELECT settings_value('explain (settings, analyze, format json) select 1', 'application_name') IS NULL AS hidden;
+EXPLAIN (SETTINGS, COSTS OFF, ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  SELECT set_config('plan_cache_mode', 'force_custom_plan', true);
+SHOW plan_cache_mode;
+EXPLAIN (SETTINGS, COSTS OFF, ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  CREATE TEMP TABLE tmpcfg AS SELECT set_config('plan_cache_mode','force_generic_plan',true) AS mode;
+SELECT mode FROM tmpcfg;
+SET LOCAL work_mem = '8MB';
+SELECT settings_value('explain (settings, format json) select 1', 'work_mem') AS memory;
+SET LOCAL enable_hashjoin = off;
+SELECT settings_value('explain (settings, format json) select 1', 'enable_hashjoin') AS hashjoin;
+ROLLBACK;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+EXPLAIN (SETTINGS, FORMAT JSON) SELECT 1;
+BEGIN;
+CREATE TEMP TABLE src(i int,v text);
+INSERT INTO src VALUES(1,NULL);
+SET LOCAL plan_cache_mode=force_generic_plan;
+EXPLAIN (ANALYZE, SETTINGS, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF, FORMAT JSON)
+  UPDATE src SET v=set_config('plan_cache_mode','force_custom_plan',true);
+SET LOCAL plan_cache_mode=force_generic_plan;
+EXPLAIN (ANALYZE, SETTINGS, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+  UPDATE src SET v=set_config('plan_cache_mode','force_custom_plan',true);
+SELECT v FROM src;
+ROLLBACK;

@@ -4,6 +4,24 @@ CREATE TEMP TABLE lhs(a int not null,b int not null);
 CREATE TEMP TABLE rhs(x int not null,y int not null);
 INSERT INTO lhs VALUES(0,6),(1,0),(1,5),(1,6),(2,0);
 INSERT INTO rhs VALUES(1,5),(2,3);
+-- A view does not introduce a correlation, but a row comparison still
+-- needs both columns after ORDER BY and LIMIT, including under OR.
+CREATE TEMP VIEW row_view AS SELECT x,y FROM rhs;
+SELECT a,b,(a,b) > ANY (SELECT x,y FROM row_view ORDER BY x LIMIT 1) AS higher
+FROM lhs ORDER BY a,b;
+SELECT a,b FROM lhs WHERE (a,b) > ANY (SELECT x,y FROM row_view ORDER BY x LIMIT 1)
+OR a = 0 ORDER BY a,b;
+SELECT a,b FROM lhs
+WHERE (a,b) > ANY (SELECT x,y FROM row_view ORDER BY x LIMIT 1)
+  AND (a,b) < ANY (SELECT x,y FROM row_view ORDER BY x DESC LIMIT 1)
+ORDER BY a,b;
+-- A cast around the subquery also prevents the scalar array rewrite.
+SELECT a,b,a::numeric > ANY (SELECT x FROM row_view ORDER BY x LIMIT 1) AS higher
+FROM lhs ORDER BY a,b;
+SELECT a,b FROM lhs
+WHERE a::numeric >= ANY (SELECT x FROM row_view ORDER BY x LIMIT 1)
+  AND a::numeric <= ANY (SELECT x FROM row_view ORDER BY x DESC LIMIT 1)
+ORDER BY a,b;
 EXPLAIN (COSTS OFF) SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM rhs);
 SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM rhs) ORDER BY a,b;
 SELECT * FROM lhs WHERE NOT (a,b) >= ANY (SELECT x,y FROM rhs) ORDER BY a,b;
@@ -14,4 +32,17 @@ SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
 SELECT * FROM lhs WHERE (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
 DELETE FROM ns;
 SELECT * FROM lhs WHERE NOT (a,b) > ANY (SELECT x,y FROM ns) ORDER BY a,b;
+ROLLBACK;
+
+-- The independent input is materialized once. Reopening it per driver row
+-- would advance the sequence again and return a spurious second row.
+BEGIN;
+CREATE TEMP TABLE driver(a int,b int);
+CREATE TEMP TABLE input_rows(x int,y int);
+INSERT INTO driver VALUES (2,0),(2,0);
+INSERT INTO input_rows VALUES (1,0);
+CREATE TEMP SEQUENCE row_calls;
+SELECT a,b FROM driver WHERE NOT (a,b) > ANY
+    (SELECT nextval('row_calls')::int,y FROM input_rows LIMIT 1);
+SELECT last_value FROM row_calls;
 ROLLBACK;

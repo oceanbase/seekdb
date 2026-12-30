@@ -1,0 +1,52 @@
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1334.00 loops=1)
+        ->  Seq Scan on keys_in k (actual rows=1004.00 loops=1)
+              Filter: (seq <= 1004)
+        ->  Memoize (actual rows=1.33 loops=1004)
+              Cache Key: k.k
+              Cache Mode: logical
+              Hits: 999  Misses: 5  Overflows: 0
+              ->  Index Scan using map_out_id on map_out m (actual rows=0.80 loops=5)
+                    Index Cond: (id = k.k)
+count	sum
+1334	13022
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=1338.00 loops=1)
+        ->  Seq Scan on keys_in k (actual rows=1004.00 loops=1)
+        ->  Memoize (actual rows=1.33 loops=1004)
+              Cache Key: k.k
+              Cache Mode: logical
+              Hits: 999  Misses: 5  Overflows: 0
+              ->  Index Scan using map_out_id on map_out (actual rows=0.80 loops=5)
+                    Index Cond: (id = k.k)
+                    Filter: (map_out.id = k.k)
+count	sum
+1338	13022
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on keys_in k
+              Filter: (seq <= 10)
+        ->  Result
+              ->  Index Scan using map_out_id on map_out
+                    Index Cond: (id = k.k)
+                    Filter: (map_out.id = k.k)
+count	sum
+14	229
+count	sum
+14	105
+QUERY PLAN
+Aggregate
+  ->  Nested Loop Left Join
+        ->  Seq Scan on keys_in k
+        ->  Index Scan using map_out_id on map_out
+              Index Cond: (id = k.k)
+              Filter: (map_out.id = k.k)
+count	sum
+1338	13022
+count	sum
+1334	13022
+count	sum
+1336	13222

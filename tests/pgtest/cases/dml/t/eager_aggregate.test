@@ -1,0 +1,78 @@
+--disable_query_log
+CREATE TABLE probes(a int, b int);
+CREATE TABLE facts(id int, b int, c double precision, n int);
+INSERT INTO probes SELECT i, i FROM generate_series(1,1000) i;
+INSERT INTO facts SELECT i, i%10, i, i FROM generate_series(1,1000) i;
+ANALYZE probes;
+ANALYZE facts;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF, VERBOSE) SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SET enable_hashagg=off;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+RESET enable_hashagg;
+SET enable_eager_aggregate=off;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+RESET enable_eager_aggregate;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c + random()) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FILTER (WHERE random() > 0.5) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b AND random() > 0.5 GROUP BY p.a ORDER BY p.a;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(DISTINCT f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FROM probes p LEFT JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+EXPLAIN (COSTS OFF) SELECT f.b, avg(p.a) FROM facts f JOIN probes p ON p.b=f.b GROUP BY f.b ORDER BY f.b;
+-- The partial group table and its materialized rows cannot spill.
+SET work_mem='64kB';
+EXPLAIN (COSTS OFF) SELECT p.a,sum(f.n),count(*) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SELECT p.a,sum(f.n),count(*) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+RESET work_mem;
+INSERT INTO probes VALUES (1,1),(1,2),(NULL,2),(8,NULL),(10,10);
+INSERT INTO facts (b,c,n) VALUES (2,1000,1000),(2,NULL,NULL),(10,NULL,NULL),(NULL,2000,2000);
+ANALYZE probes;
+ANALYZE facts;
+EXPLAIN (COSTS OFF, VERBOSE) SELECT p.a, avg(f.c), avg(f.n), sum(f.n), count(f.n), count(*) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SELECT p.a, avg(f.c), avg(f.n), sum(f.n), count(f.n), count(*) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SET enable_eager_aggregate=off;
+SELECT p.a, avg(f.c), avg(f.n), sum(f.n), count(f.n), count(*) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+RESET enable_eager_aggregate;
+INSERT INTO facts (b,c,n) VALUES (-1,1e308,0),(-1,1e308,0),(NULL,1e308,0),(NULL,1e308,0);
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+INSERT INTO probes VALUES (1,-1);
+--error 22003
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+TRUNCATE probes;
+TRUNCATE facts;
+INSERT INTO probes SELECT i, i FROM generate_series(1,1000) i;
+INSERT INTO probes VALUES (1,2);
+INSERT INTO facts SELECT i, i%10, CASE WHEN i=1 THEN 0::float8 WHEN i IN (2,12) THEN 1.1e154::float8 END, i FROM generate_series(1,1000) i;
+ANALYZE probes;
+ANALYZE facts;
+SET enable_eager_aggregate=on;
+EXPLAIN (COSTS OFF) SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SET enable_eager_aggregate=off;
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+INSERT INTO probes VALUES (2,1);
+UPDATE facts SET c=8e153::float8 WHERE id IN (2,12);
+ANALYZE probes;
+ANALYZE facts;
+--error 22003
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SET enable_eager_aggregate=on;
+--error 22003
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+-- Replaying two identical nonconstant runs overflows on the fourth value.
+TRUNCATE probes;
+TRUNCATE facts;
+INSERT INTO probes SELECT i, i FROM generate_series(1,1000) i;
+INSERT INTO probes VALUES (1,1);
+INSERT INTO facts SELECT i, i%10, CASE WHEN i=1 THEN 0::float8 WHEN i=11 THEN 1.1e154::float8 END, i FROM generate_series(1,1000) i;
+ANALYZE probes;
+ANALYZE facts;
+--error 22003
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+SET enable_eager_aggregate=off;
+--error 22003
+SELECT p.a, avg(f.c) FROM probes p JOIN facts f ON p.b=f.b GROUP BY p.a ORDER BY p.a;
+RESET enable_eager_aggregate;
+DROP TABLE facts;
+DROP TABLE probes;

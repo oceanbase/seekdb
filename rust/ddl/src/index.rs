@@ -76,6 +76,7 @@ pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
     let index = node.create_index()?;
     let keys: Vec<_> = index.columns().collect();
     if keys.is_empty()
+        || index.method == IndexMethod::Brin
         || index.name.as_ref().is_some_and(|name| name.schema.is_some())
         || keys.iter().any(|k| k.explicit_direction && index.method != parser::IndexMethod::Default)
     {

@@ -23,7 +23,7 @@ use std::{
 };
 
 use super::{
-    Engine, Error, InsertBase, LockRelease, Mutation, Outcome, OwnWrites, Result, RowLockKey, Savepoint,
+    Engine, Error, InsertBase, LockRelease, Mutation, Outcome, OwnWrites, Result, BranchGrants, RowLockMode, Savepoint,
     Snapshot, Statement, TabletId, Transaction, TransactionOperation, WriteMode, WriteTarget,
     log::{self, Event, UndoRange},
 };
@@ -164,7 +164,7 @@ pub struct PartitionWriteBranch {
 
 struct BranchSavepoint {
     redo: Vec<UndoRange>,
-    locks: BTreeSet<RowLockKey>,
+    locks: Option<BranchGrants>,
     views_valid: Arc<AtomicBool>,
 }
 
@@ -386,7 +386,7 @@ impl WriteBranch {
 
     fn lock_keys_inner(&self, target: WriteTarget, keys: &[&[u8]], deadline: Option<Instant>) -> Result<()> {
         let Access { engine, tx, statement, scope } = &*self.access;
-        let result = engine.lock_statement_batch_inner(tx, statement, target, keys, Some(scope), None);
+        let result = engine.reserve_rows(tx, statement, target, keys, RowLockMode::Update, Some(scope), None);
         if let Err(error) = &result {
             let mut state = scope.state.lock().unwrap();
             if let (Error::Outcome(TxFailure::Conflict), Some(deadline)) = (error, deadline) {
@@ -425,7 +425,7 @@ impl PartitionWriteBranch {
         }
         self.savepoint = Some(BranchSavepoint {
             redo: Vec::new(),
-            locks: BTreeSet::new(),
+            locks: None,
             views_valid: Arc::new(AtomicBool::new(true)),
         });
         Ok(())
@@ -514,7 +514,7 @@ impl PartitionWriteBranch {
         self.claim(target)?;
         let Access { engine, tx, statement, scope } = &*self.writer.access;
         let new_locks = self.savepoint.as_mut().map(|point| &mut point.locks);
-        engine.lock_statement_batch_inner(tx, statement, target, keys, Some(scope), new_locks)
+        engine.reserve_rows(tx, statement, target, keys, RowLockMode::Update, Some(scope), new_locks)
             .inspect_err(|_| scope.seal(true))
     }
 
@@ -556,9 +556,9 @@ impl Engine {
             drop(state);
             self.check_append(apply.mark_applied())?;
         }
-        if !point.redo.is_empty() || !point.locks.is_empty() {
+        if !point.redo.is_empty() || point.locks.is_some() {
             let mut state = self.reader.state.write().unwrap();
-            state.release_branch_row_locks(tx.id, &point.locks);
+            if let Some(branch) = &point.locks { state.release_branch_row_locks(tx.id, branch); }
             state.live.lock_waits.notify_release(tx.id);
         }
         Ok(())

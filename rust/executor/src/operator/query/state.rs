@@ -357,7 +357,7 @@ impl<
             }
             N::Join {
                 outer, condition, ..
-            } if condition.lateral => {
+            } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Lateral(child(outer, ctx)?, None)
             }
@@ -376,7 +376,7 @@ impl<
         Box::new(match node {
             N::Join {
                 outer, condition, ..
-            } if condition.lateral => Self::Lateral(child(outer), None),
+            } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => Self::Lateral(child(outer), None),
             N::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                 outer,
                 suffix: None,
@@ -385,7 +385,10 @@ impl<
             | N::Join {
                 outer,
                 method:
-                    physical_plan::JoinMethod::NestedLoop { .. } | physical_plan::JoinMethod::Hash { .. },
+                    physical_plan::JoinMethod::NestedLoop { .. }
+                    | physical_plan::JoinMethod::PartitionLoop { .. }
+                    | physical_plan::JoinMethod::Hash { .. }
+                    | physical_plan::JoinMethod::ParameterizedHash { .. },
                 inner: physical_plan::Inner::Table(_),
                 condition:
                     physical_plan::JoinCondition {
@@ -443,6 +446,7 @@ impl<
                     | ScanAccess::Secondary {
                         key:
                             IndexSearch::Point(_)
+                            | IndexSearch::ParameterPrefix { .. }
                             | IndexSearch::SignedRange { .. }
                             | IndexSearch::Tuple(_),
                         ..
@@ -682,6 +686,12 @@ impl<
                 result
             }
             (Self::Join(child, state), N::IndexNestedLoopJoin(join)) => {
+                if state.tests.is_none()
+                    && join.condition.reuse == physical_plan::InnerReuse::CheckNonEmpty
+                    && empty_index_input(reader, &reader.prepare(&join.inner.table)?, control)?
+                {
+                    return Ok(None);
+                }
                 let tests = state
                     .tests
                     .get_or_insert_with(|| JoinState::new(&join.condition, control));
@@ -730,9 +740,13 @@ impl<
                 use physical_plan::JoinMethod;
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
+                    JoinMethod::PartitionLoop { .. } => (None, &[][..]),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
+                    JoinMethod::ParameterizedHash { outer, .. } => (None, std::slice::from_ref(outer)),
                     _ => return Err(R::invalid_row()),
                 };
+                let next_outer = pull!(child, outer);
+                let mut first = None;
                 if state.inner.is_none() {
                     use inner::{Prepared, Suspended};
                     state.inner = Some(
@@ -740,17 +754,32 @@ impl<
                             // An empty outer input never opens the first live probe.
                             reader.validate(table)?;
                             Suspended::Rescan
-                        } else if matches!(method, JoinMethod::NestedLoop { .. })
+                        } else if matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
                             && condition.reuse == physical_plan::InnerReuse::Scan
                         {
                             Suspended::Rescan
                         } else {
                             let base = Prepared::Table(reader.prepare(table)?, None);
+                            // A binding with no probe rows needs no lookup. Replay the
+                            // first row through the normal join state after the build.
+                            if matches!(method, JoinMethod::ParameterizedHash { .. }) {
+                                first = next_outer(NonZeroUsize::MIN)?;
+                                if first.is_none() {
+                                    if let Some(metrics) = control.metrics {
+                                        metrics.record_probes(node, crate::operator::ProbeStats::default());
+                                    }
+                                    return Ok(None);
+                                }
+                            }
                             let storage =
                                 base.reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
                             let storage = match method {
-                                JoinMethod::Hash { outer, inner } => storage
-                                    .with_lookup(reader, outer, *inner, control, memory, node)?,
+                                JoinMethod::Hash { inner, .. } => storage.with_lookup(
+                                    reader, slots, inner::LookupKey::Column(*inner), control, memory, node,
+                                )?,
+                                JoinMethod::ParameterizedHash { inner, .. } => storage.with_lookup(
+                                    reader, slots, inner::LookupKey::Expression(inner, eval), control, memory, node,
+                                )?,
                                 _ => storage,
                             };
                             match storage {
@@ -789,21 +818,25 @@ impl<
                     .get_or_insert_with(|| JoinState::new(condition, control));
                 let mut probes = control
                     .metrics
-                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. }))
+                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }))
                     .map(|_| crate::operator::ProbeStats::default());
                 let result = state.active.pull_with(
-                    pull!(child, outer),
+                    &mut |limit| match first.take() {
+                        Some(batch) => Ok(Some(batch)),
+                        None => next_outer(limit),
+                    },
                     probe,
                     probes.as_mut(),
                     |left, key| {
                         check()?;
                         let bounds = match key {
-                            None => ScanBounds::Full,
+                            None => inner::partition_bounds(method, left)?,
                             Some(value) => ScanBounds::PrimaryKey(
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),
                         };
-                        inner.probe(reader, table, bounds, memory, left, slots).map(ScanRows::Visible)
+                        inner.probe(reader, table, bounds, memory, left, slots)
+                            .map(ScanRows::Visible)
                     },
                     |rows, _, max| rows.read(control, max),
                     condition.output,
@@ -823,13 +856,14 @@ impl<
                     outer,
                     inner: physical_plan::Inner::Table(table),
                     predicates,
-                    test: test @ physical_plan::SubqueryTest::Exists { negated, .. },
+                    test: physical_plan::SubqueryTest::Exists { negated, .. },
+                    materialize,
                 },
             ) => {
                 use inner::{Prepared, Suspended};
                 if storage.is_none() {
                     let mut base = Prepared::Table(reader.prepare(table)?, None);
-                    if reader.cacheable(table) && test.materializes(predicates.len()) {
+                    if reader.cacheable(table) && *materialize {
                         let mut read = 0;
                         base = base.reuse(
                             reader,
@@ -874,8 +908,7 @@ impl<
                             if let Some(sample) = &mut probes {
                                 sample.loops += 1;
                             }
-                            let mut rows =
-                                input.probe(reader, table, ScanBounds::Full, memory, &left, &[])?;
+                            let mut rows = input.probe(reader, table, ScanBounds::Full, memory, &left, &[])?;
                             let pass = 'probe: loop {
                                 check()?;
                                 let Some(right) = rows.next().transpose()? else {

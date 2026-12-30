@@ -19,7 +19,7 @@
 //! the old generation.
 use super::*;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{atomic::{AtomicU16, Ordering}, Arc, Mutex, RwLock, Weak};
 
 pub type PageSource = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync>;
 // Weak references keep the Arc allocation alive. Keep the payload in
@@ -34,6 +34,7 @@ struct Slot {
 #[derive(Default)]
 pub(crate) struct Pages {
     source: std::sync::OnceLock<PageSource>,
+    populated: AtomicU16,
     slots: RwLock<BTreeMap<Key, Slot>>,
     recent: Mutex<VecDeque<Bytes>>,
 }
@@ -93,6 +94,16 @@ impl Pages {
                 slots.remove(&key);
             }
         }
+        // Foreground admission asks about discarded versions and physical
+        // dependencies on every insert. Publish absence with the directory
+        // update so empty sections need no shared lock on the read path.
+        let mut populated = 0;
+        for section in RecordSection::ALL.into_iter().filter(|s| s.paged()) {
+            if slots.range((section, 0)..=(section, u64::MAX)).next().is_some() {
+                populated |= 1 << section as u8;
+            }
+        }
+        self.populated.store(populated, Ordering::Release);
     }
 
     pub(crate) fn acknowledge(&self, records: &CheckpointRecords) {
@@ -134,7 +145,7 @@ impl Pages {
         id: TabletId,
         decode: impl FnOnce(&[u8]) -> V,
     ) -> Result<Option<V>> {
-        if !self.enabled() {
+        if !self.enabled() || self.populated.load(Ordering::Acquire) & (1 << section as u8) == 0 {
             return Ok(None);
         }
         let key = (section, id.0 >> PAGE_BITS);
@@ -159,6 +170,11 @@ impl Pages {
 
     pub(crate) fn contains_live(&self, id: TabletId) -> Result<bool> {
         Ok(self.lookup(LiveTablet, id, |_| ())?.is_some())
+    }
+
+    pub(crate) fn has_coverage_pages(&self) -> bool {
+        let coverage = (1 << PhysicalDependency as u8) | (1 << DiscardedVersion as u8);
+        self.populated.load(Ordering::Acquire) & coverage != 0
     }
 
     pub(crate) fn dependency(&self, id: TabletId) -> Result<Option<TabletPublication>> {

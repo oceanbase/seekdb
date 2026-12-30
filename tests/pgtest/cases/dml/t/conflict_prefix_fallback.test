@@ -1,0 +1,17 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE guard_stock(id int, label text, price int);
+CREATE UNIQUE INDEX guard_key ON guard_stock(id,label);
+INSERT INTO guard_stock SELECT i,'x',1 FROM generate_series(1,10000) g(i);
+ANALYZE guard_stock;
+SET LOCAL enable_indexscan = off;
+SET LOCAL enable_bitmapscan = on;
+EXPLAIN (COSTS OFF) INSERT INTO guard_stock VALUES (1,'x',10001)
+    ON CONFLICT(id,label) DO UPDATE SET price = excluded.price
+    WHERE EXISTS (SELECT 1 FROM guard_stock s WHERE s.id = excluded.price);
+INSERT INTO guard_stock VALUES (1,'x',10001),(2,'x',7)
+    ON CONFLICT(id,label) DO UPDATE SET price = excluded.price
+    WHERE EXISTS (SELECT 1 FROM guard_stock s WHERE s.id = excluded.price)
+    RETURNING id, price;
+SELECT id, price FROM guard_stock WHERE id < 3 ORDER BY id;
+ROLLBACK;

@@ -1,0 +1,60 @@
+--disable_query_log
+BEGIN;
+SET LOCAL track_io_timing = off;
+CREATE TEMP TABLE buffer_input(n bigint);
+INSERT INTO buffer_input VALUES (1), (2);
+--delimiter //
+CREATE FUNCTION buffer_plan(options text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE doc text;
+BEGIN
+  EXECUTE 'EXPLAIN (' || options || ') SELECT * FROM buffer_input b' INTO doc;
+  RETURN doc;
+END;
+$$//
+--delimiter ;
+SELECT doc LIKE '%"Planning":{"Shared Read Blocks":%' AS planning,
+       doc NOT LIKE '%Actual %' AS no_execution,
+       doc NOT LIKE '%I/O Read Time%' AS no_timing,
+       doc NOT LIKE '%Cost%' AS compact
+  FROM (SELECT buffer_plan('buffers, format json') AS doc) q;
+SELECT doc LIKE '%Shared Read Blocks:%Planning:%Shared Read Blocks:%Serialization:%Format: "text"%Shared Read Blocks:%' AS all_phases,
+       doc NOT LIKE '%I/O Read Time%' AS no_timing
+  FROM (SELECT buffer_plan('analyze, serialize, buffers, format yaml') AS doc) q;
+SELECT buffer_plan('format json') NOT LIKE '%Shared Read Blocks%' AS compact_default,
+       buffer_plan('analyze, buffers off, serialize, format yaml') NOT LIKE '%Shared Read Blocks%' AS disabled;
+-- The setting round-trips. Only measured block counts are reported.
+SET LOCAL track_io_timing = on;
+SELECT doc LIKE '%"Planning":{"Shared Read Blocks":%' AS planning,
+       doc NOT LIKE '%I/O Read Time%' AND doc NOT LIKE '%I/O Write Time%' AS no_timings
+  FROM (SELECT buffer_plan('analyze, buffers, format json') AS doc) q;
+
+-- A single-copy Gather returns the worker's own reads with its result.
+-- The same index lookup must still account for reads on leader fallback.
+CREATE TABLE gather_blocks(k int);
+INSERT INTO gather_blocks SELECT i FROM generate_series(1,512) i;
+CREATE INDEX gather_blocks_key ON gather_blocks(k);
+SET LOCAL enable_seqscan = off;
+SET LOCAL debug_parallel_query = on;
+SET LOCAL max_parallel_workers_per_gather = 1;
+SET LOCAL max_parallel_workers = 1;
+--delimiter //
+CREATE FUNCTION gather_lookup() RETURNS int LANGUAGE plpgsql PARALLEL SAFE AS $$
+DECLARE v int;
+BEGIN SELECT k INTO v FROM gather_blocks WHERE k=255; RETURN v; END;
+$$//
+CREATE FUNCTION gather_plan() RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) SELECT gather_lookup()' INTO doc;
+  RETURN doc->0->'Plan';
+END;
+$$//
+--delimiter ;
+SELECT plan->>'Workers Launched' AS launched,
+       (plan->>'Shared Read Blocks')::int > 0 AS reads
+FROM (SELECT gather_plan() AS plan) p;
+SET LOCAL max_parallel_workers = 0;
+SELECT plan->>'Workers Launched' AS launched,
+       (plan->>'Shared Read Blocks')::int > 0 AS reads
+FROM (SELECT gather_plan() AS plan) p;
+ROLLBACK;

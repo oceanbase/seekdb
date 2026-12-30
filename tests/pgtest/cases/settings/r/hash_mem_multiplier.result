@@ -1,0 +1,33 @@
+hash_mem_multiplier
+2
+QUERY PLAN
+Result
+Settings: hash_mem_multiplier = '1'
+factor
+2.5
+factor
+3.125
+hash_mem_multiplier
+2.5
+hash_mem_multiplier
+1
+hash_mem_multiplier
+1000
+hash_mem_multiplier
+1000
+hash_mem_multiplier
+1.23457
+hash_mem_multiplier
+2
+overflow
+t
+count	sum
+8196	16781316
+nested_fits
+t
+fits
+t
+count	sum
+8196	16781316
+work_mem
+64kB

@@ -29,6 +29,7 @@ pub(super) enum Detail<'a> {
     Cache(&'a executor::CacheStats),
     Rescan(&'static str, u64),
     Sort(&'a SortRun),
+    Storage(&'static str, u64),
     Runs(u64, u64),
     Sets(&'a [Grouping]),
     Targets(&'a Action),
@@ -165,6 +166,7 @@ impl Step {
                 }
             }
             Operator::Window {
+                storage,
                 definition,
                 run,
                 pass,
@@ -176,9 +178,17 @@ impl Step {
                 if *pass {
                     emit(Flag("Pass Through", true));
                 }
+                if let Some(stats) = storage {
+                    let medium = if stats.spilled { "Disk" } else { "Memory" };
+                    emit(Storage(medium, stats.bytes.div_ceil(1024)));
+                }
             }
             Operator::ReplacedAggregate(name) => emit(Text("Replaces", name)),
             Operator::Gate(test) => emit(Text("One-Time Filter", test)),
+            Operator::EmptyAggregate => {
+                emit(Text("Replaces", "Aggregate"));
+                emit(Text("One-Time Filter", "false"));
+            }
             Operator::EmptyJoin(names) => {
                 emit(Text("Replaces", &format!("Join on {names}")));
                 emit(Text("One-Time Filter", "false"));
@@ -201,7 +211,7 @@ impl Step {
                     emit(Flag("Inner Unique", true));
                 }
                 let fallback = match algorithm {
-                    Algorithm::Hash(keys) => {
+                    Algorithm::Hash(keys) | Algorithm::ParallelHash(keys) => {
                         emit(Text("Hash Cond", &conjunction(keys)));
                         Some("Hash Build Fallbacks")
                     }
@@ -278,7 +288,7 @@ impl Step {
                     emit(Rescan("SubPlan Build Fallbacks", self.fallbacks));
                 }
             }
-            Operator::Hash => {
+            Operator::Hash | Operator::ParallelHash => {
                 if self.fallbacks > 0 {
                     emit(Count("Hash Build Fallbacks", self.fallbacks));
                 }

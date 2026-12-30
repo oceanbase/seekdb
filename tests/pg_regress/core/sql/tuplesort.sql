@@ -227,12 +227,38 @@ SELECT $$
 $$ AS qry \gset
 
 -- test mark/restore with in-memory sorts
-EXPLAIN (COSTS OFF) :qry;
+SELECT plan_text ~ 'Merge Join ' AND plan_text ~ 'Merge Cond: [(]a[.]col12 = b[.]col12[)]' AS merge_on_product,
+       plan_text ~ 'Sort Key: a[.]col12' AND plan_text ~ 'Sort Key: b[.]col12' AS both_sorted,
+       plan_text !~ 'Materialize' AS direct_replay
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'qry') AS plan_text) p;
 :qry;
 
--- test mark/restore with on-disk sorts
+-- Repeat under a reduced memory budget.
 SET LOCAL work_mem = '100kB';
-EXPLAIN (COSTS OFF) :qry;
+SELECT plan_text ~ 'Merge Join ' AND plan_text ~ 'Merge Cond: [(]a[.]col12 = b[.]col12[)]' AS merge_on_product,
+       plan_text ~ 'Sort Key: a[.]col12' AND plan_text ~ 'Sort Key: b[.]col12' AS both_sorted,
+       plan_text !~ 'Materialize' AS direct_replay
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'qry') AS plan_text) p;
 :qry;
+-- Scatter eight occurrences of each key across the input.  The 64 distinct
+-- pairs for every key detect skipped or repeated rows even if totals agree.
+CREATE TEMP TABLE replay AS
+SELECT (i * 673) % 2000 AS k, i / 2000 AS n FROM generate_series(0, 15999) g(i);
+ANALYZE replay;
+SELECT $$
+    SELECT k, count(*) AS pairs, count(DISTINCT 8 * a.n + b.n) AS combinations
+    FROM replay a JOIN replay b USING (k)
+    GROUP BY k
+$$ AS replay_query \gset
 
+-- Check both merge inputs spill. Engines expose either disk usage or a spill flag.
+SELECT plan_text ~ 'Merge Join [(]actual rows=128000[.]00 loops=1[)]' AS replayed,
+       regexp_count(plan_text, 'Sort Method: [^\n]*(Disk: [1-9][0-9]*kB|[(]spilled[)])') = 2 AS both_spilled
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'replay_query') AS plan_text) p;
+SELECT count(*) AS keys, count(*) FILTER (WHERE pairs <> 64 OR combinations <> 64) AS bad_keys
+FROM (:replay_query) r;
+
+SET LOCAL work_mem = '16MB';
+SELECT count(*) AS keys, count(*) FILTER (WHERE pairs <> 64 OR combinations <> 64) AS bad_keys
+FROM (:replay_query) r;
 COMMIT;

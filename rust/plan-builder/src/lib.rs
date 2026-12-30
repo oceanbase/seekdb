@@ -19,7 +19,7 @@ mod projection;
 mod query;
 mod write;
 
-pub use expression::{build_default_assignment, build_row_assignment, build_session_expression};
+pub use expression::{build_default_assignment, build_row_assignment, build_session_assignment, build_session_expression};
 pub use optimizer::physical_planner::{build_row_expression, PlanBuildError};
 pub use projection::{build_row_projection, RowProjection};
 pub use query::{build_init, build_query, BuiltQuery, OutputColumn};

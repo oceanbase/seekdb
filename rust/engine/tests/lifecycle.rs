@@ -117,6 +117,198 @@ fn reject_missing(root: &Path, relative: &str) {
 }
 
 #[test]
+fn planning_row_bound_counts_history_without_changing_visible_scans() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [Mutation::put(b"a", b"one"), Mutation::put(b"b", b"two")]);
+    let private = db.read(id, &db.snapshot(Some(&tx)).unwrap(), None).unwrap();
+    assert!(!private.rows_at_most(1).unwrap());
+    assert!(private.rows_at_most(2).unwrap());
+    drop(private);
+    db.commit(&tx).unwrap();
+
+    let evict = test_support::flush_before_eviction(&db, id);
+    let original = db.snapshot(None).unwrap();
+    // The same two keys are still resident as well as on disk.
+    assert!(db.read(id, &original, None).unwrap().rows_at_most(2).unwrap());
+    evict(NonZeroUsize::MAX);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [
+        Mutation::delete_row(b"a", Some(b"a"), b"one"),
+        Mutation::put(b"b", b"new"),
+    ]);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let read = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    assert_eq!(read.count_rows(1).unwrap(), Some(1));
+    assert!(!read.rows_at_most(2).unwrap());
+    assert!(read.rows_at_most(4).unwrap());
+    assert_eq!(db.read(id, &original, None).unwrap().count_rows(2).unwrap(), Some(2));
+}
+
+#[test]
+fn a_logical_snapshot_can_use_published_history_after_resident_eviction() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    put(&db, id, b"old");
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, b"middle");
+    let middle = db.snapshot(None).unwrap();
+    put(&db, id, b"new");
+    flush(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [Mutation::delete_row(b"k", Some(b"k"), b"new")]);
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::compact_history(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(read(&db, id, &middle).unwrap(), b"middle");
+    assert_eq!(latest(&db, id), None);
+    drop((old, middle));
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id), None);
+    test_support::scrub(&db);
+}
+
+#[test]
+fn releasing_physical_readers_reclaims_published_rows_under_an_old_snapshot() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, &[42; 8192]);
+    let latest_reader = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    flush(&db, id);
+    db.maintain(0).unwrap();
+    assert!(test_support::resident_bytes(&db) > initial);
+    let rows = latest_reader.get_many(&[b"k"]).unwrap();
+    assert_eq!(&*rows[0].as_ref().unwrap().value, [42; 8192]);
+    drop(rows);
+    drop(latest_reader);
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(latest(&db, id).unwrap(), [42; 8192]);
+}
+
+#[test]
+fn write_admission_reclaims_published_history_only_after_reader_release() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    put(&db, id, &[42; 8192]);
+    let pinned = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    flush(&db, id);
+    let retained = test_support::resident_bytes(&db);
+    assert!(retained > initial + 4096);
+    db.set_resident_pressure(NonZeroUsize::new(initial + 4096).unwrap());
+
+    // A writer cannot reclaim the physical reader's base even under pressure.
+    db.abort(&begin(&db)).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), retained);
+    assert_eq!(&*pinned.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, [42; 8192]);
+    drop(pinned);
+
+    // No maintenance worker is running. A read-only admission leaves this
+    // work for the next writer, which can rely on the published history.
+    let reader = db.begin(Isolation::ReadCommitted, true).unwrap();
+    db.abort(&reader).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), retained);
+    let writer = begin(&db);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    write_rows(&db, &writer, id, [Mutation::put(b"k", b"new")]);
+    db.commit(&writer).unwrap();
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    assert_eq!(latest(&db, id).unwrap(), b"new");
+}
+
+#[test]
+fn deferred_eviction_shares_maintenance_turns_and_revisits_blocked_tablets() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..160).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    for &id in &ids {
+        db.write(&tx, id, Mutation::put(b"k", &[7; 512])).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    let mut readers: Vec<_> = ids.iter().map(|&id| db.read(id, &snapshot, None).unwrap()).collect();
+    db.checkpoint().unwrap();
+    let pinned = test_support::resident_bytes(&db);
+    readers.truncate(1);
+    db.maintain(0).unwrap();
+    let partial = test_support::resident_bytes(&db);
+    assert!(partial < pinned && partial > initial + 512 * 2);
+    for _ in 0..4 {
+        db.maintain(0).unwrap();
+    }
+    let blocked = test_support::resident_bytes(&db);
+    assert!(blocked > initial && blocked < partial);
+    assert_eq!(&*readers[0].get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, [7; 512]);
+    drop(readers);
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    for id in ids {
+        assert_eq!(read(&db, id, &old), None);
+        assert_eq!(read(&db, id, &snapshot).unwrap(), [7; 512]);
+    }
+}
+
+#[test]
+fn published_history_keeps_conflict_checks_for_an_active_transaction() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"old");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let held = db.snapshot(None).unwrap();
+    let reader = db.begin(Isolation::RepeatableRead, false).unwrap();
+    let old = db.snapshot(Some(&reader)).unwrap();
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    put(&db, id, b"new");
+    flush(&db, id);
+    assert_eq!(read(&db, id, &old).unwrap(), b"old");
+    db.maintain(0).unwrap();
+    assert!(test_support::resident_bytes(&db) > initial);
+    let result = db.write(&reader, id, Mutation::put(b"k", b"conflict"));
+    assert!(matches!(
+        result,
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+    ), "{result:?}");
+    db.abort(&reader).unwrap();
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    assert_eq!(read(&db, id, &held).unwrap(), b"old");
+    assert_eq!(latest(&db, id).unwrap(), b"new");
+}
+
+#[test]
 fn superseded_flush_cannot_evict_from_an_older_root() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
@@ -318,6 +510,548 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     ));
 }
 
+fn random_values(count: usize) -> Vec<[u8; 128]> {
+    let mut seed = 253u64;
+    (0..count).map(|_| {
+        std::array::from_fn(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+    }).collect()
+}
+
+#[test]
+fn memory_usage_stays_stable_during_repeated_point_reads_and_tracks_flush() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = db.memory_usage();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::insert(b"k", b"uncommitted")).unwrap();
+    let pending = db.memory_usage();
+    assert!(pending.buffered_redo_bytes > initial.buffered_redo_bytes);
+    assert!(pending.row_bytes > initial.row_bytes);
+    db.abort(&tx).unwrap();
+    assert_eq!(db.memory_usage().buffered_redo_bytes, initial.buffered_redo_bytes);
+    assert_eq!(latest(&db, id), None);
+
+    let values = random_values(1024);
+    let tx = begin(&db);
+    for (i, value) in values.iter().enumerate() {
+        db.write(&tx, id, Mutation::insert(&i.to_be_bytes(), value)).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    let committed = db.memory_usage();
+    assert_eq!(committed.buffered_redo_bytes, initial.buffered_redo_bytes);
+    assert!(committed.row_bytes > initial.row_bytes);
+
+    let snapshot = db.snapshot(None).unwrap();
+    let get = |reader: &engine::TabletRead, i: usize| {
+        let row = reader.get_many(&[&i.to_be_bytes()]).unwrap().pop().unwrap().unwrap();
+        assert_eq!(&*row.value, values[i]);
+    };
+    {
+        let first = db.read(id, &snapshot, None).unwrap();
+        let second = db.read(id, &snapshot, None).unwrap();
+        for i in (0..values.len()).cycle().take(4096) {
+            get(&first, i);
+        }
+        assert_eq!(db.memory_usage().row_bytes, committed.row_bytes);
+        assert_eq!(test_support::resident_bytes(&db), committed.row_bytes);
+        drop(first);
+        get(&second, 0);
+    }
+    assert_eq!(test_support::resident_bytes(&db), committed.row_bytes);
+
+    flush(&db, id);
+    let reader = db.read(id, &snapshot, None).unwrap();
+    for i in (0..values.len()).cycle().take(4096) {
+        get(&reader, i);
+    }
+    let flushed = db.memory_usage();
+    assert!(flushed.row_bytes < committed.row_bytes);
+    assert!(flushed.sstable_index_bytes > committed.sstable_index_bytes);
+    assert!(flushed.span_cache_bytes.unwrap() > committed.span_cache_bytes.unwrap());
+}
+
+#[test]
+fn background_merge_reclaims_dense_history_but_leaves_sparse_updates_alone() {
+    for dense in [true, false] {
+        let dir = tempdir().unwrap();
+        let db = open(dir.path(), true);
+        let id = create(&db);
+        let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
+        let values = random_values(keys.len() * 6);
+        let update = |rows: usize, batch: usize| {
+            let tx = begin(&db);
+            let data = &values[batch * keys.len()..];
+            let mut changes: Vec<_> = keys[..rows].iter().zip(data).map(|(k, v)| Mutation::put(k, v)).collect();
+            changes.push(Mutation::put(b"k", &data[0]));
+            write_rows(&db, &tx, id, changes);
+            db.commit(&tx).unwrap();
+        };
+        update(keys.len(), 0);
+        let old = db.snapshot(None).unwrap();
+        for batch in 1..6 {
+            update(if dense { keys.len() } else { 1 }, batch);
+        }
+        flush(&db, id);
+        let tx = begin(&db);
+        db.write(&tx, id, Mutation::put(b"tail", b"new")).unwrap();
+        let floor = db.commit(&tx).unwrap();
+        drop(tx);
+        flush(&db, id);
+        test_support::advance_history_floor(&db, floor);
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(read(&db, id, &old).unwrap(), values[0]);
+        drop(old);
+        db.checkpoint().unwrap();
+        drop(db);
+
+        let db = open(dir.path(), false);
+        test_support::advance_history_floor(&db, floor);
+        if dense {
+            test_support::plan_merge(&db, id, false).expect("old versions dominate the inputs")();
+        }
+        assert!(test_support::plan_merge(&db, id, false).is_none());
+        assert_eq!(latest(&db, id).unwrap(), values[5 * keys.len()]);
+        let snapshot = db.snapshot(None).unwrap();
+        let tail = db.read(id, &snapshot, None).unwrap().get_many(&[b"tail"]).unwrap();
+        assert_eq!(tail[0].as_ref().unwrap().value.as_ref(), b"new");
+    }
+}
+
+#[test]
+fn sparse_merge_skips_untouched_blocks_and_preserves_versions_after_reopen() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..4096).map(u32::to_be_bytes).collect();
+    let values = random_values(keys.len());
+    let tx = begin(&db);
+    let rows: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write_rows(&db, &tx, id, rows);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+
+    // Both runs span the middle. Only the second one deletes a row there.
+    for changes in [
+        vec![Mutation::put(&keys[0], b"first"), Mutation::put(&keys[4095], b"last")],
+        vec![
+            Mutation::put(&keys[0], b"new"),
+            Mutation::delete_row(&keys[2048], Some(&keys[2048]), &values[2048]),
+            Mutation::put(b"tail", b"added"),
+        ],
+    ] {
+        let tx = begin(&db);
+        write_rows(&db, &tx, id, changes);
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let merge = test_support::plan_merge(&db, id, true).unwrap();
+    let before = engine::thread_block_reads();
+    merge();
+    let pages = engine::thread_block_reads() - before;
+    assert!((1..64).contains(&pages), "sparse merge read {pages} pages");
+
+    let check = |db: &DatabaseStore, snapshot: &Snapshot, latest: bool| {
+        let reader = db.read(id, snapshot, None).unwrap();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Unbounded,
+            upper: Bound::Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        }).unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let expected: &[u8] = match (latest, i) {
+                (true, 0) => b"new",
+                (true, 2048) => continue,
+                (true, 4095) => b"last",
+                _ => &values[i],
+            };
+            let (actual, row) = rows.next().unwrap().unwrap();
+            assert_eq!(actual, *key);
+            assert_eq!(&*row.value, expected);
+        }
+        if latest {
+            let (key, row) = rows.next().unwrap().unwrap();
+            assert_eq!(key, b"tail");
+            assert_eq!(&*row.value, b"added");
+        }
+        assert!(rows.next().is_none());
+    };
+    check(&db, &old, false);
+    check(&db, &db.snapshot(None).unwrap(), true);
+    drop(old);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    test_support::scrub(&db);
+    check(&db, &db.snapshot(None).unwrap(), true);
+}
+
+#[test]
+fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    // Incompressible values keep the short ranges inside a large macroblock
+    // while forcing both the range and the history of one key across children.
+    let values = random_values(1024);
+    let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
+    let tx = begin(&db);
+    let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write_rows(&db, &tx, id, batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    let tag = NonZeroU64::new(77).unwrap();
+    for (i, value) in values.iter().take(96).enumerate() {
+        let version = put(&db, id, value);
+        if i == 37 {
+            let tx = begin(&db);
+            test_support::hold_snapshot(&db, &tx, tag, version);
+            db.commit(&tx).unwrap();
+        }
+    }
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let held = test_support::held_snapshot(&db, tag).unwrap();
+    assert_eq!(read(&db, id, &held).unwrap(), values[37]);
+    assert_eq!(latest(&db, id).unwrap(), values[95]);
+    let reader = db.read(id, &held, None).unwrap();
+    let result = reader.get_many(&[&keys[34], b"k\0", &keys[1010]]).unwrap();
+    assert_eq!(&*result[0].as_ref().unwrap().value, values[34]);
+    assert!(result[1].is_none());
+    assert_eq!(&*result[2].as_ref().unwrap().value, values[1010]);
+    // The versions of k straddle several microblocks. A limit counts the
+    // visible keys, even when the reverse cursor visits old versions first.
+    for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
+        let view = db.read(id, snapshot, None).unwrap();
+        for reverse in [false, true] {
+            let mut expected = [
+                (keys[1022].as_slice(), 1022),
+                (keys[1023].as_slice(), 1023),
+                (b"k".as_slice(), version),
+            ];
+            if reverse {
+                expected.reverse();
+            }
+            for limit in [0, 1, 2, 3, 4] {
+                let mut rows = view.scan(ScanRange {
+                    lower: Bound::Excluded(&keys[1021]),
+                    upper: Bound::Included(b"k"),
+                    reverse,
+                    limit,
+                }).unwrap();
+                for &(key, index) in expected.iter().take(limit) {
+                    let (actual, row) = rows.next().unwrap().unwrap();
+                    assert_eq!(actual, key);
+                    assert_eq!(&*row.value, values[index]);
+                }
+                assert!(rows.next().is_none());
+                assert!(rows.next().is_none());
+            }
+        }
+    }
+    for (lo, hi) in [(31, 95), (339, 600), (4, 1000)] {
+        for reverse in [false, true] {
+            let before = engine::thread_block_reads();
+            let mut rows = reader.scan(ScanRange {
+                lower: Bound::Excluded(&keys[lo]),
+                upper: Bound::Included(&keys[hi]),
+                reverse,
+                limit: usize::MAX,
+            }).unwrap();
+            for i in 0..hi - lo {
+                let j = if reverse { hi - i } else { lo + 1 + i };
+                let (key, row) = rows.next().unwrap().unwrap();
+                assert_eq!(key, keys[j]);
+                assert_eq!(&*row.value, values[j]);
+            }
+            assert!(rows.next().is_none());
+            if lo == 31 {
+                let pages = engine::thread_block_reads() - before;
+                assert!((1..8).contains(&pages), "short scan read {pages} pages");
+            }
+        }
+    }
+}
+
+#[test]
+fn binary_scan_keys_survive_batch_refills_and_alternating_consumers() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..768).map(|i| {
+        // Keys share a prefix across children. Adjacent pairs differ only by a trailing zero.
+        let mut key = b"tenant\0shared\xff".to_vec();
+        key.extend_from_slice(&(i / 2).to_be_bytes());
+        key.resize(key.len() + (i / 2 % 37) as usize, (i / 2) as u8);
+        if i / 2 % 101 == 0 { key.extend_from_slice(&[0; 1024]); }
+        if i % 2 == 1 { key.push(0); }
+        key
+    }).collect();
+    for start in [0, 1] {
+        let tx = begin(&db);
+        for key in keys.iter().skip(start).step_by(2) {
+            db.write(&tx, id, Mutation::put(key, key)).unwrap();
+        }
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let reader = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for pair in keys.chunks_exact(2) {
+        let mut missing = pair[1].clone();
+        missing.push(0);
+        let rows = reader.get_many(&[&pair[1], &missing, &pair[0], &pair[1]]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, pair[1]);
+        assert!(rows[1].is_none());
+        assert_eq!(&*rows[2].as_ref().unwrap().value, pair[0]);
+        assert_eq!(rows[3].as_ref().unwrap().value, rows[0].as_ref().unwrap().value);
+    }
+    for reverse in [false, true] {
+        let mut scan = reader.scan(ScanRange {
+            lower: Bound::Excluded(&keys[7]),
+            upper: Bound::Included(&keys[757]),
+            reverse,
+            limit: usize::MAX,
+        }).unwrap();
+        let mut saved = Vec::new();
+        for offset in 0..750 {
+            let index = if reverse { 757 - offset } else { 8 + offset };
+            if offset % 17 == 0 {
+                saved.push((index, scan.next().unwrap().unwrap()));
+            } else {
+                assert_eq!(scan.next_with(|key, _, value| {
+                    assert_eq!(key, keys[index]);
+                    assert_eq!(value, keys[index]);
+                }).unwrap(), Some(()));
+            }
+        }
+        assert!(scan.next().is_none());
+        for (index, (key, row)) in saved {
+            assert_eq!(key, keys[index]);
+            assert_eq!(&*row.value, keys[index]);
+        }
+    }
+}
+
+#[test]
+fn scan_interleaves_memory_pages_with_disk_rows_and_keeps_saved_rows() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..600).map(u32::to_be_bytes).collect();
+    let tx = begin(&db);
+    for i in (0..600).step_by(2) {
+        db.write(&tx, id, Mutation::put(&keys[i], b"base")).unwrap();
+    }
+    let base = db.commit(&tx).unwrap();
+    flush(&db, id);
+    let tx = begin(&db);
+    for (i, key) in keys.iter().enumerate() {
+        if i % 10 == 0 {
+            db.write(&tx, id, Mutation::delete_row(key, Some(key), b"base")).unwrap();
+        } else if i % 2 != 0 || i % 6 == 0 {
+            db.write(&tx, id, Mutation::put(key, b"recent")).unwrap();
+        }
+    }
+    let recent = db.commit(&tx).unwrap();
+    let view = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for reverse in [false, true] {
+        let mut order: Vec<_> = (12..571).filter(|i| i % 10 != 0).collect();
+        if reverse { order.reverse(); }
+        let mut scan = view.scan(ScanRange {
+            lower: Bound::Included(&keys[12]),
+            upper: Bound::Excluded(&keys[571]),
+            reverse,
+            limit: 461,
+        }).unwrap();
+        let check = |pos: usize, key: &[u8], version, value: &[u8]| {
+            let i = order[pos];
+            let (v, bytes) = if i % 2 == 0 && i % 6 != 0 {
+                (base, b"base".as_slice())
+            } else {
+                (recent, b"recent".as_slice())
+            };
+            assert_eq!(key, keys[i]);
+            assert_eq!(version, engine::ScanVersion::Committed { version: v });
+            assert_eq!(value, bytes);
+        };
+        let saved = scan.next().unwrap().unwrap();
+        for pos in 1..130 {
+            assert_eq!(scan.next_with(|key, version, value| {
+                check(pos, key, version, value);
+                pos
+            }).unwrap(), Some(pos));
+        }
+        let (key, value) = scan.next().unwrap().unwrap();
+        assert_eq!(key, keys[order[130]]);
+        assert!(!value.value.is_empty());
+        let mut seen = 131;
+        scan.try_for_each_row(|key, version, value| {
+            check(seen, key, version, value);
+            seen += 1;
+            Ok::<_, engine::TabletError>(())
+        }).unwrap();
+        assert_eq!(seen, 461);
+        assert_eq!(saved.0, keys[order[0]]);
+        assert_eq!(&*saved.1.value, b"recent");
+    }
+}
+
+#[test]
+fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let values = random_values(256);
+    let keys: Vec<_> = (0u32..256).map(|i| (2 * i).to_be_bytes()).collect();
+    let tx = begin(&db);
+    for (key, value) in keys.iter().zip(&values) {
+        db.write(&tx, id, Mutation::put(key, value)).unwrap();
+    }
+    let original = db.commit(&tx).unwrap();
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    for i in (0..256).step_by(3) {
+        db.write(&tx, id, Mutation::delete_row(&keys[i], Some(&keys[i]), &values[i])).unwrap();
+    }
+    db.write(&tx, id, Mutation::put(&keys[5], b"changed")).unwrap();
+    let changed = db.commit(&tx).unwrap();
+    let latest = db.snapshot(None).unwrap();
+
+    for on_disk in [false, true] {
+        if on_disk { flush(&db, id); }
+        for (snapshot, current) in [(&old, false), (&latest, true)] {
+            let read = db.read(id, snapshot, None).unwrap();
+            for reverse in [false, true] {
+                let range = |limit| ScanRange {
+                    lower: Bound::Excluded(&keys[2]),
+                    upper: Bound::Included(&keys[249]),
+                    reverse,
+                    limit,
+                };
+                let mut expected: Vec<_> = (3..=249).filter(|i| !current || i % 3 != 0).collect();
+                if reverse { expected.reverse(); }
+                for limit in [0, 1, 137, usize::MAX] {
+                    let check = |i: usize, key: &[u8], version, value: &[u8]| {
+                        let (v, bytes) = if current && i == 5 {
+                            (changed, b"changed".as_slice())
+                        } else {
+                            (original, values[i].as_slice())
+                        };
+                        assert_eq!(key, keys[i]);
+                        assert_eq!(value, bytes);
+                        assert_eq!(version, engine::ScanVersion::Committed { version: v });
+                    };
+                    let mut seen = 0;
+                    read.scan(range(limit)).unwrap().try_for_each_row(|key, version, value| {
+                        check(expected[seen], key, version, value);
+                        seen += 1;
+                        Ok::<_, engine::TabletError>(())
+                    }).unwrap();
+                    assert_eq!(seen, expected.len().min(limit));
+                    let mut scan = read.scan(range(limit)).unwrap();
+                    for &i in expected.iter().take(limit) {
+                        let row = scan.next_with(|key, version, value| check(i, key, version, value)).unwrap();
+                        assert!(row.is_some());
+                    }
+                    assert!(scan.next_with(|_, _, _| unreachable!()).unwrap().is_none());
+                    assert!(scan.next().is_none());
+                }
+                for resume in [false, true] {
+                    let mut scan = read.scan(range(8)).unwrap();
+                    if resume {
+                        assert_eq!(scan.next().unwrap().unwrap().0, keys[expected[0]]);
+                    }
+                    let mut seen = 0;
+                    let result = scan.try_for_each_row(|key, _, _| {
+                        assert_eq!(key, keys[expected[seen + usize::from(resume)]]);
+                        seen += 1;
+                        if seen == 3 { Err(engine::TabletError::InvalidExport) } else { Ok(()) }
+                    });
+                    assert!(matches!(result, Err(engine::TabletError::InvalidExport)));
+                    assert_eq!(seen, 3);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn snapshot_scans_skip_superseded_overflow_values_across_tables() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let old_value = vec![42; 512 * 1024];
+    put(&db, id, &old_value);
+    let old = db.snapshot(None).unwrap();
+    flush(&db, id);
+    put(&db, id, b"replacement");
+    flush(&db, id);
+    let current = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::delete_row(b"k", Some(b"k"), b"replacement")).unwrap();
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let deleted = db.snapshot(None).unwrap();
+
+    for (snapshot, expected) in [
+        (&current, Some(b"replacement".as_slice())),
+        (&deleted, None),
+        (&old, Some(old_value.as_slice())),
+    ] {
+        let before = engine::thread_block_reads();
+        assert_eq!(read(&db, id, snapshot).as_deref(), expected);
+        let pages = engine::thread_block_reads() - before;
+        // Only the old snapshot should fetch the 512 KiB overflow value.
+        assert_eq!(pages >= 64, expected == Some(old_value.as_slice()), "{pages} pages");
+
+        for reverse in [false, true] {
+            let view = db.read(id, snapshot, None).unwrap();
+            let mut visited = 0;
+            view.scan(ScanRange {
+                lower: Bound::Unbounded,
+                upper: Bound::Unbounded,
+                reverse,
+                limit: 1,
+            }).unwrap().try_for_each_row(|key, _, value| {
+                assert_eq!(key, b"k");
+                assert_eq!(Some(value), expected);
+                visited += 1;
+                Ok::<_, engine::TabletError>(())
+            }).unwrap();
+            assert_eq!(visited, usize::from(expected.is_some()));
+            let before = engine::thread_block_reads();
+            let mut rows = view.scan(ScanRange {
+                lower: Bound::Unbounded,
+                upper: Bound::Unbounded,
+                reverse,
+                limit: 1,
+            }).unwrap();
+            if let Some(value) = expected {
+                let (key, row) = rows.next().unwrap().unwrap();
+                assert_eq!(key, b"k");
+                assert_eq!(&*row.value, value);
+            }
+            assert!(rows.next().is_none());
+            let pages = engine::thread_block_reads() - before;
+            // The 512 KiB value alone occupies at least 64 counted 8 KiB pages.
+            assert_eq!(pages >= 64, expected == Some(old_value.as_slice()), "{pages} pages");
+        }
+    }
+}
+
 #[test]
 fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
     let dir = tempdir().unwrap();
@@ -427,6 +1161,14 @@ fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
             rows[0].as_ref().unwrap().value.as_ref(),
             columns(&[(1, Some(b"same")), (3, Some(b""))])
         );
+        let mut scan = projected.scan(ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: true, limit: 1,
+        }).unwrap();
+        assert_eq!(scan.next_with(|key, _, value| {
+            assert_eq!(key, b"k");
+            assert_eq!(value, columns(&[(1, Some(b"same")), (3, Some(b""))]));
+        }).unwrap(), Some(()));
+        assert!(scan.next().is_none());
     };
     verify(&db);
     db.checkpoint().unwrap();
@@ -691,6 +1433,29 @@ fn savepoint_and_final_decision_survive_independent_flushes_and_merges() {
 }
 
 #[test]
+fn a_lower_resident_threshold_wakes_writeback_before_the_next_timed_pass() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(open(dir.path(), true));
+    let id = create(&db);
+    put(&db, id, b"initial");
+    let interval = Duration::from_secs(120);
+    db.maintain_with_interval(0, interval).unwrap();
+    let worker = db.start_maintenance("pressure", move || (interval, 2)).unwrap();
+    // Reconfigure after the WAL callback was installed. A small write is
+    // below both the normal WAL trigger and the default resident threshold.
+    db.set_resident_pressure(NonZeroUsize::new(4096).unwrap());
+    put(&db, id, &[1; 8192]);
+    let version = put(&db, id, &[2; 8192]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !test_support::flush_coverage(&db, id).is_some_and(|through| through >= version) {
+        assert!(Instant::now() < deadline, "pressure did not trigger writeback");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(worker);
+    assert_eq!(latest(&db, id).unwrap(), [2; 8192]);
+}
+
+#[test]
 fn foreground_commits_and_snapshot_reads_progress_during_background_flush() {
     let dir = tempdir().unwrap();
     let db = Arc::new(open(dir.path(), true));
@@ -790,6 +1555,85 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
             assert_eq!(seen, 2);
             db.checkpoint().unwrap();
         }
+    }
+}
+
+#[test]
+fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
+    use storage_row::{Column, Encoder, Layout, StorageType};
+
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let column = |id, storage_type| Column {
+        id, storage_type, nullable: id == 18, added: 0, dropped: None, missing: None,
+    };
+    let layout = Layout::new(0, vec![
+        column(16, StorageType::I64),
+        column(17, StorageType::Bytes),
+        column(18, StorageType::Bytes),
+        column(19, StorageType::I64),
+    ]).unwrap();
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.stage_layout(&tx, id, Some(&layout)).unwrap();
+    db.commit(&tx).unwrap();
+
+    let image = |n: u64, full: bool| {
+        let mut row = Encoder::with_capacity(128);
+        if full {
+            row.push(17, Some(&[n as u8; 64])).unwrap();
+        }
+        let value: Option<&[u8]> = match n % 3 {
+            0 => None,
+            1 => Some(b""),
+            _ => Some(b"present"),
+        };
+        row.push(18, value).unwrap();
+        row.push(19, Some(&n.to_le_bytes())).unwrap();
+        row.finish_image(0).unwrap()
+    };
+    let tx = begin(&db);
+    for n in 0u64..512 {
+        db.write(&tx, id, Mutation::put(&n.to_be_bytes(), &image(n, true))).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, Some(&[18, 19])).unwrap();
+    for reverse in [false, true] {
+        let lower = 31u64.to_be_bytes();
+        let upper = 384u64.to_be_bytes();
+        let range = || ScanRange {
+            lower: Bound::Excluded(&lower),
+            upper: Bound::Included(&upper),
+            reverse,
+            limit: 200,
+        };
+        let mut visited = 0u64;
+        reader.scan(range()).unwrap().try_for_each_row(|key, _, value| {
+            let n = if reverse { 384 - visited } else { 32 + visited };
+            assert_eq!(key, n.to_be_bytes());
+            assert_eq!(value, image(n, false));
+            visited += 1;
+            Ok::<_, engine::TabletError>(())
+        }).unwrap();
+        assert_eq!(visited, 200);
+        let mut keys = reader.scan_keys(range()).unwrap();
+        let mut rows = reader.scan(range()).unwrap();
+        for i in 0u64..200 {
+            let n = if reverse { 384 - i } else { 32 + i };
+            assert_eq!(keys.next().unwrap().unwrap(), n.to_be_bytes());
+            let (key, row) = rows.next().unwrap().unwrap();
+            assert_eq!(key, n.to_be_bytes());
+            assert_eq!(&*row.value, image(n, false));
+        }
+        assert!(keys.next().is_none());
+        assert!(rows.next().is_none());
     }
 }
 
@@ -1087,7 +1931,7 @@ fn a_stalled_tablet_bounds_writes_without_blocking_rollback_or_other_tablets() {
     let db = open(dir.path(), true);
     let id = create(&db);
     let other = create(&db);
-    test_support::set_resident_pressure(&db, NonZeroUsize::MIN);
+    db.set_resident_pressure(NonZeroUsize::MIN);
     put(&db, id, b"a");
     let snapshot = db.snapshot(None).unwrap();
     let old = db.read(id, &snapshot, None).unwrap();
@@ -2145,6 +2989,328 @@ fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
     let db = open(root.path(), false).bind(5);
     let position = db.sequence_position(key).unwrap().unwrap();
     assert_eq!((position.value, position.called, position.log_cnt), (3, true, 0));
+}
+
+#[test]
+fn point_lookups_skip_absent_binary_keys_after_recovery() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let values = random_values(16_384);
+    let keys: Vec<_> = (0u32..16_384).map(|i| (i * 2).to_be_bytes()).collect();
+    let tx = begin(&db);
+    let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write_rows(&db, &tx, id, batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    let before = engine::thread_block_reads();
+    // Spread cold misses across many different children. Repeating misses
+    // within a tiny hot set could let the data cache hide a missing filter.
+    for i in (0u32..16_384).step_by(32) {
+        let key = (2 * i + 1).to_be_bytes();
+        assert!(reader.get_many(&[&key]).unwrap()[0].is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "512 absent keys read {pages} pages");
+    // Revisit a subset that fits the small file-local cache.
+    let hot = keys.iter().zip(&values).take(512);
+    for (key, expected) in hot.clone() {
+        let rows = reader.get_many(&[key]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
+    }
+
+    // Reusing the verified bytes must not cache a previous query's projection.
+    let before = engine::thread_block_reads();
+    for (key, expected) in hot.rev() {
+        let rows = reader.get_many(&[key]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
+    }
+    assert_eq!(engine::thread_block_reads(), before);
+}
+
+#[test]
+fn competing_single_inserts_share_one_chain_and_recover_one_winner() {
+    const WRITERS: usize = 8;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let start = std::sync::Barrier::new(WRITERS);
+    let winners = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..WRITERS).map(|i| {
+            let db = &db;
+            let start = &start;
+            scope.spawn(move || {
+                let tx = begin(db);
+                start.wait();
+                let value = i.to_be_bytes();
+                match db.write(&tx, id, Mutation::insert(b"k", &value)) {
+                    Ok(()) => {
+                        db.commit(&tx).unwrap();
+                        Some(value)
+                    }
+                    Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+                        TxFailure::DuplicateKey { .. } | TxFailure::Conflict | TxFailure::StaleWrite,
+                    ))) => {
+                        db.abort(&tx).unwrap();
+                        None
+                    }
+                    other => panic!("unexpected insert result {other:?}"),
+                }
+            })
+        }).collect();
+        jobs.into_iter().filter_map(|j| j.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(winners.len(), 1);
+    assert_eq!(latest(&db, id).unwrap(), winners[0]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+    assert_eq!(latest(&open(dir.path(), false), id).unwrap(), winners[0]);
+}
+
+#[test]
+fn concurrent_points_find_wide_keys_after_recovery() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    // Wide end keys spread this small data set over multiple index pages.
+    let keys: Vec<_> = (1..=128u8).map(|i| vec![i; 4096]).collect();
+    let batch: Vec<_> = keys.iter().map(|key| Mutation::put(key, &key[..1])).collect();
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, batch);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let start = std::sync::Barrier::new(4);
+    thread::scope(|scope| {
+        for stride in [1, 17, 31, 127] {
+            let (db, keys, start) = (&db, &keys, &start);
+            scope.spawn(move || {
+                let snapshot = db.snapshot(None).unwrap();
+                let reader = db.read(id, &snapshot, None).unwrap();
+                start.wait();
+                for i in 0..keys.len() {
+                    let key = &keys[i * stride % keys.len()];
+                    let rows = reader.get_many(&[key]).unwrap();
+                    assert_eq!(&*rows[0].as_ref().unwrap().value, &key[..1]);
+                }
+                let reverse = stride > 17;
+                let mut scan = reader.scan(ScanRange {
+                    lower: Bound::Included(&keys[2]),
+                    upper: Bound::Excluded(&keys[125]),
+                    reverse,
+                    limit: usize::MAX,
+                }).unwrap();
+                drop(reader);
+                for i in 2..125 {
+                    let expected = &keys[if reverse { 126 - i } else { i }];
+                    assert_eq!(scan.next_with(|key, _, value| {
+                        assert_eq!(key, expected);
+                        assert_eq!(value, &expected[..1]);
+                    }).unwrap(), Some(()));
+                }
+                assert!(scan.next().is_none());
+            });
+        }
+    });
+}
+
+#[test]
+fn repeated_scans_keep_retirement_relative_to_the_pinned_snapshot() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"before");
+    flush(&db, id);
+    let before = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    let scan = |reader: &engine::TabletRead| {
+        reader.scan(ScanRange {
+            lower: Bound::Unbounded,
+            upper: Bound::Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        }).unwrap().map(|row| row.unwrap().1.value.to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!(scan(&before), [b"before".to_vec()]);
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    let after = db.read(id, &db.snapshot(None).unwrap(), None).unwrap();
+    for _ in 0..2 {
+        assert!(scan(&after).is_empty());
+        assert_eq!(scan(&before), [b"before".to_vec()]);
+    }
+}
+
+#[test]
+fn physical_scans_respect_snapshot_coverage_and_transaction_lifetime() {
+    use engine::ScanVersion::{Committed, OwnWrite};
+
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let base = Committed { version: put(&db, id, b"base") };
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let range = || ScanRange {
+        lower: Bound::Included(b"k".as_slice()),
+        upper: Bound::Included(b"k".as_slice()),
+        reverse: false,
+        limit: 2,
+    };
+    let check = |snapshot: &Snapshot, expected: &[u8], expected_version| {
+        let mut rows = db.read(id, snapshot, None).unwrap().scan(range()).unwrap();
+        assert_eq!(rows.next_with(|key, version, value| {
+            assert_eq!(version, expected_version);
+            assert_eq!(key, b"k");
+            assert_eq!(value, expected);
+        }).unwrap(), Some(()));
+        assert!(rows.next().is_none());
+    };
+    check(&old, b"base", base);
+    let mut invalid = db.read(id, &old, None).unwrap()
+        .scan(ScanRange { lower: Bound::Included(b"z"), ..range() }).unwrap();
+    assert!(invalid.next().unwrap().is_err());
+    assert!(invalid.next().is_none());
+
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"mine")).unwrap();
+    let own = db.snapshot(Some(&tx)).unwrap();
+    check(&own, b"mine", OwnWrite);
+    check(&old, b"base", base);
+    let reader = db.read(id, &own, None).unwrap();
+    let mut pending = reader.scan(range()).unwrap();
+    let committed = Committed { version: db.commit(&tx).unwrap() };
+    assert!(reader.scan(range()).is_err());
+    assert!(pending.next().unwrap().is_err());
+    check(&db.snapshot(None).unwrap(), b"mine", committed);
+    flush(&db, id);
+    check(&old, b"base", base);
+    check(&db.snapshot(None).unwrap(), b"mine", committed);
+}
+
+#[test]
+fn point_batches_distinguish_published_rows_and_own_writes() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"base");
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let check = |snapshot: &Snapshot, expected: &[u8]| {
+        let reader = db.read(id, snapshot, None).unwrap();
+        let rows = reader.get_many(&[b"k", b"gap", b"k"]).unwrap();
+        assert_eq!(&*rows[0].as_ref().unwrap().value, expected);
+        assert!(rows[1].is_none());
+        assert_eq!(&*rows[2].as_ref().unwrap().value, expected);
+    };
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"mine")).unwrap();
+    check(&db.snapshot(Some(&tx)).unwrap(), b"mine");
+    check(&old, b"base");
+    db.commit(&tx).unwrap();
+    check(&db.snapshot(None).unwrap(), b"mine");
+    check(&old, b"base");
+}
+
+#[test]
+fn owner_changes_follow_flush_and_savepoint_rollback() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"k", b"first")).unwrap();
+    let snapshot = db.snapshot(Some(&tx)).unwrap();
+    let start = snapshot.current_write_position().unwrap();
+    db.savepoint_named(&tx, b"keep").unwrap();
+    db.write(&tx, id, Mutation::delete_row(b"k", Some(b"k"), b"first")).unwrap();
+    flush(&db, id);
+    assert!(snapshot.changed_since(id, b"k", start).unwrap());
+    assert!(snapshot.deleted_since(id, b"k", start).unwrap());
+    db.rollback_to_named(&tx, b"keep").unwrap();
+    assert!(!snapshot.changed_since(id, b"k", start).unwrap());
+    db.write(&tx, id, Mutation::put(b"k", b"last")).unwrap();
+    assert!(snapshot.changed_since(id, b"k", start).unwrap());
+    assert!(!snapshot.deleted_since(id, b"k", start).unwrap());
+    assert_eq!(read(&db, id, &snapshot).unwrap(), b"first");
+    db.commit(&tx).unwrap();
+    assert_eq!(latest(&db, id).unwrap(), b"last");
+}
+
+#[test]
+fn overwrite_statements_preserve_conflicts_and_release_reservations() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    let seed = begin(&db);
+    write_rows(&db, &seed, id, [Mutation::put(b"a", b"old"), Mutation::put(b"k", b"base")]);
+    db.commit(&seed).unwrap();
+
+    let owner = begin(&db);
+    write_rows(&db, &owner, id, [Mutation::put(b"k", b"mine"), Mutation::put(b"a", b"first")]);
+    let rival = begin(&db);
+    let statement = db.begin_statement(&rival).unwrap();
+    let before = test_support::resident_bytes(&db);
+    assert!(matches!(
+        db.write_in_statement(&rival, &statement, id.into(), Mutation::put(b"a", b"conflict")),
+        Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)))
+    ));
+    db.end_statement(&rival, &statement, true).unwrap();
+    db.abort(&rival).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), before);
+    assert_eq!(latest(&db, id).unwrap(), b"base");
+
+    // A partial hit must reserve the missing key and charge each version once.
+    write_rows(&db, &owner, id, [Mutation::put(b"a", b"last"), Mutation::put(b"b", b"new")]);
+    db.commit(&owner).unwrap();
+    flush(&db, id);
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, None).unwrap();
+    let rows = reader.get_many(&[b"k", b"b", b"a"]).unwrap();
+    let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
+    assert_eq!(values, [b"mine".as_slice(), b"new", b"last"]);
+}
+
+#[test]
+fn mixed_statement_repeated_keys_publish_in_input_order_and_release_all_versions() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let initial = test_support::resident_bytes(&db);
+    let tx = begin(&db);
+    write_rows(&db, &tx, id, [Mutation::put(b"b", b"seed")]);
+    write_rows(&db, &tx, id, [
+        Mutation::put(b"c", b"first"),
+        Mutation::put(b"b", b"middle"),
+        Mutation::put(b"a", b"new"),
+        Mutation::put(b"c", b"last"),
+        Mutation::put(b"b", b"final"),
+    ]);
+    db.commit(&tx).unwrap();
+    for flushed in [false, true] {
+        if flushed {
+            flush(&db, id);
+            assert_eq!(test_support::resident_bytes(&db), initial);
+        }
+        let snapshot = db.snapshot(None).unwrap();
+        let reader = db.read(id, &snapshot, None).unwrap();
+        let rows = reader.get_many(&[b"a", b"b", b"c"]).unwrap();
+        let values: Vec<_> = rows.iter().map(|row| row.as_ref().unwrap().value.as_ref()).collect();
+        assert_eq!(values, [b"new".as_slice(), b"final", b"last"]);
+    }
 }
 
 #[test]

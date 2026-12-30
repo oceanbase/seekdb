@@ -25,6 +25,7 @@ mod runtime;
 mod schema;
 mod create_as;
 mod routine;
+mod invocation;
 mod sql_body;
 mod restricted;
 mod extension;
@@ -218,6 +219,9 @@ impl Session {
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<::ddl::host::IndexBuild>)> {
         use ::ddl::host::{StatementOptions, Outcome};
+        if self.procedural_argument.get() {
+            return Err(sql_error::unsupported());
+        }
         if command.creates_temporary_type() {
             self.check_restricted("create a type in a temporary schema")?;
         }

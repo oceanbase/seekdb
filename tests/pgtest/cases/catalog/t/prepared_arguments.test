@@ -1,0 +1,72 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION make_pair(int, int) RETURNS int[] LANGUAGE plpgsql PARALLEL SAFE AS $$
+DECLARE pair int[];
+BEGIN
+  pair[1] := $1;
+  pair[2] := $2;
+  RETURN pair;
+END$$//
+--delimiter ;
+CREATE TABLE prepared_pairs (tag text, pair int[]);
+INSERT INTO prepared_pairs VALUES ('one', ARRAY[1,2]);
+CREATE SEQUENCE argument_calls;
+PREPARE match_pair(text, int[]) AS SELECT * FROM prepared_pairs WHERE tag = $1 AND pair = $2;
+EXPLAIN (COSTS OFF) EXECUTE match_pair('one', make_pair(nextval('argument_calls')::int, 2));
+BEGIN READ ONLY;
+EXECUTE match_pair('one', make_pair(1, 2));
+ROLLBACK;
+DEALLOCATE match_pair;
+
+PREPARE reuse_pair(text, int[]) AS SELECT $1 AS label, $2 AS pair, $2 AS reused;
+EXECUTE reuse_pair(nextval('argument_calls')::text, make_pair(nextval('argument_calls')::int, NULL));
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+  EXECUTE reuse_pair('two', make_pair(2, nextval('argument_calls')::int));
+-- Validate all argument types before evaluating any volatile input.
+--error 42804
+EXECUTE reuse_pair(nextval('argument_calls')::text, 3);
+--error 0A000
+EXECUTE reuse_pair(nextval('argument_calls')::text, generate_series(1, 2));
+SELECT last_value FROM argument_calls;
+--error 22012
+EXECUTE reuse_pair('bad', make_pair(3, 1/0));
+EXECUTE reuse_pair('ok', make_pair(3, 4));
+DEALLOCATE reuse_pair;
+DROP SEQUENCE argument_calls;
+DROP TABLE prepared_pairs;
+DROP FUNCTION make_pair(int, int);
+
+-- Argument evaluation does not support writes through nested commands.
+CREATE TABLE argument_effects(n int);
+--delimiter //
+CREATE FUNCTION sql_enqueue() RETURNS int LANGUAGE sql AS 'INSERT INTO argument_effects VALUES (51); SELECT 51'//
+CREATE FUNCTION call_enqueue() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE n int;
+BEGIN
+  SELECT sql_enqueue() INTO n;
+  RETURN n;
+END$$//
+CREATE FUNCTION writable_cte() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE v int;
+BEGIN
+  EXECUTE 'WITH x AS (INSERT INTO argument_effects VALUES (42) RETURNING n) SELECT n FROM x' INTO v;
+  RETURN v;
+END$$//
+--delimiter ;
+PREPARE read_parameter(int) AS SELECT $1;
+--error 0A000
+EXPLAIN (COSTS OFF) EXECUTE read_parameter(sql_enqueue());
+--error 0A000
+EXECUTE read_parameter(call_enqueue());
+--error 0A000
+EXPLAIN (COSTS OFF) EXECUTE read_parameter(writable_cte());
+--error 0A000
+EXECUTE read_parameter(writable_cte());
+SELECT count(*) FROM argument_effects;
+INSERT INTO argument_effects VALUES (1);
+SELECT n FROM argument_effects;
+DEALLOCATE read_parameter;
+DROP FUNCTION writable_cte();
+DROP FUNCTION call_enqueue();
+DROP FUNCTION sql_enqueue();
+DROP TABLE argument_effects;

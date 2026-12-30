@@ -22,7 +22,6 @@ mod log;
 mod metadata;
 pub use metadata::MetadataKey;
 mod redo;
-pub use mvcc::TabletMemory;
 mod mvcc;
 mod recovery;
 mod txn;
@@ -41,6 +40,7 @@ pub use mvcc::{
 };
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
+    MemoryUsage, ResidentPressure,
     AdvisoryActivity, AdvisoryKey, AdvisoryScope, RowLockMode,
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     BaseRow, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,

@@ -1,0 +1,43 @@
+QUERY PLAN
+Seq Scan on bounded slots
+  Filter: (span = '[1,3)'::int4range)
+QUERY PLAN
+Result
+  Replaces: Scan on slots
+  One-Time Filter: false
+QUERY PLAN
+Seq Scan on open_end slots
+  Filter: ('[2,)'::int4range = span)
+span
+[1,3)
+[1,3)
+count
+0
+span
+[2,)
+span
+empty
+empty
+span
+[1,3)
+[1,3)
+span
+[2,)
+count
+0
+canonical	different	unknown_result
+t	f	NULL
+unbounded	finite
+f	f
+count
+2
+count
+2
+count
+1
+count
+2
+count
+0
+v
+[1,3)
