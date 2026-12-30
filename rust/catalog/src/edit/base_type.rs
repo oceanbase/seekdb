@@ -100,6 +100,7 @@ impl CatalogEdit<'_> {
         arg: Oid,
         result: Oid,
         symbol: &str,
+        cost: f32,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("use language internal"));
@@ -112,7 +113,7 @@ impl CatalogEdit<'_> {
             return Err(Error::FunctionExists(name.table.into()));
         }
         let row = Proc {
-            procost: 1.0f32.into(), prorows: 0.0f32.into(), protrftypes: None,
+            procost: cost.into(), prorows: 0.0f32.into(), protrftypes: None,
             oid: w.oid()?,
             proname: name.table.into(),
             pronamespace: ns.oid,

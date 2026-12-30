@@ -10,6 +10,10 @@ a	folded	coerced
 ABC	abc	abc
 a	coerced
 1	1
+proname	procost
+ri_ctext_in	8
+ri_ctext_out	1
+ri_ioint_in	3
 typname	typtype	typisdefined	typinput	typoutput
 ri_ctext	b	t	ri_ctext_in	ri_ctext_out
 ri_ioint	b	t	ri_ioint_in	ri_ioint_out

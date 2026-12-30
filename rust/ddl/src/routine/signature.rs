@@ -112,7 +112,7 @@ pub(super) fn parameters(
         .body
         .as_ref()
         .filter(|body| !body.internal && !body.plpgsql);
-    let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.plpgsql);
+    let allow_polymorphic = syntax.body.as_ref().is_some_and(|body| body.plpgsql);
     for (node, input, output) in syntax.parameter_types() {
         if syntax.args.len() == 1
             && syntax.body.as_ref().is_some_and(|body| {
@@ -147,6 +147,12 @@ pub(super) fn parameters(
             binding::declaration::identity_type(resolver, node)?
         } else if let Some(ty) = referenced_column_type(resolver, node, true, notices)? {
             ty
+        } else if syntax.body.is_none() {
+            // An existing function can have pseudo-type arguments such as cstring.
+            match binding::declaration::declared_type_oid(resolver, node)? {
+                Some(oid) if oid.pseudo() => oid.sql_type(),
+                _ => signature_type(resolver, node)?,
+            }
         } else if let Some(body) = sql_body {
             match binding::declaration::declared_type_oid(resolver, node)? {
                 Some(oid) if oid.family().is_some() => {

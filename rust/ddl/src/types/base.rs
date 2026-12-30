@@ -58,7 +58,8 @@ impl<S: SchemaChange> Ddl<'_, S> {
         arg: Oid,
         result: Oid,
         symbol: &str,
+        cost: f32,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_io_function(name, arg, result, symbol)?))
+        self.execute(|catalog| Ok(catalog.create_io_function(name, arg, result, symbol, cost)?))
     }
 }

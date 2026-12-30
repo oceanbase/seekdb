@@ -2,8 +2,11 @@
 create table ri_pk(k int primary key);
 insert into ri_pk values(1);
 CREATE TYPE ri_ctext;
+--error 22023
 CREATE FUNCTION ri_ctext_in(cstring) RETURNS ri_ctext
-    AS 'textin' LANGUAGE internal IMMUTABLE STRICT;
+    AS 'textin' LANGUAGE internal IMMUTABLE STRICT COST 0;
+CREATE FUNCTION ri_ctext_in(cstring) RETURNS ri_ctext
+    AS 'textin' LANGUAGE internal IMMUTABLE STRICT COST 8;
 CREATE FUNCTION ri_ctext_out(ri_ctext) RETURNS cstring
     AS 'textout' LANGUAGE internal IMMUTABLE STRICT;
 CREATE TYPE ri_ctext (INPUT = ri_ctext_in, OUTPUT = ri_ctext_out,
@@ -21,6 +24,7 @@ CREATE FUNCTION ri_ioint_in(cstring) RETURNS ri_ioint
 CREATE FUNCTION ri_ioint_out(ri_ioint) RETURNS cstring
     AS 'int4out' LANGUAGE internal IMMUTABLE STRICT;
 CREATE TYPE ri_ioint (INPUT = ri_ioint_in, OUTPUT = ri_ioint_out, LIKE = int4);
+ALTER FUNCTION ri_ioint_in(cstring) COST 3;
 CREATE CAST (ri_ioint AS int4) WITH INOUT AS IMPLICIT;
 CREATE TABLE ri_fk_io (a ri_ioint REFERENCES ri_pk);
 INSERT INTO ri_fk_io VALUES ('1');	-- succeeds
@@ -32,6 +36,8 @@ INSERT INTO ri_fk_io VALUES ('2');	-- fails
 insert into ri_fk_text values ('bad');
 select a, ri_ctext_lower(a) as folded, a::text as coerced from ri_fk_text;
 select a, a::int4 as coerced from ri_fk_io;
+SELECT proname, procost FROM pg_proc
+WHERE proname IN ('ri_ctext_in', 'ri_ctext_out', 'ri_ioint_in') ORDER BY proname;
 select typname,typtype,typisdefined,typinput,typoutput from pg_type where typname in ('ri_ctext','ri_ioint') order by typname;
 drop table ri_fk_text, ri_fk_io, ri_pk, ri_pk_text;
 drop type ri_ctext cascade;

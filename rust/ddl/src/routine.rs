@@ -50,6 +50,14 @@ fn function_cost(text: &[u8]) -> error::Result<f32> {
         })
 }
 
+fn declared_cost(body: &parser::SqlBodySyntax<'_>) -> error::Result<f32> {
+    match body.cost {
+        Some(text) => function_cost(text),
+        None if body.internal => Ok(1.0),
+        None => Ok(100.0),
+    }
+}
+
 fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
     match value {
         parser::FunctionVolatility::Immutable => Volatility::Immutable,
@@ -165,6 +173,7 @@ pub(crate) fn execute(
             input,
             result,
             std::str::from_utf8(body.source)?,
+            declared_cost(body)?,
         )?;
         for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result, "return", None)] {
             if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
@@ -196,11 +205,7 @@ pub(crate) fn execute(
         )
         .into());
     }
-    let cost = match body.cost {
-        Some(text) => function_cost(text)?,
-        None if body.internal => 1.0,
-        None => 100.0,
-    };
+    let cost = declared_cost(&body)?;
     let procedure = syntax.target == RoutineTarget::Procedure;
     Definition {
         syntax, body, parameters, config, cost, module: installation.and_then(|i| i.module),
