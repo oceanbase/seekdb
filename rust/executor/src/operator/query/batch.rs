@@ -15,7 +15,7 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{ExecContext, ReadInterruption, columnar};
+use super::{columnar, ExecContext, ReadInterruption};
 use column_batch::{DataChunk, VectorCache};
 use physical_expr::Error;
 use sql_types::RowLayout;
@@ -38,8 +38,40 @@ pub(super) struct Order {
     pub(super) operators: bool,
     consumer: bool,
     callback: bool,
-    labels: bool,
+    pub(super) labels: bool,
     stream_first: bool,
+}
+
+fn symbolic(oid: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    matches!(
+        oid,
+        Oid::REGCLASS
+            | Oid::REGPROC
+            | Oid::REGPROCEDURE
+            | Oid::REGTYPE
+            | Oid::REGOPERATOR
+            | Oid::REGCLASS_ARRAY
+            | Oid::REGTYPE_ARRAY
+            | Oid::REGOPER
+            | Oid::REGCOLLATION
+            | Oid::REGCONFIG
+            | Oid::REGDICTIONARY
+    )
+}
+
+// A NULL needs no catalog lookup. Preserve the original batch boundary
+// until a row actually depends on the current namespace.
+fn needs_display(layout: &RowLayout, row: &DataChunk) -> Result<bool, Error> {
+    let Some(index) = row.rows().iter(row.physical_len()).next() else {
+        return Ok(false);
+    };
+    for (column, value) in layout.columns().iter().zip(row.columns()) {
+        if symbolic(column.sql_type.base_type().oid()) && !value.is_null(index)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Order {
@@ -48,24 +80,12 @@ impl Order {
         let consumer = operators || crate::operator::order::ordered_consumer(root);
         // Text encoding resolves symbolic OIDs against the current session.
         // Deliver the row before later effects can change its search path.
-        use sql_types::Oid;
         let labels = consumer
-            && root.output.columns().iter().any(|column| {
-                matches!(
-                    column.sql_type.base_type().oid(),
-                    Oid::REGCLASS
-                        | Oid::REGPROC
-                        | Oid::REGPROCEDURE
-                        | Oid::REGTYPE
-                        | Oid::REGOPERATOR
-                        | Oid::REGCLASS_ARRAY
-                        | Oid::REGTYPE_ARRAY
-                        | Oid::REGOPER
-                        | Oid::REGCOLLATION
-                        | Oid::REGCONFIG
-                        | Oid::REGDICTIONARY
-                )
-            });
+            && root
+                .output
+                .columns()
+                .iter()
+                .any(|column| symbolic(column.sql_type.base_type().oid()));
         let callback = consumer || crate::operator::order::ordered_callback(root);
         Self {
             operators: operators || labels,
@@ -145,6 +165,7 @@ impl<'a, E: From<ReadInterruption> + From<physical_expr::Error>> QueryBatches<'a
                     self.cache,
                     self.control.memory_budget_bytes(),
                     max,
+                    false,
                     &mut self.pending,
                     output,
                     |chunk| root(NonZeroUsize::MIN, chunk),
@@ -180,6 +201,7 @@ pub(super) fn collect_ordered<E: From<Error>>(
     cache: &VectorCache,
     bytes_limit: usize,
     max: NonZeroUsize,
+    labels: bool,
     pending: &mut Option<Box<DataChunk>>,
     output: &mut DataChunk,
     mut pull: impl FnMut(&mut DataChunk) -> Result<PullResult, E>,
@@ -200,7 +222,7 @@ pub(super) fn collect_ordered<E: From<Error>>(
         .get()
         .min(column_batch::MAX_ROWS)
         .min((target / bytes.max(1)).max(1));
-    if capacity == 1 {
+    if capacity == 1 || labels && needs_display(layout, &chunk)? {
         *output = if matches!(chunk.rows(), column_batch::RowSet::All) {
             chunk
         } else {
@@ -223,10 +245,11 @@ pub(super) fn collect_ordered<E: From<Error>>(
             *pending = Some(Box::new(row));
             break;
         }
+        let display = labels && offset != 0 && needs_display(layout, &chunk)?;
         let (next, bytes) = columns.append(&chunk).map_err(Error::from)?;
         chunk.clear();
         columns = next;
-        if bytes >= target {
+        if display || bytes >= target {
             break;
         }
     }

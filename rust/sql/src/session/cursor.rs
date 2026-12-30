@@ -114,7 +114,14 @@ struct LockScan {
 }
 
 impl LockScan {
-    fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Self> {
+    fn bind(plan: &mut super::ReadPlan, access: &super::Access<'_>, positioned: bool) -> error::Result<Option<Self>> {
+        if !plan.locks_rows { return Ok(None); }
+        // A view can introduce locks without giving its caller a CURRENT OF target.
+        let targets = if positioned { Self::retain_targets(plan, access)? } else { Vec::new() };
+        Ok(Some(Self { targets, start: access.snapshot.current_write_position()? }))
+    }
+
+    fn retain_targets(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Vec<LockedTarget>> {
         use physical_plan::{Operator, Projection};
         // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
         // preserve the key slots. Never infer identity from a subquery's locks.
@@ -140,9 +147,9 @@ impl LockScan {
                         let columns = node.output.columns().get(..width).ok_or_else(sql_error::invalid_row)?;
                         plan.retain_cursor_keys(sql_types::RowLayout::new(columns.to_vec()))?;
                     }
-                    return Ok(Self { targets, start: access.snapshot.current_write_position()? });
+                    return Ok(targets);
                 }
-                _ => return Ok(Self { targets: Vec::new(), start: access.snapshot.current_write_position()? }),
+                _ => return Ok(Vec::new()),
             }
         }
     }
@@ -526,7 +533,7 @@ impl Session {
                 let super::ReadExecution::Ordinary(mut plan, arguments) = execution else {
                     return Err(sql_error::invalid_row());
                 };
-                let locks = query.node.contains_query_lock().then(|| LockScan::retain(&mut plan, access)).transpose()?;
+                let locks = LockScan::bind(&mut plan, access, query.node.contains_query_lock())?;
                 let columns = plan.columns().to_vec();
                 let pending = PendingRead {
                     plan, arguments, bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
@@ -593,7 +600,7 @@ impl Session {
             }
             return Ok(None);
         }
-        let (_, suspended) = self.execute_cursor_portal(name, max_rows, &mut emit)?;
+        let (_, suspended) = self.fetch_portal(name, max_rows, &mut emit)?;
         Ok((!suspended).then_some(Reply::Rows))
     }
 
@@ -640,6 +647,14 @@ impl Session {
             Option<&[ScalarValue]>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
+    ) -> error::Result<(u64, bool)> {
+        self.reset_wait_limits();
+        self.fetch_portal(name, max_rows, emit)
+    }
+
+    fn fetch_portal(
+        &mut self, name: &str, max_rows: i32,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(u64, bool)> {
         let limit = if max_rows <= 0 { i64::MAX } else { i64::from(max_rows) };
         let motion = parser::CursorMotion::Traverse(limit);
@@ -919,7 +934,7 @@ impl Session {
             let (read, locks) = self.with_read_access(
                 |access, _| super::compile_read(access, query, super::Parameters::Simple),
                 |_, access, mut plan| {
-                    let locks = locking.then(|| LockScan::retain(&mut plan, access)).transpose()?;
+                    let locks = LockScan::bind(&mut plan, access, locking)?;
                     let pending = PendingRead {
                         plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
                     };
@@ -1189,7 +1204,8 @@ impl Session {
                     }
                     if let Delivery::Stream(emit) = &mut delivery {
                         functions.deliver(&cursor.columns, read.execution.layout(), &chunk, &mut row, cursor.binary, *emit)?;
-                        let positioned = cursor.lock_scan.is_some() || cursor.position_source.is_some();
+                        let positioned = cursor.lock_scan.as_ref().is_some_and(|scan| !scan.targets.is_empty())
+                            || cursor.position_source.is_some();
                         if !positioned || chunk.logical_len() < left.get() {
                             batches.consumed(chunk.logical_len())?;
                             continue;

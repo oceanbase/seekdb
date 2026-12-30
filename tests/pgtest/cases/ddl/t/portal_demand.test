@@ -309,6 +309,13 @@ END $$//
 --delimiter ;
 FETCH 2 FROM late;
 SET LOCAL search_path=public;
+DECLARE live_names NO SCROLL CURSOR FOR
+  SELECT CASE WHEN i=3 THEN set_config('search_path','p_scope',true) ELSE 'start' END AS v,
+         to_regclass('p_scope.item' || i::text) AS rel
+  FROM generate_series(1,3) g(i);
+MOVE 1 FROM live_names;
+FETCH 2 FROM live_names;
+SET LOCAL search_path=public;
 SELECT CASE WHEN i=1 THEN set_config('search_path','p_scope',true)
             WHEN pg_table_is_visible(('item' || i::text)::regclass::oid) THEN 'found'
             ELSE 'stale' END AS v,

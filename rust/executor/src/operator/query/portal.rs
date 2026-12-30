@@ -18,7 +18,7 @@ enum Delivery {
     Batch,
     Row,
     Stream,
-    CollectOrdered,
+    CollectOrdered { labels: bool },
 }
 
 /// An execution that outlives its opening statement. The plan and its state
@@ -39,10 +39,10 @@ pub struct QueryExecution<T, I, E> {
 }
 
 impl<
-    T,
-    I,
-    E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
-> QueryExecution<T, I, E>
+        T,
+        I,
+        E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
+    > QueryExecution<T, I, E>
 {
     pub fn start(
         plan: PhysicalPlan<T, I>,
@@ -65,21 +65,23 @@ impl<
         self.emitting = emitting;
     }
 
-    /// SQL cursors save typed values for later FETCH and MOVE. A later
-    /// consumer resolves display names, so only operator effects constrain
-    /// pulls here. A live protocol portal uses start instead.
+    /// A SQL cursor can switch from MOVE to live FETCH. Symbolic names
+    /// must reach the encoder before the next row changes their visibility.
+    /// Other ordered expressions can still collect a complete FETCH batch.
     pub fn start_retained(
         plan: PhysicalPlan<T, I>,
         parameters: Vec<ScalarValue>,
         memory: &MemoryBudget,
     ) -> Self {
-        let ordered = crate::operator::order::needs_row_order(&plan.root);
+        let order = super::batch::Order::bind(&plan.root);
         Self::open(
             plan,
             parameters,
             memory,
-            if ordered {
-                Delivery::CollectOrdered
+            if order.operators {
+                Delivery::CollectOrdered {
+                    labels: order.labels,
+                }
             } else {
                 Delivery::Batch
             },
@@ -161,7 +163,7 @@ impl<
         };
         let result = (|| {
             control.check()?;
-            if matches!(self.delivery, Delivery::CollectOrdered)
+            if matches!(self.delivery, Delivery::CollectOrdered { .. })
                 && (max.get() > 1 || self.pending.is_some())
             {
                 let produced = batch::collect_ordered(
@@ -169,6 +171,8 @@ impl<
                     &self.cache,
                     column_batch::MemoryAccount::capacity_limit(&self.memory),
                     max,
+                    self.emitting
+                        && matches!(self.delivery, Delivery::CollectOrdered { labels: true }),
                     &mut self.pending,
                     output,
                     |chunk| {

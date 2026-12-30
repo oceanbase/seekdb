@@ -251,6 +251,10 @@ impl Snapshot {
         self.view.current_write_position().map(WritePosition).map_err(TransactionError::classify)
     }
 
+    pub fn validate_locked_row(&self, tablet: TabletId, key: &[u8]) -> Result<(), TransactionError> {
+        self.view.validate_locked_row(tablet, key).map_err(TransactionError::classify)
+    }
+
     pub fn changed_since(
         &self, tablet: TabletId, key: &[u8], position: WritePosition,
     ) -> Result<bool, TransactionError> {

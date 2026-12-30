@@ -120,6 +120,9 @@ found	item2	item2
 v	rel	label
 start	p_scope.item2	p_scope.item2
 p_scope	NULL	NULL
+v	rel
+start	p_scope.item2
+p_scope	NULL
 v	rel	label
 p_scope	NULL	NULL
 found	public.item2	public.item2

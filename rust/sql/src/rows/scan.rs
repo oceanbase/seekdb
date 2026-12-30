@@ -1215,7 +1215,12 @@ impl ScanReader for Access<'_> {
             }
             super::StatementScope::Cursor { current, start, acquire } => {
                 if current.changed_since(target.tablet, &key, start)? { return Ok(false); }
-                acquire(target, &key, mode, wait)?
+                let locked = acquire(target, &key, mode, wait)?;
+                if locked {
+                    // Do not return a stale image or replay earlier effects after a wait.
+                    self.snapshot.validate_locked_row(target.tablet, &key)?;
+                }
+                locked
             }
         };
         if !locked && matches!(policy, NoWait | KeyShareNoWait | ShareNoWait | NoKeyUpdateNoWait) {

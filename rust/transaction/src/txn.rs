@@ -725,6 +725,15 @@ impl Snapshot {
         Ok(WritePosition { owner, sequence: entry.current_sequence() })
     }
 
+    /// A locking cursor can acquire the key under a newer statement. Once
+    /// locked, validate the version that actually supplied the candidate.
+    pub fn validate_locked_row(&self, tablet: TabletId, key: &[u8]) -> Result<()> {
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        state.check_key_versions(tablet, std::iter::once(key), Some(self.version()))
+    }
+
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
         self.match_change(tablet, key, position, |_| true)
     }

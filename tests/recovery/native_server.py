@@ -1365,6 +1365,36 @@ def check_portal_lifetime(sock, reader):
            execute_frame(b"changed"), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
+    # A direct Execute starts a new timeout window after the client was idle.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE TABLE\0"), (b"C", b"INSERT 0 1\0"), (b"C", b"SET\0"),
+            (b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"CREATE TEMP TABLE idle_lock(id int PRIMARY KEY); INSERT INTO idle_lock VALUES (7); "
+                 b"SET LOCAL statement_timeout='350ms'; "
+                 b"DECLARE idle_cur NO SCROLL CURSOR FOR SELECT id FROM idle_lock FOR UPDATE\0"))
+    time.sleep(0.5)
+    expect([row[0], suspended, active], execute_frame(b"idle_cur", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # Formatting a symbolic object name must not depend on page size.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE SCHEMA\0"), (b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"CREATE SCHEMA wire_path; CREATE TABLE wire_path.item2(i int)\0"))
+    labels = parse_frame(b"labels", b"SELECT CASE WHEN i=3 THEN set_config('search_path','wire_path',true) "
+                         b"ELSE 'start' END, to_regclass('wire_path.item'||i::text) FROM generate_series(2,3) g(i)")
+    expect([parsed, active], labels, sync)
+    first_label = (b"D", wire_values([b"start", b"wire_path.item2"]))
+    last_label = (b"D", wire_values([b"wire_path", None]))
+    for size in (0, 1, 2):
+        expect([(b"C", b"SET\0"), active], frame(b"Q", b"SET LOCAL search_path=public\0"))
+        portal = b"names" + str(size).encode()
+        page_rows = [first_label, suspended] if size == 1 else [first_label, last_label]
+        page_end = [suspended] if size == 2 else [(b"C", b"SELECT 2\0")] if size == 0 else []
+        expect([bound, *page_rows, *page_end, active], bind_frame(b"labels", portal), execute_frame(portal, size), sync)
+        if size == 1:
+            expect([last_label, (b"C", b"SELECT 1\0"), active], execute_frame(portal), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
     # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
     # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
     expect([(b"C", b"BEGIN\0"), active], begin)
@@ -2443,6 +2473,24 @@ def run_row_lock_waits(binary, work):
             # DECLARE binds the relation. Only fetched rows are locked.
             first = "SELECT id FROM locked_rows WHERE id=1 FOR UPDATE NOWAIT"
             second = "SELECT id FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT"
+            holder.execute("CREATE VIEW locked_view AS SELECT id FROM locked_rows WHERE id=1 FOR UPDATE")
+            holder.execute("BEGIN")
+            holder.execute("DECLARE view_cur NO SCROLL CURSOR FOR SELECT * FROM locked_view")
+            assert waiter.execute(first).fetchone() == (1,)
+            assert holder.execute("FETCH 1 FROM view_cur").fetchall() == [(1,)]
+            expect_error(waiter, first, "55P03")
+            holder.execute("ROLLBACK")
+            with closing(connect(port, password)) as wire, socket.socket(fileno=os.dup(wire.pgconn.socket)) as sock:
+                sock.settimeout(10)
+                with sock.makefile("rb") as reader:
+                    exchange(sock, reader, frame(b"Q", b"BEGIN\0"))
+                    got = exchange(sock, reader, parse_frame(b"v", b"SELECT * FROM locked_view"),
+                                   bind_frame(b"v", b"vp"), execute_frame(b"vp", 1), frame(b"S"))
+                    assert got == [(b"1", b""), (b"2", b""), (b"D", wire_values([b"1"])),
+                                   (b"s", b""), (b"Z", b"T")], got
+                    expect_error(waiter, first, "55P03")
+                    exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
+            holder.execute("DROP VIEW locked_view")
             holder.execute("BEGIN")
             holder.execute("DECLARE locked NO SCROLL CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE")
             assert waiter.execute(first).fetchone() == (1,)
@@ -2470,6 +2518,29 @@ def run_row_lock_waits(binary, work):
             holder.execute("ROLLBACK")
             check_transaction_timeout(port, password)
             waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            # READ COMMITTED: waiting must never deliver a superseded cursor image.
+            holder.execute("CREATE TABLE cursor_wait(id int PRIMARY KEY, v int)")
+            holder.execute("INSERT INTO cursor_wait VALUES (1,10)")
+            for change, finish in (("UPDATE cursor_wait SET v=20", "ROLLBACK"),
+                                   ("UPDATE cursor_wait SET v=20", "COMMIT"),
+                                   ("DELETE FROM cursor_wait", "COMMIT")):
+                holder.execute("BEGIN")
+                holder.execute(change)
+                waiter.execute("BEGIN")
+                waiter.execute("DECLARE c NO SCROLL CURSOR FOR SELECT id,v FROM cursor_wait WHERE v=10 FOR UPDATE")
+                if finish == "COMMIT":
+                    pending = pool.submit(expect_error, waiter, "FETCH 1 FROM c", "40001")
+                else:
+                    pending = pool.submit(waiter.execute, "FETCH 1 FROM c")
+                wait_for_blocker(connections[2], connections[0], connections[1], pending)
+                holder.execute(finish)
+                result = pending.result(timeout=5)
+                if finish == "ROLLBACK":
+                    assert result.fetchall() == [(1, 10)]
+                waiter.execute("ROLLBACK")
+                if finish == "COMMIT" and change.startswith("UPDATE"):
+                    holder.execute("UPDATE cursor_wait SET v=10")
+
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
             waiter.execute("BEGIN")
