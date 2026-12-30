@@ -1,0 +1,563 @@
+--disable_query_log
+let $ci_restore_explicit_defaults_for_timestamp = query_get_value(select @@session.explicit_defaults_for_timestamp as value, value, 1);
+--enable_query_log
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+
+#owner: zongmei.zzm
+#owner group: SQL1
+#description: regexp_substr
+#tags: funcs
+
+# Case from SQL reference example
+
+SELECT REGEXP_SUBSTR('500 Example Parkway, Redwood Shores, CA', ',[^,]+,') "REGEXPR_SUBSTR" FROM DUAL;
+SELECT REGEXP_SUBSTR('http://www.example.com/products', 'http://([[:alnum:]]+\\.?){3,4}/?') "REGEXP_SUBSTR" FROM DUAL;
+SELECT REGEXP_SUBSTR('1234567890', '(123)(4(56)(78))', 1, 1, 'i', 1) "REGEXP_SUBSTR" FROM DUAL;
+SELECT REGEXP_SUBSTR('1234567890', '(123)(4(56)(78))', 1, 1, 'i', 4) "REGEXP_SUBSTR" FROM DUAL;
+
+--disable_warnings
+DROP TABLE IF EXISTS regexp_temp;
+--enable_warnings
+
+CREATE TABLE regexp_temp(empName varchar(20), emailID varchar(20));
+INSERT INTO regexp_temp (empName, emailID) VALUES ('John Doe', 'johndoe@example.com');
+INSERT INTO regexp_temp (empName, emailID) VALUES ('Jane Doe', 'janedoe');
+SELECT empName, REGEXP_SUBSTR(emailID, '[[:alnum:]]+\@[[:alnum:]]+\.[[:alnum:]]+') "Valid Email" FROM regexp_temp;
+DROP TABLE regexp_temp;
+
+select regexp_substr(str, '[0-9]') First_Occurrence_of_Number,
+       regexp_substr(str, '[0-9].*') Num_Followed_by_String,   
+       regexp_substr(str, '[A-Z][0-9]') Letter_Followed_by_String   
+from (   
+  select 'ABC123' str from dual union all   
+  select 'A1B2C3' str from dual union all   
+  select '123ABC' str from dual union all   
+  select '1A2B3C' str from dual   
+) strings;
+
+SELECT regexp_substr(str, '[A-Z]{6}') String_of_6_characters,   
+       regexp_substr(str, '[0-9]+') First_Matching_Numbers,   
+       regexp_substr(str, '[A-Z].*$') Letter_by_other_characters,     
+       regexp_substr(str, '/[A-Z].*$') Slash_letter_and_characters     
+FROM (    
+  select 'LHRJFK/010315/JOHNDOE' str from dual union all    
+  select 'CDGLAX/050515/JANEDOE' str from dual union all    
+  select 'LAXCDG/220515/JOHNDOE' str from dual union all    
+  select 'SFOJFK/010615/JANEDOE' str from dual    
+) strings;
+
+# Case from MaxComputer(ODPS)
+select regexp_substr ("I love aliyun very much", "a[[:alpha:]]{5}") from dual;
+select regexp_substr('I have 2 apples and 100 bucks!', '[[:blank:]][[:alnum:]]*', 1, 1) from dual;
+select regexp_substr('I have 2 apples and 100 bucks!', '[[:blank:]][[:alnum:]]*', 1, 2) from dual;
+
+# mysql not support '8d(\\d+)d8' , instead of '8d([[:alnum:]]+)d8'
+select regexp_substr('8d99d8', '8d([[:alnum:]]+)d8', 1, 1, 'i', 1) from dual;
+# mysql not support 'foo(.*?)(bar)', instead of 'foo(.*)(bar)'
+select regexp_substr('foothebar', 'foo(.*)(bar)', 1, 1, 'i', 1) from dual;
+select regexp_substr('foothebar', 'foo(.*)(bar)', 1, 1, 'i', 2) from dual;
+select regexp_substr('foothebar', 'foo(.*)(bar)', 1, 1, 'i', 0) from dual;
+
+--disable_warnings
+drop table if exists regexp_substr_t;
+--enable_warnings
+
+create table regexp_substr_t(col varchar(50));
+insert into regexp_substr_t values('foothebar');
+insert into regexp_substr_t values('8d99d8');
+insert into regexp_substr_t values('i love www.taobao.com');
+insert into regexp_substr_t values('123.456.7890');
+insert into regexp_substr_t values('oceanbase::common::sql');
+--error 1139
+SELECT col,
+       regexp_substr(col, 'o[[:alpha:]]{3}'),
+       regexp_substr(col, 'o[[:alpha:]]{1}', 10),
+       regexp_substr(col, 'o[[:alpha:]]{1}', 1, 2)
+FROM regexp_substr_t;
+
+SELECT col,
+       regexp_substr(col, '[[:digit:]](.{4})([[:digit:]])', 1, 1, 'i', 2) as col1,
+       regexp_substr(col, '(.{2})(.{3})[[:digit:]]$', 1, 1, 'i', 1) as col2,
+       regexp_substr(col, '(.{2})(.{3})[[:digit:]]$', 1, 1, 'i', 0) as col3,
+       regexp_substr(col, "(foo|apsara|i)([a-z: ]{3})", 1, 1, 'i', 2) as col4,
+       regexp_substr(col, "(.)[do](.)", 1, 1, 'i', 1) as col5
+FROM regexp_substr_t;
+
+drop table regexp_substr_t;
+
+#Case for invlaid paramter
+#parameter is NULL
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, 'i', 1) from dual;
+select regexp_substr(NULL, '(123)(4(56)(78))', 1, 1, 'i', 1) from dual;
+select regexp_substr('1234567890', NULL, 1, 1, 'i', 1) from dual;
+select regexp_substr('1234567890', '(123)(4(56)(78))', NULL, 1, 'i', 1) from dual;
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, NULL, 'i', 1) from dual;
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, NULL, 1) from dual;
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, 'i', NULL) from dual;
+#parameter is invlaid
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', 0, 1, 'i', 1) from dual;
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', -1, 1, 'i', 1) from dual;
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 0, 'i', 1) from dual;
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, -1, 'i', 1) from dual;
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, 'i', -1) from dual;
+--error 1210
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, 'invalid', -1) from dual;
+#match_param should not col refrence
+--disable_warnings
+drop table if exists match_param_t;
+--enable_warnings
+create table match_param_t(col1 int, col2 varchar(20));
+insert into match_param_t values(1, 'i');
+select regexp_substr('1234567890', '(123)(4(56)(78))', col1, col1, 'i', col1) from match_param_t;
+select regexp_substr('1234567890', '(123)(4(56)(78))', 1, 1, col2, 0) from match_param_t;
+drop table match_param_t;
+
+#Case for text is col refrence
+--disable_warnings
+drop table if exists regexp_context_t;
+--enable_warnings
+create table regexp_context_t(col varchar(100));
+let $row_num=1;
+--disable_query_log
+while($row_num < 50) {
+  eval insert into regexp_context_t values (floor(rand($row_num)*pow(10, 20)));
+  inc $row_num;
+}
+--enable_query_log
+select col, regexp_substr(col, '([0-9]{3})([0-9]{3})([0-9]{3})', 1, 1, 'i', 0) as col1 from regexp_context_t;
+select col, regexp_substr(col, '([0-9]{3})([0-9]{3})([0-9]{3})', 1, 2, 'i', 0) as col1 from regexp_context_t;
+select col, regexp_substr(col, '([0-9]{3})([0-9]{3})([0-9]{3})', 1, 1, 'i', 1) as col1 from regexp_context_t;
+select col, regexp_substr(col, '([0-9]{3})([0-9]{3})([0-9]{3})', 1, 1, 'i', 2) as col1 from regexp_context_t;
+select col, regexp_substr(col, '([0-9]{3})([0-9]{3})([0-9]{3})', 1, 1, 'i', 3) as col1 from regexp_context_t;
+drop table regexp_context_t;
+
+--disable_warnings
+drop table if exists regexp_substr_t;
+--enable_warnings
+
+#Case for subexpr
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))') from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 0) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 1) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 2) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 3) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 4) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 5) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 6) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 7) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 8) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 9) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 10) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 11) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 12) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 13) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 14) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 15) from dual;
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 16) from dual;
+--error 1210
+select regexp_substr('1234567890', '(((1)(2))((3)(4))((5)(6))((7)(8))((9)(0)))', 1, 1, 'i', 17) from dual;
+
+#Case for other param is col refrence
+--disable_warnings
+drop table if exists regexp_substr_col_ref;
+--enable_warnings
+
+create table regexp_substr_col_ref(text varchar(20), pattern varchar(20), position int, occur int, match_param varchar(10), subexpr int);
+insert into regexp_substr_col_ref values('1234567890', '(123)(456)(7890)', 1, 1, NULL, 1);
+insert into regexp_substr_col_ref values(NULL, '(123)(456)(7890)', 1, 1, NULL, 1);
+insert into regexp_substr_col_ref values('1234567890', NULL, 1, 1, NULL, 1);
+insert into regexp_substr_col_ref values('1234567890', '(123)(456)(7890)', NULL, 1, NULL, 1);
+insert into regexp_substr_col_ref values('1234567890', '(123)(456)(7890)', 1, NULL, NULL, 1);
+insert into regexp_substr_col_ref values('1234567890', '(123)(456)(7890)', 1, 1, NULL, NULL);
+
+select text, pattern, position, occur, match_param, subexpr, regexp_substr(text, pattern, position, occur, match_param, subexpr) from regexp_substr_col_ref;
+select text, pattern, position, occur, match_param, subexpr, regexp_substr(text, pattern, position, occur, 'i', subexpr) from regexp_substr_col_ref;
+
+drop table regexp_substr_col_ref;
+
+#Case for match_param 'i' and 'c'
+select regexp_substr('AbCdEfg', 'ABCDEFG', 1, 1, 'i', 0) from dual;
+select regexp_substr('AbCdEfg', 'ABCDEFG', 1, 1, 'c', 0) from dual;
+
+#Case from regexp / not regexp
+create table regexp_substr_t (col varchar(10) primary key, b int default 0);
+insert into regexp_substr_t (col) values ('a'),('abc'),('abcd'),('hello'),('test');
+
+--error 5813
+select regexp_substr(col, 'a(') from regexp_substr_t;
+--error 5813
+select regexp_substr(col, 'a(b') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '*') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '+') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '?') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(*a)') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(+a)') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(?a)') from regexp_substr_t;
+select regexp_substr(col, '({1}a)') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(a|*b)') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(a|+b)') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, '(a|?b)') from regexp_substr_t;
+select regexp_substr(col, '(a|{1}b)') from regexp_substr_t;
+
+select regexp_substr(col, '^*') from regexp_substr_t;
+
+select regexp_substr(col, '^+') from regexp_substr_t;
+
+select regexp_substr(col, '^?') from regexp_substr_t;
+
+select regexp_substr(col, '^{1}') from regexp_substr_t;
+select regexp_substr(col, '{1') from regexp_substr_t;
+select regexp_substr(col, '{1}') from regexp_substr_t;
+select regexp_substr(col, 'a{1') from regexp_substr_t;
+select regexp_substr(col, 'a{1a') from regexp_substr_t;
+select regexp_substr(col, 'a{1a}') from regexp_substr_t;
+select regexp_substr(col, 'a{1,x}') from regexp_substr_t;
+select regexp_substr(col, 'a{1,x') from regexp_substr_t;
+
+select regexp_substr(col, 'a{300}') from regexp_substr_t;
+select regexp_substr(col, 'a{1,0}') from regexp_substr_t;
+
+select regexp_substr(col, 'a++') from regexp_substr_t;
+
+select regexp_substr(col, 'a*+') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, 'a+*') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, 'a?*') from regexp_substr_t;
+
+select regexp_substr(col, 'a?+') from regexp_substr_t;
+select regexp_substr(col, 'a{1}{1}') from regexp_substr_t;
+select regexp_substr(col, 'a*{1}') from regexp_substr_t;
+select regexp_substr(col, 'a+{1}') from regexp_substr_t;
+select regexp_substr(col, 'a?{1}') from regexp_substr_t;
+--error 1139
+select regexp_substr(col, 'a{1}*') from regexp_substr_t;
+
+select regexp_substr(col, 'a{1}+') from regexp_substr_t;
+drop table regexp_substr_t;
+
+--disable_warnings
+drop table if exists regexp_substr_t;
+--enable_warnings
+create table regexp_substr_t(id int primary key, name varchar(100));
+insert into regexp_substr_t values(1, 'hello');
+insert into regexp_substr_t values(2, 'hell');
+insert into regexp_substr_t values(3, 'hel');
+insert into regexp_substr_t values(4, 'hello1');
+insert into regexp_substr_t values(5, 'hell1');
+insert into regexp_substr_t values(6, 'hel1');
+insert into regexp_substr_t values(7, 'hel\n1');
+insert into regexp_substr_t values(8, 'he\bl1');
+insert into regexp_substr_t values(9, 'hel\t1');
+insert into regexp_substr_t values(10, 'hel\r\n1o');
+insert into regexp_substr_t values(11, '111 <title>Hello World</title> 222');
+insert into regexp_substr_t values (138, 'abc');
+insert into regexp_substr_t values (139, 'abc');
+insert into regexp_substr_t values (142, 'abc');
+insert into regexp_substr_t values (146, 'a(');
+insert into regexp_substr_t values (152, 'a)');
+insert into regexp_substr_t values (153, ')');
+insert into regexp_substr_t values (158, 'ab');
+insert into regexp_substr_t values (163, 'a^b');
+insert into regexp_substr_t values (165, 'a$b');
+insert into regexp_substr_t values (170, '""');
+insert into regexp_substr_t values (173, '""');
+insert into regexp_substr_t values (174, '""');
+insert into regexp_substr_t values (192, 'b');
+insert into regexp_substr_t values (203, 'abc');
+insert into regexp_substr_t values (272, 'abc');
+insert into regexp_substr_t values (273, 'abc');
+insert into regexp_substr_t values (287, 'ab');
+insert into regexp_substr_t values (289, 'ab');
+insert into regexp_substr_t values (291, 'aab');
+insert into regexp_substr_t values (299, 'a{,2}');
+insert into regexp_substr_t values (301, 'a{,}');
+insert into regexp_substr_t values (311, 'abcac');
+insert into regexp_substr_t values (313, 'abcac');
+insert into regexp_substr_t values (315, 'abbcac');
+insert into regexp_substr_t values (317, 'acabc');
+insert into regexp_substr_t values (319, 'acabc');
+insert into regexp_substr_t values (321, 'abcabbc');
+insert into regexp_substr_t values (323, 'abcabbc');
+insert into regexp_substr_t values (325, 'a');
+insert into regexp_substr_t values (344, 'a{b}');
+insert into regexp_substr_t values (384, '-%@a?X-');
+insert into regexp_substr_t values (385, '-%@aX0-');
+insert into regexp_substr_t values (386, 'aSSTb');
+insert into regexp_substr_t values (387, 'aNTb');
+insert into regexp_substr_t values (388, 'a019b');
+insert into regexp_substr_t values (389, 'Sa%bS');
+insert into regexp_substr_t values (390, 'AabC');
+insert into regexp_substr_t values (391, 'NaSbN');
+insert into regexp_substr_t values (392, 'S%-&T');
+insert into regexp_substr_t values (393, 'aSNTb');
+insert into regexp_substr_t values (394, 'aBCd');
+insert into regexp_substr_t values (395, 'p0f3Cq');
+insert into regexp_substr_t values (405, 'abc');
+insert into regexp_substr_t values (406, 'abd');
+insert into regexp_substr_t values (407, 'abbd');
+insert into regexp_substr_t values (409, 'aaaaabaaaabaaaabaaaab');
+insert into regexp_substr_t values (411, 'aaaaabaaaabaaaabaaaab');
+insert into regexp_substr_t values (413, 'aaaaabaaaabaaaabaaaabweeknights');
+insert into regexp_substr_t values (415, 'a12345678901234567890123456789b');
+insert into regexp_substr_t values (416, 'a123456789012345678901234567890b');
+insert into regexp_substr_t values (417, 'a1234567890123456789012345678901b');
+insert into regexp_substr_t values (418, 'a12345678901234567890123456789012b');
+insert into regexp_substr_t values (419, 'a123456789012345678901234567890123b');
+insert into regexp_substr_t values (421, 'a1234567890123456789012345678901234567890123456789012345678901234567890b');
+insert into regexp_substr_t values (423, 'xacegikmoq');
+insert into regexp_substr_t values (424, 'xacegikmoq');
+insert into regexp_substr_t values (425, 'xacegikmoqy');
+insert into regexp_substr_t values (426, 'xacegikmoqy');
+insert into regexp_substr_t values (438, 'abc');
+insert into regexp_substr_t values (439, 'aba');
+insert into regexp_substr_t values (440, 'abc');
+insert into regexp_substr_t values (441, 'abd');
+insert into regexp_substr_t values (442, 'accd');
+insert into regexp_substr_t values (443, 'weeknights');
+insert into regexp_substr_t values (444, 'weeknights');
+insert into regexp_substr_t values (445, 'xyzaaabcaababdacd');
+insert into regexp_substr_t values (446, 'aaabc');
+insert into regexp_substr_t values (452, '/*x*/');
+insert into regexp_substr_t values (454, '/*x*/y/*z*/');
+insert into regexp_substr_t values (456, '/*x*/');
+insert into regexp_substr_t values (457, '/*x*/y/*z*/');
+insert into regexp_substr_t values (459, '/*x**/y/*z*/');
+insert into regexp_substr_t values (461, '/*x*/');
+insert into regexp_substr_t values (462, '/*x*/y/*z*/');
+insert into regexp_substr_t values (463, '/*x**/y/*z*/');
+insert into regexp_substr_t values (464, '/*x****/y/*z*/');
+insert into regexp_substr_t values (465, '/*x**x*/y/*z*/');
+insert into regexp_substr_t values (466, '/*x***x/y/*z*/');
+insert into regexp_substr_t values (469, 'abcd');
+insert into regexp_substr_t values (470, 'abc');
+insert into regexp_substr_t values (471, 'abd');
+insert into regexp_substr_t values (472, 'abbd');
+insert into regexp_substr_t values (473, 'acd');
+insert into regexp_substr_t values (474, 'ad');
+insert into regexp_substr_t values (475, 'abc');
+insert into regexp_substr_t values (476, 'ac');
+insert into regexp_substr_t values (477, 'abc');
+insert into regexp_substr_t values (478, 'abbbc');
+insert into regexp_substr_t values (479, 'ac');
+insert into regexp_substr_t values (480, 'abcdef');
+insert into regexp_substr_t values (482, 'abcdefghijk');
+insert into regexp_substr_t values (483, 'abcdefghijkl');
+insert into regexp_substr_t values (484, 'abc');
+insert into regexp_substr_t values (485, 'ac');
+insert into regexp_substr_t values (486, 'abc');
+insert into regexp_substr_t values (487, 'abcc');
+insert into regexp_substr_t values (488, 'abcbc');
+insert into regexp_substr_t values (489, 'abb');
+insert into regexp_substr_t values (490, 'abb');
+insert into regexp_substr_t values (491, 'abbb');
+insert into regexp_substr_t values (492, 'abbb');
+insert into regexp_substr_t values (493, 'abcdef');
+insert into regexp_substr_t values (494, 'bc');
+insert into regexp_substr_t values (497, 'ad');
+insert into regexp_substr_t values (498, 'abcd');
+insert into regexp_substr_t values (499, 'abd');
+insert into regexp_substr_t values (500, 'abcd');
+insert into regexp_substr_t values (501, 'ad');
+insert into regexp_substr_t values (502, 'abcd');
+insert into regexp_substr_t values (503, 'ad');
+insert into regexp_substr_t values (504, 'ad');
+insert into regexp_substr_t values (505, 'abd');
+insert into regexp_substr_t values (506, 'ad');
+insert into regexp_substr_t values (507, 'abcd');
+insert into regexp_substr_t values (508, 'ad');
+insert into regexp_substr_t values (509, 'abcd');
+insert into regexp_substr_t values (510, 'abd');
+insert into regexp_substr_t values (511, 'acd');
+insert into regexp_substr_t values (512, 'abd');
+insert into regexp_substr_t values (513, 'abcd');
+insert into regexp_substr_t values (514, 'abd');
+insert into regexp_substr_t values (515, 'abcd');
+insert into regexp_substr_t values (516, 'acbd');
+insert into regexp_substr_t values (517, 'abcd');
+insert into regexp_substr_t values (518, 'abcd');
+insert into regexp_substr_t values (519, 'abcbd');
+insert into regexp_substr_t values (520, 'abcbcd');
+insert into regexp_substr_t values (521, 'abcd');
+insert into regexp_substr_t values (522, 'abcbd');
+insert into regexp_substr_t values (523, 'abd');
+insert into regexp_substr_t values (524, 'abcd');
+insert into regexp_substr_t values (567, 'A1');
+insert into regexp_substr_t values (571, 'CC11');
+insert into regexp_substr_t values (573, 'ab');
+
+select name, regexp_substr(name, '.*h.*') from regexp_substr_t;
+select name, regexp_substr(name, '.*hello.*') from regexp_substr_t;
+select name, regexp_substr(name, '^h.*') from regexp_substr_t;
+
+select name, regexp_substr(name, 'abc|de') from regexp_substr_t;
+select name, regexp_substr(name, 'a|b|c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a\\(') from regexp_substr_t;
+select name, regexp_substr(name, 'a()b') from regexp_substr_t;
+select name, regexp_substr(name, 'a^b') from regexp_substr_t;
+select name, regexp_substr(name, 'a$b') from regexp_substr_t;
+select name, regexp_substr(name, '$^') from regexp_substr_t;
+select name, regexp_substr(name, '^^') from regexp_substr_t;
+select name, regexp_substr(name, '$$') from regexp_substr_t;
+select name, regexp_substr(name, 'a*(^b$)c*') from regexp_substr_t;
+select name, regexp_substr(name, '()') from regexp_substr_t;
+select name, regexp_substr(name, 'ab+c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab?c') from regexp_substr_t;
+select name, regexp_substr(name, 'a{1}b') from regexp_substr_t;
+select name, regexp_substr(name, 'a{1,}b') from regexp_substr_t;
+select name, regexp_substr(name, 'a{1,2}b') from regexp_substr_t;
+select name, regexp_substr(name, 'a{,2}') from regexp_substr_t;
+select name, regexp_substr(name, 'a{,}') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{0,0}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{0,1}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{0,3}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{1,1}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{1,3}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{2,2}c') from regexp_substr_t;
+select name, regexp_substr(name, 'ab{2,4}c') from regexp_substr_t;
+select name, regexp_substr(name, '(a{1,10}){1,10}') from regexp_substr_t;
+select name, regexp_substr(name, 'a*{b}') from regexp_substr_t;
+select name, regexp_substr(name, '[[:alnum:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:alpha:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:blank:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:cntrl:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:digit:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:graph:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:lower:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:print:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:punct:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:space:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:upper:]]+') from regexp_substr_t;
+select name, regexp_substr(name, '[[:xdigit:]]+') from regexp_substr_t;
+select name, regexp_substr(name, 'a(((b)))c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|(c))d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b*|c)d') from regexp_substr_t;
+select name, regexp_substr(name, 'a[ab]{20}') from regexp_substr_t;
+select name, regexp_substr(name, 'a[ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab]') from regexp_substr_t;
+select name, regexp_substr(name, 'a[ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab][ab](wee|week)(knights|night)') from regexp_substr_t;
+select name, regexp_substr(name, '12345678901234567890123456789') from regexp_substr_t;
+select name, regexp_substr(name, '123456789012345678901234567890') from regexp_substr_t;
+select name, regexp_substr(name, '1234567890123456789012345678901') from regexp_substr_t;
+select name, regexp_substr(name, '12345678901234567890123456789012') from regexp_substr_t;
+select name, regexp_substr(name, '123456789012345678901234567890123') from regexp_substr_t;
+select name, regexp_substr(name, '1234567890123456789012345678901234567890123456789012345678901234567890') from regexp_substr_t;
+select name, regexp_substr(name, '[ab][cd][ef][gh][ij][kl][mn]') from regexp_substr_t;
+select name, regexp_substr(name, '[ab][cd][ef][gh][ij][kl][mn][op]') from regexp_substr_t;
+select name, regexp_substr(name, '[ab][cd][ef][gh][ij][kl][mn][op][qr]') from regexp_substr_t;
+select name, regexp_substr(name, '[ab][cd][ef][gh][ij][kl][mn][op][q]') from regexp_substr_t;
+select name, regexp_substr(name, '[a]b[c]') from regexp_substr_t;
+select name, regexp_substr(name, '[a]b[a]') from regexp_substr_t;
+select name, regexp_substr(name, '[abc]b[abc]') from regexp_substr_t;
+select name, regexp_substr(name, '[abc]b[abd]') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b?c)+d') from regexp_substr_t;
+select name, regexp_substr(name, '(wee|week)(knights|night)') from regexp_substr_t;
+select name, regexp_substr(name, '(we|wee|week|frob)(knights|night|day)') from regexp_substr_t;
+select name, regexp_substr(name, 'a[bc]d') from regexp_substr_t;
+select name, regexp_substr(name, 'a[ab]c') from regexp_substr_t;
+select name, regexp_substr(name, null) from regexp_substr_t;
+select name, regexp_substr(name, '/\\*.*\\*/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*.*\\*/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*[^/])*\\*/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*[^/])*\\*/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*[^/])*\\*/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, '/\\*([^*]|\\*+[^*/])*\\*+/') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b)(c)d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(((b)))c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|(c))d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b*|c|e)d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b*|c|e)d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b*|c|e)d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b?)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b?)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b+)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b+)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b*)c') from regexp_substr_t;
+select name, regexp_substr(name, '(a|ab)(bc([de]+)f|cde)') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b)(c)(d)(e)(f)(g)(h)(i)(j)k') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)l') from regexp_substr_t;
+select name, regexp_substr(name, 'a([bc]?)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a([bc]?)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a([bc]+)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a([bc]+)c') from regexp_substr_t;
+select name, regexp_substr(name, 'a([bc]+)bc') from regexp_substr_t;
+select name, regexp_substr(name, 'a(bb+|b)b') from regexp_substr_t;
+select name, regexp_substr(name, 'a(bbb+|bb+|b)b') from regexp_substr_t;
+select name, regexp_substr(name, 'a(bbb+|bb+|b)b') from regexp_substr_t;
+select name, regexp_substr(name, 'a(bbb+|bb+|b)bb') from regexp_substr_t;
+select name, regexp_substr(name, '(.*).*') from regexp_substr_t;
+select name, regexp_substr(name, '(a*)*') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c)*d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c)*d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c)+d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c)+d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c?)+d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c?)+d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,0}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,1}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,1}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){0,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,1}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,1}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){1,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,2}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,4}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,4}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,4}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b|c){2,}d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b+|((c)*))+d') from regexp_substr_t;
+select name, regexp_substr(name, 'a(b+|((c)*))+d') from regexp_substr_t;
+select name, regexp_substr(name, '(A[1])|(A[2])|(A[3])|(A[4])|(A[5])|(A[6])|(A[7])|(A[8])|(A[9])|(A[A])') from regexp_substr_t;
+select name, regexp_substr(name, 'CC[13]1|a{21}[23][EO][123][Es][12]a{15}aa[34][EW]aaaaaaa[X]a') from regexp_substr_t;
+select name, regexp_substr(name, 'a?b') from regexp_substr_t;
+
+drop table regexp_substr_t;
+
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+if ($ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=ON;
+}
+if (!$ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=OFF;
+}
+--enable_query_log

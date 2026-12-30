@@ -1,0 +1,136 @@
+# ROWSETS_MAX_ROWS=0 is consumed by ObCodeGenerator::detect_batch_size.
+--source cases/fts_index/include/fts_boolean_mode_fixture.inc
+
+--sleep 2
+
+# normal
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" " IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" " IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" ~system" IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" >system" IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" <system" IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" system*" IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" system@" IN BOOLEAN MODE);
+
+--error 1149
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against (" ( system" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+computer system" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+computer system" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer +system" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer +system" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+system (+computer -system)" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+system (+computer -system)" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+(+computer system) -system" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+(+computer system) -system" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+test system ()" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+test system ()" IN BOOLEAN MODE);
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+test system (system)" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+test system (system)" IN BOOLEAN MODE);
+
+# function lookup
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE);
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE);
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE) > 0.2;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("+computer -system" IN BOOLEAN MODE) > 0.2;
+--result_format 4
+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("computer") > 0.01;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("computer") as r2 from t_ir_single_column where match (detail) against ("computer") > 0.01;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+system -test" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+system -test" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column order by r1 desc;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column order by r1 desc;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column order by r1 desc limit 3;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer -system" IN BOOLEAN MODE) as r1, match (detail) against ("+system (+computer +system)" IN BOOLEAN MODE) as r2 from t_ir_single_column order by r1 desc limit 3;
+--result_format 4
+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system" IN BOOLEAN MODE);
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system" IN BOOLEAN MODE);
+
+# topk
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 8;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 8;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+work -semantics" IN BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 5;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+work -semantics" IN BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 5;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer" IN BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 5;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("+computer" IN BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("+work -semantics" IN BOOLEAN MODE) limit 5;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("known known known operating management" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("known known known operating management" in BOOLEAN MODE) limit 2;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("known known known operating management" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("known known known operating management" in BOOLEAN MODE) limit 2;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("known operating management" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("known operating management" in BOOLEAN MODE) limit 2;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("known operating management" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("known operating management" in BOOLEAN MODE) limit 2;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer work -(work -(distributed networks))" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("computer work -(work -(distributed networks))" in BOOLEAN MODE) limit 2;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer work -(work -(distributed networks))" in BOOLEAN MODE) as score from t_ir_single_column where match (detail) against ("computer work -(work -(distributed networks))" in BOOLEAN MODE) limit 2;
+
+--sleep 2
+--disable_warnings
+drop table if exists t_ir_single_column;
+drop table if exists t_dim;
+drop database fts;
+--enable_warnings
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log

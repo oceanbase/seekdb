@@ -1646,3 +1646,204 @@ select * from information_schema.views where table_schema in ('oceanbase', 'mysq
 +---------------+--------------+---------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+--------------+--------------+---------+---------------+----------------------+----------------------+
 
 drop database test1;
+
+drop database if exists ci_dictionary;
+create database ci_dictionary;
+create table ci_dictionary.base_table(id int primary key, value int);
+insert into ci_dictionary.base_table values (1,10),(2,20);
+create view ci_dictionary.updatable_view as select id,value from ci_dictionary.base_table;
+create view ci_dictionary.aggregate_view as select sum(value) total from ci_dictionary.base_table;
+select TABLE_SCHEMA,TABLE_NAME from INFORMATION_SCHEMA.TABLES where TABLE_SCHEMA='ci_dictionary' order by TABLE_NAME;
++---------------+----------------+
+| TABLE_SCHEMA  | TABLE_NAME     |
++---------------+----------------+
+| ci_dictionary | aggregate_view |
+| ci_dictionary | base_table     |
+| ci_dictionary | updatable_view |
++---------------+----------------+
+select table_schema,table_name,column_name from information_schema.columns where table_schema='ci_dictionary' order by table_name,ordinal_position;
++---------------+----------------+-------------+
+| table_schema  | table_name     | column_name |
++---------------+----------------+-------------+
+| ci_dictionary | aggregate_view | total       |
+| ci_dictionary | base_table     | id          |
+| ci_dictionary | base_table     | value       |
+| ci_dictionary | updatable_view | id          |
+| ci_dictionary | updatable_view | value       |
++---------------+----------------+-------------+
+select table_name,is_updatable from information_schema.views where table_schema='ci_dictionary' order by table_name;
++----------------+--------------+
+| table_name     | is_updatable |
++----------------+--------------+
+| aggregate_view | YES          |
+| updatable_view | YES          |
++----------------+--------------+
+update ci_dictionary.updatable_view set value=11 where id=1;
+select * from ci_dictionary.base_table order by id;
++----+-------+
+| id | value |
++----+-------+
+|  1 |    11 |
+|  2 |    20 |
++----+-------+
+update ci_dictionary.aggregate_view set total=0;
+ERROR HY000: The target table aggregate_view of the UPDATE is not updatable
+prepare ci_missing_database from 'SHOW TABLES FROM ci_dictionary_missing';
+ERROR 42000: Unknown database 'ci_dictionary_missing'
+deallocate prepare ci_missing_database;
+ERROR HY000: Unknown prepared statement handle
+drop database ci_dictionary;
+
+drop database if exists ci_dictionary_matrix;
+create database ci_dictionary_matrix;
+use ci_dictionary_matrix;
+select @@lower_case_table_names;
++--------------------------+
+| @@lower_case_table_names |
++--------------------------+
+|                        1 |
++--------------------------+
+create table cached_table(i integer,key cached_key(i));
+insert into cached_table values(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19);
+show keys from cached_table where key_name like 'cached%';
+Table	Non_unique	Key_name	Seq_in_index	Column_name	Collation	Cardinality	Sub_part	Packed	Null	Index_type	Comment	Index_comment	Visible	Expression
+cached_table	1	cached_key	1	i	A	cardinality	NULL	NULL	YES	BTREE	available		YES	NULL
+create table latest_table(i integer,key latest_key(i));
+insert into latest_table values(1),(2),(3),(4),(5),(6),(7),(8),(9),(10);
+show keys from latest_table where key_name like 'latest%';
+Table	Non_unique	Key_name	Seq_in_index	Column_name	Collation	Cardinality	Sub_part	Packed	Null	Index_type	Comment	Index_comment	Visible	Expression
+latest_table	1	latest_key	1	i	A	cardinality	NULL	NULL	YES	BTREE	available		YES	NULL
+show tables in mysql like 'tables';
+Tables_in_mysql (tables)
+show tables in mysql like '%tables%';
+Tables_in_mysql (%tables%)
+select table_name from information_schema.tables where table_name like 'tables' and table_schema like 'mysql' order by table_name collate utf8_general_ci;
++------------+
+| table_name |
++------------+
++------------+
+select table_name from information_schema.tables where table_name like '%tables%' and table_schema like 'mysql' order by table_name collate utf8_general_ci;
++------------+
+| table_name |
++------------+
++------------+
+select table_name from information_schema.tables where table_schema='no such schema';
++------------+
+| table_name |
++------------+
++------------+
+select table_name as 'table_name' from information_schema.tables where table_schema='no such schema';
++------------+
+| table_name |
++------------+
++------------+
+select table_name,if(create_time is null,'no create time','have create time') from information_schema.tables where table_name='cached_table' and table_schema=database();
++--------------+-------------------------------------------------------------+
+| table_name   | if(create_time is null,'no create time','have create time') |
++--------------+-------------------------------------------------------------+
+| cached_table | have create time                                            |
++--------------+-------------------------------------------------------------+
+create table character_set_copy like information_schema.character_sets;
+ERROR HY000: 'information_schema.character_sets' is not BASE TABLE
+create table character_set_copy as select * from information_schema.character_sets;
+show create table character_set_copy;
+select * from character_set_copy order by character_set_name;
++--------------------+----------------------+-----------------------+--------+
+| CHARACTER_SET_NAME | DEFAULT_COLLATE_NAME | DESCRIPTION           | MAXLEN |
++--------------------+----------------------+-----------------------+--------+
+| binary             | binary               | Binary pseudo charset |      1 |
+| utf8mb4            | utf8mb4_general_ci   | UTF-8 Unicode         |      4 |
++--------------------+----------------------+-----------------------+--------+
+drop table character_set_copy;
+create table process_copy like information_schema.processlist;
+ERROR HY000: 'information_schema.processlist' is not BASE TABLE
+show create table process_copy;
+ERROR 42S02: Table 'ci_dictionary_matrix.process_copy' doesn't exist
+drop table process_copy;
+ERROR 42S02: Unknown table 'ci_dictionary_matrix.process_copy'
+select table_name from information_schema.tables where table_name like 'no_such_table';
++------------+
+| table_name |
++------------+
++------------+
+select table_name as 'table_name' from information_schema.tables where table_name like 'no_such_table';
++------------+
+| table_name |
++------------+
++------------+
+create table TAB_ci_upper(id int);
+create table tab_ci_lower(id int);
+select table_name from information_schema.tables where table_schema=database() and table_name like 'TAB_ci_%' order by table_name;
++--------------+
+| table_name   |
++--------------+
+| tab_ci_lower |
+| tab_ci_upper |
++--------------+
+select TABLE_NAME from INFORMATION_SCHEMA.TABLES where TABLE_SCHEMA=database() and TABLE_NAME like 'tab_ci_%' order by TABLE_NAME;
++--------------+
+| TABLE_NAME   |
++--------------+
+| tab_ci_lower |
+| tab_ci_upper |
++--------------+
+create view metadata_view as select table_name from information_schema.tables where table_schema='ci_dictionary_matrix' and table_name not like 'INNODB%' and table_name not like 'ndb%' order by table_name collate utf8_general_ci;
+select * from metadata_view;
++---------------+
+| table_name    |
++---------------+
+| cached_table  |
+| latest_table  |
+| metadata_view |
+| tab_ci_lower  |
+| tab_ci_upper  |
++---------------+
+select count(*) as tables_view from INFORMATION_SCHEMA.TABLES where TABLE_SCHEMA='INFORMATION_SCHEMA' and TABLE_NAME='TABLES';
++-------------+
+| tables_view |
++-------------+
+|           1 |
++-------------+
+prepare ci_dictionary_bad from 'SHOW TABLES FROM ci_dictionary_missing';
+ERROR 42000: Unknown database 'ci_dictionary_missing'
+execute ci_dictionary_bad;
+ERROR HY000: Unknown prepared statement handle
+prepare ci_dictionary_show from 'SHOW TABLES FROM ci_dictionary_matrix LIKE \'%table%\'';
+execute ci_dictionary_show;
++------------------------------------------+
+| Tables_in_ci_dictionary_matrix (%table%) |
++------------------------------------------+
+| cached_table                             |
+| latest_table                             |
++------------------------------------------+
+deallocate prepare ci_dictionary_bad;
+ERROR HY000: Unknown prepared statement handle
+deallocate prepare ci_dictionary_show;
+create table correlated_table(c1 int,c2 int);
+insert into correlated_table values(5,5);
+create view correlated_view as select a.c1 as c1 from correlated_table a where exists(select b.c2 from correlated_table b where b.c2=a.c1);
+select table_name,is_updatable from information_schema.views where table_name='correlated_view' and table_schema=database();
++-----------------+--------------+
+| table_name      | is_updatable |
++-----------------+--------------+
+| correlated_view | YES          |
++-----------------+--------------+
+insert into correlated_view values(10);
+ERROR HY000: The target table correlated_view of the INSERT is not insertable-into
+update correlated_view set c1=25;
+ERROR HY000: The target table correlated_view of the UPDATE is not updatable
+delete from correlated_view;
+select * from correlated_table;
++------+------+
+| c1   | c2   |
++------+------+
++------+------+
+create view calculated_view as select c1+1 as a from correlated_table;
+select table_name,is_updatable from information_schema.views where table_schema!='sys' and table_name='calculated_view' and table_schema=database() order by table_name;
++-----------------+--------------+
+| table_name      | is_updatable |
++-----------------+--------------+
+| calculated_view | YES          |
++-----------------+--------------+
+use test;
+drop database ci_dictionary_matrix;

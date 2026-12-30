@@ -1,0 +1,3148 @@
+--disable_query_log
+let $ci_saved__enable_index_merge = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_index_merge', value, 1);
+let $ci_saved_default_table_organization = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='default_table_organization', value, 1);
+let $ci_saved_vector_memory_limit = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='vector_memory_limit', value, 1);
+--enable_query_log
+#owner: ht353245
+#owner group: shenzhen
+--echo # ----------------------------------------------------------------------
+--echo # Test of search.
+--echo # ----------------------------------------------------------------------
+
+alter system set vector_memory_limit = 0;
+alter system set default_table_organization = 'heap';
+alter system set _enable_index_merge=false;
+sleep 3;
+
+--disable_warnings
+drop table if exists doc_table;
+--enable_warnings
+create table doc_table(c1 int, vector vector(3), query varchar(255), content varchar(255), vector index idx1(vector) with (distance=l2, type=hnsw, lib=vsag), fulltext idx2(query), fulltext idx3(content)) ORGANIZATION HEAP;
+
+insert into doc_table values(1, '[1,2,3]', "hello world", "oceanbase Elasticsearch database"),
+                            (2, '[1,2,1]', "hello world, what is your name", "oceanbase mysql database"),
+                            (3, '[1,1,1]', "hello world, how are you", "oceanbase mariadb database"),
+                            (4, '[1,3,1]', "real world, where are you from", "postgres mariadb database"),
+                            (5, '[1,3,2]', "real world, how old are you", "redis mariadb database"),
+                            (6, '[2,1,1]', "hello world, where are you from", "starrocks oceanbase database");
+
+set @parm = '{
+      "query": {
+        "bool": {
+          "must": [
+            {"match": {"query": "hi hello"}}, 
+            {"match": { "content": "oceanbase mysql" }}
+          ]
+        }
+      },
+       "knn" : {
+          "field": "vector",
+          "k": 5,
+          "num_candidates": 10,
+          "query_vector": [1,2,3],
+          "boost": 0.7
+      },
+      "_source" : ["query", "content", "_keyword_score", "_semantic_score"]
+    }';
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.search('doc_table', @parm);
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.search('test.doc_table', @parm);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @parm));
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @parm);
+call dbms_index_manager.refresh();
+select * from hybrid_search('doc_table', @parm);
+
+set @param_rank_feature = '{
+      "query": {
+        "bool": {
+          "must": [
+            {"match": {"query": "hi hello"}}, 
+            {"match": { "content": "oceanbase mysql" }}
+          ]
+        },
+        "rank_feature": {
+          "field" : "c1",
+          "saturation": {"pivot": 2}
+        }
+      },
+      "_source" : ["query", "content", "c1", "vector"]
+    }';
+
+call dbms_index_manager.refresh();
+--error 1210
+select dbms_hybrid_search.search('doc_table', @param_rank_feature);
+call dbms_index_manager.refresh();
+--error 1210
+select * from hybrid_search('doc_table', @param_rank_feature);
+
+set @param_rank_feature = '{
+      "query": {
+        "bool": {
+          "must": [
+            {"match": {"query": "hi hello"}}, 
+            {"match": { "content": "oceanbase mysql" }}
+          ]
+        },
+        "rank_feature": {
+          "field" : "c1",
+          "query": "world, how, are^2.3",
+          "knn" : {
+            "field": "vector",
+            "k": 8,
+            "similarity": 23,
+            "query_vector": "[-0.052001953125,0.00897216796875,-0.00470733642578125]",
+            "filter":[
+              {"range": {"c1": {"gte" : 3}}}
+            ]
+          },
+          "saturation": {"pivot": 2}
+        }
+      },
+      "_source" : ["query", "content", "c1", "vector"]
+    }';
+
+call dbms_index_manager.refresh();
+--error 1210
+select dbms_hybrid_search.search('doc_table', @param_rank_feature);
+
+# query_string & knn
+set @query_str_knn = '{
+  "query": {
+    "query_string": {
+      "fields": ["query", "content"],
+      "query": "hello what oceanbase mysql"
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 5,
+    "num_candidates": 10,
+    "query_vector": [1,2,3],
+    "boost": 0.7
+  },
+  "_source" : ["query", "content", "c1", "vector", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @query_str_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @query_str_knn));
+call dbms_index_manager.refresh();
+select * from hybrid_search('doc_table', @query_str_knn);
+
+# query_string in bool & knn
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["query", "content"],
+          "query": "hello what oceanbase mysql"}
+        }
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 5,
+    "num_candidates": 10,
+    "query_vector": [1,2,3],
+    "boost": 0.7
+  },
+  "_source" : ["query", "content", "c1", "vector", "_keyword_score", "_semantic_score"]
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @query_str_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @query_str_knn));
+
+
+# query_string & knn with filter
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["query", "content"],
+          "query": "hello what oceanbase mysql"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 5,
+    "num_candidates": 10,
+    "query_vector": [1,2,3],
+    "boost": 0.7,
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  },
+  "_source" : ["query", "content", "c1", "vector", "_keyword_score", "_semantic_score"]
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @query_str_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @query_str_knn));
+
+# query_string & knn with query_string filter
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["query", "content"],
+          "query": "hello what oceanbase mysql"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 5,
+    "num_candidates": 10,
+    "query_vector": [1,2,3],
+    "boost": 0.7,
+    "filter" : [
+      {"query_string": {
+        "fields": ["query^0.3", "content^0.5"],
+        "query": "hello^0.4 what^0.2 oceanbase^0.3 mysql^0.3"}
+      }
+    ]
+  },
+  "_source" : ["query", "content", "c1", "vector", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @query_str_knn);
+call dbms_index_manager.refresh();
+select * from hybrid_search('doc_table', @query_str_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @query_str_knn));
+call dbms_index_manager.refresh();
+--replace_numeric_round 14
+select * from json_table(dbms_hybrid_search.search('doc_table', @query_str_knn),
+                                                   '$[*]' COLUMNS (score double PATH '$._score', 
+                                                    c1 int PATH '$.c1', 
+                                                    query varchar(255) PATH '$.query',
+                                                    content varchar(255) PATH '$.content',
+                                                    semantic_score double PATH '$._semantic_score',
+                                                    keyword_score double PATH '$._keyword_score')) t;
+
+# distance=inner_product
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["c3"],
+          "query": "computer University system"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  },
+  "_source" : ["c3", "c2", "c1", "_keyword_score", "_semantic_score"]
+}';
+create table t1 (c1 int, c2 vector(3), c3 varchar(4096), vector index idx1(c2) with (type=hnsw, distance=inner_product), fulltext index idx2(c3)) ORGANIZATION HEAP;
+insert into t1 values(1, '[0.203846,0.205289,0.880265]', "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval");
+insert into t1 values(2, '[0.735541,0.670776,0.903237]', "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ");
+insert into t1 values(3, '[0.327936,0.048756,0.084670]', "Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ");
+insert into t1 values(4, '[0.148869,0.878546,0.028024]', "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.");
+insert into t1 values(5, '[0.334970,0.857377,0.886132]', "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.");
+insert into t1 values(6, '[0.117582,0.302352,0.471198]', "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ");
+insert into t1 values(7, '[0.551185,0.231134,0.075354]', "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.");
+insert into t1 values(8, '[0.185221,0.315131,0.558301]', "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX");
+insert into t1 values(9, '[0.928764,0.254038,0.272721]', "asdavoiajf oweirjweoifjsofmcspodkow cmdowm owejocwpe fowecofow ow weor pksdkm foe owei");
+insert into t1 values(10, '[0.345999,0.254102,0.950869]', "pqowepqo pweuijkfn dmclsjrqowep kdlsnvkfdjh oweifj oqfj oewijfpqwo kpew jfpqokd wpqkc owq");
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn));
+
+# ip similarity test
+set @query_str_knn = '{
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3]
+  }
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn));
+
+set @query_str_knn = '{
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "similarity" : 0.8
+  }
+}';
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.search('t1', @query_str_knn);
+
+set @query_str_knn = '{
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "similarity" : 0.32
+  }
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn));
+
+drop table t1;
+
+# distance=cosine and without _source
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["c3"],
+          "query": "computer University system"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  }
+}';
+
+create table t1 (c1 int, c2 vector(3), c3 varchar(4096), vector index idx1(c2) with (type=hnsw, distance=cosine), fulltext index idx2(c3)) ORGANIZATION HEAP;
+insert into t1 values(1, '[0.203846,0.205289,0.880265]', "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval");
+insert into t1 values(2, '[0.735541,0.670776,0.903237]', "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ");
+insert into t1 values(3, '[0.327936,0.048756,0.084670]', "Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ");
+insert into t1 values(4, '[0.148869,0.878546,0.028024]', "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.");
+insert into t1 values(5, '[0.334970,0.857377,0.886132]', "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.");
+insert into t1 values(6, '[0.117582,0.302352,0.471198]', "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ");
+insert into t1 values(7, '[0.551185,0.231134,0.075354]', "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.");
+insert into t1 values(8, '[0.185221,0.315131,0.558301]', "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX");
+insert into t1 values(9, '[0.928764,0.254038,0.272721]', "asdavoiajf oweirjweoifjsofmcspodkow cmdowm owejocwpe fowecofow ow weor pksdkm foe owei");
+insert into t1 values(10, '[0.345999,0.254102,0.950869]', "pqowepqo pweuijkfn dmclsjrqowep kdlsnvkfdjh oweifj oqfj oewijfpqwo kpew jfpqokd wpqkc owq");
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn));
+
+set @query_str_knn_from_size = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["c3"],
+          "query": "computer University system"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  },
+  "_source" : ["c3", "c2", "c1", "_keyword_score", "_semantic_score"],
+  "from" : 1,
+  "size" : 4
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn_from_size);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn_from_size));
+
+set @query_str_knn_from_size = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["c3"],
+          "query": "computer University system"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  },
+  "from" : 2,
+  "size" : 7
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1', @query_str_knn_from_size);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1', @query_str_knn_from_size));
+
+set @query_str_knn_from_size = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["c3"],
+          "query": "computer University system"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "c2",
+    "k": 5,
+    "query_vector": [0.1,0.2,0.3],
+    "filter" : [
+      {"range": {"c1": {"gte" : 2}}}
+    ]
+  },
+  "from" : 11
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.search('t1', @query_str_knn_from_size);
+
+--disable_warnings
+drop table if exists products;
+--enable_warnings
+CREATE TABLE products (
+    product_id VARCHAR(50),
+    product_name VARCHAR(255),
+    description TEXT,
+    brand VARCHAR(100),
+    category VARCHAR(100),
+    tags VARCHAR(255),
+    price DECIMAL(10, 2),
+    stock_quantity INT,
+    release_date DATETIME,
+    is_on_sale TINYINT(1),
+    vec vector(4),
+    FULLTEXT INDEX idx_product_name(product_name),
+    FULLTEXT INDEX idx_description(description),
+    FULLTEXT INDEX idx_tags(tags),
+    vector index vec_idx(vec) with (distance=l2, type=hnsw, lib=vsag)
+)ORGANIZATION HEAP;
+
+INSERT INTO products (product_id, product_name, description, brand, category, tags, price, stock_quantity, release_date, is_on_sale, vec) VALUES 
+('prod-001', 'SmartX Pro Phone', 'The latest flagship phone with an amazing AI camera and long-lasting battery.', 'InnovateTech', 'Electronics', 'new-arrival,smart-device,sale', 999.99, 150, '2023-09-01', 1, '[0.9, 0.1, 0.9, 0.0]'),
+('prod-002', 'Aura Wireless Headphones', 'Crystal clear sound with active noise cancellation. Perfect for music lovers.', 'AudioPhile', 'Electronics', 'best-seller,audio,premium', 199.50, 300, '2023-05-15', 0, '[0.8, 0.2, 0.8, 0.1]'),
+('prod-003', 'Eco-Friendly Yoga Mat', 'A non-slip yoga mat made from sustainable and eco-friendly materials.', 'NatureFirst', 'Sports', 'eco-friendly,health', 49.99, 200, '2023-04-22', 0, '[0.1, 0.9, 0.3, 0.0]'),
+('prod-004', 'Gamer-Pro Mechanical Keyboard', 'A responsive mechanical keyboard with customizable RGB lighting for the ultimate gaming experience.', 'GamerZone', 'Gaming', 'best-seller,gaming-gear,rgb', 149.00, 100, '2023-07-20', 1, '[0.5, 0.1, 0.6, 0.9]'),
+('prod-005', 'Urban Commuter Backpack', 'A stylish and durable backpack with a dedicated laptop compartment.', 'UrbanStyle', 'Accessories', 'durable,new-arrival', 79.99, 250, '2023-08-18', 1, '[0.3, 0.4, 0.5, 0.0]'),
+('prod-006', 'SmartX Pro Tablet', 'A powerful tablet for work and play, featuring the same amazing AI camera as our phone.', 'InnovateTech', 'Electronics', 'smart-device,sale,premium', 749.00, 150, '2023-09-01', 1, '[0.8, 0.2, 0.7, 0.2]'),
+('prod-007', 'Aura Soundbar System', 'Immersive home theater sound with this premium soundbar and subwoofer combo.', 'AudioPhile', 'Electronics', 'best-seller,audio,home-theater', 399.99, 80, '2023-05-15', 0, '[0.1, 0.8, 0.4, 0.0]'),
+('prod-008', 'Organic Cotton Hoodie', 'A super soft and comfortable hoodie made from 100% organic cotton.', 'UrbanStyle', 'Clothing', 'eco-friendly,essential', 79.99, 300, '2023-10-05', 0, '[0.4, 0.1, 0.6, 0.9]'),
+('prod-009', 'Gamer-Pro Headset', 'High-fidelity gaming headset with a noise-cancelling microphone.', 'GamerZone', 'Gaming', 'best-seller,gaming-gear,audio', 149.00, 100, '2023-07-20', 1, '[0.1, 0.9, 0.2, 0.0]'),
+('prod-010', 'Stainless Steel Water Bottle', 'Durable and eco-friendly water bottle to keep you hydrated on the go.', 'NatureFirst', 'Sports', 'eco-friendly,durable', 29.99, 500, '2023-04-22', 0, '[0.9, 0.3, 0.6, 0.0]'),
+('prod-011', 'Smart Home Hub', 'Control all your smart devices from one central hub. Voice-activated and easy to use.', 'InnovateTech', 'Appliances', 'smart-device,home-automation', 129.50, 150, '2024-01-10', 1, '[0.7, 0.3, 0.5, 0.1]'),
+('prod-012', 'Aura Portable Speaker', 'A compact and powerful portable speaker with long-lasting battery life.', 'AudioPhile', 'Electronics', 'audio,portable', 99.99, 300, '2023-05-15', 1, '[0.4, 0.1, 0.4, 0.9]'),
+('prod-013', 'Gamer-Pro Gaming Mouse', 'An ergonomic gaming mouse with adjustable DPI and programmable buttons.', 'GamerZone', 'Gaming', 'gaming-gear,rgb', 89.99, 100, '2023-11-30', 0, '[0.1, 0.3, 0.4, 0.0]'),
+('prod-014', 'UrbanStyle Classic Jeans', 'Timeless denim jeans, a durable and essential item for any wardrobe.', 'UrbanStyle', 'Clothing', 'essential,durable', 79.99, 250, '2023-10-05', 1, '[0.2, 0.8, 0.5, 0.0]'),
+('prod-015', 'NatureFirst Trail Shoes', 'Lightweight and durable trail running shoes for all terrains.', 'NatureFirst', 'Sports', 'durable,new-arrival,outdoor', 119.99, 200, '2024-03-15', 0, '[0.9, 0.4, 0.4, 0.0]'),
+('prod-016', 'Smart LED Light Bulb Pack', 'A pack of 4 smart light bulbs. Change colors and brightness from your phone.', 'InnovateTech', 'Appliances', 'smart-device,home-automation,sale', 49.99, 500, '2024-01-10', 1, '[0.7, 0.1, 0.9, 0.1]'),
+('prod-017', 'Aura Pro Studio Monitors', 'Studio-grade monitor speakers for accurate sound reproduction. Perfect for producers.', 'AudioPhile', 'Electronics', 'audio,studio,premium', 399.99, 80, '2024-02-28', 0, '[0.1, 0.1, 0.2, 0.8]'),
+('prod-018', 'GamerZone Performance Mousepad', 'A large, smooth mousepad designed for precision and control in gaming.', 'GamerZone', 'Gaming', 'gaming-gear,essential', 29.99, 100, '2023-11-30', 0, '[0.9, 0.1, 0.8, 0.1]'),
+('prod-019', 'UrbanStyle Leather Belt', 'A high-quality genuine leather belt, a durable and classic accessory.', 'UrbanStyle', 'Accessories', 'durable,essential,premium', 49.99, 250, '2023-08-18', 1, '[0.1, 0.2, 0.6, 0.0]'),
+('prod-020', 'NatureFirst Protein Powder', 'A plant-based, organic protein powder for post-workout recovery.', 'NatureFirst', 'Health', 'eco-friendly,health,organic', 39.99, 500, '2024-03-15', 0, '[0.1, 0.9, 0.3, 0.0]');
+
+set @parm = '{
+   "knn" : {
+      "field": "vec",
+      "k": 5,
+      "query_vector": [0.1,0.5,0.3,0.7]
+  },
+  "_source" : ["product_name", "brand", "price", "stock_quantity"]
+}';
+
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+select json_pretty(dbms_hybrid_search.search('products', @parm));
+
+# mixed case
+set @query_str_mixed = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "soundbar"}}
+      ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_mixed);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_mixed);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_mixed));
+
+set @query_str_mixed_size = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "soundbar"}}
+      ]
+    }
+  },
+  "from" : 0,
+  "size" : 3
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_mixed_size);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_mixed_size);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_mixed_size));
+
+# NULL
+set @query_str_mixed = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "Electronics"}}
+      ],
+      "minimum_should_match" : 2
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_mixed);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_mixed);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_mixed));
+
+# must case
+set @query_str_must = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}},
+        {"term": {"brand": "AudioPhile"}}
+      ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_must);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_must);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_must));
+
+# should case
+set @query_str_should = '{
+  "query": {
+    "bool": {
+      "should": [
+        {"match": {"product_name": "SmartX"}},
+        {"match" : {"description": "amazing"}},
+        {"term" : {"product_name": "Aura Wireless Headphones"}}
+      ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_should);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_should);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_should));
+
+# must_not case
+set @query_str_must_not = '{
+  "query": {
+    "bool": {
+      "must_not": [
+        {"match": {"product_name": "SmartX"}},
+        {"match" : {"description": "amazing"}},
+        {"term" : {"product_name": "Aura Wireless Headphones"}},
+        {"match": {"description": "cancellation"}},
+        {"range": {"price": {"gte" : 40}}}
+      ]
+    }
+  }
+}';
+
+# filter case
+set @query_str_filter = '{
+  "query": {
+    "bool": {
+      "filter": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}},
+        {"term": {"brand": "AudioPhile"}},
+        {
+          "bool": {
+            "should": [
+              {"match": {"product_name": "System"}},
+              {"match": {"description": "Electronics"}}
+            ]
+          }
+        }
+      ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_filter);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_filter);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_filter));
+
+# best_type + minimum_should_match
+set @query_str_with_mini = '{
+  "query": {
+    "query_string": {
+      "type": "best_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": 2
+    }
+  }
+}';
+
+set @query_str_with_positive_percentage_mini = '{
+  "query": {
+    "query_string": {
+      "type": "best_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": "90%"
+    }
+  }
+}';
+
+set @query_str_with_negative_percentage_mini = '{
+  "query": {
+    "query_string": {
+      "type": "best_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": "-50%"
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_with_mini);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_with_mini));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini) = dbms_hybrid_search.get_sql('products', @query_str_with_positive_percentage_mini);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini) = dbms_hybrid_search.get_sql('products', @query_str_with_negative_percentage_mini);
+
+set @query_str_with_mini_size = '{
+  "query": {
+    "query_string": {
+      "type": "best_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": 2
+    }
+  },
+  "size" : 3
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini_size);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_with_mini_size);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_with_mini_size));
+
+# most_type + minimum_should_match
+set @query_str_with_mini = '{
+  "query": {
+    "query_string": {
+      "type": "most_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": 2
+    }
+  }
+}';
+
+set @query_str_with_mini_with_pos_percentage = '{
+  "query": {
+    "query_string": {
+      "type": "most_fields",
+      "fields": ["product_name^3", "description^2.5", "tags^1.5"],
+      "query": "SmartX^2 Phone^0.8 camera^1.2",
+      "boost": 1.5,
+      "minimum_should_match": "80%"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @query_str_with_mini);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_with_mini));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_with_mini) = dbms_hybrid_search.get_sql('products', @query_str_with_mini_with_pos_percentage);
+
+# bool with no minimum_should_match + knn with no similarity
+set @query_str_hybrid_search = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "Electronics"}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_hybrid_search));
+
+# bool with minimum_should_match + knn with no similarity
+set @query_str_hybrid_search = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "Electronics"}}
+      ],
+      "minimum_should_match" : 2
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_hybrid_search));
+
+# bool with no minimum_should_match + knn with similarity
+set @query_str_hybrid_search = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "Electronics"}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2],
+    "similarity" : 0.5
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_hybrid_search));
+
+# bool with minimum_should_match + knn with similarity
+set @query_str_hybrid_search = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "Electronics"}}
+      ],
+      "minimum_should_match" : 2
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2],
+    "similarity" : 0.5
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('products', @query_str_hybrid_search);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_hybrid_search));
+
+# knn with similarity
+set @query_str_knn = '{
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2],
+    "similarity" : 0.5
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('products', @query_str_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_knn));
+
+set @multiply_minimum_should_match = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 2
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+
+set @multiply_minimum_should_match_with_percentage = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : " 90% "
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : " -60% "
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_percentage);
+
+
+# inner minimum_should_match is 1
+set @multiply_minimum_should_match = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 1
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+
+set @multiply_minimum_should_match_with_percentage = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : "10%"
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : "-40%"
+    }
+  }
+}';
+
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_percentage);
+
+
+# minimum_should_match is 0, and has no must/filter
+set @multiply_minimum_should_match = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 0
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+
+set @multiply_minimum_should_match_with_percentage = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : "-10%"
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : " 2 "
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+--source cases/hybrid_search/include/minimum_should_match.inc
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_pos_per);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_neg_per);
+
+
+# minimum_should_match > should
+set @multiply_minimum_should_match = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 4
+            }
+          }
+        ]
+    }
+  }
+}';
+
+set @multiply_minimum_should_match_with_per = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : "150%"
+            }
+          }
+        ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_per);
+
+# minimum_should_match == should
+set @multiply_minimum_should_match = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 3
+            }
+          }
+        ]
+    }
+  }
+}';
+
+set @multiply_minimum_should_match_with_per = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : "130%"
+            }
+          }
+        ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @multiply_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match) = dbms_hybrid_search.get_sql('products', @multiply_minimum_should_match_with_per);
+
+--disable_warnings
+drop table if exists books;
+--enable_warnings
+
+CREATE TABLE books (
+    book_id INT,
+    title VARCHAR(200),
+    author VARCHAR(100),
+    category VARCHAR(50),
+    description TEXT,
+    price DECIMAL(8,2),
+    vector_embedding vector(4),
+    vector index idx_vector(vector_embedding) with (distance=l2, type=hnsw, lib=vsag),
+    fulltext index idx_title(title),
+    fulltext index idx_author(author),
+    fulltext index idx_category(category),
+    fulltext index idx_description(description)
+) ORGANIZATION HEAP;
+
+INSERT INTO books (book_id, title, author, category, description, price, vector_embedding) VALUES 
+(1, 'The Great Gatsby', 'F. Scott Fitzgerald', 'Fiction', 'A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.', 12.99, '[0.1,0.2,0.3,0.4]'),
+(2, 'To Kill a Mockingbird', 'Harper Lee', 'Fiction', 'A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.', 14.50, '[0.5,0.6,0.7,0.8]'),
+(3, '1984', 'George Orwell', 'Science Fiction', 'A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.', 11.99, '[0.9,0.1,0.2,0.3]'),
+(4, 'Pride and Prejudice', 'Jane Austen', 'Romance', 'A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.', 13.75, '[0.4,0.5,0.6,0.7]'),
+(5, 'The Hobbit', 'J.R.R. Tolkien', 'Fantasy', 'An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.', 15.25, '[0.8,0.9,0.1,0.2]'),
+(6, 'Moby-Dick', 'Herman Melville', 'Fiction', 'A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.', 10.99, '[0.2,0.3,0.4,0.5]'),
+(7, 'The Catcher in the Rye', 'J.D. Salinger', 'Fiction', 'Holden Caulfield recounts days in New York City after being expelled from prep school.', 9.99, '[0.3,0.4,0.5,0.6]'),
+(8, 'Brave New World', 'Aldous Huxley', 'Science Fiction', 'A dystopian future of engineered citizens and state control.', 12.50, '[0.6,0.7,0.2,0.1]'),
+(9, 'The Lord of the Rings', 'J.R.R. Tolkien', 'Fantasy', 'An epic journey to destroy the One Ring in the fires of Mount Doom.', 29.99, '[0.7,0.1,0.3,0.8]'),
+(10, 'Crime and Punishment', 'Fyodor Dostoevsky', 'Classic', 'Raskolnikov wrestles with guilt after committing a murder.', 13.20, '[0.15,0.25,0.35,0.45]'),
+(11, 'The Alchemist', 'Paulo Coelho', 'Fiction', 'A shepherd boy embarks on a journey to find his personal legend.', 8.80, '[0.22,0.18,0.44,0.31]'),
+(12, 'Sapiens', 'Yuval Noah Harari', 'Nonfiction', 'A brief history of humankind exploring cognitive revolution and modern society.', 18.00, '[0.55,0.12,0.33,0.21]'),
+(13, 'Thinking, Fast and Slow', 'Daniel Kahneman', 'Nonfiction', 'Explores the dual systems of thought that drive decisions.', 16.50, '[0.11,0.22,0.66,0.33]'),
+(14, 'The Name of the Rose', 'Umberto Eco', 'Mystery', 'A friar investigates a series of murders in a medieval monastery.', 11.70, '[0.25,0.36,0.47,0.58]'),
+(15, 'Dune', 'Frank Herbert', 'Science Fiction', 'The story of Paul Atreides on the desert planet Arrakis.', 17.40, '[0.9,0.2,0.4,0.6]');
+
+# books - query_string - non-numeric field weight
+set @books_non_numeric_field_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^invalid", "author", "description"],
+      "query": "American Dream"
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_non_numeric_field_weight);
+
+# books - query_string - non-positive field weight
+set @books_non_positive_field_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^-1", "author", "description"],
+      "query": "American Dream"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_non_positive_field_weight);
+
+# books - query_string - non-positive query weight
+set @books_non_positive_quert_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^", "author", "description"],
+      "query": "American^invalid Dream"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_non_positive_quert_weight);
+
+# books - query_string - non-positive query weight
+set @books_non_positive_query_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title", "author", "description"],
+      "query": "American Dream^-3.14"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_non_positive_query_weight);
+
+# books - query_string - fields missed
+set @books_fields_missed = '{
+  "query": {
+    "query_string": {
+      "query": "American Dream"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 4182
+SELECT dbms_hybrid_search.get_sql('books', @books_fields_missed);
+
+# books - query_string - query missed
+set @books_query_missed = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^", "author", "description"]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 4182
+SELECT dbms_hybrid_search.get_sql('books', @books_query_missed);
+
+# books - query_string - single string as fields
+set @books_string_as_fields = '{
+  "query": {
+    "query_string": {
+      "fields": "author^0.65",
+      "query": "Harper Lee",
+      "type": "best_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_string_as_fields);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_string_as_fields);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_string_as_fields));
+
+# minimum_should_match > query : NULL
+set @books_string_as_fields = '{
+  "query": {
+    "query_string": {
+      "fields": "author^0.65",
+      "query": "Harper Lee",
+      "type": "best_fields",
+      "minimum_should_match" : 3
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_string_as_fields);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_string_as_fields);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_string_as_fields));
+
+# books - query_string - without weight
+set @books_without_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title", "author", "category", "description"],
+      "query": "Great Gatsby",
+      "type": "cross_fields",
+      "default_operator": "AND"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_without_weight);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_without_weight);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_without_weight));
+
+set @books_without_weight_has_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title", "author", "category", "description"],
+      "query": "Great Gatsby",
+      "type": "cross_fields",
+      "default_operator": "AND",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_without_weight) = dbms_hybrid_search.get_sql('books', @books_without_weight_has_minimum_should_match);
+
+# books - query_string - with fields weight
+set @books_with_fields_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love journey story fiction",
+      "type": "most_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_with_fields_weight);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_with_fields_weight);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_with_fields_weight));
+
+# minimum_should_match
+set @books_with_fields_weight_with_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4"],
+      "query": "love journey story fiction",
+      "type": "most_fields",
+      "minimum_should_match" : 3
+    }
+  }
+}';
+
+set @books_with_fields_weight_with_minimum_should_match_percentage = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4"],
+      "query": "love journey story fiction",
+      "type": "most_fields",
+      "minimum_should_match" : "80%"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_with_fields_weight_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_with_fields_weight_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_with_fields_weight_with_minimum_should_match));
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_with_fields_weight_with_minimum_should_match_percentage) = dbms_hybrid_search.get_sql('books', @books_with_fields_weight_with_minimum_should_match);
+
+# books - query_string - with fields weight and query weight
+set @books_with_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "best_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_with_weight);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_with_weight);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_with_weight));
+
+# with minimum_should_match
+set @books_with_weight_with_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "best_fields",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_with_weight_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_with_weight_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_with_weight_with_minimum_should_match));
+
+# books - query_string - type = phrase, with query weight
+set @books_phrase_with_query_weight = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love journey story fiction^1.0",
+      "type": "phrase"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_with_query_weight);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_phrase_with_query_weight);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_phrase_with_query_weight));
+
+# books - query_string - negative boost
+set @books_negative_boost = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "most_fields",
+      "boost": -7
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_negative_boost);
+
+# books - query_string - boost 0
+set @books_negative_0 = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "most_fields",
+      "boost": 0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_negative_0);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_negative_0);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_negative_0));
+
+# books - query_string - boost 1.00
+set @books_boost_1x00 = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "most_fields",
+      "boost": 1.00
+    }
+  }
+}';
+set @books_wihtout_boost = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "most_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_boost_1x00)=dbms_hybrid_search.get_sql('books', @books_wihtout_boost);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_boost_1x00);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_boost_1x00);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_boost_1x00));
+
+# books - query_string - boost 0.811
+set @books_boost_0x811 = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "most_fields",
+      "boost": 0.811
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_boost_0x811);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_boost_0x811);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_boost_0x811));
+
+# books - query_string - type = best_fields, default_operator = OR
+set @books_best_fields_default_operator_or = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "best_fields",
+      "default_operator": "OR"
+    }
+  }
+}';
+set @books_best_fields_without_default_operator = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "best_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_best_fields_default_operator_or)=dbms_hybrid_search.get_sql('books', @books_best_fields_without_default_operator);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_best_fields_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_best_fields_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_best_fields_default_operator_or));
+
+# books - query_string - type = best_fields, default_operator = AND
+set @books_best_fields_default_operator_and = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.8", "description^0.2"],
+      "query": "Great^0.3 Gatsby^0.7",
+      "type": "best_fields",
+      "default_operator": "AND"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_best_fields_default_operator_and);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_best_fields_default_operator_and);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_best_fields_default_operator_and));
+
+# books - query_string - type = cross_fields, default_operator = OR
+set @books_cross_fields_default_operator_or = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "cross_fields",
+      "default_operator" : "OR"
+    }
+  }
+}';
+
+# books - query_string - type = cross_fields, default_operator = OR, minimum_should_match = -2、2
+set @negative_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "cross_fields",
+      "minimum_should_match" : -2
+    }
+  }
+}';
+
+set @positive_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "cross_fields",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @negative_minimum_should_match) = dbms_hybrid_search.get_sql('books', @positive_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @negative_minimum_should_match);
+
+
+set @books_cross_fields_without_default_operator = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+      "type": "cross_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_cross_fields_default_operator_or)=dbms_hybrid_search.get_sql('books', @books_cross_fields_without_default_operator);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_cross_fields_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_cross_fields_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_cross_fields_default_operator_or));
+
+# books - query_string - type = cross_fields, default_operator = AND
+set @books_cross_fields_default_operator_and = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "Great^0.4 Gatsby^0.3 American^0.2 classic^0.1",
+      "type": "cross_fields",
+      "default_operator": "AND"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_cross_fields_default_operator_and);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT dbms_hybrid_search.search('books', @books_cross_fields_default_operator_and);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_cross_fields_default_operator_and));
+
+# books - query_string - type = most_fields, default_operator = OR
+set @books_most_fields_default_operator_or = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "Fiction^0.3 story^0.2 journey^0.4 novel^0.1",
+      "type": "most_fields",
+      "default_operator" : "OR"
+    }
+  }
+}';
+set @books_most_fields_without_default_operator = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "Fiction^0.3 story^0.2 journey^0.4 novel^0.1",
+      "type": "most_fields"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_most_fields_default_operator_or)=dbms_hybrid_search.get_sql('books', @books_most_fields_without_default_operator);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_most_fields_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_most_fields_default_operator_or));
+
+# books - query_string - type = most_fields, default_operator = AND
+set @books_most_fields_default_operator_and = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "American^0.4 novel^0.3 classic^0.2 Gatsby^0.1",
+      "type": "most_fields",
+      "default_operator": "AND"
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_most_fields_default_operator_and);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT dbms_hybrid_search.search('books', @books_most_fields_default_operator_and);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_most_fields_default_operator_and));
+
+# books - query_string - type = phrase, default_operator = OR/AND
+set @books_phrase_default_operator_or = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey story novel",
+      "type": "phrase",
+      "default_operator" : "OR"
+    }
+  }
+}';
+set @books_phrase_default_operator_and = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey story novel",
+      "type": "phrase",
+      "default_operator": "AND"
+    }
+  }
+}';
+set @books_phrase_default_operator_or_has_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey story novel",
+      "type": "phrase",
+      "default_operator" : "OR",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_default_operator_or);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_default_operator_and);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_default_operator_or_has_minimum_should_match) = dbms_hybrid_search.get_sql('books', @books_phrase_default_operator_or);
+
+# books - query_string + knn - type = best_fields
+set @books_knn_query_best_fields = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "best_fields",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_best_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_best_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_best_fields));
+
+# books - query_string + knn - type = cross_fields
+set @books_knn_query_cross_fields = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "cross_fields",
+      "default_operator": "AND",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_cross_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_cross_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_cross_fields));
+
+# books - query_string + knn - type = most_fields
+set @books_knn_query_most_fields = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "most_fields",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_most_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_most_fields);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_most_fields));
+
+set @books_knn_query_most_fields_size = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "most_fields",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"],
+  "size": 3
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_most_fields_size);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_most_fields_size);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_most_fields_size));
+
+set @books_knn_query_most_fields_from = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "most_fields",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"],
+  "from": 2,
+  "size": 4
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_most_fields_from);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_most_fields_from);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_most_fields_from));
+
+# books - query_string + knn - type = phrase
+set @books_knn_query_phrase = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+      "query": "Gatsby Fitzgerald American Dream",
+      "type": "phrase",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author", "category", "description", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_knn_query_phrase);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_knn_query_phrase);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_knn_query_phrase));
+
+# books - query_string + filter with bool - most_fields type, default_operator=AND/OR
+set @books_query_string_filter_most_and = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.2", "description^0.5"],
+            "query": "story journey adventure",
+            "type": "most_fields",
+            "default_operator": "AND"
+          }
+        }
+      ],
+      "filter": [
+        {"range": {"price": {"gt": 5, "lt": 25}}},
+        {"term": {"author": "J.R.R. Tolkien"}}
+      ]
+    }
+  }
+}';
+set @books_query_string_filter_most = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.2", "description^0.5"],
+            "query": "story journey adventure",
+            "type": "most_fields"
+          }
+        }
+      ],
+      "filter": [
+        {"range": {"price": {"gt": 5, "lt": 25}}},
+        {"term": {"author": "J.R.R. Tolkien"}}
+      ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_query_string_filter_most);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_query_string_filter_most_and);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_query_string_filter_most_and);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_query_string_filter_most_and));
+
+# books table hybrid search test
+set @books_hybrid_query = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"title": "Gatsby"}},
+        {"match": {"author": "Fitzgerald"}}
+      ],
+      "filter": [
+        {"range": {"price": {"gte": 10}}}
+      ]
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 3,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.8
+  },
+  "_source": ["title", "author", "category", "price", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_hybrid_query);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_hybrid_query);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_hybrid_query));
+
+set @books_phrase_with_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey^0.2 Tolkien^0.3 Bilbo Baggins",
+      "type": "phrase",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_phrase_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_phrase_with_minimum_should_match));
+
+set @books_phrase_with_minimum_should_match = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey^0.2 Tolkien^0.3 Bilbo Baggins",
+      "type": "phrase",
+      "minimum_should_match" : -5
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_phrase_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_phrase_with_minimum_should_match);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_phrase_with_minimum_should_match));
+
+# query gets zero score.
+set @books_hybrid_query = '{
+  "query": {
+    "bool": {
+      "must_not": [
+        {"match": {"title": "Gatsby"}},
+        {"match": {"author": "Fitzgerald"}}
+      ],
+      "filter": [
+        {"range": {"price": {"gte": 10}}}
+      ]
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 3,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.8
+  },
+  "_source": ["title", "author", "category", "price", "_keyword_score", "_semantic_score"],
+  "size": 3
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_hybrid_query);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_hybrid_query);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_hybrid_query));
+
+# ---duplicate term error---
+
+set @query_string_with_multiply_query = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+      "query": "journey^0.2 Tolkien^0.3 Bilbo Baggins",
+      "query": "journey^0.2 Tolkien^0.3",
+      "type": "phrase",
+      "minimum_should_match" : 2
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.get_sql('books', @query_string_with_multiply_query);
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.search('books', @query_string_with_multiply_query);
+
+# books - multi ranges, multi conditions in range
+set @books_multi_range = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"range": {"book_id": {"gte": 1, "lte": 15}}}
+      ],
+      "must_not": [
+        {"range": {"book_id": {"lte": 0.5, "gt": 15}}}
+      ],
+      "should": [
+        {"range": {"price": {"gt": 0.233, "lt": 47}}},
+        {"match": {"description": "the"}},
+        {"match": {"description": "of"}}
+      ],
+      "filter": [
+        {"range": {"price": {"gt": 10.5, "lt": 20}}},
+        {"range": {"price": {"gte": -10.5, "lte": 29.798}}}
+      ]
+    }
+  },
+  "_source": ["title", "author", "category", "price"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_multi_range);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_multi_range);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_multi_range));
+
+# books - value with space
+set @books_value_with_space = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"query_string": {
+          "fields": [" title ^ 0.2 ", "author^0.1", "category^0.4", "description^0.3"],
+          "query": " journey ^0.2Tolkien ^0.3 Bilbo^0.17  Baggins^4 ",
+          "minimum_should_match" : 2
+        }},
+        {"match": {"author": "Fitzgerald"}},
+        {"range": {"book_id": {"gt": 1, "lte": 15}}}
+      ],
+      "must_not": [
+        {"term": {"category": " Fiction "}}
+      ],
+      "should": [
+        {"match": {"description": " of the "}}
+      ],
+      "minimum_should_match" : "1"
+    }
+  },
+  "_source": ["title", "author", "category", "price"]
+}';
+set @books_value_with_space2 = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"query_string": {
+          "fields": [" title ^ 0.2 ", "author^0.1", "category^0.4", "description^0.3"],
+          "query": " journey ^ 0.2Tolkien ^0.3 Bilbo^0.17  Baggins^4 ",
+          "minimum_should_match" : 2
+        }},
+        {"match": {"author": "Fitzgerald"}},
+        {"range": {"book_id": {"gt": 1, "lte": 15}}}
+      ],
+      "must_not": [
+        {"term": {"category": " Fiction "}}
+      ],
+      "should": [
+        {"match": {"description": " of the "}}
+      ],
+      "minimum_should_match" : "1"
+    }
+  },
+  "_source": ["title", "author", "category", "price"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_value_with_space);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('books', @books_value_with_space);
+call dbms_index_manager.refresh();
+-- error 1210
+SELECT dbms_hybrid_search.get_sql('books', @books_value_with_space2);
+
+# books - string style numeric
+set @books_string_numeric = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"title": "Gatsby"}},
+        {"match": {"author": "Fitzgerald"}}
+      ],
+      "filter": [
+        {"range": {"book_id": {"gt": " 1 ", "lte": " 15 "}}},
+        {"range": {"price": {"gte": " 5.5 ", "lt": " 20.0 "}}}
+      ],
+      "minimum_should_match": " 1 "
+    }
+  },
+  "size": " 10 ",
+  "from": " 0 ",
+  "knn": {
+    "field": "vector_embedding",
+    "k": " 5 ",
+    "query_vector": [0.8, 0.1, 0.8, 0.2],
+    "boost": " 2.0 ",
+    "similarity": " 0.8 "
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @books_string_numeric);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('books', @books_string_numeric);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_string_numeric));
+
+# books - knn with minimum_should_match in filter
+set @knn_with_msm_in_filter = '{
+  "query": {
+    "bool": {
+      "should": [
+        {"match": {"title": "Gatsby"}},
+        {"match": {"author": "Fitzgerald"}}
+      ],
+      "filter": [
+        {"range": {"book_id": {"gt": 0}}}
+      ]
+    }
+  },
+  "size": 10,
+  "from": 0,
+  "knn": {
+    "field": "vector_embedding",
+    "k": " 5 ",
+    "query_vector": [0.8, 0.1, 0.8, 0.2],
+    "boost": 1.89,
+    "filter": [
+      {"query_string": {
+        "fields": ["title^0.3", "description^0.5"],
+        "query": "adventure^0.4 story^0.2 legend^0.3",
+        "minimum_should_match": 2}
+      }
+    ]
+  },
+  "_source": ["book_id","title","description","_keyword_score","_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('books', @knn_with_msm_in_filter);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('books', @knn_with_msm_in_filter));
+
+--disable_warnings
+drop table if exists football_players_multi_match;
+--enable_warnings
+CREATE TABLE football_players_multi_match (
+    id INT,
+    name VARCHAR(100) NOT NULL,
+    position VARCHAR(50) NOT NULL,
+    team VARCHAR(100) NOT NULL,
+    nationality VARCHAR(50) NOT NULL,
+    age INT NOT NULL,
+    height_cm INT NOT NULL,
+    weight_kg INT NOT NULL,
+    goals_scored INT DEFAULT 0,
+    assists INT DEFAULT 0,
+    market_value_million DECIMAL(10,2) DEFAULT 0.00,
+    description TEXT,
+    skills TEXT,
+    achievements TEXT,
+    player_code VARCHAR(50),
+    social_media_handle VARCHAR(100),
+    technical_stats TEXT,
+    contract_details TEXT,
+    player_embedding vector(5),
+    FULLTEXT INDEX idx_position (position),
+    FULLTEXT INDEX idx_team (team),
+    FULLTEXT INDEX idx_description (description),
+    FULLTEXT INDEX idx_skills (skills),
+    FULLTEXT INDEX idx_achievements (achievements),
+    FULLTEXT INDEX idx_player_code (player_code),
+    FULLTEXT INDEX idx_social_media_handle (social_media_handle),
+    FULLTEXT INDEX idx_technical_stats (technical_stats),
+    FULLTEXT INDEX idx_contract_details (contract_details)
+)ORGANIZATION HEAP;
+INSERT INTO football_players_multi_match (name, position, team, nationality, age, height_cm, weight_kg, goals_scored, assists, market_value_million, description, skills, achievements, player_code, social_media_handle, technical_stats, contract_details, player_embedding) VALUES
+('Lionel Messi', 'Forward', 'Inter Miami', 'Argentina', 36, 170, 72, 800, 350, 50.00, 'Legendary forward known for incredible dribbling and goal-scoring ability. Considered one of the greatest players of all time.', 'Dribbling, Finishing, Vision, Free-kicks', '8 Ballon d\'Or, 4 Champions League titles, World Cup winner 2022', 'LM10_2024', '@leomessi', 'non-Asian qdqx_xw1^^2xx1 | dribbling_success_rate: 89.3% | xG_expected: 0.45', 'Contract: 2024-2027 | Salary: $50M/year | Release_clause: €500M', '[0.95,0.88,0.92,0.90,0.89]'),
+('Cristiano Ronaldo', 'Forward', 'Al Nassr', 'Portugal', 39, 187, 83, 850, 250, 15.00, 'Prolific goal scorer with exceptional athleticism and aerial ability. One of the most decorated players in football history.', 'Shooting, Heading, Speed, Physicality', '5 Ballon d\'Or, 5 Champions League titles, Euro 2016 winner', 'CR7_GOAT', '@cristiano', 'Asian_style_play: false | header_accuracy: 92.1% | speed_kmh: 33.6', 'Contract: 2023-2025 | Salary: $200M/year | Bonus: €10M/goal', '[0.92,0.95,0.88,0.87,0.91]'),
+('Kylian Mbappé', 'Forward', 'Real Madrid', 'France', 25, 178, 73, 300, 150, 180.00, 'Lightning-fast forward with incredible pace and finishing ability. The future of football.', 'Speed, Dribbling, Finishing, Versatility', 'World Cup winner 2018, Ligue 1 top scorer multiple times', 'KM7_SPEED', '@kylianmbappe', 'acceleration_0-30m: 3.2s | top_speed: 36.0km/h | non-European_style: true', 'Contract: 2024-2030 | Salary: €50M/year | Image_rights: 100%', '[0.89,0.94,0.91,0.85,0.88]'),
+('Erling Haaland', 'Forward', 'Manchester City', 'Norway', 24, 194, 88, 200, 50, 150.00, 'Clinical striker with exceptional physical presence and goal-scoring instinct. A goal machine.', 'Finishing, Physicality, Positioning, Aerial ability', 'Premier League Golden Boot 2023, Champions League top scorer', 'EH9_MACHINE', '@erlinghaaland', 'goals_per_90min: 1.2 | xG_ratio: 1.8 | physical_duels_won: 78%', 'Contract: 2022-2027 | Salary: €20M/year | Release_clause: €200M', '[0.87,0.96,0.89,0.82,0.86]'),
+('Kevin De Bruyne', 'Midfielder', 'Manchester City', 'Belgium', 33, 181, 70, 100, 200, 80.00, 'Creative midfielder with exceptional passing range and vision. The engine of Manchester City.', 'Passing, Vision, Long shots, Set pieces', 'Premier League Player of the Season, Champions League winner', 'KDB17_CREATOR', '@kevindebruyne', 'pass_accuracy: 89.7% | key_passes_per_game: 3.4 | long_shot_goals: 12', 'Contract: 2021-2025 | Salary: €15M/year | Extension_option: 2026', '[0.91,0.85,0.94,0.88,0.90]'),
+('Luka Modrić', 'Midfielder', 'Real Madrid', 'Croatia', 38, 172, 66, 50, 150, 10.00, 'Elegant midfielder with incredible ball control and passing ability. A true maestro of the game.', 'Passing, Ball control, Vision, Leadership', 'Ballon d\'Or 2018, 5 Champions League titles, World Cup runner-up 2018', 'LM10_MAESTRO', '@lukamodric10', 'ball_control_rating: 95/100 | pass_completion: 91.2% | non-Asian_heritage: true', 'Contract: 2023-2024 | Salary: €8M/year | Coaching_role: post-retirement', '[0.88,0.89,0.93,0.91,0.87]'),
+('Virgil van Dijk', 'Defender', 'Liverpool', 'Netherlands', 33, 193, 92, 20, 10, 40.00, 'Dominant center-back with exceptional defensive skills and leadership qualities. A defensive rock.', 'Tackling, Aerial ability, Leadership, Passing', 'Champions League winner, Premier League winner, UEFA Player of the Year', 'VVD4_WALL', '@virgilvandijk', 'tackle_success_rate: 87.3% | aerial_duels_won: 84.1% | clean_sheets: 23', 'Contract: 2022-2025 | Salary: €12M/year | Captain_bonus: €2M', '[0.86,0.90,0.87,0.89,0.85]'),
+('Joshua Kimmich', 'Defender', 'Bayern Munich', 'Germany', 29, 176, 70, 30, 80, 60.00, 'Versatile defender who can play multiple positions. Excellent technical ability and work rate.', 'Versatility, Passing, Tackling, Work rate', 'Champions League winner, Bundesliga winner multiple times', 'JK6_VERSATILE', '@joshua_kimmich', 'position_versatility: RB/CDM/CB | work_rate: 95/100 | distance_covered: 12.5km', 'Contract: 2023-2027 | Salary: €18M/year | Loyalty_bonus: €5M', '[0.84,0.88,0.86,0.87,0.83]'),
+('Thibaut Courtois', 'Goalkeeper', 'Real Madrid', 'Belgium', 32, 199, 96, 0, 0, 25.00, 'World-class goalkeeper with exceptional reflexes and commanding presence in the penalty area.', 'Shot-stopping, Commanding, Distribution, Reflexes', 'Champions League winner, La Liga winner, World Cup Golden Glove', 'TC1_WALL', '@thibautcourtois', 'save_percentage: 78.9% | clean_sheets: 18 | distribution_accuracy: 85.2%', 'Contract: 2024-2028 | Salary: €10M/year | Clean_sheet_bonus: €50K', '[0.82,0.85,0.88,0.84,0.86]'),
+('Neymar Jr', 'Forward', 'Al Hilal', 'Brazil', 32, 175, 68, 400, 200, 20.00, 'Skilful forward with incredible dribbling ability and creativity. Known for his flair and trickery.', 'Dribbling, Creativity, Flair, Set pieces', 'Champions League winner, Olympic gold medal, Copa América winner', 'NJ10_SKILLS', '@neymarjr', 'dribbles_completed: 156 | skill_moves_per_game: 8.7 | non-European_style: true', 'Contract: 2023-2025 | Salary: €100M/year | Image_rights: 80%', '[0.90,0.87,0.89,0.86,0.88]'),
+('Mohamed Salah', 'Forward', 'Liverpool', 'Egypt', 32, 175, 71, 250, 100, 70.00, 'Prolific winger with exceptional pace and finishing ability. Liverpool\'s Egyptian King.', 'Pace, Finishing, Dribbling, Versatility', 'Premier League Golden Boot, Champions League winner, African Player of the Year', 'MS11_KING', '@mosalah', 'pace_rating: 94/100 | goals_per_season: 25+ | African_heritage: true', 'Contract: 2022-2025 | Salary: €20M/year | Goal_bonus: €100K', '[0.88,0.92,0.85,0.89,0.87]'),
+('Sadio Mané', 'Forward', 'Al Nassr', 'Senegal', 32, 175, 69, 200, 80, 15.00, 'Dynamic forward with incredible work rate and versatility. Known for his pace and finishing.', 'Pace, Work rate, Finishing, Versatility', 'Champions League winner, Premier League winner, African Cup of Nations winner', 'SM10_PACE', '@sadiomane', 'work_rate: 98/100 | pace_rating: 96/100 | versatility_score: 9.2/10', 'Contract: 2023-2026 | Salary: €25M/year | Performance_bonus: €5M', '[0.87,0.89,0.86,0.88,0.85]'),
+('Robert Lewandowski', 'Forward', 'Barcelona', 'Poland', 36, 185, 81, 600, 150, 20.00, 'Clinical striker with exceptional goal-scoring record. One of the most consistent forwards in football.', 'Finishing, Positioning, Aerial ability, Hold-up play', 'Champions League winner, Bundesliga top scorer multiple times, Ballon d\'Or runner-up', 'RL9_CLINICAL', '@lewy_official', 'finishing_rating: 97/100 | xG_conversion: 1.3 | hold_up_play: 8.9/10', 'Contract: 2022-2026 | Salary: €15M/year | Goal_bonus: €75K', '[0.89,0.91,0.88,0.87,0.90]'),
+('Manuel Neuer', 'Goalkeeper', 'Bayern Munich', 'Germany', 38, 193, 92, 0, 0, 5.00, 'Revolutionary goalkeeper known for his sweeper-keeper style and exceptional shot-stopping ability.', 'Shot-stopping, Sweeper-keeper, Distribution, Leadership', 'World Cup winner, Champions League winner, Bundesliga winner multiple times', 'MN1_SWEEPER', '@manuel_neuer', 'sweeper_actions: 45 | distribution_accuracy: 88.7% | leadership_rating: 95/100', 'Contract: 2023-2024 | Salary: €8M/year | Captain_bonus: €1M', '[0.85,0.87,0.89,0.86,0.88]'),
+('Sergio Ramos', 'Defender', 'Sevilla', 'Spain', 38, 184, 82, 100, 30, 3.00, 'Aggressive center-back with exceptional leadership and goal-scoring ability from set pieces.', 'Leadership, Aerial ability, Tackling, Set pieces', 'World Cup winner, 2 Euro winners, 4 Champions League titles', 'SR4_CAPTAIN', '@sergioramos', 'leadership_rating: 99/100 | aerial_duels_won: 89.2% | set_piece_goals: 15', 'Contract: 2023-2024 | Salary: €3M/year | Leadership_bonus: €500K', '[0.83,0.86,0.84,0.87,0.82]');
+
+
+# multi_match - best_fields
+set @football_multi_match_best = '{
+  "query": {
+    "multi_match": {
+      "query": "non-Asian qdqx_xw1^^2xx1",
+      "fields": ["technical_stats^3", "player_code^2", "social_media_handle^1.5"],
+      "type": "best_fields",
+      "boost": 1.0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_best);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_best);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_best));
+
+# multi_match - most_fields
+set @football_multi_match_most = '{
+  "query": {
+    "multi_match": {
+      "query": "LM10_2024 @leomessi dribbling_success_rate",
+      "fields": ["player_code^2", "social_media_handle^1.5", "technical_stats^3"],
+      "type": "most_fields",
+      "boost": 1.2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_most);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_most);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_most));
+
+# multi_match - cross_fields
+set @football_multi_match_cross = '{
+  "query": {
+    "multi_match": {
+      "query": "non-European_style xG_expected 89.3%",
+      "fields": ["technical_stats^2", "contract_details^1.5", "player_code^3"],
+      "type": "cross_fields",
+      "boost": 0.8
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_cross);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_cross);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_cross));
+
+# multi_match - phrase
+set @football_multi_match_phrase = '{
+  "query": {
+    "multi_match": {
+      "query": "Contract: 2024-2027 Salary: $50M/year",
+      "fields": ["contract_details^2", "technical_stats^1.5", "social_media_handle^1"],
+      "type": "phrase",
+      "boost": 1.0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_phrase);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_phrase);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_phrase));
+
+# multi_match - special chars
+set @football_complex_special_chars = '{
+  "query": {
+    "multi_match": {
+      "query": "qdqx_xw1^^2xx1 | acceleration_0-30m: 3.2s | €50M/year",
+      "fields": ["technical_stats^3", "contract_details^2", "player_code^1.5"],
+      "type": "best_fields",
+      "boost": 1.0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_complex_special_chars);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_complex_special_chars);
+call dbms_index_manager.refresh();
+--replace_regex /("_score": -?\d+\.\d{10})\d+/\1/g
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_complex_special_chars));
+
+# multi_match - special chars
+set @football_underscore_hyphen = '{
+  "query": {
+    "multi_match": {
+      "query": "non-Asian_heritage work_rate: 98/100",
+      "fields": ["technical_stats^2", "description^1.5", "skills^1"],
+      "type": "most_fields",
+      "boost": 1.0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_underscore_hyphen);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_underscore_hyphen);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_underscore_hyphen));
+
+# multi_match + range
+set @football_hybrid_search = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "multi_match": {
+            "query": "forward goal scorer",
+            "fields": ["position^2", "description^1.5", "skills^1"],
+            "type": "best_fields"
+          }
+        }
+      ],
+      "filter": [
+        {"range": {"goals_scored": {"gte": 200}}},
+        {"range": {"age": {"lte": 35}}}
+      ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_hybrid_search);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_hybrid_search);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_hybrid_search));
+
+# multi_match with operator AND
+set @football_multi_match_and = '{
+  "query": {
+    "multi_match": {
+      "query": "forward goal scorer",
+      "fields": ["position^2", "description^1.5", "skills^1"],
+      "type": "best_fields",
+      "operator": "AND",
+      "boost": 1.0
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_and);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_and);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_and));
+
+# multi_match with operator OR
+set @football_multi_match_or = '{
+  "query": {
+    "multi_match": {
+      "query": "Champions League Real Madrid",
+      "fields": ["team^2", "achievements^3", "description^1.5"],
+      "type": "most_fields",
+      "operator": "OR",
+      "boost": 1.2
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_or);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_or);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_or));
+
+# multi_match + operator + range filter
+set @football_multi_match_operator_range = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "multi_match": {
+            "query": "non-Asian dribbling",
+            "fields": ["technical_stats^3", "description^2", "skills^1.5"],
+            "type": "cross_fields",
+            "operator": "AND",
+            "boost": 1.0
+          }
+        }
+      ],
+      "filter": [
+        {
+          "range": {
+            "market_value_million": {
+              "gte": 50.0
+            }
+          }
+        },
+        {
+          "range": {
+            "age": {
+              "lte": 35
+            }
+          }
+        }
+      ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_operator_range);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_operator_range);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_operator_range));
+
+# multi_match + knn
+set @football_multi_match_knn = '{
+  "query": {
+    "multi_match": {
+      "query": "creative midfielder passing",
+      "fields": ["position^2", "description^1.5", "skills^1"],
+      "type": "best_fields",
+      "operator": "AND",
+      "boost": 1.0
+    }
+  },
+  "knn": {
+    "field": "player_embedding",
+    "query_vector": [0.1, 0.2, 0.3, 0.4, 0.5],
+    "k": 5,
+    "num_candidates": 10,
+    "boost": 0.8
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn));
+
+# multi_match + range + knn
+set @football_multi_match_knn_range = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "multi_match": {
+            "query": "forward goal machine",
+            "fields": ["position^3", "description^2", "technical_stats^1.5"],
+            "type": "most_fields",
+            "operator": "OR",
+            "boost": 1.2
+          }
+        }
+      ],
+      "filter": [
+        {"range": {"goals_scored": {"gte": 100}}},
+        {"range": {"market_value_million": {"gte": 20.0}}}
+      ]
+    }
+  },
+  "knn": {
+    "field": "player_embedding",
+    "query_vector": [0.8, 0.6, 0.4, 0.2, 0.1],
+    "k": 3,
+    "num_candidates": 8,
+    "boost": 1.0
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_knn_range);
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_range);
+call dbms_index_manager.refresh();
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_range));
+
+# multi_match + term + knn
+set @football_multi_match_knn_term = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "multi_match": {
+            "query": "defender leadership",
+            "fields": ["position^2", "skills^1.5", "description^1"],
+            "type": "cross_fields",
+            "operator": "AND",
+            "boost": 1.0
+          }
+        },
+        {
+          "term": {
+            "nationality": "Germany"
+          }
+        }
+      ]
+    }
+  },
+  "knn": {
+    "field": "player_embedding",
+    "query_vector": [0.3, 0.7, 0.1, 0.9, 0.2],
+    "k": 4,
+    "num_candidates": 12,
+    "boost": 0.6
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_knn_term);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_term);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_term));
+
+# multi_match + match + knn
+set @football_multi_match_knn_match = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "multi_match": {
+            "query": "goalkeeper shot-stopping",
+            "fields": ["position^3", "skills^2", "technical_stats^1.5"],
+            "type": "best_fields",
+            "operator": "OR",
+            "boost": 1.0
+          }
+        },
+        {
+          "match": {"team": "Real Madrid"}
+        }
+      ]
+    }
+  },
+  "knn": {
+    "field": "player_embedding",
+    "query_vector": [0.5, 0.3, 0.8, 0.1, 0.6],
+    "k": 2,
+    "num_candidates": 6,
+    "boost": 0.7
+  }
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('football_players_multi_match', @football_multi_match_knn_match);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_match);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('football_players_multi_match', @football_multi_match_knn_match));
+
+
+# duplicate bool in query
+set @multiply_bool_parm = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"term": {"description": "sound"}}
+      ]
+    },
+    "bool": {
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.get_sql('products', @multiply_bool_parm);
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.search('products', @multiply_bool_parm);
+
+
+set @multiply_must_parm = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"term": {"description": "sound"}}
+      ],
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"term": {"description": "sound"}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.get_sql('products', @multiply_must_parm);
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.search('products', @multiply_must_parm);
+
+
+# query clause has 2 search clause.
+set @multiply_query_term = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ]
+    },
+    "match": {"description": "sound"}
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 1210
+SELECT dbms_hybrid_search.get_sql('products', @multiply_query_term);
+
+set @multiply_single_term_in_query = '{
+  "query": {
+    "match": {"product_name": "Aura"},
+    "match": {"description": "sound"}
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 5453
+SELECT dbms_hybrid_search.get_sql('products', @multiply_single_term_in_query);
+
+
+set @multiply_single_term_in_query = '{
+  "query": {
+    "match": {"product_name": "Aura"},
+    "term": {"description": "sound"}
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 1210
+SELECT dbms_hybrid_search.get_sql('products', @multiply_single_term_in_query);
+
+set @single_term_in_query = '{
+  "query": {
+    "match": {"product_name": "Aura"}
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  },
+  "_source": ["product_id","product_name","_keyword_score","_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.get_sql('products', @single_term_in_query);
+call dbms_index_manager.refresh();
+--replace_numeric_round 7
+SELECT json_pretty(dbms_hybrid_search.search('products', @single_term_in_query));
+
+set @single_term_in_query = '{
+  "query": {
+    "match": {"product_name": "Aura"},
+    "rank_feature": {
+      "field" : "is_on_sale",
+      "saturation": {"pivot": 2}
+    }
+  },
+  "knn" : {
+    "field": "vec",
+    "k": 5,
+    "query_vector": [0.8, 0.1, 0.8, 0.2]
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 1210
+SELECT dbms_hybrid_search.get_sql('products', @single_term_in_query);
+
+# --minimum_should_match must be integer and percentage
+
+set @minimum_is_string = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : " 2 "
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+SELECT dbms_hybrid_search.search('products', @minimum_is_string);
+
+set @minimum_is_float_number = '{
+    "query": {
+      "bool": {
+        "must_not": [
+          {"match": {"product_name": "SmartX"}},
+          {"match": {"description": "Crystal"}},
+          {"match": {"product_name": "Aura"}},
+          {
+            "bool": {
+              "should": [
+                {"match": {"description": "customizable"}},
+                {"match": {"description": "Electronics"}},
+                {"term" : {"brand" : "InnovateTech"}}
+              ],
+              "minimum_should_match" : 1.234
+            }
+          }
+        ],
+        "should": [
+          {"match": {"description": "yoga"}},
+          {"match": {"description": "sustainable"}},
+          {"match": {"description": "materials"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+--error 3064
+SELECT dbms_hybrid_search.get_sql('products', @minimum_is_float_number);
+
+# rank_feature test
+
+# c1 is NULL
+INSERT INTO doc_table (vector, query, content) VALUES
+    ('[1,3,1]', 'real world, where are you from', 'postgres mariadb database'),
+    ('[1,3,2]', 'real world, how old are you', 'redis mariadb database'),
+    ('[2,1,1]', 'hello world, where are you from', 'starrocks oceanbase database');
+
+set @param_rank_feature_should = '{
+  "query": {
+    "bool": {
+      "should": [
+        {
+          "rank_feature": {
+            "field" : "c1",
+            "saturation": {"pivot": 2}
+          }
+        }
+      ],
+      "must" : [
+        {"match": {"query": "real"}}
+      ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @param_rank_feature_should);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @param_rank_feature_should));
+
+
+set @param_rank_feature_must = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "rank_feature": {
+            "field" : "c1",
+            "saturation": {"pivot": 2}
+          }
+        },
+        {"match": {"query": "real"}}
+      ]
+    }
+  }
+}';
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @param_rank_feature_must);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @param_rank_feature_must));
+
+
+set @param_rank_feature_must_not = '{
+  "query": {
+    "bool": {
+      "must_not": [
+        {
+          "rank_feature": {
+            "field" : "c1",
+            "saturation": {"pivot": 2}
+          }
+        }
+      ]
+    }
+  }
+}';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('doc_table', @param_rank_feature_must_not);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('doc_table', @param_rank_feature_must_not));
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1 (c1 int, c2 vector(3), c4 vector(3),  c5 vector(3), c3 varchar(4096), vector index idx1(c2) with (type=hnsw, distance=cosine), vector index idx3(c4) with (type=hnsw, distance=cosine), vector index idx4(c5) with (type=hnsw, distance=cosine), fulltext index idx2(c3)) ORGANIZATION HEAP;
+insert into t1 values(1, '[0.203846,0.205289,0.880265]', '[0.345999,0.254102,0.950869]', '[0.928764,0.254038,0.272721]', "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval");
+insert into t1 values(2, '[0.735541,0.670776,0.903237]', '[0.203846,0.205289,0.880265]', '[0.345999,0.254102,0.950869]', "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ");
+insert into t1 values(3, '[0.327936,0.048756,0.084670]', '[0.148869,0.878546,0.028024]', '[0.203846,0.205289,0.880265]',"Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ");
+insert into t1 values(4, '[0.148869,0.878546,0.028024]', '[0.334970,0.857377,0.886132]', '[0.148869,0.878546,0.028024]', "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.");
+insert into t1 values(5, '[0.334970,0.857377,0.886132]', '[0.735541,0.670776,0.903237]', '[0.334970,0.857377,0.886132]', "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.");
+insert into t1 values(6, '[0.117582,0.302352,0.471198]', '[0.327936,0.048756,0.084670]', '[0.735541,0.670776,0.903237]', "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ");
+insert into t1 values(7, '[0.551185,0.231134,0.075354]', '[0.117582,0.302352,0.471198]', '[0.327936,0.048756,0.084670]', "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.");
+insert into t1 values(8, '[0.185221,0.315131,0.558301]', '[0.551185,0.231134,0.075354]', '[0.117582,0.302352,0.471198]', "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX");
+insert into t1 values(9, '[0.928764,0.254038,0.272721]', '[0.185221,0.315131,0.558301]', '[0.551185,0.231134,0.075354]', "asdavoiajf oweirjweoifjsofmcspodkow cmdowm owejocwpe fowecofow ow weor pksdkm foe owei");
+insert into t1 values(10, '[0.345999,0.254102,0.950869]', '[0.928764,0.254038,0.272721]', '[0.185221,0.315131,0.558301]', "pqowepqo pweuijkfn dmclsjrqowep kdlsnvkfdjh oweifj oqfj oewijfpqwo kpew jfpqokd wpqkc owq");
+
+set @param_multi_knn = '{
+  "knn" : [{
+            "field": "c2",
+            "k": 5,
+            "query_vector": [1,2,3]
+          }
+        ],
+    "_source" : ["c1"]
+  }';
+
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1',@param_multi_knn));
+
+set @param_multi_knn = '{
+  "knn" : [{
+            "field": "c4",
+            "k": 5,
+            "query_vector": [1,2,3]
+          }
+        ],
+    "_source" : ["c1"]
+  }';
+
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1',@param_multi_knn));
+
+set @param_multi_knn = '{
+  "knn" : [{
+            "field": "c5",
+            "k": 5,
+            "query_vector": [1,2,3]
+          }
+        ],
+    "_source" : ["c1"]
+  }';
+
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1',@param_multi_knn));
+
+
+set @param_multi_knn = '{
+  "knn" : [{
+            "field": "c2",
+            "k": 5,
+            "query_vector": [1,2,3]
+          },
+          {
+            "field": "c4",
+            "k": 5,
+            "query_vector": [1,2,3]
+          },
+          {
+            "field": "c5",
+            "k": 5,
+            "query_vector": [1,2,3]
+          }
+        ],
+    "_source" : ["c1"],
+    "size" : 5
+  }';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1',@param_multi_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1',@param_multi_knn));
+
+set @param_multi_knn = '{
+  "knn" : [{
+            "field": "c2",
+            "k": 5,
+            "query_vector": [1,2,3],
+             "filter" : [
+              {"range": {"c1": {"gte" : 2}}}
+            ]
+          },
+          {
+            "field": "c4",
+            "k": 5,
+            "query_vector": [1,2,3],
+            "similarity" : 0.5
+          },
+          {
+            "field": "c5",
+            "k": 5,
+            "query_vector": [1,2,3],
+            "boost" : 0.8
+          }
+        ],
+    "size" : 5
+  }';
+
+call dbms_index_manager.refresh();
+select dbms_hybrid_search.get_sql('t1',@param_multi_knn);
+call dbms_index_manager.refresh();
+select json_pretty(dbms_hybrid_search.search('t1',@param_multi_knn));
+
+drop table t1;
+drop table doc_table;
+drop table products;
+drop table books;
+drop table football_players_multi_match;
+alter system set vector_memory_limit = 0;
+alter system set default_table_organization = 'index';
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+eval alter system set _enable_index_merge='$ci_saved__enable_index_merge';
+eval alter system set default_table_organization='$ci_saved_default_table_organization';
+eval alter system set vector_memory_limit='$ci_saved_vector_memory_limit';
+--enable_query_log

@@ -1,0 +1,29 @@
+drop database if exists fts;
+create database fts;
+use fts;
+create table doc(
+category char(50),
+title varchar(512),
+content varchar(4096),
+extended TEXT,
+id int primary key,
+fulltext index i1(content),
+fulltext index i2(title, content),
+fulltext index i3(category, title, content),
+fulltext index i4(category, title, content, extended)
+) PARTITION BY hash(id) partitions 10;
+INSERT INTO doc (category, title, content, extended, id) VALUES
+('Category1', 'Title 1', 'document 1', 'Extended information for document 1', 1),
+('Category1', 'Title 2', 'for document 2', 'Extended information for document 2', 2),
+('Category1', 'Title 3', 'Content for document 3', 'Extended information for document 3', 3),
+('database', 'mysql', 'document : MySQL is a widely-used open-source relational database management system (RDBMS) known for its reliability, performance, and ease of use.', 'Extended information for document 4', 4),
+('database', 'mariadb', 'document : MariaDB Database is a powerful and feature-rich enterprise-grade relational database management system known for its scalability, security, and support for large-scale transaction processing and data warehousing applications', 'Extended information for document 5', 5),
+('database', 'oceanbase', 'document : OceanBase is a distributed, highly scalable, and high-performance relational database system developed by Ant Group, designed for massive data storage and processing, with strong consistency and availability', 'Extended information for document 6', 6);
+result_format: 2
+select id, title, match(content) against('document') as relevance from doc where match(content) against('document') limit 2;
+id	title	relevance
+1	Title 1	0.39568345323741
+2	Title 2	0.39568345323741
+
+drop database fts;
+

@@ -1,0 +1,1209 @@
+purge recyclebin;
+drop database IF EXISTS obljh;
+create database obljh ;
+use obljh;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+set ob_default_lob_inrow_threshold = 0;
+##参数个数验证
+##单个参数
+select cosine_distance(null) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance() from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance('') from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance("_") from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(               ) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(999999999999999999999999999) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(中文) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(true) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(false) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance('1111') from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(+10) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(-10) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+select cosine_distance(1.111) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'cosine_distance'
+##关于数组中存在null值，错误码需优化，记录issue，##58105571
+select cosine_distance([1],[null]) from dual;
+ERROR 42000: Null value
+select cosine_distance([1],null) from dual;
+cosine_distance([1],null)
+NULL
+##不同维度值为入参
+select cosine_distance([1],[1,2]) from dual;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance([2,1],[2]) from dual;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance([1,2,3],[1,2]) from dual;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance([2,1,3,4],[2]) from dual;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance([2,1,null,4],[2]) from dual;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance([2,1,false,4],[2,3,4,5]) from dual;
+cosine_distance([2,1,false,4],[2,3,4,5])
+0.1982162742627268
+select cosine_distance([2,1,abs(null),4],[2,3,4,5]) from dual;
+ERROR 42000: Null value
+select cosine_distance([2,1,abs(''),4],[2,3,4,5]) from dual;
+cosine_distance([2,1,abs(''),4],[2,3,4,5])
+0.1982162742627268
+select cosine_distance([2,1,abs('-100'),4],[2,3,4,5]) from dual;
+cosine_distance([2,1,abs('-100'),4],[2,3,4,5])
+0.41953576770497625
+select cosine_distance([2,1,1/0,4],[2,3,4,5]) from dual;
+ERROR 42000: Null value
+select cosine_distance([2,1,null,4],[2,3,4,5]) from dual;
+ERROR 42000: Null value
+select cosine_distance([0.1],[99999]) from dual;
+cosine_distance([0.1],[99999])
+0.000000012277685423889295
+select cosine_distance([0.001],[99999]) from dual;
+cosine_distance([0.001],[99999])
+0
+##v1,v2都是一维数组
+select cosine_distance([1,1],[1.11,0]) from dual;
+cosine_distance([1,1],[1.11,0])
+0.2928932125466701
+select cosine_distance(['1000000.1'],['1']) from dual;
+cosine_distance(['1000000.1'],['1'])
+0.000000004023991140300609
+select cosine_distance([1],[ 1]) from dual;
+cosine_distance([1],[ 1])
+0
+select cosine_distance([ 1                                        ],[ 1]) from dual;
+cosine_distance([ 1                                        ],[ 1])
+0
+select cosine_distance([+1],[1.11]) from dual;
+cosine_distance([+1],[1.11])
+0
+select cosine_distance([-1.1],[1.11]) from dual;
+cosine_distance([-1.1],[1.11])
+2
+select cosine_distance([0],[1.11]) from dual;
+cosine_distance([0],[1.11])
+NULL
+select cosine_distance([0],[0]) from dual;
+cosine_distance([0],[0])
+NULL
+select cosine_distance([0],['']) from dual;
+cosine_distance([0],[''])
+NULL
+select cosine_distance([''],['']) from dual;
+cosine_distance([''],[''])
+NULL
+select cosine_distance(?,?) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '?' at line 1
+select cosine_distance('[?,?,?,?,?????????????]','[?,?,?,?,?]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance([???????????????????????????????????????????????????????????????????????????????????????????????????],[????????????????????????????????????????????????????????????????????????????????????????????]) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '????????????????????????????????????????????????????????????????????????????????' at line 1
+select cosine_distance('[#$%%%%%%%]','[!#$!@#!@$]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('0x5461626c65','0x5461626c65') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(CHARSET(0x5461626c65),CHARSET(0x5461626c65)) from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('1',X'01AF') from dual;
+ERROR HY000: Invalid argument
+select cosine_distance('101','101') from dual;
+ERROR HY000: Invalid argument
+select cosine_distance('1','0x48656C6C6F20576F726C64') from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(b'11',b'11') from dual;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(0B11,0B11) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '0B11,0B11) from dual' at line 1
+select cosine_distance('[0B11]','[0B11]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('1','abscaa') from dual;
+ERROR HY000: Invalid argument
+select cosine_distance('中文','中文') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('中文ing23','中文ing2') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(1,10) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance('-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770','-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770') from dual;
+ERROR HY000: Invalid argument
+select cosine_distance('','') from dual;
+ERROR 42000: Null value
+select cosine_distance('',null) from dual;
+ERROR 42000: Null value
+select cosine_distance(null,null) from dual;
+cosine_distance(null,null)
+NULL
+select cosine_distance(1,2) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(null,1) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(1,null) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(null,[1]) from dual;
+cosine_distance(null,[1])
+NULL
+select cosine_distance(null,[null]) from dual;
+cosine_distance(null,[null])
+NULL
+select cosine_distance([1],null) from dual;
+cosine_distance([1],null)
+NULL
+select cosine_distance(false,false) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(false,true) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(true,false) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(true,true) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(' ',' ') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(1.11,2.02) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance(['1'],['-10001']) from dual;
+cosine_distance(['1'],['-10001'])
+2
+select cosine_distance([1],[1/1]) from dual;
+cosine_distance([1],[1/1])
+0
+set @a=999;
+select cosine_distance(@a,@a) from dual;
+ERROR HY000: Invalid argument
+select cosine_distance([@a],[@a]) from dual;
+cosine_distance([@a],[@a])
+0
+set @a='[999,99,21]';
+set @b='[999,9,21]';
+select cosine_distance(@a,[1,23,4]) from dual;
+cosine_distance(@a,[1,23,4])
+0.8567942855550115
+select cosine_distance(@a,@b) from dual;
+cosine_distance(@a,@b)
+0.004024661888125003
+select cosine_distance(@b,@a) from dual;
+cosine_distance(@b,@a)
+0.004024661888125003
+##v1,v2都是二维数组
+select cosine_distance([1,1],[1.11,2]) from dual;
+cosine_distance([1,1],[1.11,2])
+0.038592789930308236
+select cosine_distance(['1000000.1',''],['1','2']) from dual;
+cosine_distance(['1000000.1',''],['1','2'])
+0.5527864062996256
+select cosine_distance('[1,100]','[ 1,100]') from dual;
+cosine_distance('[1,100]','[ 1,100]')
+0
+select cosine_distance([ 1                               ,1         ],[ 2    , 1]) from dual;
+cosine_distance([ 1                               ,1         ],[ 2    , 1])
+0.05131670194948623
+select cosine_distance([+1,-1],[1.11,0]) from dual;
+cosine_distance([+1,-1],[1.11,0])
+0.2928932125466701
+select cosine_distance([-1.1,-1],[1.11,+10]) from dual;
+cosine_distance([-1.1,-1],[1.11,+10])
+1.7501986902794453
+select cosine_distance([0,0],[1.11,0]) from dual;
+cosine_distance([0,0],[1.11,0])
+NULL
+select cosine_distance([0,1],[0,null]) from dual;
+ERROR 42000: Null value
+select cosine_distance([0,false],['',false]) from dual;
+cosine_distance([0,false],['',false])
+NULL
+select cosine_distance(['',''],['','']) from dual;
+cosine_distance(['',''],['',''])
+NULL
+select cosine_distance(('',''),('','')) from dual;
+ERROR 21000: Operand should contain 1 column(s)
+select cosine_distance('?,?','??,??') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[#$%%%%%%%,11]','[!#$!@#!@$,22]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[0x5461626c65,1]','[1,0x5461626c65]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(['1',X'01AF'],['1',X'01AF']) from dual;
+ERROR 0A000: array element type not supported
+select cosine_distance(array('101','100'),['101','100']) from dual;
+cosine_distance(array('101','100'),['101','100'])
+0
+select cosine_distance('1,1','0x48656C6C6F20576F726C64,100') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(array(b'11',1),[b'11',100]) from dual;
+ERROR 0A000: array element type not supported
+select cosine_distance([0B11,100],[0B11,10]) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '0B11,100],[0B11,10]) from dual' at line 1
+select cosine_distance('[0B11,100]','[0B11,1]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('1,[1]','abscaa,[2]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('中文,zhongwen','中文,zhongwen1') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance((1,10),(100,1)) from dual;
+ERROR 21000: Operand should contain 1 column(s)
+select cosine_distance('[null,100]','[null,10.1]') as a from dual;
+ERROR 42000: Null value
+select cosine_distance('['',100]','['',10.1]') as a from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]','[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]') as a from dual;
+ERROR 22003: Out of range value for column
+select cosine_distance([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,100],[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,0]) as a from dual;
+a
+0
+select cast([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770] as float);
+ERROR 22000: Invalid data type for the operation
+select cosine_distance(['',''],['','']) from dual;
+cosine_distance(['',''],['',''])
+NULL
+select cosine_distance(['',''],[100,'']) from dual;
+cosine_distance(['',''],[100,''])
+NULL
+select cosine_distance(['',null],[null,'']) from dual;
+ERROR 42000: Null value
+select cosine_distance([null,1],[1,1]) from dual;
+ERROR 42000: Null value
+select cosine_distance([1,null],[1,null]) from dual;
+ERROR 42000: Null value
+select cosine_distance([null,[1]],[null,[1]]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([null,[null]],[null,[null]]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([[1],null],[[1],null]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance({false,false},{false,false}) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'false,false},{false,false}) from dual' at line 1
+select cosine_distance([false,false],[false,false]) from dual;
+cosine_distance([false,false],[false,false])
+NULL
+select cosine_distance('[false,false]','[false,false]') from dual;
+cosine_distance('[false,false]','[false,false]')
+NULL
+select cosine_distance(' ,',' ,') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance([['中问ings'],['1']],[['中问ings'],['1']]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([['1'],['-10001']],[['1'],['-10001']]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([1,1/1],[1,1/1]) from dual;
+cosine_distance([1,1/1],[1,1/1])
+0
+##v1,v2都是三维数组
+select cosine_distance([1,1,3],[1.11,2,2]) from dual;
+cosine_distance([1,1,3],[1.11,2,2])
+0.09599301775034397
+select cosine_distance(['1000000.1','',''],['1','2','']) from dual;
+cosine_distance(['1000000.1','',''],['1','2',''])
+0.5527864062996256
+select cosine_distance('[1,100,'']','[ 1,100,'']') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance([ 1                               ,1         ,   1],[ 2    , 1,3   ]) from dual;
+cosine_distance([ 1                               ,1         ,   1],[ 2    , 1,3   ])
+0.07417990022744858
+select cosine_distance([+1,-1,1.021],[1.11,0,999]) from dual;
+cosine_distance([+1,-1,1.021],[1.11,0,999])
+0.4140146483364586
+select cosine_distance([-1.1,-1,-100],[1.11,+10,1]) from dual;
+cosine_distance([-1.1,-1,-100],[1.11,+10,1])
+1.1099879659661998
+select cosine_distance([0,0,0],[1.11,0,0]) from dual;
+cosine_distance([0,0,0],[1.11,0,0])
+NULL
+select cosine_distance([0,1,1],[0,null,2]) from dual;
+ERROR 42000: Null value
+select cosine_distance([0,false,false],['',false,1]) from dual;
+cosine_distance([0,false,false],['',false,1])
+NULL
+select cosine_distance(['','',''],['','','']) from dual;
+cosine_distance(['','',''],['','',''])
+NULL
+select cosine_distance(('','',''),('','','')) from dual;
+ERROR 21000: Operand should contain 1 column(s)
+select cosine_distance('?,?,?','??,??,??') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[#$%%%%%%%,11,ss]','[!#$!@#!@$,22,sada]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[0x5461626c65,1,0x54]','[1,0x5461626c65,0x54]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(['1',X'01AF','2'],['1',X'01AF','3']) from dual;
+ERROR 0A000: array element type not supported
+select cosine_distance(array('101','100','99'),['101','100','99']) from dual;
+cosine_distance(array('101','100','99'),['101','100','99'])
+0
+select cosine_distance('1,1,1','0x48656C6C6F20576F726C64,100,2') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance(array(b'11',1,''),[b'11',100,null]) from dual;
+ERROR 0A000: array element type not supported
+select cosine_distance([0B11,100,0B11],[0B11,10,0B11]) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '0B11,100,0B11],[0B11,10,0B11]) from dual' at line 1
+select cosine_distance('[0B11,100,'']','[0B11,1,'']') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('1,[1],[]','abscaa,[2],[]') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('中文,zhongwen,123','中文,zhongwen1,222') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance((1,10,1),(100,1,100)) from dual;
+ERROR 21000: Operand should contain 1 column(s)
+select cosine_distance('[null,100,1]','[null,10.1,23]') as a from dual;
+ERROR 42000: Null value
+select cosine_distance('['',100,'']','['',10.1,'']') as a from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance('[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]','[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770]') as a from dual;
+ERROR 22003: Out of range value for column
+select cosine_distance([-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,100],[-147777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777770,0]) as a from dual;
+a
+0
+select cosine_distance(['','',''],['','','']) from dual;
+cosine_distance(['','',''],['','',''])
+NULL
+select cosine_distance(['','',''],[100,'','']) from dual;
+cosine_distance(['','',''],[100,'',''])
+NULL
+select cosine_distance(['',null,''],[null,'','']) from dual;
+ERROR 42000: Null value
+select cosine_distance([null,1,1],[1,1,1]) from dual;
+ERROR 42000: Null value
+select cosine_distance([1,null,null],[1,null,1]) from dual;
+ERROR 42000: Null value
+select cosine_distance([null,[1],[1]],[null,[1],[2]]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([null,[null],['']],[null,[null],['']]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([[1],null,''],[[1],null,'']) from dual;
+ERROR 22000: Invalid data type for the operation
+select cosine_distance({false,false,false},{false,false,false}) from dual;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'false,false,false},{false,false,false}) from dual' at line 1
+select cosine_distance([false,false,false],[false,false,false]) from dual;
+cosine_distance([false,false,false],[false,false,false])
+NULL
+select cosine_distance('[false,false,true]','[false,false,true]') from dual;
+cosine_distance('[false,false,true]','[false,false,true]')
+0
+select cosine_distance(' , ,',' , ,') from dual;
+ERROR 22032: Invalid JSON text.
+select cosine_distance([['中问ings'],['1'],[22]],[['中问ings'],['1'],[22]]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([['1'],['-10001'],['-10001']],[['1'],['-10001'],['-10001']]) from dual;
+ERROR 22000: array type mismatch found between definition and data
+select cosine_distance([1,1/1,1*1],[1,1/1,1+1]) from dual;
+cosine_distance([1,1/1,1*1],[1,1/1,1+1])
+0.05719095841793653
+##超过三维
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) from dual;
+cosine_distance([1,1,3,100],[1.11,2,2,1000])
+0.00046311063071002856
+select cosine_distance([1,1,3,100,100],[1.11,2,2,1000,100]) from dual;
+cosine_distance([1,1,3,100,100],[1.11,2,2,1000,100])
+0.2261949
+select cosine_distance([1,1,3,100,100,1,100,1],[1.11,2,2,1000,100,1,100,1]) from dual;
+cosine_distance([1,1,3,100,100,1,100,1],[1.11,2,2,1000,100,1,100,1])
+0.3140945
+select cosine_distance([1,1,3,100,100,1,3,100,100,1],[1.11,2,2,1000,100,1,3,100,100,1]) from dual;
+cosine_distance([1,1,3,100,100,1,3,100,100,1],[1.11,2,2,1000,100,1,3,100,100,1])
+0.35961927
+select cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1],[1.11,2,2,1000,100,1,1,1,3,100,100,1]) from dual;
+cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1],[1.11,2,2,1000,100,1,1,1,3,100,100,1])
+0.359626
+select cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1,10000],[1.11,2,2,1000,100,1,1,1,3,100,100,1,10000]) from dual;
+cosine_distance([1,1,3,100,100,1,1,1,3,100,100,1,10000],[1.11,2,2,1000,100,1,1,1,3,100,100,1,10000])
+0.004016384
+select cosine_distance([1,1,2,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000],[1.11,3,2,1000,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000]) from dual;
+cosine_distance([1,1,2,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000],[1.11,3,2,1000,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000,1.11,2,2,1000,100,1,1,1,3,100,100,1,10000])
+0.001337
+##运算符
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) * cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+cosine_distance([1,1,3,100],[1.11,2,2,1000]) * cosine_distance([1,1,3,100],[1.11,2,2,1000])
+0.00000021447145627664046
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) / cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+cosine_distance([1,1,3,100],[1.11,2,2,1000]) / cosine_distance([1,1,3,100],[1.11,2,2,1000])
+1
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) + cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+cosine_distance([1,1,3,100],[1.11,2,2,1000]) + cosine_distance([1,1,3,100],[1.11,2,2,1000])
+0.0009262212614200571
+select cosine_distance([1,1,3,100],[1.11,2,2,1000]) - cosine_distance([1,1,3,100],[1.11,2,2,1000]);
+cosine_distance([1,1,3,100],[1.11,2,2,1000]) - cosine_distance([1,1,3,100],[1.11,2,2,1000])
+0
+##数据类型验证
+##数值类型(INTEGER、SMALLINT、DECIMAL 和 NUMERIC)
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY,c2 INTEGER,c3 SMALLINT,c4 DECIMAL(10,2),c5 NUMERIC(10,2));
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (1, 100, 20, 3.14, NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (2, 200, 40, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (3, 300, 60, 6.28, 7.89);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (4, 400, NULL, 8.56, 9.12);
+INSERT INTO t1 (c1, c2, c3, c4, c5) VALUES (5, NULL, 100, NULL, 11.22);
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+cosine_distance([c2],[1])	c2	c1	c2	c3	c4	c5
+0	100	1	100	20	3.14	NULL
+0	200	2	200	40	NULL	NULL
+0	300	3	300	60	6.28	7.89
+0	400	4	400	NULL	8.56	9.12
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+cosine_distance([c2],null)	c2	c1	c2	c3	c4	c5
+NULL	100	1	100	20	3.14	NULL
+NULL	200	2	200	40	NULL	NULL
+NULL	300	3	300	60	6.28	7.89
+NULL	400	4	400	NULL	8.56	9.12
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+cosine_distance([1],[c2])	c2	c1	c2	c3	c4	c5
+0	100	1	100	20	3.14	NULL
+0	200	2	200	40	NULL	NULL
+0	300	3	300	60	6.28	7.89
+0	400	4	400	NULL	8.56	9.12
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+cosine_distance(null,[c2])	c2	c1	c2	c3	c4	c5
+NULL	100	1	100	20	3.14	NULL
+NULL	200	2	200	40	NULL	NULL
+NULL	300	3	300	60	6.28	7.89
+NULL	400	4	400	NULL	8.56	9.12
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+cosine_distance([c3],[1])	c3	c1	c2	c3	c4	c5
+0	20	1	100	20	3.14	NULL
+0	40	2	200	40	NULL	NULL
+0	60	3	300	60	6.28	7.89
+0	100	5	NULL	100	NULL	11.22
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+cosine_distance([c3],null)	c3	c1	c2	c3	c4	c5
+NULL	20	1	100	20	3.14	NULL
+NULL	40	2	200	40	NULL	NULL
+NULL	60	3	300	60	6.28	7.89
+NULL	100	5	NULL	100	NULL	11.22
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+cosine_distance([1],[c3])	c3	c1	c2	c3	c4	c5
+0	20	1	100	20	3.14	NULL
+0	40	2	200	40	NULL	NULL
+0	60	3	300	60	6.28	7.89
+0	100	5	NULL	100	NULL	11.22
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+cosine_distance(null,[c3])	c3	c1	c2	c3	c4	c5
+NULL	20	1	100	20	3.14	NULL
+NULL	40	2	200	40	NULL	NULL
+NULL	60	3	300	60	6.28	7.89
+NULL	100	5	NULL	100	NULL	11.22
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+cosine_distance([c4],[1])	c4	c1	c2	c3	c4	c5
+0.000000018358489395353672	3.14	1	100	20	3.14	NULL
+0.000000018358489395353672	6.28	3	300	60	6.28	7.89
+0	8.56	4	400	NULL	8.56	9.12
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+cosine_distance([c4],null)	c4	c1	c2	c3	c4	c5
+NULL	3.14	1	100	20	3.14	NULL
+NULL	6.28	3	300	60	6.28	7.89
+NULL	8.56	4	400	NULL	8.56	9.12
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+cosine_distance([1],[c4])	c4	c1	c2	c3	c4	c5
+0.000000018358489395353672	3.14	1	100	20	3.14	NULL
+0.000000018358489395353672	6.28	3	300	60	6.28	7.89
+0	8.56	4	400	NULL	8.56	9.12
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+cosine_distance(null,[c4])	c4	c1	c2	c3	c4	c5
+NULL	3.14	1	100	20	3.14	NULL
+NULL	6.28	3	300	60	6.28	7.89
+NULL	8.56	4	400	NULL	8.56	9.12
+select cosine_distance(c5,c5),c5,* from t1 where c5 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c5],[1]),c5,* from t1 where c5 is not null order by c1;
+cosine_distance([c5],[1])	c5	c1	c2	c3	c4	c5
+0.000000001528891235835772	7.89	3	300	60	6.28	7.89
+0.000000014529664027485012	9.12	4	400	NULL	8.56	9.12
+0	11.22	5	NULL	100	NULL	11.22
+select cosine_distance([c5],[null]),c5,* from t1 where c5 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c5],null),c5,* from t1 where c5 is not null order by c1 ;
+cosine_distance([c5],null)	c5	c1	c2	c3	c4	c5
+NULL	7.89	3	300	60	6.28	7.89
+NULL	9.12	4	400	NULL	8.56	9.12
+NULL	11.22	5	NULL	100	NULL	11.22
+select cosine_distance([1],[c5]),c5,* from t1 where c5 is not null order by c1;
+cosine_distance([1],[c5])	c5	c1	c2	c3	c4	c5
+0.000000001528891235835772	7.89	3	300	60	6.28	7.89
+0.000000014529664027485012	9.12	4	400	NULL	8.56	9.12
+0	11.22	5	NULL	100	NULL	11.22
+select cosine_distance([null],[c5]),c5,* from t1 where c5 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c5]),c5,* from t1 where c5 is not null order by c1 ;
+cosine_distance(null,[c5])	c5	c1	c2	c3	c4	c5
+NULL	7.89	3	300	60	6.28	7.89
+NULL	9.12	4	400	NULL	8.56	9.12
+NULL	11.22	5	NULL	100	NULL	11.22
+select cosine_distance([c2],[c3]),* from t1 where c2 is not null and c3 is not null order by c1;
+cosine_distance([c2],[c3])	c1	c2	c3	c4	c5
+0	1	100	20	3.14	NULL
+0	2	200	40	NULL	NULL
+0	3	300	60	6.28	7.89
+select cosine_distance([c3],[c4]),* from t1 where c3 is not null and c4 is not null order by c1;
+cosine_distance([c3],[c4])	c1	c2	c3	c4	c5
+0.0000000031725935212278955	1	100	20	3.14	NULL
+0.0000000031725935212278955	3	300	60	6.28	7.89
+select cosine_distance([c4],[c5]),* from t1 where c4 is not null and c5 is not null order by c1;
+cosine_distance([c4],[c5])	c1	c2	c3	c4	c5
+0	3	300	60	6.28	7.89
+0.00000004221844440710498	4	400	NULL	8.56	9.12
+select cosine_distance([c5],[c2]),* from t1 where c5 is not null and c2 is not null order by c1;
+cosine_distance([c5],[c2])	c1	c2	c3	c4	c5
+0	3	300	60	6.28	7.89
+0.000000001981317887533862	4	400	NULL	8.56	9.12
+select cosine_distance([c5],[c3]),* from t1 where c5 is not null and c3 is not null order by c1;
+cosine_distance([c5],[c3])	c1	c2	c3	c4	c5
+0	3	300	60	6.28	7.89
+0.00000001924796588781419	5	NULL	100	NULL	11.22
+select cosine_distance([c2],[c4]),* from t1 where c2 is not null and c4 is not null order by c1;
+cosine_distance([c2],[c4])	c1	c2	c3	c4	c5
+0.000000051767460540474985	1	100	20	3.14	NULL
+0	3	300	60	6.28	7.89
+0	4	400	NULL	8.56	9.12
+##浮点类型(float,double)
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 float,c3 double);
+INSERT INTO t1 (c1, c2, c3) VALUES (1, 1.1, 1.11);
+INSERT INTO t1 (c1, c2, c3) VALUES (2, 2.2, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (3, NULL, 3.33);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, 5.5, NULL);
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[c3]),* from t1 where c2 is not null and c3 is not null order by c1;
+cosine_distance([c2],[c3])	c1	c2	c3
+0	1	1.1	1.11
+select cosine_distance([c2],[1]),* from t1 where c2 is not null and c3 is not null order by c1;
+cosine_distance([c2],[1])	c1	c2	c3
+0	1	1.1	1.11
+select cosine_distance([c3],[1]),* from t1 where c2 is not null and c3 is not null order by c1;
+cosine_distance([c3],[1])	c1	c2	c3
+0	1	1.1	1.11
+##bit类型
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 bit(10));
+INSERT INTO t1 (c1, c2) VALUES (1, b'1');
+INSERT INTO t1 (c1, c2) VALUES (2, b'0');
+INSERT INTO t1 (c1, c2) VALUES (3, b'10');
+INSERT INTO t1 (c1, c2) VALUES (4, 1);
+INSERT INTO t1 (c1, c2) VALUES (5, null);
+INSERT INTO t1 (c1, c2) VALUES (6, b'0111');
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[c2]),* from t1 where c2 is not null  order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c2],[1]),* from t1 where c2 is not null  order by c1;
+ERROR 0A000: array element type not supported
+##bool
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 bool);
+INSERT INTO t1 (c1, c2) VALUES (1, 1);
+INSERT INTO t1 (c1, c2) VALUES (2, 0);
+INSERT INTO t1 (c1, c2) VALUES (3,false);
+INSERT INTO t1 (c1, c2) VALUES (4, 100);
+INSERT INTO t1 (c1, c2) VALUES (5, null);
+INSERT INTO t1 (c1, c2) VALUES (6, true);
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[c2]),* from t1 where c2 is not null  order by c1;
+cosine_distance([c2],[c2])	c1	c2
+0	1	1
+NULL	2	0
+NULL	3	0
+0	4	100
+0	6	1
+select cosine_distance([c2],[1]),* from t1 where c2 is not null  order by c1;
+cosine_distance([c2],[1])	c1	c2
+0	1	1
+NULL	2	0
+NULL	3	0
+0	4	100
+0	6	1
+##扩展类型(TINYINT、MEDIUMINT 和 BIGINT)
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYINT,c3 MEDIUMINT,c4 BIGINT);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (1, 10, 100, 1000);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (2, 20, 200, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (3, 30, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (4, 40, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3, c4) VALUES (5, 127, 8388607, 9223372036854775807);
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+cosine_distance([c2],[1])	c2	c1	c2	c3	c4
+0	10	1	10	100	1000
+0	20	2	20	200	NULL
+0	30	3	30	NULL	NULL
+0	40	4	40	NULL	NULL
+0	127	5	127	8388607	9223372036854775807
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+cosine_distance([c2],null)	c2	c1	c2	c3	c4
+NULL	10	1	10	100	1000
+NULL	20	2	20	200	NULL
+NULL	30	3	30	NULL	NULL
+NULL	40	4	40	NULL	NULL
+NULL	127	5	127	8388607	9223372036854775807
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+cosine_distance([1],[c2])	c2	c1	c2	c3	c4
+0	10	1	10	100	1000
+0	20	2	20	200	NULL
+0	30	3	30	NULL	NULL
+0	40	4	40	NULL	NULL
+0	127	5	127	8388607	9223372036854775807
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+cosine_distance(null,[c2])	c2	c1	c2	c3	c4
+NULL	10	1	10	100	1000
+NULL	20	2	20	200	NULL
+NULL	30	3	30	NULL	NULL
+NULL	40	4	40	NULL	NULL
+NULL	127	5	127	8388607	9223372036854775807
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+cosine_distance([c4],[1])	c4	c1	c2	c3	c4
+0	1000	1	10	100	1000
+0	9223372036854775807	5	127	8388607	9223372036854775807
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+cosine_distance([c4],null)	c4	c1	c2	c3	c4
+NULL	1000	1	10	100	1000
+NULL	9223372036854775807	5	127	8388607	9223372036854775807
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+cosine_distance([1],[c4])	c4	c1	c2	c3	c4
+0	1000	1	10	100	1000
+0	9223372036854775807	5	127	8388607	9223372036854775807
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+ERROR 42000: Null value
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+cosine_distance(null,[c4])	c4	c1	c2	c3	c4
+NULL	1000	1	10	100	1000
+NULL	9223372036854775807	5	127	8388607	9223372036854775807
+##日期时间类型(DATE、TIME、DATETIME、TIMESTAMP 、YEAR) --预期不支持
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 DATE,c3 TIME,c4 DATETIME(6),c5 TIMESTAMP,c6 YEAR);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (1, '2023-04-01', '12:34:56', '2023-04-01 12:34:56', '2023-04-01 12:34:56', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (2, '2023-04-02', '13:45:00', NULL, '2023-04-02 13:45:00', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (3, NULL, NULL, '2023-04-03 01:23:45', '2023-04-03 01:23:45', 2023);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (4, NULL, NULL, NULL, '2023-04-04 00:00:00', NULL);
+INSERT INTO t1 (c1, c2, c3, c4, c5, c6) VALUES (5, '2023-04-05', '02:30:00', '2023-04-05 02:30:00', '2023-04-05 02:30:00', NULL);
+select cosine_distance(c2,c2),c2,* from t1 where c2 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[1]),c2,* from t1 where c2 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c2],[null]),c2,* from t1 where c2 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c2],null),c2,* from t1 where c2 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c2]),c2,* from t1 where c2 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c2]),c2,* from t1 where c2 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c2]),c2,* from t1 where c2 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance(c3,c3),c3,* from t1 where c3 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c3],[1]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c3],[null]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c3],null),c3,* from t1 where c3 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c3]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c3]),c3,* from t1 where c3 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c3]),c3,* from t1 where c3 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance(c4,c4),c2,* from t1 where c4 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c4],[1]),c4,* from t1 where c4 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c4],[null]),c4,* from t1 where c4 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c4],null),c4,* from t1 where c4 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c4]),c4,* from t1 where c4 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c4]),c4,* from t1 where c4 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c4]),c4,* from t1 where c4 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance(c5,c5),c5,* from t1 where c5 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c5],[1]),c5,* from t1 where c5 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c5],[null]),c5,* from t1 where c5 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c5],null),c5,* from t1 where c5 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c5]),c5,* from t1 where c5 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c5]),c5,* from t1 where c5 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c5]),c5,* from t1 where c5 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance(c6,c6),c6,* from t1 where c6 is not null order by c1;
+ERROR HY000: Invalid argument
+select cosine_distance([c6],[1]),c6,* from t1 where c6 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c6],[null]),c6,* from t1 where c6 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([c6],null),c6,* from t1 where c6 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+select cosine_distance([1],[c6]),c6,* from t1 where c6 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance([null],[c6]),c6,* from t1 where c6 is not null order by c1;
+ERROR 0A000: array element type not supported
+select cosine_distance(null,[c6]),c6,* from t1 where c6 is not null order by c1 ;
+ERROR 0A000: array element type not supported
+##CHAR
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 char(30),c3 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+select l1_distance([1.1001,1.2001,3.1001],c2) from t1;
+l1_distance([1.1001,1.2001,3.1001],c2)
+1.4003000259399414
+1.7999000549316406
+29.7999005317688
+10.400300025939941
+select l1_distance(c3,c2) from t1;
+l1_distance(c3,c2)
+3
+1
+27
+13
+##VARCAHR
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 VARCHAR(30),c3 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1 order by c1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1 order by c1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+select l1_distance([1.1001,1.2001,3.1001],c2) from t1 order by c1;
+l1_distance([1.1001,1.2001,3.1001],c2)
+1.4003000259399414
+1.7999000549316406
+29.7999005317688
+10.400300025939941
+select l1_distance(c3,c2) from t1 order by c1;
+l1_distance(c3,c2)
+3
+1
+27
+13
+##binary
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 binary(32),c3 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 22000: Invalid dimension for vector.
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##VARBINARY
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 VARBINARY(32),c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##TINYBLOB
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##BLOB
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 BLOB,c3 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##MEDIUMBLOB
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 MEDIUMBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##LONGBLOB
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 LONGBLOB,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+ERROR 0A000: Not supported feature or function
+select cosine_distance(c3,c2) from t1;
+ERROR HY000: Invalid argument
+##TINYTEXT
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TINYTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+##TEXT
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 TEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+##MEDIUMTEXT
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 MEDIUMTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+##LONGTEXT
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 LONGTEXT,c3 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]');
+insert into t1 values(2,'[2,2,3]','[3,2,3]');
+insert into t1 values(3,'[29,2,2]','[3,2,3]');
+insert into t1 values(4,'[-1,-2,-2]','[3,2,3]');
+select cosine_distance([1.1001,1.2001,3.1001],c2) from t1;
+cosine_distance([1.1001,1.2001,3.1001],c2)
+0.008941321611552477
+0.03717389712908037
+0.6030167354383957
+1.9234395985231334
+select cosine_distance(c3,c2) from t1;
+cosine_distance(c3,c2)
+0.0098524570233256
+0.01753338900946355
+0.2902481246267953
+1.9238697708743118
+##枚举类型
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 ENUM('A','1','W','12','999','NULL'),c3 vector(1));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, '999', '[1]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, '12', '[4]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, 'W', NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, '12', '[9]');
+select cosine_distance([c2],c3) from t1 where c1 = 1;
+ERROR 0A000: array element type not supported
+select cosine_distance(c2,c3) from t1 where c2 is null;
+ERROR HY000: Invalid argument
+select cosine_distance(null,null) from dual ;
+cosine_distance(null,null)
+NULL
+##集合类型
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 SET('A','1','W','12','999','NULL'),c3 vector(1),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, '999', '[1]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, '12', '[4]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, 'W', NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL, NULL);
+INSERT INTO t1 (c1, c2, c3) VALUES (5, '12', '[9]');
+select cosine_distance([c2],c3) from t1 where c1 = 1;
+ERROR 0A000: array element type not supported
+select cosine_distance(c2,c3) from t1 where c2 is null;
+ERROR HY000: Invalid argument
+select cosine_distance(null,null) from dual ;
+cosine_distance(null,null)
+NULL
+drop table if exists t1;
+CREATE TABLE t1 (c1 INT PRIMARY KEY, c2 GEOMETRY ,c3 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=l2, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT INTO t1 (c1, c2, c3) VALUES (1, ST_GeomFromText('POINT(1 1)'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (2, ST_GeomFromText('LINESTRING(0 0, 1 1, 2 2)'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (3, ST_GeomFromText('POLYGON((0 0, 0 1, 1 1, 1 0, 0 0))'),'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (4, NULL,'[2,2,3]');
+INSERT INTO t1 (c1, c2, c3) VALUES (5, ST_Buffer(ST_GeomFromText('POINT(0 0)'), 1),'[2,2,3]');
+select cosine_distance([c2],[1]) from t1 where c1 = 1 ;
+ERROR 0A000: array element type not supported
+drop table if exists t1;
+CREATE TABLE t1 (c1 INT PRIMARY KEY, c2 json);
+INSERT INTO t1 (c1, c2) VALUES (1, '{"name": "Alice", "age": 30}');
+INSERT INTO t1 (c1, c2) VALUES (2, '[{"item": "apple"}, {"item": "banana"}]');
+INSERT INTO t1 (c1, c2) VALUES (3, '{"person": {"name": "Bob", "details": {"age": 25, "city": "New York"}}}');
+INSERT INTO t1 (c1, c2) VALUES (4, NULL);
+INSERT INTO t1 (c1, c2) VALUES (5, '{}');
+select cosine_distance([c2],[1]) from t1 where c2 is null;
+ERROR 0A000: array element type not supported
+select cosine_distance(c2,[1]) from t1 where c2 is null;
+ERROR HY000: Invalid argument
+select cosine_distance([c2],[1]) from t1 ;
+ERROR 0A000: array element type not supported
+##函数嵌套
+##字符函数嵌套
+select ASCII(cosine_distance([1,1],[1.11,2])) from dual;
+ASCII(cosine_distance([1,1],[1.11,2]))
+48
+select cosine_distance( [ASCII('oceanbase')],[ASCII('Oceanbase')]) from dual;
+cosine_distance( [ASCII('oceanbase')],[ASCII('Oceanbase')])
+0
+select BIN(cosine_distance([1,1],[1.11,2])) from dual;
+BIN(cosine_distance([1,1],[1.11,2]))
+0
+select cosine_distance( [BIN(12)],[BIN(23)]) from dual;
+cosine_distance( [BIN(12)],[BIN(23)])
+0
+select BIT_LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+BIT_LENGTH(cosine_distance([1,1],[1.11,2]))
+160
+select cosine_distance( [BIT_LENGTH('oceanbase')],[BIT_LENGTH('mysql')]) from dual;
+cosine_distance( [BIT_LENGTH('oceanbase')],[BIT_LENGTH('mysql')])
+0
+select CHAR(cosine_distance([1,1],[1.11,2])) from dual;
+CHAR(cosine_distance([1,1],[1.11,2]))
+ 
+select cosine_distance([CHAR(100)],[CHAR(99)]) from dual;
+ERROR 0A000: array element in binary type not supported
+select CHAR_LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+CHAR_LENGTH(cosine_distance([1,1],[1.11,2]))
+20
+select cosine_distance( [CHAR_LENGTH('中国'),CHAR_LENGTH('俄罗斯')],[CHAR_LENGTH('中国'),CHAR_LENGTH('哥伦比亚')]) from dual;
+cosine_distance( [CHAR_LENGTH('中国'),CHAR_LENGTH('俄罗斯')],[CHAR_LENGTH('中国'),CHAR_LENGTH('哥伦比亚')])
+0.007722123286332261
+select CONCAT(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2])) from dual;
+CONCAT(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1.11,2]))
+0.0385927899303082360.0385927899303082360.0385927899303082360.0385927899303082360.038592789930308236
+select cosine_distance( [CONCAT(1,2,3,5)],[CONCAT(1,2,3)]) from dual;
+cosine_distance( [CONCAT(1,2,3,5)],[CONCAT(1,2,3)])
+0
+select FIND_IN_SET(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1,2])) from dual;
+FIND_IN_SET(cosine_distance([1,1],[1.11,2]),cosine_distance([1,1],[1,2]))
+0
+select cosine_distance( [FIND_IN_SET('a','null,b,c,d')],[FIND_IN_SET('d','a,b,c,d')]) from dual;
+cosine_distance( [FIND_IN_SET('a','null,b,c,d')],[FIND_IN_SET('d','a,b,c,d')])
+NULL
+select LENGTH(cosine_distance([1,1],[1.11,2])) from dual;
+LENGTH(cosine_distance([1,1],[1.11,2]))
+20
+select cosine_distance( [LENGTH('a,b,c,d')],[LENGTH('a,b,c,d,e')]) from dual;
+cosine_distance( [LENGTH('a,b,c,d')],[LENGTH('a,b,c,d,e')])
+0
+##数学函数嵌套
+select ABS(-cosine_distance([1,1],[1.11,2])) from dual;
+ABS(-cosine_distance([1,1],[1.11,2]))
+0.038592789930308236
+select cosine_distance([ABS(-1001),abs(null)],[ABS(-0.12),22]) from dual;
+ERROR 42000: Null value
+select cosine_distance([ABS(-1001),abs(-1)],[ABS(-0.12),22]) from dual;
+cosine_distance([ABS(-1001),abs(-1)],[ABS(-0.12),22])
+0.99354655298948
+select ACOS(-cosine_distance([1,1],[1.11,2])) from dual;
+ACOS(-cosine_distance([1,1],[1.11,2]))
+1.6093987031907262
+select cosine_distance([ACOS(-1001),ACOS(null)],[ACOS(-0.12),22]) from dual;
+ERROR 42000: Null value
+select cosine_distance([ACOS(-1001),ACOS(-1)],[ACOS(-0.12),22]) from dual;
+ERROR 42000: Null value
+select ATAN(-cosine_distance([1,1],[1.11,2])) from dual;
+ATAN(-cosine_distance([1,1],[1.11,2]))
+-0.03857364695640746
+select cosine_distance([ATAN(-1001),ATAN(null)],[ATAN(-0.12),22]) from dual;
+ERROR 42000: Null value
+select cosine_distance([ATAN(-1001),ATAN(-1)],[ATAN(-0.12),22]) from dual;
+cosine_distance([ATAN(-1001),ATAN(-1)],[ATAN(-0.12),22])
+1.44257989987915
+select PI(cosine_distance([1,1],[1.11,2])) from dual;
+ERROR 42000: Incorrect parameter count in the call to native function 'PI'
+select cosine_distance([PI(),PI()],[PI(),22]) from dual;
+cosine_distance([PI(),PI()],[PI(),22])
+0.20003376530554906
+select cosine_distance([PI(),PI()],[PI(),PI()*2]) from dual;
+cosine_distance([PI(),PI()],[PI(),PI()*2])
+0.05131670194948623
+select FLOOR(-cosine_distance([1,1],[1.11,2])) from dual;
+FLOOR(-cosine_distance([1,1],[1.11,2]))
+-1
+select cosine_distance([FLOOR(-1001),FLOOR(null)],[FLOOR(-0.12),22]) from dual;
+ERROR 42000: Null value
+select cosine_distance([FLOOR(-1001),FLOOR(-1)],[FLOOR(-0.12),22]) from dual;
+cosine_distance([FLOOR(-1001),FLOOR(-1)],[FLOOR(-0.12),22])
+0.9555903318114761
+##时间函数嵌套
+select DATE(cosine_distance([2023,1],[1,1])) from dual;
+DATE(cosine_distance([2023,1],[1,1]))
+0000-00-00
+select cosine_distance([DATE(-1001),DATE(null)],[DATE(-0.12),22]) from dual;
+ERROR 0A000: array element type not supported
+select cosine_distance([DATE(-1001),DATE(-1)],[DATE(-0.12),22]) from dual;
+ERROR 0A000: array element type not supported
+select TO_DAYS(cosine_distance([2023,1],[1,1])) from dual;
+TO_DAYS(cosine_distance([2023,1],[1,1]))
+NULL
+select cosine_distance([TO_DAYS('20151104'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22]) from dual;
+cosine_distance([TO_DAYS('20151104'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22])
+0.29287209056470964
+select cosine_distance([TO_DAYS('20151103'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22]) from dual;
+cosine_distance([TO_DAYS('20151103'),TO_DAYS('20151104')],[TO_DAYS('20151104'),22])
+0.29287255003197243
+select YEAR(cosine_distance([20231123,1],[1,1])) from dual;
+YEAR(cosine_distance([20231123,1],[1,1]))
+0
+select cosine_distance([YEAR('20151104'),YEAR('20151104')],[YEAR('20151104'),22]) from dual;
+cosine_distance([YEAR('20151104'),YEAR('20151104')],[YEAR('20151104'),22])
+0.28521554801262816
+select cosine_distance([YEAR('20151103'),YEAR('20151104')],[YEAR('20151104'),22]) from dual;
+cosine_distance([YEAR('20151103'),YEAR('20151104')],[YEAR('20151104'),22])
+0.28521554801262816
+##流程控制函数
+SELECT CASE cosine_distance([1,1],[1,1.1])>1  WHEN cosine_distance([1,1],[1,1.1]) THEN 'TRUE' ELSE 'FALSE' END;
+CASE cosine_distance([1,1],[1,1.1])>1  WHEN cosine_distance([1,1],[1,1.1]) THEN 'TRUE' ELSE 'FALSE' END
+FALSE
+SELECT cosine_distance( [CASE 'B' WHEN 'A' THEN 2 WHEN 'B' THEN 3 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END],[CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END]) from dual;
+cosine_distance( [CASE 'B' WHEN 'A' THEN 2 WHEN 'B' THEN 3 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END],[CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END,CASE 'B' WHEN 'A' THEN 1 WHEN 'B' THEN 2 END])
+0.019419324309079777
+##比较函数
+SELECT ISNULL(cosine_distance([1,1],null)) from dual;
+ISNULL(cosine_distance([1,1],null))
+1
+##json函数
+SELECT JSON_ARRAY(1, cosine_distance([1,2],[1,1]), NULL, TRUE, CURTIME(),'[a,b,c]','{"d":100}');
+JSON_ARRAY(1, cosine_distance([1,2],[1,1]), NULL, TRUE, CURTIME(),'[a,b,c]','{"d":100}')
+[1, 0.05131670194948623, null, true, "20:26:40.000000", "[a,b,c]", "{\"d\":100}"]
+SELECT cosine_distance(JSON_ARRAY(1,23,4),JSON_ARRAY(1,23,3));
+ERROR HY000: Invalid argument
+##插入json数组报错4016
+drop table if exists t1;
+CREATE TABLE t1 (c1 int PRIMARY KEY, c2 vector(3),c3 vector(3));
+insert into t1 values(1,JSON_ARRAY(1,23,4),JSON_ARRAY(1,23,3));
+ERROR 0A000: type casting not supported
+insert into t1 values(2,[1,23,4],[1,23,3]);
+select cosine_distance(c2,c3) from t1;
+cosine_distance(c2,c3)
+0.0009008658637857936
+########清空回收站，删除测试数据库，表等 ##########
+drop database  IF EXISTS  obljh;

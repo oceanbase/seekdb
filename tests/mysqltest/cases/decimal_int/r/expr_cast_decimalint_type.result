@@ -1,0 +1,4444 @@
+result_format: 4
+
+
+select cast(12.3456 as number(10, 3)) from dual;
++--------------------------------+
+| cast(12.3456 as number(10, 3)) |
++--------------------------------+
+|                         12.346 |
++--------------------------------+
+select cast(12.2354 as number(10, 3)) from dual;
++--------------------------------+
+| cast(12.2354 as number(10, 3)) |
++--------------------------------+
+|                         12.235 |
++--------------------------------+
+select cast(12.2545 as number(4, 2)) from dual;
++-------------------------------+
+| cast(12.2545 as number(4, 2)) |
++-------------------------------+
+|                         12.25 |
++-------------------------------+
+select cast(12.2555 as number(4, 2)) from dual;
++-------------------------------+
+| cast(12.2555 as number(4, 2)) |
++-------------------------------+
+|                         12.26 |
++-------------------------------+
+select cast(123.456 as number(4, 2)) from dual;
++-------------------------------+
+| cast(123.456 as number(4, 2)) |
++-------------------------------+
+|                         99.99 |
++-------------------------------+
+select cast(99999.999994 as number(10, 5)) from dual;
++-------------------------------------+
+| cast(99999.999994 as number(10, 5)) |
++-------------------------------------+
+|                         99999.99999 |
++-------------------------------------+
+select cast(99999.999999 as number(10, 5)) from dual;
++-------------------------------------+
+| cast(99999.999999 as number(10, 5)) |
++-------------------------------------+
+|                         99999.99999 |
++-------------------------------------+
+select cast(-99999.999994 as number(10, 5)) from dual;
++--------------------------------------+
+| cast(-99999.999994 as number(10, 5)) |
++--------------------------------------+
+|                         -99999.99999 |
++--------------------------------------+
+select cast(-99999.999995 as number(10, 5)) from dual;
++--------------------------------------+
+| cast(-99999.999995 as number(10, 5)) |
++--------------------------------------+
+|                         -99999.99999 |
++--------------------------------------+
+
+explain select cast(12.3456 as number(10, 3)) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(12.3456, DECIMAL(10, 3))]), filter(nil)
+      values({cast(12.3456, DECIMAL(10, 3))})
+explain select cast(12.2545 as number(4, 2)) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(12.2545, DECIMAL(4, 2))]), filter(nil)
+      values({cast(12.2545, DECIMAL(4, 2))})
+explain select cast(99999.999994 as number(10, 5)) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(99999.999994, DECIMAL(10, 5))]), filter(nil)
+      values({cast(99999.999994, DECIMAL(10, 5))})
+
+select cast(1234567890123456789.1234567890123456789 as character(32)) from dual;
++----------------------------------------------------------------+
+| cast(1234567890123456789.1234567890123456789 as character(32)) |
++----------------------------------------------------------------+
+| 1234567890123456789.123456789012                               |
++----------------------------------------------------------------+
+select cast(1234567890123456789.1234567890123456789 as character(38)) from dual;
++----------------------------------------------------------------+
+| cast(1234567890123456789.1234567890123456789 as character(38)) |
++----------------------------------------------------------------+
+| 1234567890123456789.123456789012345678                         |
++----------------------------------------------------------------+
+select cast(1234567890123456789.1234567890123456789 as character(39)) from dual;
++----------------------------------------------------------------+
+| cast(1234567890123456789.1234567890123456789 as character(39)) |
++----------------------------------------------------------------+
+| 1234567890123456789.1234567890123456789                        |
++----------------------------------------------------------------+
+
+select cast(99.49 as signed) from dual;
++-----------------------+
+| cast(99.49 as signed) |
++-----------------------+
+|                    99 |
++-----------------------+
+select cast(99.54 as signed) from dual;
++-----------------------+
+| cast(99.54 as signed) |
++-----------------------+
+|                   100 |
++-----------------------+
+select cast(-99.49 as signed) from dual;
++------------------------+
+| cast(-99.49 as signed) |
++------------------------+
+|                    -99 |
++------------------------+
+select cast(-99.54 as signed) from dual;
++------------------------+
+| cast(-99.54 as signed) |
++------------------------+
+|                   -100 |
++------------------------+
+
+select cast(999.49 as unsigned) from dual;
++--------------------------+
+| cast(999.49 as unsigned) |
++--------------------------+
+|                      999 |
++--------------------------+
+select cast(-999.49 as unsigned) from dual;
++---------------------------+
+| cast(-999.49 as unsigned) |
++---------------------------+
+|                         0 |
++---------------------------+
+select cast(999.59 as unsigned) from dual;
++--------------------------+
+| cast(999.59 as unsigned) |
++--------------------------+
+|                     1000 |
++--------------------------+
+select cast(-999.59 as unsigned) from dual;
++---------------------------+
+| cast(-999.59 as unsigned) |
++---------------------------+
+|                         0 |
++---------------------------+
+
+explain select cast(1234567890123456789.1234567890123456789 as character(32)) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(1234567890123456789.1234567890123456789, CHAR(32))]), filter(nil)
+      values({cast(1234567890123456789.1234567890123456789, CHAR(32))})
+explain select cast(99.49 as signed) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(99.49, BIGINT(0, 0))]), filter(nil)
+      values({cast(99.49, BIGINT(0, 0))})
+explain select cast(999.49 as unsigned) from dual;
+Query Plan
+==========================================
+|ID|OPERATOR  |NAME|EST.ROWS|EST.TIME(us)|
+------------------------------------------
+|0 |EXPRESSION|    |EST_ROWS|EST_TIME|
+==========================================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(999.49, BIGINT UNSIGNED(0, 0))]), filter(nil)
+      values({cast(999.49, BIGINT UNSIGNED(0, 0))})
+
+select cast(12 as binary(4)) from dual;
++-----------------------+
+| cast(12 as binary(4)) |
++-----------------------+
+| 12                    |
++-----------------------+
+select cast(123 as binary(1)) from dual;
++------------------------+
+| cast(123 as binary(1)) |
++------------------------+
+| 1                      |
++------------------------+
+select cast(12.234 as binary(4)) from dual;
++---------------------------+
+| cast(12.234 as binary(4)) |
++---------------------------+
+| 12.2                      |
++---------------------------+
+select cast(123.34 as binary(1)) from dual;
++---------------------------+
+| cast(123.34 as binary(1)) |
++---------------------------+
+| 1                         |
++---------------------------+
+
+select cast(99999.99999 as double) from dual;
++-----------------------------+
+| cast(99999.99999 as double) |
++-----------------------------+
+|                 99999.99999 |
++-----------------------------+
+select cast(9999999999999999999999999999999999999.9 as double) from dual;
++---------------------------------------------------------+
+| cast(9999999999999999999999999999999999999.9 as double) |
++---------------------------------------------------------+
+|                                                    1e37 |
++---------------------------------------------------------+
+select cast(9999999999999999999999999999999999999.9 as float(5)) from dual;
++-----------------------------------------------------------+
+| cast(9999999999999999999999999999999999999.9 as float(5)) |
++-----------------------------------------------------------+
+|                                                      1e37 |
++-----------------------------------------------------------+
+
+drop table if exists decimalint_t;
+create table decimalint_t(c0 number(10, 5));
+insert into decimalint_t values (1.12345);
+insert into decimalint_t values (1.123456);
+Warnings:
+Warning	1265	Data truncated for column 'c0' at row 1
+insert into decimalint_t values (1.123454);
+Warnings:
+Warning	1265	Data truncated for column 'c0' at row 1
+insert into decimalint_t values ('1.23e4');
+insert into decimalint_t values (1.23e4);
+insert into decimalint_t values ('00012.345');
+insert into decimalint_t values ('   001.2345e3  ');
+insert into decimalint_t values (+.12e-3);
+insert into decimalint_t values (-.23e+5);
+insert into decimalint_t values (99999.999994);
+Warnings:
+Warning	1265	Data truncated for column 'c0' at row 1
+insert into decimalint_t values (-99999.999994);
+Warnings:
+Warning	1265	Data truncated for column 'c0' at row 1
+insert into decimalint_t values (1.23e5);
+ERROR 22003: Out of range value for column 'c0' at row 1
+insert into decimalint_t values ('1e4;');
+ERROR HY000: Incorrect decimal value for column 'c0' at row 1
+insert into decimalint_t values ('1;.23e4');
+ERROR HY000: Incorrect decimal value for column 'c0' at row 1
+insert into decimalint_t values ('  ');
+ERROR HY000: Incorrect decimal value for column 'c0' at row 1
+insert into decimalint_t values (99999.999995);
+ERROR 22003: Out of range value for column 'c0' at row 1
+insert into decimalint_t values (-99999.999995);
+ERROR 22003: Out of range value for column 'c0' at row 1
+select * from decimalint_t;
++--------------+
+| c0           |
++--------------+
+|      1.12345 |
+|      1.12346 |
+|      1.12345 |
+|  12300.00000 |
+|  12300.00000 |
+|     12.34500 |
+|   1234.50000 |
+|      0.00012 |
+| -23000.00000 |
+|  99999.99999 |
+| -99999.99999 |
++--------------+
+explain_protocol: 1
+EXPLAIN BASIC select * from decimalint_t where c0 = 1.12345;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0]), filter([decimalint_t.c0 = cast(1.12345, DECIMAL_INT(10, 5))]), rowset=16
+      access([decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 = 1.12345;
++---------+
+| c0      |
++---------+
+| 1.12345 |
+| 1.12345 |
++---------+
+EXPLAIN BASIC select * from decimalint_t where c0 = 1.123451;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0]), filter([decimalint_t.c0 = cast(1.123451, DECIMAL_INT(10, 5))]), rowset=16
+      access([decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 = 1.123451;
++------+
+| c0   |
++------+
++------+
+EXPLAIN BASIC select * from decimalint_t where c0 = '1.123454123456789';
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0]), filter([decimalint_t.c0 = cast('1.123454123456789', DECIMAL_INT(10, 5))]), rowset=16
+      access([decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 = '1.123454123456789';
++------+
+| c0   |
++------+
++------+
+EXPLAIN BASIC select * from decimalint_t where c0 = '1.123455';
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0]), filter([decimalint_t.c0 = cast('1.123455', DECIMAL_INT(10, 5))]), rowset=16
+      access([decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 = '1.123455';
++------+
+| c0   |
++------+
++------+
+EXPLAIN BASIC select * from decimalint_t where c0 = 1.23e4;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0]), filter([decimalint_t.c0 = demote_cast(12300, DECIMAL_INT(10, 5))]), rowset=16
+      access([decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 = 1.23e4;
++-------------+
+| c0          |
++-------------+
+| 12300.00000 |
+| 12300.00000 |
++-------------+
+
+drop table decimalint_t;
+explain_protocol: 0
+create table decimalint_t(c0 number(10, 5), c1 number(15, 6));
+insert into decimalint_t values (1234.123, 112345.1234567);
+Warnings:
+Warning	1265	Data truncated for column 'c1' at row 1
+insert into decimalint_t values (99999.99999, 100);
+insert into decimalint_t values (100, 999999999.999999);
+insert into decimalint_t values (99999.99999, 999999999.999999);
+select * from decimalint_t;
++-------------+------------------+
+| c0          | c1               |
++-------------+------------------+
+|  1234.12300 |    112345.123457 |
+| 99999.99999 |       100.000000 |
+|   100.00000 | 999999999.999999 |
+| 99999.99999 | 999999999.999999 |
++-------------+------------------+
+explain_protocol: 1
+EXPLAIN BASIC select * from decimalint_t where c0 + 1 = 1235.123;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0], [decimalint_t.c1]), filter([decimalint_t.c0 + cast(1, DECIMAL_INT(11, 5)) = cast(1235.123, DECIMAL_INT(11, 5))]), rowset=16
+      access([decimalint_t.c0], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 + 1 = 1235.123;
++------------+---------------+
+| c0         | c1            |
++------------+---------------+
+| 1234.12300 | 112345.123457 |
++------------+---------------+
+EXPLAIN BASIC select * from decimalint_t where c0 + 100.12345678 = 1334.24645678;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0], [decimalint_t.c1]), filter([cast(decimalint_t.c0, DECIMAL_INT(14, 8)) + 100.12345678 = 1334.24645678]), rowset=16
+      access([decimalint_t.c0], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 + 100.12345678 = 1334.24645678;
++------------+---------------+
+| c0         | c1            |
++------------+---------------+
+| 1234.12300 | 112345.123457 |
++------------+---------------+
+EXPLAIN BASIC select * from decimalint_t where c0 + c1 = 100099.99999 or c0 + c1 = 1000000099.999999;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0], [decimalint_t.c1]), filter([cast(decimalint_t.c0, DECIMAL_INT(16, 6)) + decimalint_t.c1 = cast(100099.99999, DECIMAL_INT(16,
+       6)) OR cast(decimalint_t.c0, DECIMAL_INT(16, 6)) + decimalint_t.c1 = 1000000099.999999]), rowset=16
+      access([decimalint_t.c0], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 + c1 = 100099.99999 or c0 + c1 = 1000000099.999999;
++-------------+------------------+
+| c0          | c1               |
++-------------+------------------+
+| 99999.99999 |       100.000000 |
+|   100.00000 | 999999999.999999 |
++-------------+------------------+
+EXPLAIN BASIC select * from decimalint_t where c0 + c1 = 1000099999.999989;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decimalint_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.c0], [decimalint_t.c1]), filter([cast(decimalint_t.c0, DECIMAL_INT(16, 6)) + decimalint_t.c1 = 1000099999.999989]), rowset=16
+      access([decimalint_t.c0], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decimalint_t where c0 + c1 = 1000099999.999989;
++-------------+------------------+
+| c0          | c1               |
++-------------+------------------+
+| 99999.99999 | 999999999.999999 |
++-------------+------------------+
+explain_protocol: 0
+drop table decimalint_t;
+create table decimalint_t (pk number(9, 5) primary key, c1 number(10, 5));
+insert into decimalint_t values (100.0, 1234.12345);
+insert into decimalint_t values (111.222, 10000.1234);
+insert into decimalint_t values (200.0, 1.12345);
+insert into decimalint_t values (1.0, 100);
+
+explain_protocol: 3
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > 100.12;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(100.12000 ; MAX),
+      range_cond([decimalint_t.pk > cast(100.12, DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:2
+      logical_range_rows:2
+      index_back_rows:0
+      output_rows:2
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 100.12
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > 100.12;
++-----------+-------------+
+| pk        | c1          |
++-----------+-------------+
+| 111.22200 | 10000.12340 |
+| 200.00000 |     1.12345 |
++-----------+-------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk >= 100 and pk < 111.22194;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 111.22194),
+      range_cond([decimalint_t.pk >= cast(100, DECIMAL_INT(9, 5))], [decimalint_t.pk < 111.22194])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 100
+      :1 => 111.22194
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk >= 100 and pk < 111.22194;
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 200 or pk >= 200;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[200.00000 ; MAX),
+      range_cond([decimalint_t.pk = cast(200, DECIMAL_INT(9, 5)) OR decimalint_t.pk >= cast(200, DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 200
+      :1 => 200
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 200 or pk >= 200;
++-----------+---------+
+| pk        | c1      |
++-----------+---------+
+| 200.00000 | 1.12345 |
++-----------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 100 or pk = 200 or pk > 300;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 100.00000], [200.00000 ; 200.00000], (300.00000 ; MAX),
+      range_cond([(T_OP_OR, decimalint_t.pk = cast(100, DECIMAL_INT(9, 5)), decimalint_t.pk = cast(200, DECIMAL_INT(9, 5)), decimalint_t.pk > cast(300,
+      DECIMAL_INT(9, 5)))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:2
+      logical_range_rows:2
+      index_back_rows:0
+      output_rows:2
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 100
+      :1 => 200
+      :2 => 300
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 100 or pk = 200 or pk > 300;
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
+| 200.00000 |    1.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 100;
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 100.00000],
+      range_cond([decimalint_t.pk = cast(100, DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 100
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 100;
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 111.222;
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[111.22200 ; 111.22200],
+      range_cond([decimalint_t.pk = cast(111.222, DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 111.222
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 111.222;
++-----------+-------------+
+| pk        | c1          |
++-----------+-------------+
+| 111.22200 | 10000.12340 |
++-----------+-------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 100.000000000;
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 100.00000],
+      range_cond([decimalint_t.pk = cast(100.000000000, DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 100.000000000
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 100.000000000;
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '100.00';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 100.00000],
+      range_cond([decimalint_t.pk = cast('100.00', DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '100.00'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '100.00';
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '100.00000000000';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[100.00000 ; 100.00000],
+      range_cond([decimalint_t.pk = cast('100.00000000000', DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '100.00000000000'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '100.00000000000';
++-----------+------------+
+| pk        | c1         |
++-----------+------------+
+| 100.00000 | 1234.12345 |
++-----------+------------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '-4294967295';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[-10000.00000 ; -10000.00000],
+      range_cond([decimalint_t.pk = cast('-4294967295', DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-4294967295'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '-4294967295';
++----+------+
+| pk | c1   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '99.9999999';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c1]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000.00000 ; 10000.00000],
+      range_cond([decimalint_t.pk = cast('99.9999999', DECIMAL_INT(9, 5))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '99.9999999'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '99.9999999';
++----+------+
+| pk | c1   |
++----+------+
++----+------+
+
+explain_protocol: 0
+drop table decimalint_t;
+create table decimalint_t(pk number(10, 3) primary key, c0 number(10, 3));
+insert into decimalint_t values (12.234, 12.234);
+insert into decimalint_t values (-12.234, -12.234);
+insert into decimalint_t values (12.235, 12.235);
+insert into decimalint_t values (-12.235, -12.245);
+
+explain_protocol: 3
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 12.2341;
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000000.000 ; 10000000.000],
+      range_cond([decimalint_t.pk = cast(12.2341, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2341
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 12.2341;
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '12.2345';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000000.000 ; 10000000.000],
+      range_cond([decimalint_t.pk = cast('12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '12.2345';
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '-12.2341';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000000.000 ; 10000000.000],
+      range_cond([decimalint_t.pk = cast('-12.2341', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2341'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '-12.2341';
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = '-12.2345';
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000000.000 ; 10000000.000],
+      range_cond([decimalint_t.pk = cast('-12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = '-12.2345';
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk = 10000000;
+Query Plan
+=================================================
+|ID|OPERATOR |NAME        |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |TABLE GET|decimalint_t|EST_ROWS|EST_TIME|
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[10000000.000 ; 10000000.000],
+      range_cond([decimalint_t.pk = cast(10000000, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 10000000
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk = 10000000;
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk != 12.2341;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000), (10000000.000 ; MAX),
+      range_cond([decimalint_t.pk != cast(12.2341, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2341
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk != 12.2341;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk != '12.2345';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000), (10000000.000 ; MAX),
+      range_cond([decimalint_t.pk != cast('12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk != '12.2345';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk != '-12.2341';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000), (10000000.000 ; MAX),
+      range_cond([decimalint_t.pk != cast('-12.2341', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2341'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk != '-12.2341';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk != '-12.2345';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000), (10000000.000 ; MAX),
+      range_cond([decimalint_t.pk != cast('-12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk != '-12.2345';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk != 10000000;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000), (10000000.000 ; MAX),
+      range_cond([decimalint_t.pk != cast(10000000, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 10000000
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk != 10000000;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk >=12.2341;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[12.235 ; MAX),
+      range_cond([decimalint_t.pk >= cast(12.2341, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2341
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk >=12.2341;
++--------+--------+
+| pk     | c0     |
++--------+--------+
+| 12.235 | 12.235 |
++--------+--------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > 12.2345;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(12.234 ; MAX),
+      range_cond([decimalint_t.pk > cast(12.2345, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2345
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > 12.2345;
++--------+--------+
+| pk     | c0     |
++--------+--------+
+| 12.235 | 12.235 |
++--------+--------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk >='-12.2345';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range[-12.234 ; MAX),
+      range_cond([decimalint_t.pk >= cast('-12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:3
+      logical_range_rows:3
+      index_back_rows:0
+      output_rows:3
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk >='-12.2345';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > '-12.2341';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(-12.235 ; MAX),
+      range_cond([decimalint_t.pk > cast('-12.2341', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:3
+      logical_range_rows:3
+      index_back_rows:0
+      output_rows:3
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2341'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > '-12.2341';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > 12345678;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(10000000.000 ; MAX),
+      range_cond([decimalint_t.pk > cast(12345678, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12345678
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > 12345678;
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > 12345678.0;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(10000000.000 ; MAX),
+      range_cond([decimalint_t.pk > cast(12345678.0, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12345678.0
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > 12345678.0;
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < -12345678.0;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; -10000000.000),
+      range_cond([decimalint_t.pk < cast(-12345678.0, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => -12345678.0
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < -12345678.0;
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk > -12345678;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(-10000000.000 ; MAX),
+      range_cond([decimalint_t.pk > cast(-12345678, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => -12345678
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk > -12345678;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < 12.2345;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 12.235),
+      range_cond([decimalint_t.pk < cast(12.2345, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:3
+      logical_range_rows:3
+      index_back_rows:0
+      output_rows:3
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2345
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < 12.2345;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < '-12.2341';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; -12.234),
+      range_cond([decimalint_t.pk < cast('-12.2341', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2341'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < '-12.2341';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk <= 12.2341;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 12.234],
+      range_cond([decimalint_t.pk <= cast(12.2341, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:3
+      logical_range_rows:3
+      index_back_rows:0
+      output_rows:3
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12.2341
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk <= 12.2341;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < '-12.2345';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; -12.234),
+      range_cond([decimalint_t.pk < cast('-12.2345', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12.2345'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < '-12.2345';
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < 12345678;
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; 10000000.000),
+      range_cond([decimalint_t.pk < cast(12345678, DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:4
+      logical_range_rows:4
+      index_back_rows:0
+      output_rows:4
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 12345678
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < 12345678;
++---------+---------+
+| pk      | c0      |
++---------+---------+
+| -12.235 | -12.245 |
+| -12.234 | -12.234 |
+|  12.234 |  12.234 |
+|  12.235 |  12.235 |
++---------+---------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t where pk < '-12345678';
+Query Plan
+========================================================
+|ID|OPERATOR        |NAME        |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t.pk], [decimalint_t.c0]), filter(nil), rowset=16
+      access([decimalint_t.pk], [decimalint_t.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t.pk]), range(NULL ; -10000000.000),
+      range_cond([decimalint_t.pk < cast('-12345678', DECIMAL_INT(10, 3))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t:
+      table_rows:4
+      physical_range_rows:1
+      logical_range_rows:1
+      index_back_rows:0
+      output_rows:1
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => '-12345678'
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t where pk < '-12345678';
++----+------+
+| pk | c0   |
++----+------+
++----+------+
+
+explain_protocol: 0
+drop table decimalint_t;
+
+drop table if exists decimalint_t1;
+drop table if exists decimalint_t2;
+create table decimalint_t1(c0 number(12, 2));
+create table decimalint_t2(pk int(10) primary key, c1 number(12, 2));
+
+insert into decimalint_t1 values (1), (2), (3);
+insert into decimalint_t2 values (3, 3), (4, 4);
+
+explain_protocol: 3
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t2 where pk = (select max(c0) from decimalint_t1);
+Query Plan
+==============================================================
+|ID|OPERATOR             |NAME         |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------
+|0 |MERGE JOIN           |             |EST_ROWS|EST_TIME|
+|1 |├─SUBPLAN SCAN       |VIEW1        |1       |3           |
+|2 |│ └─SCALAR GROUP BY  |             |1       |3           |
+|3 |│   └─TABLE FULL SCAN|decimalint_t1|3       |3           |
+|4 |└─TABLE FULL SCAN    |decimalint_t2|2       |3           |
+==============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter(nil), rowset=16
+      equal_conds([cast(decimalint_t2.pk, DECIMAL_INT(12, 2)) = VIEW1.max(c0)]), other_conds(nil)
+      merge_directions([ASC])
+  1 - output([VIEW1.max(c0)]), filter(nil), rowset=16
+      access([VIEW1.max(c0)])
+  2 - output([T_FUN_MAX(T_FUN_MAX(decimalint_t1.c0))]), filter(nil), rowset=16
+      group(nil), agg_func([T_FUN_MAX(T_FUN_MAX(decimalint_t1.c0))])
+  3 - output([T_FUN_MAX(decimalint_t1.c0)]), filter(nil), rowset=16
+      access([decimalint_t1.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t1.__pk_increment]), range(MIN ; MAX)always true,
+      pushdown_aggregation([T_FUN_MAX(decimalint_t1.c0)])
+  4 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter(nil), rowset=16
+      access([decimalint_t2.pk], [decimalint_t2.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t2.pk]), range(MIN ; MAX)always true
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1 > SEL$D91D0E3F
+  stmt_id:2, SEL$2
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      LEADING(@"SEL$D91D0E3F" ("VIEW1"@"SEL$1" "test"."decimalint_t2"@"SEL$1"))
+      USE_MERGE(@"SEL$D91D0E3F" "test"."decimalint_t2"@"SEL$1")
+      FULL(@"SEL$2" "test"."decimalint_t1"@"SEL$2")
+      FULL(@"SEL$D91D0E3F" "test"."decimalint_t2"@"SEL$1")
+      AGGR_FIRST_UNNEST(@"SEL$2")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t1:
+      table_rows:3
+      physical_range_rows:3
+      logical_range_rows:3
+      index_back_rows:0
+      output_rows:3
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t1]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  decimalint_t2:
+      table_rows:2
+      physical_range_rows:2
+      logical_range_rows:2
+      index_back_rows:0
+      output_rows:2
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t2]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:1
+      estimation method:[DYNAMIC SAMPLING FULL]
+  Plan Type:
+      LOCAL
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t2 where pk = (select max(c0) from decimalint_t1);
++----+------+
+| pk | c1   |
++----+------+
+|  3 | 3.00 |
++----+------+
+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t2 where cast(pk as number(12, 2)) >= 3;
+Query Plan
+=========================================================
+|ID|OPERATOR        |NAME         |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------
+|0 |TABLE RANGE SCAN|decimalint_t2|EST_ROWS|EST_TIME|
+=========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter(nil), rowset=16
+      access([decimalint_t2.pk], [decimalint_t2.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t2.pk]), range[3 ; MAX),
+      range_cond([cast(decimalint_t2.pk, DECIMAL(12, 2)) >= cast(3, DECIMAL_INT(12, 2))])
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      INDEX(@"SEL$1" "test"."decimalint_t2"@"SEL$1" "primary")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t2:
+      table_rows:2
+      physical_range_rows:2
+      logical_range_rows:2
+      index_back_rows:0
+      output_rows:2
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t2]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 3
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t2 where cast(pk as number(12, 2)) >= 3;
++----+------+
+| pk | c1   |
++----+------+
+|  3 | 3.00 |
+|  4 | 4.00 |
++----+------+
+EXPLAIN EXTENDED_NOADDR select * from decimalint_t2 where cast(pk as number(11, 2)) >= 3;
+Query Plan
+========================================================
+|ID|OPERATOR       |NAME         |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE FULL SCAN|decimalint_t2|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter([cast(decimalint_t2.pk, DECIMAL(11, 2)) >= cast(3, DECIMAL_INT(11, 2))]), rowset=16
+      access([decimalint_t2.pk], [decimalint_t2.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t2.pk]), range(MIN ; MAX)always true
+Used Hint:
+-------------------------------------
+  /*+
+
+  */
+Qb name trace:
+-------------------------------------
+  stmt_id:0, stmt_type:T_EXPLAIN
+  stmt_id:1, SEL$1
+Outline Data:
+-------------------------------------
+  /*+
+      BEGIN_OUTLINE_DATA
+      FULL(@"SEL$1" "test"."decimalint_t2"@"SEL$1")
+      END_OUTLINE_DATA
+  */
+Optimization Info:
+-------------------------------------
+  decimalint_t2:
+      table_rows:2
+      physical_range_rows:2
+      logical_range_rows:2
+      index_back_rows:0
+      output_rows:0
+      table_dop:1
+      dop_method:Table DOP
+      avaiable_index_name:[decimalint_t2]
+      stats info:[version=1970-01-01 08:00:00.000000, is_locked=0, is_expired=0]
+      dynamic sampling level:0
+      estimation method:[DEFAULT, STORAGE]
+  Plan Type:
+      LOCAL
+  Parameters:
+      :0 => 3
+  Note:
+      Degree of Parallelisim is 1 because of table property
+select * from decimalint_t2 where cast(pk as number(11, 2)) >= 3;
++----+------+
+| pk | c1   |
++----+------+
+|  3 | 3.00 |
+|  4 | 4.00 |
++----+------+
+
+explain_protocol: 0
+drop table decimalint_t1, decimalint_t2;
+
+create table decimalint_t1 as select 0/1 as c0 from dual;
+
+insert into decimalint_t1 values (1), (2), (3);
+explain select * from decimalint_t1 where c0 = 1.0;
+Query Plan
+========================================================
+|ID|OPERATOR       |NAME         |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE FULL SCAN|decimalint_t1|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t1.c0]), filter([decimalint_t1.c0 = cast(1.0, DECIMAL(2, 1))]), rowset=16
+      access([decimalint_t1.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t1.__pk_increment]), range(MIN ; MAX)always true
+
+alter system flush plan cache;
+create table decimalint_t2(pk number primary key, c1 number);
+insert into decimalint_t2 values (3, 3), (4, 4);
+explain select * from decimalint_t2 where c1 = 3.0;
+Query Plan
+========================================================
+|ID|OPERATOR       |NAME         |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------
+|0 |TABLE FULL SCAN|decimalint_t2|EST_ROWS|EST_TIME|
+========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter([decimalint_t2.c1 = cast(3.0, DECIMAL_INT(10, 0))]), rowset=16
+      access([decimalint_t2.pk], [decimalint_t2.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decimalint_t2.pk]), range(MIN ; MAX)always true
+
+explain select * from decimalint_t2 where pk = (select max(c0) from decimalint_t1);
+Query Plan
+==============================================================
+|ID|OPERATOR             |NAME         |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------
+|0 |MERGE JOIN           |             |EST_ROWS|EST_TIME|
+|1 |├─SUBPLAN SCAN       |VIEW1        |1       |3           |
+|2 |│ └─SCALAR GROUP BY  |             |1       |3           |
+|3 |│   └─TABLE FULL SCAN|decimalint_t1|4       |3           |
+|4 |└─TABLE FULL SCAN    |decimalint_t2|2       |3           |
+==============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter(nil), rowset=16
+      equal_conds([cast(decimalint_t2.pk, DECIMAL(10, 0)) = VIEW1.max(c0)]), other_conds(nil)
+      merge_directions([ASC])
+  1 - output([VIEW1.max(c0)]), filter(nil), rowset=16
+      access([VIEW1.max(c0)])
+  2 - output([T_FUN_MAX(T_FUN_MAX(decimalint_t1.c0))]), filter(nil), rowset=16
+      group(nil), agg_func([T_FUN_MAX(T_FUN_MAX(decimalint_t1.c0))])
+  3 - output([T_FUN_MAX(decimalint_t1.c0)]), filter(nil), rowset=16
+      access([decimalint_t1.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t1.__pk_increment]), range(MIN ; MAX)always true,
+      pushdown_aggregation([T_FUN_MAX(decimalint_t1.c0)])
+  4 - output([decimalint_t2.pk], [decimalint_t2.c1]), filter(nil), rowset=16
+      access([decimalint_t2.pk], [decimalint_t2.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decimalint_t2.pk]), range(MIN ; MAX)always true
+
+drop table decimalint_t1, decimalint_t2;
+
+drop table if exists decimalint_misc_t;
+create table decimalint_misc_t (a decimal(10, 2));
+select cast('1e1234' as decimal(10, 2)) from dual;
++----------------------------------+
+| cast('1e1234' as decimal(10, 2)) |
++----------------------------------+
+|                      99999999.99 |
++----------------------------------+
+select cast('100000000000000000000000' as decimal(10, 2)) from dual;
++----------------------------------------------------+
+| cast('100000000000000000000000' as decimal(10, 2)) |
++----------------------------------------------------+
+|                                        99999999.99 |
++----------------------------------------------------+
+select cast(0.000000 as decimal) from dual;
++---------------------------+
+| cast(0.000000 as decimal) |
++---------------------------+
+|                         0 |
++---------------------------+
+insert into decimalint_misc_t values ('');
+ERROR HY000: Incorrect decimal value for column 'a' at row 1
+insert into decimalint_misc_t values ('112.12.11');
+ERROR HY000: Incorrect decimal value for column 'a' at row 1
+drop table decimalint_misc_t;
+
+drop table if exists decint_misc0;
+drop table if exists decint_misc1;
+drop table if exists decint_misc2;
+drop table if exists decint_misc3;
+create table decint_misc0 as select 0.035 as a from dual;
+create table decint_misc1 as select 00.0035 as a from dual;
+create table decint_misc2 as select 12.003500 as a from dual;
+create table decint_misc3 as select 0012.003500 as a from dual;
+desc decint_misc0;
++-------+--------------+------+-----+---------+-------+
+| Field | Type         | Null | Key | Default | Extra |
++-------+--------------+------+-----+---------+-------+
+| a     | decimal(4,3) | NO   |     | 0.000   |       |
++-------+--------------+------+-----+---------+-------+
+desc decint_misc1;
++-------+--------------+------+-----+---------+-------+
+| Field | Type         | Null | Key | Default | Extra |
++-------+--------------+------+-----+---------+-------+
+| a     | decimal(6,4) | NO   |     | 0.0000  |       |
++-------+--------------+------+-----+---------+-------+
+desc decint_misc2;
++-------+--------------+------+-----+----------+-------+
+| Field | Type         | Null | Key | Default  | Extra |
++-------+--------------+------+-----+----------+-------+
+| a     | decimal(8,6) | NO   |     | 0.000000 |       |
++-------+--------------+------+-----+----------+-------+
+desc decint_misc3;
++-------+---------------+------+-----+----------+-------+
+| Field | Type          | Null | Key | Default  | Extra |
++-------+---------------+------+-----+----------+-------+
+| a     | decimal(10,6) | NO   |     | 0.000000 |       |
++-------+---------------+------+-----+----------+-------+
+
+drop table decint_misc0;
+drop table decint_misc1;
+drop table decint_misc2;
+
+drop table if exists decint_in_t;
+create table decint_in_t (a number(10, 2), b varchar(10));
+
+insert into decint_in_t values (1.1, '1.1');
+
+explain_protocol: 1
+EXPLAIN BASIC select * from decint_in_t where a in (1.234, 2.345, 1.100000);
+Query Plan
+================================
+|ID|OPERATOR       |NAME       |
+--------------------------------
+|0 |TABLE FULL SCAN|decint_in_t|
+================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_in_t.a], [decint_in_t.b]), filter([decint_in_t.a IN (cast(1.234, DECIMAL_INT(10, 2)), cast(2.345, DECIMAL_INT(10, 2)), cast(1.100000,
+       DECIMAL_INT(10, 2)))]), rowset=16
+      access([decint_in_t.a], [decint_in_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_in_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_in_t where a in (1.234, 2.345, 1.100000);
++------+------+
+| a    | b    |
++------+------+
+| 1.10 | 1.1  |
++------+------+
+EXPLAIN BASIC select * from decint_in_t where (a, b) in ((1.1, 1.1), (1.2, 1.2));
+Query Plan
+================================
+|ID|OPERATOR       |NAME       |
+--------------------------------
+|0 |TABLE FULL SCAN|decint_in_t|
+================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_in_t.a], [decint_in_t.b]), filter([(decint_in_t.a, cast(decint_in_t.b, DECIMAL(2, 1))) IN ((cast(1.1, DECIMAL_INT(10, 2)), cast(1.1,
+       DECIMAL(2, 1))), (cast(1.2, DECIMAL_INT(10, 2)), cast(1.2, DECIMAL(2, 1))))]), rowset=16
+      access([decint_in_t.a], [decint_in_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_in_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_in_t where (a, b) in ((1.1, 1.1), (1.2, 1.2));
++------+------+
+| a    | b    |
++------+------+
+| 1.10 | 1.1  |
++------+------+
+
+drop table decint_in_t;
+
+drop table if exists decint_btw_t;
+explain_protocol: 0
+create table decint_btw_t (pk decimal(10, 2) primary key, a decimal(10, 2), b varchar(64));
+
+insert into decint_btw_t values (1.23, 1.23, '1.23');
+insert into decint_btw_t values (1.24, 1.24, '1.24');
+explain_protocol: 1
+EXPLAIN BASIC select * from decint_btw_t where pk between 1.23 and 1.235;
+Query Plan
+==================================
+|ID|OPERATOR        |NAME        |
+----------------------------------
+|0 |TABLE RANGE SCAN|decint_btw_t|
+==================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), filter(nil), rowset=16
+      access([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_btw_t.pk]), range[1.23 ; 1.23],
+      range_cond([decint_btw_t.pk >= cast(1.23, DECIMAL_INT(10, 2))], [decint_btw_t.pk <= cast(1.235, DECIMAL_INT(10, 2))])
+select * from decint_btw_t where pk between 1.23 and 1.235;
++------+------+------+
+| pk   | a    | b    |
++------+------+------+
+| 1.23 | 1.23 | 1.23 |
++------+------+------+
+EXPLAIN BASIC select * from decint_btw_t where pk between 1.231 and 1.245;
+Query Plan
+==================================
+|ID|OPERATOR        |NAME        |
+----------------------------------
+|0 |TABLE RANGE SCAN|decint_btw_t|
+==================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), filter(nil), rowset=16
+      access([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_btw_t.pk]), range[1.24 ; 1.24],
+      range_cond([decint_btw_t.pk >= cast(1.231, DECIMAL_INT(10, 2))], [decint_btw_t.pk <= cast(1.245, DECIMAL_INT(10, 2))])
+select * from decint_btw_t where pk between 1.231 and 1.245;
++------+------+------+
+| pk   | a    | b    |
++------+------+------+
+| 1.24 | 1.24 | 1.24 |
++------+------+------+
+EXPLAIN BASIC select * from decint_btw_t where pk between '1.235' and 1.241;
+Query Plan
+==================================
+|ID|OPERATOR        |NAME        |
+----------------------------------
+|0 |TABLE RANGE SCAN|decint_btw_t|
+==================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), filter(nil), rowset=16
+      access([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_btw_t.pk]), range[1.24 ; 1.24],
+      range_cond([(T_OP_BTW, decint_btw_t.pk, cast('1.235', DECIMAL_INT(10, 2)), cast(1.241, DECIMAL_INT(10, 2)))])
+select * from decint_btw_t where pk between '1.235' and 1.241;
++------+------+------+
+| pk   | a    | b    |
++------+------+------+
+| 1.24 | 1.24 | 1.24 |
++------+------+------+
+EXPLAIN BASIC select * from decint_btw_t where b between '1.221' and 1.234;
+Query Plan
+=================================
+|ID|OPERATOR       |NAME        |
+---------------------------------
+|0 |TABLE FULL SCAN|decint_btw_t|
+=================================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_btw_t.pk], [decint_btw_t.a], [decint_btw_t.b]), filter([(T_OP_BTW, cast(decint_btw_t.b, DECIMAL(-1, -1)), cast('1.221', DECIMAL(1,
+      -1)), cast(1.234, DECIMAL(4, 3)))]), rowset=16
+      access([decint_btw_t.pk], [decint_btw_t.b], [decint_btw_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_btw_t.pk]), range(MIN ; MAX)always true
+select * from decint_btw_t where b between '1.221' and 1.234;
++------+------+------+
+| pk   | a    | b    |
++------+------+------+
+| 1.23 | 1.23 | 1.23 |
++------+------+------+
+
+drop table decint_btw_t;
+
+EXPLAIN BASIC select cast(-3.4 as decimal(2, 1));
+Query Plan
+====================
+|ID|OPERATOR  |NAME|
+--------------------
+|0 |EXPRESSION|    |
+====================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(-3.4, DECIMAL(2, 1))]), filter(nil)
+      values({cast(-3.4, DECIMAL(2, 1))})
+select cast(-3.4 as decimal(2, 1));
++-----------------------------+
+| cast(-3.4 as decimal(2, 1)) |
++-----------------------------+
+|                        -3.4 |
++-----------------------------+
+EXPLAIN BASIC select cast(-13.4 as decimal(2, 1));
+Query Plan
+====================
+|ID|OPERATOR  |NAME|
+--------------------
+|0 |EXPRESSION|    |
+====================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(-13.4, DECIMAL(2, 1))]), filter(nil)
+      values({cast(-13.4, DECIMAL(2, 1))})
+select cast(-13.4 as decimal(2, 1));
++------------------------------+
+| cast(-13.4 as decimal(2, 1)) |
++------------------------------+
+|                         -9.9 |
++------------------------------+
+EXPLAIN BASIC select cast(3.4 as decimal(2, 1));
+Query Plan
+====================
+|ID|OPERATOR  |NAME|
+--------------------
+|0 |EXPRESSION|    |
+====================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(3.4, DECIMAL(2, 1))]), filter(nil)
+      values({cast(3.4, DECIMAL(2, 1))})
+select cast(3.4 as decimal(2, 1));
++----------------------------+
+| cast(3.4 as decimal(2, 1)) |
++----------------------------+
+|                        3.4 |
++----------------------------+
+EXPLAIN BASIC select cast(13.4 as decimal(2, 1));
+Query Plan
+====================
+|ID|OPERATOR  |NAME|
+--------------------
+|0 |EXPRESSION|    |
+====================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(13.4, DECIMAL(2, 1))]), filter(nil)
+      values({cast(13.4, DECIMAL(2, 1))})
+select cast(13.4 as decimal(2, 1));
++-----------------------------+
+| cast(13.4 as decimal(2, 1)) |
++-----------------------------+
+|                         9.9 |
++-----------------------------+
+
+drop table if exists decint_t;
+create table decint_t (a bigint unsigned);
+
+EXPLAIN BASIC insert into decint_t values (1), (2), (3), (1234), (5678), (12345678), (12345678901);
+Query Plan
+============================
+|ID|OPERATOR          |NAME|
+----------------------------
+|0 |DISTRIBUTED INSERT|    |
+|1 |└─EXPRESSION      |    |
+============================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      columns([{decint_t: ({decint_t: (decint_t.__pk_increment, decint_t.a)})}]),
+      column_values([T_HIDDEN_PK], [column_conv(BIGINT UNSIGNED,PS:(20,0),NULL,__values.a)])
+  1 - output([__values.a]), filter(nil)
+      values({1}, {2}, {3}, {1234}, {5678}, {12345678}, {12345678901})
+insert into decint_t values (1), (2), (3), (1234), (5678), (12345678), (12345678901);
+
+EXPLAIN BASIC select cast(a as decimal(10, 0)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(10, 0))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(10, 0)) from decint_t;
++---------------------------+
+| cast(a as decimal(10, 0)) |
++---------------------------+
+|                         1 |
+|                         2 |
+|                         3 |
+|                      1234 |
+|                      5678 |
+|                  12345678 |
+|                9999999999 |
++---------------------------+
+EXPLAIN BASIC select cast(a as decimal(4, 0)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(4, 0))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(4, 0)) from decint_t;
++--------------------------+
+| cast(a as decimal(4, 0)) |
++--------------------------+
+|                        1 |
+|                        2 |
+|                        3 |
+|                     1234 |
+|                     5678 |
+|                     9999 |
+|                     9999 |
++--------------------------+
+EXPLAIN BASIC select cast(a as decimal(19, 0)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(19, 0))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(19, 0)) from decint_t;
++---------------------------+
+| cast(a as decimal(19, 0)) |
++---------------------------+
+|                         1 |
+|                         2 |
+|                         3 |
+|                      1234 |
+|                      5678 |
+|                  12345678 |
+|               12345678901 |
++---------------------------+
+EXPLAIN BASIC select cast(a as decimal(10, 2)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(10, 2))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(10, 2)) from decint_t;
++---------------------------+
+| cast(a as decimal(10, 2)) |
++---------------------------+
+|                      1.00 |
+|                      2.00 |
+|                      3.00 |
+|                   1234.00 |
+|                   5678.00 |
+|               12345678.00 |
+|               99999999.99 |
++---------------------------+
+EXPLAIN BASIC select cast(a as decimal(4, 2)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(4, 2))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(4, 2)) from decint_t;
++--------------------------+
+| cast(a as decimal(4, 2)) |
++--------------------------+
+|                     1.00 |
+|                     2.00 |
+|                     3.00 |
+|                    99.99 |
+|                    99.99 |
+|                    99.99 |
+|                    99.99 |
++--------------------------+
+EXPLAIN BASIC select cast(a as decimal(19, 2)) from decint_t;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([cast(decint_t.a, DECIMAL(19, 2))]), filter(nil), rowset=16
+      access([decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select cast(a as decimal(19, 2)) from decint_t;
++---------------------------+
+| cast(a as decimal(19, 2)) |
++---------------------------+
+|                      1.00 |
+|                      2.00 |
+|                      3.00 |
+|                   1234.00 |
+|                   5678.00 |
+|               12345678.00 |
+|            12345678901.00 |
++---------------------------+
+
+drop table decint_t;
+
+create table decint_t(a number(10, 2), b varchar(128));
+
+EXPLAIN BASIC insert into decint_t values (1.23, '1.231');
+Query Plan
+============================
+|ID|OPERATOR          |NAME|
+----------------------------
+|0 |DISTRIBUTED INSERT|    |
+|1 |└─EXPRESSION      |    |
+============================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      columns([{decint_t: ({decint_t: (decint_t.__pk_increment, decint_t.a, decint_t.b)})}]),
+      column_values([T_HIDDEN_PK], [column_conv(DECIMAL_INT,PS:(10,2),NULL,__values.a)], [column_conv(VARCHAR,utf8mb4_general_ci,length:128,NULL,__values.b)])
+  1 - output([__values.a], [__values.b]), filter(nil)
+      values({1.23, '1.231'})
+insert into decint_t values (1.23, '1.231');
+EXPLAIN BASIC insert into decint_t values (1.24, '1.235');
+Query Plan
+============================
+|ID|OPERATOR          |NAME|
+----------------------------
+|0 |DISTRIBUTED INSERT|    |
+|1 |└─EXPRESSION      |    |
+============================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      columns([{decint_t: ({decint_t: (decint_t.__pk_increment, decint_t.a, decint_t.b)})}]),
+      column_values([T_HIDDEN_PK], [column_conv(DECIMAL_INT,PS:(10,2),NULL,__values.a)], [column_conv(VARCHAR,utf8mb4_general_ci,length:128,NULL,__values.b)])
+  1 - output([__values.a], [__values.b]), filter(nil)
+      values({1.24, '1.235'})
+insert into decint_t values (1.24, '1.235');
+
+explain_protocol: 1
+EXPLAIN BASIC select * from decint_t where a > b;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a > cast(decint_t.b, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a > b;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.24 | 1.235 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a <= b;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a <= cast(decint_t.b, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a <= b;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
++------+-------+
+
+EXPLAIN BASIC select * from decint_t where b >= 1.24;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([cast(decint_t.b, DECIMAL_INT(3, 2)) >= 1.24]), rowset=16
+      access([decint_t.b], [decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where b >= 1.24;
++------+------+
+| a    | b    |
++------+------+
++------+------+
+EXPLAIN BASIC select * from decint_t where b >= 1.23;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([cast(decint_t.b, DECIMAL_INT(3, 2)) >= 1.23]), rowset=16
+      access([decint_t.b], [decint_t.a]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where b >= 1.23;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
+| 1.24 | 1.235 |
++------+-------+
+
+EXPLAIN BASIC select * from decint_t where a > 1.230;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a > cast(1.230, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a > 1.230;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.24 | 1.235 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a > 1.240;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a > cast(1.240, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a > 1.240;
++------+------+
+| a    | b    |
++------+------+
++------+------+
+EXPLAIN BASIC select * from decint_t where a < '1.230';
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a < cast('1.230', DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a < '1.230';
++------+------+
+| a    | b    |
++------+------+
++------+------+
+EXPLAIN BASIC select * from decint_t where a < '1.240';
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a < cast('1.240', DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a < '1.240';
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
++------+-------+
+
+EXPLAIN BASIC select * from decint_t where a >= 1.230;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a >= cast(1.230, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a >= 1.230;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
+| 1.24 | 1.235 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a >= 1.240;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a >= cast(1.240, DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a >= 1.240;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.24 | 1.235 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a <= '1.230';
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a <= cast('1.230', DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a <= '1.230';
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a <= '1.240';
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([decint_t.a <= cast('1.240', DECIMAL_INT(10, 2))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a <= '1.240';
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
+| 1.24 | 1.235 |
++------+-------+
+
+EXPLAIN BASIC select * from decint_t where a not between '1.234' and 1.245;
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([(T_OP_NOT_BTW, decint_t.a, cast('1.234', DECIMAL_INT(10, 2)), cast(1.245, DECIMAL_INT(10, 2)))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a not between '1.234' and 1.245;
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
++------+-------+
+EXPLAIN BASIC select * from decint_t where a not between 1.241 and '1.242';
+Query Plan
+=============================
+|ID|OPERATOR       |NAME    |
+-----------------------------
+|0 |TABLE FULL SCAN|decint_t|
+=============================
+Outputs & filters:
+-------------------------------------
+  0 - output([decint_t.a], [decint_t.b]), filter([(T_OP_NOT_BTW, decint_t.a, cast(1.241, DECIMAL_INT(10, 2)), cast('1.242', DECIMAL_INT(10, 2)))]), rowset=16
+      access([decint_t.a], [decint_t.b]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([decint_t.__pk_increment]), range(MIN ; MAX)always true
+select * from decint_t where a not between 1.241 and '1.242';
++------+-------+
+| a    | b     |
++------+-------+
+| 1.23 | 1.231 |
+| 1.24 | 1.235 |
++------+-------+
+
+explain_protocol: 0
+drop table decint_t;
+
+alter system flush plan cache;
+set @test_var = 12.345;
+select @test_var from dual;
++-----------+
+| @test_var |
++-----------+
+|    12.345 |
++-----------+
+
+set @test_var = 123.345;
+select @test_var from dual;
++-----------+
+| @test_var |
++-----------+
+|   123.345 |
++-----------+
+
+set @test_var = 12.3456;
+select @test_var from dual;
++-----------+
+| @test_var |
++-----------+
+|   12.3456 |
++-----------+
+
+set @test_var = 123.3456;
+select @test_var from dual;
++-----------+
+| @test_var |
++-----------+
+|  123.3456 |
++-----------+
+
+set @test_var = 1234.3456;
+select @test_var from dual;
++-----------+
+| @test_var |
++-----------+
+| 1234.3456 |
++-----------+
+
+set @test_var = 123456790.12345678;
+select @test_var from dual;
++--------------------+
+| @test_var          |
++--------------------+
+| 123456790.12345678 |
++--------------------+
+
+set @test_var = 1234567890.12345678;
+select @test_var from dual;
++---------------------+
+| @test_var           |
++---------------------+
+| 1234567890.12345678 |
++---------------------+
+
+set @test_var = 1234567.12345678;
+select @test_var from dual;
++------------------+
+| @test_var        |
++------------------+
+| 1234567.12345678 |
++------------------+
+
+set @test_var = 123456.12345678;
+select @test_var from dual;
++-----------------+
+| @test_var       |
++-----------------+
+| 123456.12345678 |
++-----------------+
+
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select @test_var from dual';
++----------------------------+-----------+
+| query_sql                  | hit_count |
++----------------------------+-----------+
+| select @test_var from dual |         1 |
+| select @test_var from dual |         2 |
+| select @test_var from dual |         3 |
++----------------------------+-----------+
+
+alter system flush plan cache;
+
+select cast(1.0 * 2.0 as decimal(8, 0)) from dual;
++----------------------------------+
+| cast(1.0 * 2.0 as decimal(8, 0)) |
++----------------------------------+
+|                                2 |
++----------------------------------+
+select cast(1.0 * 9.0 as decimal(8, 0)) from dual;
++----------------------------------+
+| cast(1.0 * 9.0 as decimal(8, 0)) |
++----------------------------------+
+|                                9 |
++----------------------------------+
+select cast(32.0 * 33554432.0 as decimal(8, 0)) from dual;
++------------------------------------------+
+| cast(32.0 * 33554432.0 as decimal(8, 0)) |
++------------------------------------------+
+|                                 99999999 |
++------------------------------------------+
+select cast(64.0 * 33554432.0 as decimal(8, 0)) from dual;
++------------------------------------------+
+| cast(64.0 * 33554432.0 as decimal(8, 0)) |
++------------------------------------------+
+|                                 99999999 |
++------------------------------------------+
+
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select cast(? * ? as decimal(8, 0)) from dual';
++-----------------------------------------------------------+-----------+
+| query_sql                                                 | hit_count |
++-----------------------------------------------------------+-----------+
+| select cast(1.0 * 2.0 as decimal(8, 0)) from dual         |         1 |
+| select cast(32.0 * 33554432.0 as decimal(8, 0)) from dual |         1 |
++-----------------------------------------------------------+-----------+
+
+select 123 + 1.234 from dual;
++-------------+
+| 123 + 1.234 |
++-------------+
+|     124.234 |
++-------------+
+select 123456789 + 1.234 from dual;
++-------------------+
+| 123456789 + 1.234 |
++-------------------+
+|     123456790.234 |
++-------------------+
+
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
++------------------------------------+-----------+
+| query_sql                          | hit_count |
++------------------------------------+-----------+
+| select 123 + 1.234 from dual       |         0 |
+| select 123456789 + 1.234 from dual |         0 |
++------------------------------------+-----------+
+
+select 123 + 11.234 from dual;
++--------------+
+| 123 + 11.234 |
++--------------+
+|      134.234 |
++--------------+
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
++------------------------------------+-----------+
+| query_sql                          | hit_count |
++------------------------------------+-----------+
+| select 123 + 1.234 from dual       |         0 |
+| select 123456789 + 1.234 from dual |         0 |
+| select 123 + 11.234 from dual      |         0 |
++------------------------------------+-----------+
+select 123456789 + 11.234 from dual;
++--------------------+
+| 123456789 + 11.234 |
++--------------------+
+|      123456800.234 |
++--------------------+
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
++-------------------------------------+-----------+
+| query_sql                           | hit_count |
++-------------------------------------+-----------+
+| select 123 + 1.234 from dual        |         0 |
+| select 123456789 + 1.234 from dual  |         0 |
+| select 123 + 11.234 from dual       |         0 |
+| select 123456789 + 11.234 from dual |         0 |
++-------------------------------------+-----------+
+
+create table decint_t as select 1234 as a from dual;
+desc decint_t;
++-------+-----------+------+-----+---------+-------+
+| Field | Type      | Null | Key | Default | Extra |
++-------+-----------+------+-----+---------+-------+
+| a     | bigint(4) | NO   |     | 0       |       |
++-------+-----------+------+-----+---------+-------+
+drop table decint_t;
+
+create table decint_t as select -1234 as a from dual;
+desc decint_t;
++-------+-----------+------+-----+---------+-------+
+| Field | Type      | Null | Key | Default | Extra |
++-------+-----------+------+-----+---------+-------+
+| a     | bigint(5) | NO   |     | 0       |       |
++-------+-----------+------+-----+---------+-------+
+drop table decint_t;
+
+create table decint_t as select 1.23 + 1234 as a from dual;
+desc decint_t;
++-------+--------------+------+-----+---------+-------+
+| Field | Type         | Null | Key | Default | Extra |
++-------+--------------+------+-----+---------+-------+
+| a     | decimal(7,2) | NO   |     | 0.00    |       |
++-------+--------------+------+-----+---------+-------+
+drop table decint_t;
+
+create table decint_t as select 1.23 * 1234 as a from dual;
+desc decint_t;
++-------+--------------+------+-----+---------+-------+
+| Field | Type         | Null | Key | Default | Extra |
++-------+--------------+------+-----+---------+-------+
+| a     | decimal(7,2) | NO   |     | 0.00    |       |
++-------+--------------+------+-----+---------+-------+
+drop table decint_t;
+
+drop table if exists decint_t2;
+create table decint_t(a int(10), b bigint(10), c decimal(10, 2));
+
+create table decint_t2 as select a as a0, a + 123 as a1, a + 1.23 as a2, a * 123 as a3, a * 1.23 as a4, b as b0, b + 123 as b1, b + 1.23 as b2,  b * 123 as b3, b * 1.23 as b4, c + 123 as c0, c + 1.23 as c1, c * 123 as c2, c * 1.23 as c3 from decint_t;
+desc decint_t2;
++-------+---------------+------+-----+---------+-------+
+| Field | Type          | Null | Key | Default | Extra |
++-------+---------------+------+-----+---------+-------+
+| a0    | int(10)       | YES  |     | NULL    |       |
+| a1    | bigint(12)    | YES  |     | NULL    |       |
+| a2    | decimal(14,2) | YES  |     | NULL    |       |
+| a3    | bigint(14)    | YES  |     | NULL    |       |
+| a4    | decimal(14,2) | YES  |     | NULL    |       |
+| b0    | bigint(10)    | YES  |     | NULL    |       |
+| b1    | bigint(21)    | YES  |     | NULL    |       |
+| b2    | decimal(23,2) | YES  |     | NULL    |       |
+| b3    | bigint(23)    | YES  |     | NULL    |       |
+| b4    | decimal(23,2) | YES  |     | NULL    |       |
+| c0    | decimal(11,2) | YES  |     | NULL    |       |
+| c1    | decimal(11,2) | YES  |     | NULL    |       |
+| c2    | decimal(13,2) | YES  |     | NULL    |       |
+| c3    | decimal(13,4) | YES  |     | NULL    |       |
++-------+---------------+------+-----+---------+-------+
+
+create view decint_v as select a as a0, a + 123 as a1, a + 1.23 as a2, a * 123 as a3, a * 1.23 as a4, b as b0, b + 123 as b1, b + 1.23 as b2,  b * 123 as b3, b * 1.23 as b4, c + 123 as c0, c + 1.23 as c1, c * 123 as c2, c * 1.23 as c3 from decint_t;
+desc decint_v;
++-------+---------------+------+-----+---------+-------+
+| Field | Type          | Null | Key | Default | Extra |
++-------+---------------+------+-----+---------+-------+
+| a0    | int(10)       | YES  |     | NULL    |       |
+| a1    | bigint(12)    | YES  |     | NULL    |       |
+| a2    | decimal(14,2) | YES  |     | NULL    |       |
+| a3    | bigint(14)    | YES  |     | NULL    |       |
+| a4    | decimal(14,2) | YES  |     | NULL    |       |
+| b0    | bigint(10)    | YES  |     | NULL    |       |
+| b1    | bigint(21)    | YES  |     | NULL    |       |
+| b2    | decimal(23,2) | YES  |     | NULL    |       |
+| b3    | bigint(23)    | YES  |     | NULL    |       |
+| b4    | decimal(23,2) | YES  |     | NULL    |       |
+| c0    | decimal(11,2) | YES  |     | NULL    |       |
+| c1    | decimal(11,2) | YES  |     | NULL    |       |
+| c2    | decimal(13,2) | YES  |     | NULL    |       |
+| c3    | decimal(13,4) | YES  |     | NULL    |       |
++-------+---------------+------+-----+---------+-------+
+
+drop view decint_v;
+
+DROP TABLE IF EXISTS T1;
+DROP TABLE IF EXISTS T2;
+CREATE TABLE T1(C1 DECIMAL,C2 DECIMAL(10,10),C3 DECIMAL(0)UNSIGNED,C4 DECIMAL(65),C5 DECIMAL(65,30),C6 DECIMAL(3,2),C7 DECIMAL(0,0)ZEROFILL);
+INSERT INTO T1 VALUES (NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+INSERT INTO T1 VALUES (0,0,0,0,0,0,0);
+
+CREATE TABLE T2(C1 JSON);
+INSERT INTO T2 SELECT C1 FROM T1 WHERE C1 = 0;
+
+SELECT CAST(C1 AS DECIMAL),CAST(C1 AS DECIMAL(65,0)) FROM T2;
++---------------------+---------------------------+
+| CAST(C1 AS DECIMAL) | CAST(C1 AS DECIMAL(65,0)) |
++---------------------+---------------------------+
+|                   0 |                         0 |
++---------------------+---------------------------+
+
+DROP TABLE T1;
+DROP TABLE T2;
+
+DROP TABLE IF EXISTS T4;
+CREATE TABLE T4(C1 DECIMAL(10,10));
+INSERT INTO T4 VALUES (-0.1);
+SELECT CASE WHEN ! C1 NOT LIKE (1) THEN 1 END RE FROM T4;
++------+
+| RE   |
++------+
+|    1 |
++------+
+SELECT CASE WHEN NOT C1 NOT LIKE (1) THEN 1 END RE FROM T4;
++------+
+| RE   |
++------+
+| NULL |
++------+
+
+SELECT !C1 from t4;
++------+
+| !C1  |
++------+
+|    0 |
++------+
+
+DROP TABLE T4;
+
+drop table if exists decint_t;
+create table decint_t(a decimal(15, 12) primary key);
+
+insert ignore into decint_t values (NULL);
+Warnings:
+Warning	1048	Column 'a' cannot be null
+
+select * from decint_t;
++----------------+
+| a              |
++----------------+
+| 0.000000000000 |
++----------------+
+drop table decint_t;
+
+create table decint_t (c1 decimal(64, 2) primary key, c2 decimal(64, 2), c3 int);
+insert into decint_t values (1, 2, 3);
+insert into decint_t values (2, 2, 3);
+insert into decint_t values (3, 2, 3);
+insert into decint_t values (4, 2, 3);
+create index i1 on decint_t(c2) global;
+select c1 from decint_t where c1 = 1.00;
++------+
+| c1   |
++------+
+| 1.00 |
++------+
+select c1 from decint_t where c1 = 1.0;
++------+
+| c1   |
++------+
+| 1.00 |
++------+
+
+drop table if exists t1;
+CREATE TABLE `t1` (
+  `c0` double unsigned zerofill NOT NULL,
+  PRIMARY KEY (`c0`),
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i180` (`c0`) BLOCK_SIZE 16384 LOCAL
+) DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+INSERT INTO `t1` VALUES (00000000000000000000000);
+
+explain INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+Query Plan
+=====================================================
+|ID|OPERATOR             |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------
+|0 |DISTRIBUTED INSERT_UP|    |EST_ROWS|EST_TIME|
+|1 |└─EXPRESSION         |    |1       |1           |
+=====================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      columns([{t1: ({t1: (t1.c0)})}]),
+      column_values([column_conv(DOUBLE UNSIGNED,PS:(-1,-1),NOT NULL,__values.c0)]),
+      update([t1.c0=column_conv(DOUBLE UNSIGNED,PS:(-1,-1),NOT NULL,0.0)])
+  1 - output([__values.c0]), filter(nil)
+      values({0.0})
+INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+select * from t1;
++-------------------------+
+| c0                      |
++-------------------------+
+| 00000000000000000000000 |
++-------------------------+
+
+drop table t1;
+CREATE TABLE `t1` (
+  `c0` float unsigned zerofill NOT NULL,
+  PRIMARY KEY (`c0`),
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i180` (`c0`) BLOCK_SIZE 16384 LOCAL
+) DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+
+INSERT INTO `t1` VALUES (00000000000000000000000);
+explain INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+Query Plan
+=====================================================
+|ID|OPERATOR             |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------
+|0 |DISTRIBUTED INSERT_UP|    |EST_ROWS|EST_TIME|
+|1 |└─EXPRESSION         |    |1       |1           |
+=====================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      columns([{t1: ({t1: (t1.c0)})}]),
+      column_values([column_conv(FLOAT UNSIGNED,PS:(-1,-1),NOT NULL,__values.c0)]),
+      update([t1.c0=column_conv(FLOAT UNSIGNED,PS:(-1,-1),NOT NULL,0.0)])
+  1 - output([__values.c0]), filter(nil)
+      values({0.0})
+INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+select * from t1;
++--------------+
+| c0           |
++--------------+
+| 000000000000 |
++--------------+
+
+drop table t1;
+
+CREATE TABLE `t1` (
+  `c0` decimal(10,0) DEFAULT NULL COMMENT 'asdf',
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i750` (`c0`) BLOCK_SIZE 16384 LOCAL
+);
+
+SELECT ALL * FROM t1 WHERE CAST(GREATEST( EXISTS (SELECT 1), t1.c0) AS SIGNED);
++------+
+| c0   |
++------+
++------+
+
+drop table t1;
+
+drop table if exists t0;
+
+CREATE TABLE t0(c0 DECIMAL  NULL, c1 BIGINT  COMMENT 'asdf'  , c2 DATETIME  COMMENT 'asdf'  NULL, c3 MEDIUMINT ZEROFILL ) PARTITION BY HASH(c3)  SUBPARTITION BY KEY (c1, c2, c3) subpartitions 17 partitions 15;
+INSERT INTO `t0` VALUES (NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',08015610),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(9305492205,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(-1824481219,-9223372036854775808,NULL,NULL),(-918827243,-9223372036854775808,NULL,NULL),(-2816655604,-9223372036854775808,NULL,NULL),(-3086517,-9223372036854775808,NULL,NULL),(NULL,NULL,NULL,NULL),(5827834355,NULL,NULL,NULL),(1932554768,NULL,NULL,NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(5827834355,NULL,NULL,NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(9999999999,NULL,NULL,NULL),(-1732953623,NULL,NULL,NULL),(2781483,-9223372036854775808,'2023-10-21 12:04:27',05966385),(4663403524,NULL,NULL,03337965),(NULL,-9223372036854775808,'2023-10-21 12:04:27',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:27',NULL),(-3437353999,-9223372036854775808,'2023-10-21 12:04:27',NULL),(NULL,NULL,NULL,05290005),(9976447453,NULL,'2023-10-21 12:04:33',06400035),(NULL,-9223372036854775808,'2023-10-21 12:04:33',03206116),(-1732953623,-9223372036854775808,'2023-10-21 12:04:32',05763691),(NULL,-9223372036854775808,'2023-10-21 12:04:32',07584917),(NULL,-9223372036854775808,NULL,05363133),(-4686551355,-9223372036854775808,'2023-10-21 12:04:32',03279259),(NULL,-9223372036854775808,'2023-10-21 12:04:32',03939109),(NULL,NULL,'2023-10-21 12:04:32',05881504),(-8486593270,-9223372036854775808,'2023-10-21 12:04:32',01949749),(3358063738,-9223372036854775808,'2023-10-21 12:04:33',02121304),(7059819000,-9223372036854775808,'2023-10-21 12:04:27',05235260),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05235260),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05235260),(-3253434989,-9223372036854775808,'2023-10-21 12:04:32',05406005),(-5179229285,-9223372036854775808,'2023-10-21 12:04:27',06432230),(-49925,-9223372036854775808,'2023-10-21 12:04:27',00184790),(-6072749402,-9223372036854775808,NULL,01097780),(-5401794531,-9223372036854775808,'2023-10-21 12:04:32',08388607),(9534071165,-9223372036854775808,'2023-10-21 12:04:33',08384452),(-2074625279,-9223372036854775808,'2023-10-21 12:04:27',07544197),(NULL,-9223372036854775808,'2023-10-21 12:04:32',05951887),(3582434636,-9223372036854775808,'2023-10-21 12:04:33',07020142),(NULL,NULL,'2023-10-21 12:04:32',05522123),(NULL,-9223372036854775808,'2023-10-21 12:04:32',07631258),(NULL,-9223372036854775808,'2023-10-21 12:04:32',04155698),(NULL,-9223372036854775808,'2023-10-21 12:04:32',03929484),(9999999999,NULL,'2023-10-21 12:04:27',05434419),(NULL,NULL,NULL,04376859),(1932554768,-9223372036854775808,'2023-10-21 12:04:27',01469485),(-5391915861,NULL,'2023-10-21 12:04:27',08141515),(3558088,NULL,NULL,02871190),(5827834355,-9223372036854775808,'2023-10-21 12:04:27',08356301),(-9178937023,-9223372036854775808,'2023-10-21 12:04:32',07551371),(-9778632228,-9223372036854775808,'2023-10-21 12:04:27',05039291),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05039291),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05039291),(1390215032,-9223372036854775808,'2023-10-21 12:04:33',03971593),(4535170452,-9223372036854775808,'2023-10-21 12:04:33',01599824),(-8234520225,-9223372036854775808,'2023-10-21 12:04:33',03734189),(837361960,-9223372036854775808,'2023-10-21 12:04:32',04212704);
+
+SELECT * FROM t0 WHERE (((((((CAST(t0.c2 AS SIGNED)) | (CAST(t0.c0 AS SIGNED)))) NOT IN (LEAST(t0.c0, -3697150, t0.c1), t0.c0)) OR ((((CAST(concat(t0.c3,'') AS SIGNED)) ^ (CAST('' AS SIGNED)))) NOT IN (IFNULL(t0.c1, concat(t0.c3,''))))) OR ((t0.c0) IN ((t0.c1) IN (concat(t0.c3,''), 1272724566)))) || ((length('')) IN ((t0.c1) NOT IN ("2023-10-21 12:07:34", t0.c1), (NULL) = (t0.c2)))) IS UNKNOWN;
++-------------+------+---------------------+----------+
+| c0          | c1   | c2                  | c3       |
++-------------+------+---------------------+----------+
+|  9976447453 | NULL | 2023-10-21 12:04:33 | 06400035 |
+|        NULL | NULL | 2023-10-21 12:04:27 |     NULL |
+|        NULL | NULL | 2023-10-21 12:04:27 |     NULL |
+|        NULL | NULL | 2023-10-21 12:04:27 |     NULL |
+|        NULL | NULL | NULL                |     NULL |
+|  5827834355 | NULL | NULL                |     NULL |
+|  1932554768 | NULL | NULL                |     NULL |
+|  5827834355 | NULL | NULL                |     NULL |
+|        NULL | NULL | NULL                |     NULL |
+|        NULL | NULL | NULL                |     NULL |
+|        NULL | NULL | NULL                |     NULL |
+|        NULL | NULL | NULL                |     NULL |
+|  9999999999 | NULL | NULL                |     NULL |
+| -1732953623 | NULL | NULL                |     NULL |
+|        NULL | NULL | 2023-10-21 12:04:33 |     NULL |
+|        NULL | NULL | 2023-10-21 12:04:33 |     NULL |
+|        NULL | NULL | 2023-10-21 12:04:33 |     NULL |
+|  4663403524 | NULL | NULL                | 03337965 |
+|        NULL | NULL | NULL                | 05290005 |
+|        NULL | NULL | 2023-10-21 12:04:32 | 05881504 |
+|        NULL | NULL | 2023-10-21 12:04:32 | 05522123 |
+|  9999999999 | NULL | 2023-10-21 12:04:27 | 05434419 |
+|        NULL | NULL | NULL                | 04376859 |
+| -5391915861 | NULL | 2023-10-21 12:04:27 | 08141515 |
+|     3558088 | NULL | NULL                | 02871190 |
++-------------+------+---------------------+----------+
+
+drop table t0;
+CREATE TABLE t0(c0 FLOAT(13, 0)  COMMENT 'asdf' , c1 TINYTEXT  NULL, c2 FLOAT ZEROFILL , c3 FLOAT(38, 0) ZEROFILL ) AUTO_INCREMENT = 3356122272904196 PARTITION BY KEY(c3)  partitions 12;
+INSERT INTO `t0` VALUES (3787018993664,'s*xOJ\'{q-wg',001769240000,00000000000000000000117305168990568450),(-5208685412352,'',001769240000,00000000000000000000000000381109862400),(1019299392,'ki5a8e{*a zEscPSn#ty4^C/VB',NULL,00000000000000000000614166235835269100),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(-8694419423232,'\\%8bLRg6|6Pg,gD(m3}%*|xZ2',003.35612e15,00000000000000000000003356122341703680),(-4793813172224,'dl/64eE6\')YjEZ^xWCzm<u32VTqqm',001769240000,00000000000000000000000000001769240064),(-2898091048960,'+6',001769240000,00000000000000000000000000001769240064),(-4518449250304,'{',4348650000000,00000000000000000000003356122341703680),(NULL,'RlzgDH',004.34876e17,00000000000000000000046116498376228860),(NULL,NULL,NULL,00000000000000000000003356122341703680),(NULL,' /&gbxDQuFomzbTvV',NULL,00000000000000000000003356122341703680),(NULL,'7.09232292536E12',001769240000,00000000000000000000003356122341703680),(NULL,'{',NULL,00000000000000000000147369038119436300),(-8739238707200,'p&xm/u1n4M.omC6d8#*9-W',001769240000,00000000000000000000285103347902447600),(5209405259776,'6?y',003.35612e15,00000000000000000000557927315586154500),(1769240064,'bousuU',001769240000,00000000000000000000486372301441335300),(NULL,'1019299387',NULL,00000000000000000000371461069912145900),(NULL,' &4_zCR>!',NULL,00000000000000000000543264365957087200),(9381547606016,NULL,NULL,00000000000000000000000000000000000000),(-4020783808512,'IS>jSDA3jW&i3Q',001769240000,00000000000000000000357308087519936500),(NULL,'wk\'wg_H9_6\\aJi*Zh1E<S3yI',NULL,00000000000000000000540397320668184600),(8523034394624,'',7782710000000,00000000000000000000130871871167004670),(-7464166096896,'v,',001019300000,00000000000000000000000000000000000000),(1019299392,'1769240110',NULL,00000000000000000000109922549705474050),(NULL,'1769240110',NULL,00000000000000000000128281129714188290),(4428514459648,'-6.1843137473362611E17',NULL,00000000000000000000520877999977922560),(NULL,NULL,NULL,00000000000000000000000000001019299392),(1684585054208,'}b0jJ/WjF-<7ZEYA5Y~q_[',NULL,00000000000000000000564602210160214000),(NULL,'F',NULL,00000000000000000000000000001019299392),(NULL,'7.09232292536E12',NULL,00000000000000000000000000001019299392),(2731012521984,'r',003.35612e15,00000000000000000000194999297719140350),(1019299392,'3356122272904196',NULL,00000000000000000000213612655187853300),(7482135019520,NULL,381110000000,NULL),(NULL,'3356122272904196',001769240000,NULL),(1213059432448,'3356122272904196',001769240000,NULL),(NULL,NULL,NULL,00000000000000000000259393312891338750),(-8531291406336,NULL,004.06347e17,NULL),(5846667362304,NULL,NULL,NULL),(NULL,NULL,003.35612e15,NULL),(2045513433088,'1019299387',NULL,NULL),(-6448681582592,'*kfHL',NULL,NULL),(-4103475560448,'',NULL,NULL),(5983578882048,'1019299387',NULL,NULL),(NULL,'kz!,5H(SL\'<',NULL,NULL),(NULL,'1769240110',NULL,NULL),(NULL,'CW ',NULL,NULL),(NULL,'Pq',NULL,NULL),(NULL,'',001019300000,NULL),(985321242624,NULL,NULL,NULL),(NULL,NULL,003.35612e15,NULL),(NULL,NULL,001019300000,NULL),(NULL,NULL,001769240000,NULL),(NULL,NULL,003.35612e15,NULL),(NULL,NULL,004.56942e17,NULL),(NULL,NULL,003.35612e15,NULL),(7552935919616,NULL,NULL,NULL),(-9554001657856,'R',001769240000,00000000000000000000462853713363468300);
+
+explain SELECT ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))));
+Query Plan
+=============================================================
+|ID|OPERATOR                 |NAME    |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |PX COORDINATOR           |        |EST_ROWS|EST_TIME|
+|1 |└─EXCHANGE OUT DISTR     |:EX10000|86      |1426        |
+|2 |  └─PX PARTITION ITERATOR|        |86      |1162        |
+|3 |    └─TABLE FULL SCAN    |t0      |86      |1162        |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([INTERNAL_FUNCTION(t0.c0, t0.c1, t0.c2, t0.c3)]), filter(nil), rowset=256
+  1 - output([INTERNAL_FUNCTION(t0.c0, t0.c1, t0.c2, t0.c3)]), filter(nil), rowset=256
+      dop=1
+  2 - output([t0.c3], [t0.c1], [t0.c0], [t0.c2]), filter(nil), rowset=256
+      force partition granule
+  3 - output([t0.c3], [t0.c1], [t0.c0], [t0.c2]), filter([(T_OP_OR, cast('-1612738832', LONGTEXT(536870911)) IN ('', concat(cast(t0.c3, VARCHAR(38)), '')),
+       'Jg>[L*l%?zX)C\'_e' != coalesce(concat(cast(t0.c3, VARCHAR(38)), ''), '2023-10-29 11:10:03') AND (T_OP_NOT_IN, cast('Jg>[L*l%?zX)C\'_e', DECIMAL(1, -1)),
+       (cast(cast(NULL, DOUBLE(-1, -1)) OR cast(t0.c1, DOUBLE(-1, -1)), DECIMAL(1, 0)), cast((T_OP_NOT_IN, concat(cast(t0.c3, VARCHAR(38)), ''), ('ov?Ze)BZX4Z&E[i>4E?h',
+       concat(cast(t0.c3, VARCHAR(38)), ''), concat(cast(t0.c0, VARCHAR(1048576)), ''))) AND concat(cast(t0.c3, VARCHAR(38)), '') != cast(NULL, VARCHAR(1048576)),
+       DECIMAL(1, 0)))), cast(concat(cast(t0.c2, VARCHAR(12)), ''), DECIMAL(10, 0)) IS NOT 0 = cast('2023-10-29 11:10:03', BIGINT(0, 0)) >= cast(concat(cast(t0.c0,
+       VARCHAR(1048576)), ''), DOUBLE(-1, -1)))]), rowset=256
+      access([t0.c3], [t0.c1], [t0.c0], [t0.c2]), partitions(p[0-11])
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t0.__pk_increment]), range(MIN ; MAX)always true
+# Guarded predicate result 1
+select count(*) as guarded_rows_1 from (SELECT ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))))) guarded_result;
++----------------+
+| guarded_rows_1 |
++----------------+
+|              0 |
++----------------+
+select count(*) as reference_rows_1 from (select /*+ NO_REWRITE */ ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))))) guarded_result;
++------------------+
+| reference_rows_1 |
++------------------+
+|                0 |
++------------------+
+
+drop table t0;
+
+drop table if exists t_time;
+drop table if exists t_tiny;
+create table t_time(a time);
+create table t_tiny(a tinyint unsigned);
+insert into t_tiny values (1);
+insert into t_time values ('1996-04-20 19:12:13');
+explain (select a from t_tiny) union (select sum(a) as a from t_time);
+Query Plan
+======================================================
+|ID|OPERATOR            |NAME  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------
+|0 |MERGE UNION DISTINCT|      |EST_ROWS|EST_TIME|
+|1 |├─SCALAR GROUP BY   |      |1       |3           |
+|2 |│ └─TABLE FULL SCAN |t_time|1       |3           |
+|3 |└─SORT              |      |1       |3           |
+|4 |  └─TABLE FULL SCAN |t_tiny|1       |3           |
+======================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([UNION([1])]), filter(nil), rowset=16
+  1 - output([T_FUN_SUM(cast(t_time.a, DECIMAL_INT(10, 0)))]), filter(nil), rowset=16
+      group(nil), agg_func([T_FUN_SUM(cast(t_time.a, DECIMAL_INT(10, 0)))])
+  2 - output([t_time.a]), filter(nil), rowset=16
+      access([t_time.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_time.__pk_increment]), range(MIN ; MAX)always true
+  3 - output([cast(t_tiny.a, DECIMAL_INT(32, 0))]), filter(nil), rowset=16
+      sort_keys([cast(t_tiny.a, DECIMAL_INT(32, 0)), ASC])
+  4 - output([cast(t_tiny.a, DECIMAL_INT(32, 0))]), filter(nil), rowset=16
+      access([t_tiny.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_tiny.__pk_increment]), range(MIN ; MAX)always true
+(select a from t_tiny) union (select sum(a) as a from t_time);
++--------+
+| a      |
++--------+
+|      1 |
+| 191213 |
++--------+
+
+drop table t_time;
+drop table t_tiny;
+
+drop table if exists t_bit;
+create table t_bit (a bit(10));
+insert into t_bit values (1);
+explain select sum(a) from t_bit;
+Query Plan
+==================================================
+|ID|OPERATOR         |NAME |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------
+|0 |SCALAR GROUP BY  |     |EST_ROWS|EST_TIME|
+|1 |└─TABLE FULL SCAN|t_bit|1       |3           |
+==================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([T_FUN_SUM(cast(t_bit.a, DECIMAL_INT(10, 0)))]), filter(nil), rowset=16
+      group(nil), agg_func([T_FUN_SUM(cast(t_bit.a, DECIMAL_INT(10, 0)))])
+  1 - output([t_bit.a]), filter(nil), rowset=16
+      access([t_bit.a]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_bit.__pk_increment]), range(MIN ; MAX)always true
+select sum(a) from t_bit;
++--------+
+| sum(a) |
++--------+
+|      1 |
++--------+
+
+drop table t_bit;
+
+drop table if exists xy_t;
+CREATE TABLE `xy_t` (
+  `c1` decimal(17,0) DEFAULT NULL
+);
+
+insert into xy_t values(30394296620871388),(-948546322),(48398962701996616),(1668328613),(-5850916809818564),(-1536187485);
+select c1, 0|c1, ((0 | c1)) != c1 FROM xy_t;
++-------------------+----------------------+------------------+
+| c1                | 0|c1                 | ((0 | c1)) != c1 |
++-------------------+----------------------+------------------+
+| 30394296620871388 |    30394296620871388 |                0 |
+|        -948546322 | 18446744072761005294 |                1 |
+| 48398962701996616 |    48398962701996616 |                0 |
+|        1668328613 |           1668328613 |                0 |
+| -5850916809818564 | 18440893156899733052 |                1 |
+|       -1536187485 | 18446744072173364131 |                1 |
++-------------------+----------------------+------------------+
+
+drop table xy_t;
+
+drop table if exists t9;
+create table t9 (c11  decimal(64,7) DEFAULT NULL, c47 decimal(64,16) DEFAULT NULL, c34 int(127) DEFAULT NULL);
+create index u_3_JRh on t9(c11, c34, c47);
+insert into t9 values (17551.9221266197930001, 17550.9221266197930000, 99705318);
+Warnings:
+Warning	1265	Data truncated for column 'c11' at row 1
+insert into t9 values (17550.9221266197930001, 17550.9221266197930000, 99705318);
+Warnings:
+Warning	1265	Data truncated for column 'c11' at row 1
+explain SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 >= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
+Query Plan
+===================================================================
+|ID|OPERATOR                 |NAME          |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SUBPLAN FILTER           |              |EST_ROWS|EST_TIME|
+|1 |├─TABLE RANGE SCAN       |t9_25(u_3_JRh)|1       |3           |
+|2 |└─LIMIT                  |              |1       |5           |
+|3 |  └─MERGE UNION DISTINCT |              |1       |5           |
+|4 |    ├─TOP-N SORT         |              |1       |3           |
+|5 |    │ └─TABLE FULL SCAN  |t9_25         |2       |3           |
+|6 |    └─SORT               |              |1       |3           |
+|7 |      └─TOP-N SORT       |              |1       |3           |
+|8 |        └─TABLE FULL SCAN|t9_25         |2       |3           |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t9_25.c11], [t9_25.c47], [t9_25.c34]), filter(nil), rowset=16
+      exec_params_(nil), onetime_exprs_([subquery(1)(:0)]), init_plan_idxs_(nil), use_batch=false
+  1 - output([t9_25.c11], [t9_25.c47], [t9_25.c34]), filter(nil), rowset=16
+      access([t9_25.c11], [t9_25.c47], [t9_25.c34]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t9_25.c11], [t9_25.c34], [t9_25.c47], [t9_25.__pk_increment]), range(MIN,MIN,MIN,MIN ; MAX,MAX,MAX,MAX)always true,
+      range_cond([cast(t9_25.c11, DECIMAL_INT(81, 16)) >= :0])
+  2 - output([UNION([1])]), filter(nil), rowset=16
+      limit(1), offset(nil)
+  3 - output([UNION([1])]), filter(nil), rowset=16
+  4 - output([cast(t9_25.c47, DECIMAL_INT(81, 16))]), filter(nil), rowset=16
+      sort_keys([t9_25.c47, ASC]), topn(1)
+  5 - output([t9_25.c47]), filter(nil), rowset=16
+      access([t9_25.c47]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t9_25.__pk_increment]), range(MIN ; MAX)always true
+  6 - output([cast(t9_25.c34, DECIMAL_INT(81, 16))]), filter(nil), rowset=16
+      sort_keys([cast(t9_25.c34, DECIMAL_INT(81, 16)), ASC])
+  7 - output([cast(t9_25.c34, DECIMAL_INT(81, 16))]), filter(nil), rowset=16
+      sort_keys([t9_25.c34, DESC]), topn(1)
+  8 - output([t9_25.c34]), filter(nil), rowset=16
+      access([t9_25.c34]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t9_25.__pk_increment]), range(MIN ; MAX)always true
+
+SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 >= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
++---------------+------------------------+----------+
+| c11           | c47                    | c34      |
++---------------+------------------------+----------+
+| 17551.9221266 | 17550.9221266197930000 | 99705318 |
++---------------+------------------------+----------+
+
+SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 <= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
++---------------+------------------------+----------+
+| c11           | c47                    | c34      |
++---------------+------------------------+----------+
+| 17550.9221266 | 17550.9221266197930000 | 99705318 |
++---------------+------------------------+----------+
+
+drop table t9;
+
+create table t9(c1 number(10, 2), c2 number(10, 3), c3 int);
+create index idx_t9 on t9(c1, c2, c3);
+
+insert into t9 values (100, 8888888.999, 100);
+
+select * from t9 where c1 != (select c2 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+select * from t9 where c1 = (select c2 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+
+select * from t9 where c1 >= (select c2 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+select * from t9 where c1 <= (select c2 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+
+select * from t9 where c1 < (select c2 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+select * from t9 where c1 > (select c2 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+
+select * from t9 where c1 != (select c3 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+select * from t9 where c1 = (select c3 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+
+select * from t9 where c1 >= (select c3 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+select * from t9 where c1 <= (select c3 from t9 limit 1);
++--------+-------------+------+
+| c1     | c2          | c3   |
++--------+-------------+------+
+| 100.00 | 8888888.999 |  100 |
++--------+-------------+------+
+
+select * from t9 where c1 < (select c3 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+select * from t9 where c1 > (select c3 from t9 limit 1);
++------+------+------+
+| c1   | c2   | c3   |
++------+------+------+
++------+------+------+
+
+drop table t9;
+
+set @a3 = 12;
+set @a4 =  ((@a3 ^ false ^ 2) % 1.95);
+select @a4;
++------+
+| @a4  |
++------+
+| 0.35 |
++------+
+
+DROP TABLE /*! IF EXISTS*/ table10_key_pk_parts_10_int_not_null;
+CREATE TABLE table10_key_pk_parts_10_int_not_null (
+pk int not null,
+col_double_index double,
+col_varchar_20 varchar(20),
+col_bigint bigint,
+col_decimal_20_0_index decimal(20,0),
+col_timestamp timestamp NULL DEFAULT NULL,
+col_timestamp_index timestamp NULL DEFAULT NULL,
+col_double_unique_index double,
+col_decimal_20_0 decimal(20,0),
+col_varchar_20_unique_index varchar(20),
+col_bigint_unique_index bigint,
+col_double double,
+col_decimal_20_0_unique_index decimal(20,0),
+col_timestamp_unique_index timestamp NULL DEFAULT NULL,
+col_bigint_index bigint,
+col_varchar_20_index varchar(20),
+/*Indices*/
+primary key (pk) ,
+index idx4(pk, col_double_index ),
+index idx7(pk, col_decimal_20_0_index ),
+index idx13(pk, col_timestamp_index ),
+unique index idx5(pk, col_double_unique_index ),
+unique index idx11(pk, col_varchar_20_unique_index ),
+unique index idx2(pk, col_bigint_unique_index ),
+unique index idx8(pk, col_decimal_20_0_unique_index ),
+unique index idx14(pk, col_timestamp_unique_index ),
+index idx1(pk, col_bigint_index ),
+index idx10(pk, col_varchar_20_index ))    PARTITION BY key (pk) partitions 10;
+INSERT INTO table10_key_pk_parts_10_int_not_null VALUES  (1, 0, 'u', -2775624745343778816, 0, '2009-01-24 01:20:57.058189', NULL, 2, 0, '', -4934256341737799680, 5, 0, NULL, 3558688130552823808, '') ,  (2, 8, '', 1838313072897294336, 0, NULL, NULL, 5, 0, 'h', -9017332353902575616, 0, 0, '2007-07-20 04:56:34.040475', 9, 'qv') ,  (3, 2, 'h', 0, 0, '2001-04-21 02:20:38.048434', '2005-11-27 05:17:02.045987', 0, 0, 'q', 5, 0, 9, '2003-06-04 10:24:59.059360', 4373839663106883584, 's') ,  (4, 0, '', 6, 0, '2004-05-10 02:51:58.001214', NULL, 3, 4, 'ps', 3074551170610495488, 0, 6, NULL, 0, 'h') ,  (5, 0, 'i', 3, 9, '2003-02-14 11:32:02.037825', '2003-02-11 15:14:41.030749', 0, 0, '', 7699466512943284224, 0, 9, '2006-02-10 23:42:25.029146', 7, NULL) ,  (6, 3, 'z', 4, 9, NULL, NULL, 0, 0, 'p', 7, 2, 0, NULL, 3, 'c') ,  (7, 0, 'o', -2266436512474202112, 0, NULL, NULL, 0, 0, '', 7, 0, 7, NULL, 0, NULL) ,  (8, 7, '', 1, 0, NULL, '2001-05-18 18:11:39.004219', 0, 7, '', 7, 0, 1, NULL, 0, '') ,  (9, 0, 'g', -7494834204874637312, 7, '2004-02-05 13:18:47.003537', NULL, 7, 0, 'o', 5, 0, 0, NULL, -5273996638627561472, 'sg') ,  (10, 0, 't', 7, 9, '2005-09-03 19:48:18.003816', NULL, 0, 0, 'w', 5, 3, 0, '2002-09-04 17:21:44.060939', 6, 'wt');
+
+set sql_mode = '';
+update table10_key_pk_parts_10_int_not_null SET col_decimal_20_0 = 'm', col_varchar_20_index = 'w' where col_bigint_index >= 1;
+Warnings:
+Warning	1366	Incorrect decimal value for column 'col_decimal_20_0' at row 1
+
+select * from table10_key_pk_parts_10_int_not_null order by 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 limit 100;
++----+------------------+----------------+----------------------+------------------------+---------------------+---------------------+-------------------------+------------------+-----------------------------+-------------------------+------------+-------------------------------+----------------------------+----------------------+----------------------+
+| pk | col_double_index | col_varchar_20 | col_bigint           | col_decimal_20_0_index | col_timestamp       | col_timestamp_index | col_double_unique_index | col_decimal_20_0 | col_varchar_20_unique_index | col_bigint_unique_index | col_double | col_decimal_20_0_unique_index | col_timestamp_unique_index | col_bigint_index     | col_varchar_20_index |
++----+------------------+----------------+----------------------+------------------------+---------------------+---------------------+-------------------------+------------------+-----------------------------+-------------------------+------------+-------------------------------+----------------------------+----------------------+----------------------+
+|  1 |                0 | u              | -2775624745343778816 |                      0 | 2009-01-24 01:20:57 | NULL                |                       2 |                0 |                             |    -4934256341737799680 |          5 |                             0 | NULL                       |  3558688130552823808 | w                    |
+|  2 |                8 |                |  1838313072897294336 |                      0 | NULL                | NULL                |                       5 |                0 | h                           |    -9017332353902575616 |          0 |                             0 | 2007-07-20 04:56:34        |                    9 | w                    |
+|  3 |                2 | h              |                    0 |                      0 | 2001-04-21 02:20:38 | 2005-11-27 05:17:02 |                       0 |                0 | q                           |                       5 |          0 |                             9 | 2003-06-04 10:24:59        |  4373839663106883584 | w                    |
+|  4 |                0 |                |                    6 |                      0 | 2004-05-10 02:51:58 | NULL                |                       3 |                4 | ps                          |     3074551170610495488 |          0 |                             6 | NULL                       |                    0 | h                    |
+|  5 |                0 | i              |                    3 |                      9 | 2003-02-14 11:32:02 | 2003-02-11 15:14:41 |                       0 |                0 |                             |     7699466512943284224 |          0 |                             9 | 2006-02-10 23:42:25        |                    7 | w                    |
+|  6 |                3 | z              |                    4 |                      9 | NULL                | NULL                |                       0 |                0 | p                           |                       7 |          2 |                             0 | NULL                       |                    3 | w                    |
+|  7 |                0 | o              | -2266436512474202112 |                      0 | NULL                | NULL                |                       0 |                0 |                             |                       7 |          0 |                             7 | NULL                       |                    0 | NULL                 |
+|  8 |                7 |                |                    1 |                      0 | NULL                | 2001-05-18 18:11:39 |                       0 |                7 |                             |                       7 |          0 |                             1 | NULL                       |                    0 |                      |
+|  9 |                0 | g              | -7494834204874637312 |                      7 | 2004-02-05 13:18:47 | NULL                |                       7 |                0 | o                           |                       5 |          0 |                             0 | NULL                       | -5273996638627561472 | sg                   |
+| 10 |                0 | t              |                    7 |                      9 | 2005-09-03 19:48:18 | NULL                |                       0 |                0 | w                           |                       5 |          3 |                             0 | 2002-09-04 17:21:44        |                    6 | w                    |
++----+------------------+----------------+----------------------+------------------------+---------------------+---------------------+-------------------------+------------------+-----------------------------+-------------------------+------------+-------------------------------+----------------------------+----------------------+----------------------+
+
+drop table if exists t;
+set sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER';
+create table t (a decimal(20, 0));
+insert into t values (1), (2), (3);
+
+update t set a = '';
+ERROR HY000: Incorrect decimal value for column 'a' at row 1
+update t set a = '1w';
+ERROR HY000: Incorrect decimal value for column 'a' at row 1
+
+set sql_mode = '';
+update t set a = '';
+select * from t;
++------+
+| a    |
++------+
+|    0 |
+|    0 |
+|    0 |
++------+
+
+insert into t values (123);
+update t set a = '1w';
+Warnings:
+Warning	1366	Incorrect decimal value for column 'a' at row 1
+select * from t;
++------+
+| a    |
++------+
+|    1 |
+|    1 |
+|    1 |
+|    1 |
++------+
+
+insert into t values (123);
+update t set a = 'm';
+Warnings:
+Warning	1366	Incorrect decimal value for column 'a' at row 1
+select * from t;
++------+
+| a    |
++------+
+|    0 |
+|    0 |
+|    0 |
+|    0 |
+|    0 |
++------+
+
+set sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER';
+
+set @a = 1.23;
+select 1 from dual where @a = 'h';
++---+
+| 1 |
++---+
++---+
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: 'h'
+
+use test;
+
+result_format: 4
+# Guarded predicates with nonempty boundary data.
+create table guarded_nvl(c1 tinytext);
+insert into guarded_nvl values (NULL),(''),('x');
+select count(*) as guarded_rows from (select c1 from guarded_nvl where ifnull('-1612738832',c1)='-1612738832') guarded_result;
++--------------+
+| guarded_rows |
++--------------+
+|            3 |
++--------------+
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ c1 from guarded_nvl where ifnull('-1612738832',c1)='-1612738832') guarded_result;
++--------------+
+| guarded_rows |
++--------------+
+|            3 |
++--------------+
+drop table guarded_nvl;
+

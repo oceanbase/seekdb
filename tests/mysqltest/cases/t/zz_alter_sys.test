@@ -1,0 +1,140 @@
+--disable_query_log
+let $ci_saved_memory_budget = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='memory_budget', value, 1);
+--enable_query_log
+#owner: nijia.nj
+#owner group: sql1
+#description: 
+
+--disable_result_log
+show parameters like '%timeout%';
+show parameters where svr_type='observer' and 1 = 1;
+--enable_result_log
+
+connect(conn1, $OBMYSQL_MS0, admin, $OBMYSQL_PWD, test, $OBMYSQL_PORT);
+connection conn1;
+
+let $original_budget = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='memory_budget', value, 1);
+alter system set memory_budget='0M';
+
+# Don't support memory_budget < 1G, by nijia.nj
+--error 4147
+alter system set memory_budget='900M';
+
+--error 5099
+alter system set memory_limit='0M';
+alter system set memory_budget='1G';
+let $wait_condition = select memory_limit = 1024 * 1024 * 1024 from oceanbase.__all_virtual_server_stat;
+--source include/wait_condition.inc
+--disable_query_log
+eval alter system set memory_budget='$original_budget';
+--enable_query_log
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+disconnect conn1;
+eval alter system set memory_budget='$ci_saved_memory_budget';
+--enable_query_log
+
+# Additional assertions merged from the pipeline collection.
+--disable_query_log
+let $ci_config_enable_record_trace_log = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='enable_record_trace_log', value, 1);
+--enable_query_log
+alter system set enable_record_trace_log=false;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='enable_record_trace_log';
+--disable_query_log
+eval alter system set enable_record_trace_log='$ci_config_enable_record_trace_log';
+--enable_query_log
+--disable_query_log
+let $ci_config_max_syslog_file_count = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='max_syslog_file_count', value, 1);
+--enable_query_log
+alter system set max_syslog_file_count=300;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='max_syslog_file_count';
+--disable_query_log
+eval alter system set max_syslog_file_count='$ci_config_max_syslog_file_count';
+--enable_query_log
+--disable_query_log
+let $ci_config__enable_defensive_check = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_defensive_check', value, 1);
+--enable_query_log
+alter system set _enable_defensive_check=0;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_defensive_check';
+--disable_query_log
+eval alter system set _enable_defensive_check='$ci_config__enable_defensive_check';
+--enable_query_log
+--disable_query_log
+let $ci_config__enable_newsort = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_newsort', value, 1);
+--enable_query_log
+alter system set _enable_newsort=false;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_newsort';
+--disable_query_log
+eval alter system set _enable_newsort='$ci_config__enable_newsort';
+--enable_query_log
+--disable_query_log
+let $ci_config_micro_block_merge_verify_level = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='micro_block_merge_verify_level', value, 1);
+--enable_query_log
+alter system set micro_block_merge_verify_level=0;
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='micro_block_merge_verify_level';
+--disable_query_log
+eval alter system set micro_block_merge_verify_level='$ci_config_micro_block_merge_verify_level';
+--enable_query_log
+--disable_query_log
+let $ci_config__lcl_op_interval = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_lcl_op_interval', value, 1);
+--enable_query_log
+alter system set _lcl_op_interval='0ms';
+select name,value,data_type from oceanbase.__all_virtual_sys_parameter_stat where name='_lcl_op_interval';
+--disable_query_log
+eval alter system set _lcl_op_interval='$ci_config__lcl_op_interval';
+--enable_query_log
+
+# Typed parameter write/readback round trips merged from parameter_data_type.
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='enable_perf_event', value, 1);
+eval alter system set enable_perf_event='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='enable_perf_event';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='max_string_print_length', value, 1);
+eval alter system set max_string_print_length='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='max_string_print_length';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='default_row_format', value, 1);
+eval alter system set default_row_format='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='default_row_format';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='log_disk_size', value, 1);
+eval alter system set log_disk_size='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='log_disk_size';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='rpc_timeout', value, 1);
+eval alter system set rpc_timeout='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='rpc_timeout';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='open_cursors', value, 1);
+eval alter system set open_cursors='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='open_cursors';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='cpu_quota_concurrency', value, 1);
+eval alter system set cpu_quota_concurrency='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='cpu_quota_concurrency';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='range_optimizer_max_mem_size', value, 1);
+eval alter system set range_optimizer_max_mem_size='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='range_optimizer_max_mem_size';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='merger_check_interval', value, 1);
+eval alter system set merger_check_interval='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='merger_check_interval';
+--disable_query_log
+let $ci_typed_value = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='major_freeze_duty_time', value, 1);
+eval alter system set major_freeze_duty_time='$ci_typed_value';
+--enable_query_log
+eval select name,data_type,value='$ci_typed_value' as value_preserved from oceanbase.__all_virtual_sys_parameter_stat where name='major_freeze_duty_time';
