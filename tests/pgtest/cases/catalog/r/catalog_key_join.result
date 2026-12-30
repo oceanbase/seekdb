@@ -28,3 +28,9 @@ Nested Loop (actual rows=1.00 loops=1)
               Index Cond: (relname = 'demo_obj'::text)
   ->  Index Scan using pg_attribute_relid_attnum_index on pg_attribute a (actual rows=1.00 loops=1)
         Index Cond: ((attrelid = d.oid) AND (attnum = 2))
+QUERY PLAN
+Nested Loop
+  Filter: (n.oid = c.relnamespace)
+  ->  Seq Scan on pg_class c
+  ->  Index Scan using pg_namespace_oid_index on pg_namespace n
+        Index Cond: (oid = c.relnamespace)
