@@ -26,6 +26,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -314,17 +315,84 @@ enum AppendKind {
     Tracked,
 }
 
+/// Registration and receipt belong to one stream. The append guard serializes
+/// registrations and the sole WAL writer delivers receipts in that order.
+/// Only the consumer owns the contexts, so shutdown can abandon its wait
+/// without waiting for a stalled write or running user code in the WAL.
+pub struct OrderedBatches<T> {
+    stream: Weak<StreamInner>,
+    contexts: Sender<T>,
+    durable: Destination,
+}
+
+pub struct OrderedReceipts<T> {
+    contexts: Receiver<T>,
+    durable: Receiver<Result<Option<TrackedAppendBatch>>>,
+}
+
+pub enum BatchEvent<T> {
+    Durable(T, TrackedAppendBatch),
+    Wake,
+}
+
+impl<T> OrderedBatches<T> {
+    /// Wake the receiver for application work that needs no new WAL entry.
+    pub fn wake(&self) -> Result<()> {
+        self.durable.send(Ok(None)).map_err(|_| Error::Io)
+    }
+
+    /// Terminal signal for a consumer abandoning the stream for recovery.
+    pub fn interrupt(&self) {
+        let _ = self.durable.send(Err(Error::Io));
+    }
+}
+
+impl<T> OrderedReceipts<T> {
+    fn pair(&self, ticket: Result<Option<TrackedAppendBatch>>) -> Result<BatchEvent<T>> {
+        let Some(ticket) = ticket? else {
+            return Ok(BatchEvent::Wake);
+        };
+        let context = self.contexts.try_recv().map_err(|_| Error::Corrupt)?;
+        Ok(BatchEvent::Durable(context, ticket))
+    }
+
+    pub fn recv(&self) -> Option<Result<BatchEvent<T>>> {
+        self.durable.recv().ok().map(|ticket| self.pair(ticket))
+    }
+
+    pub fn try_recv(&self) -> Option<Result<BatchEvent<T>>> {
+        self.durable.try_recv().ok().map(|ticket| self.pair(ticket))
+    }
+}
+
+type Destination = Sender<Result<Option<TrackedAppendBatch>>>;
+
+// Only the last record in an ordered batch needs a notification. Positions
+// are assigned together before an immediate append or the next WAL write.
+struct BatchNotice {
+    destination: Destination,
+    receipt: Option<TrackedAppendBatch>,
+}
+
 struct PendingAppend {
+    notice: Option<Box<BatchNotice>>,
     payload: Vec<u8>,
     ref_scn: u64,
     completion: Option<Arc<AppendCompletion>>,
-    result: AppendResult,
+    result: Option<AppendResult>,
     bytes_len: usize,
 }
 
 impl PendingAppend {
     fn complete_durable(self, result: Result<AppendResult>) {
-        if let Some(completion) = self.completion {
+        if let Some(notice) = self.notice {
+            let BatchNotice { destination, receipt } = *notice;
+            let _ = destination.send(
+                result
+                    .and_then(|_| receipt.ok_or(Error::Corrupt))
+                    .map(Some),
+            );
+        } else if let Some(completion) = self.completion {
             completion.complete_durable(result);
         }
     }
@@ -458,6 +526,7 @@ struct State {
     closed: bool,
     io_in_progress: bool,
     unflushed_appends: usize,
+    unassigned: bool,
     pending_apply: BTreeMap<u64, PendingApply>,
     read_retention: BTreeMap<u64, usize>,
     failed: Option<Error>,
@@ -466,6 +535,8 @@ struct State {
 #[derive(Default)]
 struct AppendQueue {
     pending_appends: Vec<PendingAppend>,
+    // Only a suffix can lack positions. Every immediate submit seals the suffix first.
+    unassigned_from: Option<usize>,
     pending_append_bytes: usize,
     worker_started: bool,
 }
@@ -489,6 +560,8 @@ struct StreamInner {
     failure_reported: AtomicBool,
     changed: Condvar,
     append_changed: Condvar,
+    append_space: Condvar,
+    producer: Mutex<()>,
     worker_changed: Condvar,
     handle_count: AtomicUsize,
 }
@@ -540,6 +613,8 @@ impl Stream {
                 failure_reported: AtomicBool::new(false),
                 changed: Condvar::new(),
                 append_changed: Condvar::new(),
+                append_space: Condvar::new(),
+                producer: Mutex::new(()),
                 worker_changed: Condvar::new(),
                 handle_count: AtomicUsize::new(1),
             }),
@@ -624,7 +699,8 @@ impl Stream {
 
     fn lock_for_write(&self) -> Result<MutexGuard<'_, State>> {
         let mut state = self.lock()?;
-        while state.io_in_progress || state.unflushed_appends != 0 {
+        while state.io_in_progress || state.unflushed_appends != 0 || state.unassigned {
+            state.check_open()?;
             state = self.inner.changed.wait(state).map_err(|_| Error::Io)?;
         }
         state.check_writable()?;
@@ -673,6 +749,7 @@ impl Stream {
         if (self.inner.local_append_epoch.load(Ordering::Acquire) & 1 == 0) != enabled {
             self.inner.local_append_epoch.fetch_add(1, Ordering::Release);
             self.inner.append_changed.notify_all();
+            self.inner.append_space.notify_all();
         }
         Ok(())
     }
@@ -692,11 +769,12 @@ impl Stream {
 
     /// Wait for the local tail accepted before fencing to become durable.
     pub fn wait_fenced_local_append(&self, timeout: Duration) -> Result<()> {
-        let queue = self.lock_appends()?;
+        let mut queue = self.lock_appends()?;
         if self.inner.local_append_epoch.load(Ordering::Acquire) & 1 == 0 {
             return Err(Error::Invalid);
         }
-        let state = self.lock()?;
+        let mut state = self.lock()?;
+        queue.assign_tail(&self.inner, &mut state)?;
         let end_lsn = state.reserved_end_lsn;
         drop(queue);
         let (state, _) = self
@@ -745,6 +823,77 @@ impl Stream {
     /// Reserve all records under one admission guard, in their supplied order.
     /// The worker can batch their writes and each record keeps its own apply receipt.
     pub fn submit_owned_batch_for_apply(&self, records: Vec<Vec<u8>>) -> Result<TrackedAppendBatch> {
+        let bytes = self.validate_batch(&records)?;
+        let mut queue = self.lock_append_admission(records.len(), bytes)?;
+        let mut state = self.lock()?;
+        state.check_writable()?;
+        self.ensure_worker(&mut queue)?;
+        queue.assign_tail(&self.inner, &mut state)?;
+        let mut positions = state.reserve_positions(records.iter().map(Vec::len))?;
+        drop(state);
+        let last = positions.pop().unwrap();
+        for (payload, result) in records.into_iter().zip(positions.iter().copied().chain([last])) {
+            queue.enqueue_append(PendingAppend {
+                bytes_len: payload.len(), payload, result: Some(result), ref_scn: 0, completion: None, notice: None,
+            });
+        }
+        drop(queue);
+        self.inner.append_changed.notify_one();
+        Ok(TrackedAppendBatch { preceding: positions, last, inner: Arc::clone(&self.inner) })
+    }
+
+    /// A single consumer receives each context with its durable batch in
+    /// append order. Fencing and shutdown can interrupt the consumer before
+    /// I/O completes without transferring transaction ownership to the worker.
+    pub fn ordered_batches<T>(&self) -> (OrderedBatches<T>, OrderedReceipts<T>) {
+        let (contexts, pending) = mpsc::channel();
+        let (durable, receipts) = mpsc::channel();
+        (
+            OrderedBatches { stream: Arc::downgrade(&self.inner), contexts, durable },
+            OrderedReceipts { contexts: pending, durable: receipts },
+        )
+    }
+
+    /// Accept a complete batch without waiting for its log positions.
+    /// The consumer receives its positions only after a successful flush.
+    pub fn submit_ordered_batch<T>(&self, records: Vec<Vec<u8>>, context: T,
+        tx: &OrderedBatches<T>) -> Result<()> {
+        if tx.stream.as_ptr() != Arc::as_ptr(&self.inner) {
+            return Err(Error::Invalid);
+        }
+        let bytes = self.validate_batch(&records)?;
+        let mut queue = self.lock_append_admission(records.len(), bytes)?;
+        let mut first = if queue.unassigned_from.is_none() {
+            let state = self.lock()?;
+            state.check_writable()?;
+            self.ensure_worker(&mut queue)?;
+            Some(state)
+        } else {
+            None
+        };
+        // This is the last fallible operation. A rejected submission must not
+        // consume a position in either FIFO or pin the checkpoint boundary.
+        tx.contexts.send(context).map_err(|_| Error::Io)?;
+        if let Some(state) = first.as_mut() {
+            state.unassigned = true;
+            queue.unassigned_from = Some(queue.pending_appends.len());
+        }
+        drop(first);
+        for payload in records {
+            queue.enqueue_append(PendingAppend {
+                bytes_len: payload.len(), payload, result: None, ref_scn: 0, completion: None, notice: None,
+            });
+        }
+        queue.pending_appends.last_mut().unwrap().notice = Some(Box::new(BatchNotice {
+            destination: tx.durable.clone(),
+            receipt: None,
+        }));
+        drop(queue);
+        self.inner.append_changed.notify_one();
+        Ok(())
+    }
+
+    fn validate_batch(&self, records: &[Vec<u8>]) -> Result<usize> {
         if records.is_empty() || records.len() > MAX_APPEND_BATCH_REQUESTS {
             return Err(Error::Invalid);
         }
@@ -757,63 +906,7 @@ impl Stream {
         if bytes > MAX_APPEND_BATCH_BYTES {
             return Err(Error::Invalid);
         }
-        let mut queue = self.lock_append_admission(records.len(), bytes)?;
-        let mut state = self.lock()?;
-        state.check_writable()?;
-        self.ensure_worker(&mut queue)?;
-        let mut end_lsn = state.reserved_end_lsn;
-        let mut end_scn = state.reserved_end_scn;
-        let mut positions = Vec::with_capacity(records.len());
-        for record in &records {
-            let reserved = State::next_reservation(self.inner.segment_size, end_lsn, end_scn, record.len(), 0)?;
-            end_lsn = reserved.end_lsn;
-            end_scn = reserved.end_scn;
-            positions.push(reserved);
-        }
-        // Publish only after every reservation succeeds.
-        for pos in &positions {
-            state.pending_apply.insert(pos.lsn, PendingApply::Reserved);
-        }
-        state.reserved_end_lsn = end_lsn;
-        state.reserved_end_scn = end_scn;
-        state.unflushed_appends += positions.len();
-        drop(state);
-        let last = positions.pop().expect("the append batch has at least one record");
-        for (payload, result) in records.into_iter().zip(positions.iter().copied().chain([last])) {
-            queue.enqueue_append(PendingAppend {
-                bytes_len: payload.len(),
-                payload,
-                ref_scn: 0,
-                completion: None,
-                result,
-            });
-        }
-        drop(queue);
-        self.inner.append_changed.notify_one();
-        Ok(TrackedAppendBatch {
-            preceding: positions,
-            last,
-            inner: Arc::clone(&self.inner),
-        })
-    }
-
-    /// Reserve ordered groups in one admission while preserving each group's
-    /// durability position and per-record application receipts.
-    pub fn submit_grouped_for_apply(
-        &self,
-        groups: Vec<Vec<Vec<u8>>>,
-    ) -> Result<Vec<TrackedAppendBatch>> {
-        if groups.iter().any(Vec::is_empty) {
-            return Err(Error::Invalid);
-        }
-        let lengths: Vec<_> = groups.iter().map(Vec::len).collect();
-        let batch = self.submit_owned_batch_for_apply(groups.into_iter().flatten().collect())?;
-        let mut positions = batch.preceding.into_iter().chain([batch.last]);
-        Ok(lengths.into_iter().map(|length| {
-            let preceding = positions.by_ref().take(length - 1).collect();
-            let last = positions.next().expect("each group has a final position");
-            TrackedAppendBatch { preceding, last, inner: Arc::clone(&batch.inner) }
-        }).collect())
+        Ok(bytes)
     }
 
     fn submit_tracked(&self, payload: Cow<'_, [u8]>, ref_scn: u64) -> Result<TrackedAppend> {
@@ -832,7 +925,7 @@ impl Stream {
         state.check_open()?;
         Ok(ApplyProgress {
             end_scn: state.applied_boundary().prev_scn,
-            has_pending: !state.pending_apply.is_empty(),
+            has_pending: state.unassigned || !state.pending_apply.is_empty(),
         })
     }
 
@@ -855,7 +948,7 @@ impl Stream {
         if !state.integrity {
             return Err(Error::Corrupt);
         }
-        if !state.pending_apply.is_empty() {
+        if state.unassigned || !state.pending_apply.is_empty() {
             return Err(Error::ApplyPending);
         }
         Ok(state.durable_tail())
@@ -899,6 +992,7 @@ impl Stream {
         let mut state = self.lock()?;
         state.check_writable()?;
         self.ensure_worker(&mut queue)?;
+        queue.assign_tail(&self.inner, &mut state)?;
         let result = state.reserve_append(payload.len(), ref_scn)?;
         if matches!(kind, AppendKind::Tracked) {
             state.pending_apply.insert(result.lsn, PendingApply::Reserved);
@@ -906,10 +1000,11 @@ impl Stream {
         state.unflushed_appends += 1;
         drop(state);
         queue.enqueue_append(PendingAppend {
+            notice: None,
             payload,
             ref_scn,
             completion: completion.clone(),
-            result,
+            result: Some(result),
             bytes_len,
         });
         drop(queue);
@@ -918,29 +1013,22 @@ impl Stream {
     }
 
     fn lock_append_admission(&self, count: usize, bytes: usize) -> Result<MutexGuard<'_, AppendQueue>> {
-        let mut queue = self.lock_appends()?;
-        if self.inner.appends_closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
+        // Keep a single producer waiting for space. The WAL worker and
+        // fencing operations only need the queue mutex, never this gate.
         let epoch = self.inner.local_append_epoch.load(Ordering::Acquire);
-        if epoch & 1 != 0 {
-            return Err(Error::LocalAppendDisabled);
-        }
-        while !self.inner.appends_closed.load(Ordering::Acquire)
-            && self.inner.local_append_epoch.load(Ordering::Acquire) == epoch
-            && !queue.can_queue_appends(count, bytes)
-        {
-            queue = self
-                .inner
-                .append_changed
-                .wait(queue)
-                .map_err(|_| Error::Io)?;
-        }
-        if self.inner.appends_closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-        if self.inner.local_append_epoch.load(Ordering::Acquire) != epoch {
-            return Err(Error::LocalAppendDisabled);
+        let _producer = self.inner.producer.lock().map_err(|_| Error::Io)?;
+        let mut queue = self.lock_appends()?;
+        loop {
+            if self.inner.appends_closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            if epoch & 1 != 0 || self.inner.local_append_epoch.load(Ordering::Acquire) != epoch {
+                return Err(Error::LocalAppendDisabled);
+            }
+            if queue.can_queue_appends(count, bytes) {
+                break;
+            }
+            queue = self.inner.append_space.wait(queue).map_err(|_| Error::Io)?;
         }
         Ok(queue)
     }
@@ -980,7 +1068,7 @@ impl Stream {
     }
 
     fn take_next_append_batch(
-        inner: &StreamInner,
+        inner: &Arc<StreamInner>,
         collect: Duration,
         recently_busy: bool,
     ) -> std::result::Result<Option<(Vec<PendingAppend>, bool)>, WriteFailure> {
@@ -1009,9 +1097,13 @@ impl Stream {
                     && queue.pending_append_bytes < MAX_APPEND_BATCH_BYTES
             }).map_err(|_| WriteFailure::new(Error::Io, "collect append requests"))?;
         }
+        if queue.unassigned_from.is_some() {
+            let mut state = inner.state.lock().map_err(|_| WriteFailure::new(Error::Io, "reserve WAL suffix"))?;
+            queue.assign_tail(inner, &mut state).map_err(|e| WriteFailure::new(e, "reserve WAL suffix"))?;
+        }
         let requests = queue.take_append_batch();
         let busy = had_work || requests.len() > 1;
-        inner.append_changed.notify_all();
+        inner.append_space.notify_one();
         Ok(Some((requests, busy)))
     }
 
@@ -1027,6 +1119,7 @@ impl Stream {
         };
         if let Ok(mut state) = inner.state.lock() {
             state.unflushed_appends = state.unflushed_appends.saturating_sub(drained.len());
+            state.unassigned = false;
             state.closed = true;
         }
         inner.changed.notify_all();
@@ -1039,6 +1132,7 @@ impl Stream {
             inner.worker_changed.notify_all();
         }
         inner.append_changed.notify_all();
+        inner.append_space.notify_all();
     }
 
     fn execute_append_batch(
@@ -1287,6 +1381,7 @@ impl Stream {
             queue.worker_started
         };
         self.inner.append_changed.notify_all();
+        self.inner.append_space.notify_all();
         if !worker_started {
             let mut state = self.lock()?;
             state.closed = true;
@@ -1333,7 +1428,7 @@ impl AppendBatch {
             let result = self
                 .push(std::mem::take(&mut request.payload), request.ref_scn)
                 .map_err(|error| WriteFailure::new(error, "plan append batch"))?;
-            if result != request.result {
+            if Some(result) != request.result {
                 return Err(WriteFailure::new(Error::Corrupt, "verify append reservation"));
             }
         }
@@ -1517,6 +1612,29 @@ impl AppendBatch {
 }
 
 impl AppendQueue {
+    // Called with queue then state locked. No log can overtake an unassigned batch.
+    fn assign_tail(&mut self, inner: &Arc<StreamInner>, state: &mut State) -> Result<()> {
+        let Some(start) = self.unassigned_from else { return Ok(()) };
+        state.check_writable()?;
+        let tail = &mut self.pending_appends[start..];
+        let positions = state.reserve_positions(tail.iter().map(|r| r.bytes_len))?;
+        let mut preceding = Vec::new();
+        for (request, position) in tail.iter_mut().zip(positions) {
+            request.result = Some(position);
+            if let Some(notice) = request.notice.as_mut() {
+                notice.receipt = Some(TrackedAppendBatch {
+                    preceding: std::mem::take(&mut preceding), last: position, inner: Arc::clone(inner),
+                });
+            } else {
+                preceding.push(position);
+            }
+        }
+        debug_assert!(preceding.is_empty());
+        self.unassigned_from = None;
+        state.unassigned = false;
+        Ok(())
+    }
+
     fn can_queue_appends(&self, count: usize, payload_len: usize) -> bool {
         self.pending_appends.len() + count <= MAX_APPEND_BATCH_REQUESTS
             && (self.pending_appends.is_empty()
@@ -1583,6 +1701,25 @@ impl State {
 
     fn check_writable(&self) -> Result<()> {
         self.check_open()
+    }
+
+    fn reserve_positions(&mut self, lengths: impl ExactSizeIterator<Item = usize>) -> Result<Vec<AppendResult>> {
+        let mut end_lsn = self.reserved_end_lsn;
+        let mut end_scn = self.reserved_end_scn;
+        let mut positions = Vec::with_capacity(lengths.len());
+        for len in lengths {
+            let pos = Self::next_reservation(self.manifest.segment_size, end_lsn, end_scn, len, 0)?;
+            end_lsn = pos.end_lsn;
+            end_scn = pos.end_scn;
+            positions.push(pos);
+        }
+        for pos in &positions {
+            self.pending_apply.insert(pos.lsn, PendingApply::Reserved);
+        }
+        self.reserved_end_lsn = end_lsn;
+        self.reserved_end_scn = end_scn;
+        self.unflushed_appends += positions.len();
+        Ok(positions)
     }
 
     fn reserve_append(&mut self, payload_len: usize, ref_scn: u64) -> Result<AppendResult> {
@@ -1660,11 +1797,11 @@ impl State {
         state.publish_append_batch(&mut plan);
         inner.durable_end_lsn.store(state.end_lsn, Ordering::Release);
         inner.changed.notify_all();
-        let flush_result = requests.last().map(|request| request.result);
+        let flush_result = requests.last().and_then(|request| request.result);
         drop(state);
         for request in requests {
-            let result = request.result;
-            request.complete_durable(Ok(result));
+            let result = request.result.ok_or(Error::Corrupt);
+            request.complete_durable(result);
         }
         if let Some(result) = flush_result {
             inner.wake_replay();
@@ -2115,6 +2252,7 @@ fn create_state(directory: &Path, base: BaseInfo, ref_scn: u64, segment_size: Se
         closed: false,
         io_in_progress: false,
         unflushed_appends: 0,
+        unassigned: false,
         pending_apply: BTreeMap::new(),
         read_retention: BTreeMap::new(),
         failed: None,
@@ -2251,6 +2389,7 @@ fn open_state(
         closed: false,
         io_in_progress: false,
         unflushed_appends: 0,
+        unassigned: false,
         pending_apply: BTreeMap::new(),
         read_retention: BTreeMap::new(),
         failed: None,

@@ -172,7 +172,7 @@ settings! {
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "statement execution deadline";
     SynchronizeSeqscans => synchronize_seqscans: SessionDefault, Bool(false), "only independent sequential scans are supported";
-    SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
+    SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "Compatibility setting. Commits always wait for durable publication.";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
@@ -337,7 +337,7 @@ impl Key {
             Self::DebugParallelQuery => Some(&["off", "on"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
-            Self::SynchronousCommit => Some(&["local", "on", "off"]),
+            Self::SynchronousCommit => Some(&["on", "off"]),
             Self::XmlOption => Some(&["content"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),

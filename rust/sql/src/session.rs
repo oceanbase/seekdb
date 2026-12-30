@@ -2094,14 +2094,6 @@ impl Session {
         Ok(tx)
     }
 
-    fn commit_transaction(&self, tx: &engine::Transaction, settings: &SessionSettings) -> Result<u64, engine::Error> {
-        let engine = &self.instance.engine;
-        match settings.get(Key::SynchronousCommit) {
-            Some(Setting::Text(value)) if value == "off" => engine.commit_grouped(tx),
-            _ => engine.commit(tx),
-        }
-    }
-
     fn finish_transaction_state(&mut self, committed: bool) {
         self.deferred = Default::default();
         self.activity.constraints = Default::default();
@@ -2138,7 +2130,7 @@ impl Session {
                 self.deferred.validate(self, &self.instance, &tx, self.search_path())
                     .and_then(|actions| self.apply_on_commit(&tx, &actions))
                     .and_then(|keep| {
-                        self.commit_transaction(&tx, &self.settings)?;
+                        self.instance.engine().commit(&tx)?;
                         self.on_commit = keep;
                         Ok(())
                     })

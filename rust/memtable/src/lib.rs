@@ -34,13 +34,26 @@ pub struct MemTable<C> {
     writers: AtomicUsize,
     exports: AtomicUsize,
     reclaimers: AtomicUsize,
-    decided_through: OnceLock<u64>,
+    retired: OnceLock<RetiredBytes>,
     drains: AtomicUsize,
     changed: Condvar,
     wait: Mutex<()>,
     retries: [Mutex<()>; 4],
     spinning_writers: AtomicUsize,
     split_requested: AtomicBool,
+}
+
+// A retired partition can still belong to an in-flight writer's older view.
+// Drop the charge after the partition's rows, including on the last reader.
+struct RetiredBytes {
+    counter: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for RetiredBytes {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// Only a borrow of the tablet's current generation can reserve new keys.
@@ -139,6 +152,11 @@ impl<C> MemTable<C> {
             std::hint::spin_loop();
         }
         self.rows.read()
+    }
+
+    /// Transfer an existing charge after removing this partition from the directory.
+    pub fn retire_bytes(&self, counter: Arc<AtomicUsize>, bytes: usize) {
+        assert!(self.retired.set(RetiredBytes { counter, bytes }).is_ok());
     }
 
     /// The owner excludes new pins for the duration of reclamation.
@@ -280,12 +298,14 @@ impl<C> Generation<C> {
     }
 }
 
+/// A rotation seals the generation with its owner's coverage metadata.
+/// The index never needs to interpret transaction state or log positions.
 #[derive(Default)]
-pub struct Tablet<C> {
+pub struct Tablet<C, Cut> {
     // Oldest prefix. Holds only MVCC identities whose images belong to a
     // published root. Never an insertion target for foreground writers.
     published: Option<Arc<MemTable<C>>>,
-    frozen: Vec<Generation<C>>,
+    frozen: Vec<(Generation<C>, Cut)>,
     active: Generation<C>,
     points: OnceLock<Arc<PointView<C>>>,
 }
@@ -310,13 +330,13 @@ impl<C> PointView<C> {
     }
 }
 
-impl<C> Drop for Tablet<C> {
+impl<C, Cut> Drop for Tablet<C, Cut> {
     fn drop(&mut self) {
         self.invalidate_points();
     }
 }
 
-impl<C> Tablet<C> {
+impl<C, Cut> Tablet<C, Cut> {
     /// A single directory suffices only while there are no older sources.
     pub fn point_view(&self) -> Option<Arc<PointView<C>>>
     where
@@ -347,6 +367,10 @@ impl<C> Tablet<C> {
         self.frozen.len()
     }
 
+    fn generations(&self) -> impl DoubleEndedIterator<Item = &Generation<C>> {
+        self.frozen.iter().map(|(generation, _)| generation)
+    }
+
     pub fn sources(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
         self.older().chain(self.active.parts())
     }
@@ -354,22 +378,21 @@ impl<C> Tablet<C> {
     pub fn older(&self) -> impl DoubleEndedIterator<Item = &Arc<MemTable<C>>> {
         self.published
             .iter()
-            .chain(self.frozen.iter().flat_map(Generation::parts))
+            .chain(self.generations().flat_map(Generation::parts))
     }
 
     pub fn older_for<'a, 'k>(
         &'a self,
         key: &'k [u8],
-    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C> {
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C, Cut> {
         self.published
             .iter()
-            .chain(self.frozen.iter().map(move |g| g.for_key(key)))
+            .chain(self.generations().map(move |g| g.for_key(key)))
     }
 
     pub fn unpublished(&self) -> Read<'_, C> {
         Read::new(
-            self.frozen
-                .iter()
+            self.generations()
                 .flat_map(Generation::parts)
                 .chain(self.active.parts()),
         )
@@ -378,7 +401,7 @@ impl<C> Tablet<C> {
     pub fn sources_for<'a, 'k>(
         &'a self,
         key: &'k [u8],
-    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C> {
+    ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C, Cut> {
         self.older_for(key)
             .chain(std::iter::once(self.active.for_key(key)))
     }
@@ -392,7 +415,7 @@ impl<C> Tablet<C> {
     pub fn read_key_prefix(&self, keys: &[&[u8]]) -> Option<(PointRead<'_, C>, usize)> {
         let first = *keys.first()?;
         let mut len = keys.len();
-        let generations = self.frozen.iter().chain(std::iter::once(&self.active));
+        let generations = self.generations().chain(std::iter::once(&self.active));
         let parts = generations.map(|generation| {
             let position = generation.position(first);
             // Each generation may have split at different keys.
@@ -542,18 +565,16 @@ impl<C> Tablet<C> {
             .any(|m| m.exports.load(Ordering::Acquire) != 0)
     }
 
-    /// Only a full physical root can cover an entire generation. The caller
-    /// must also exclude leases on older roots and outstanding borrowed pages.
-    pub fn detach_decided(&mut self, through: u64) -> Vec<Arc<MemTable<C>>> {
-        debug_assert!(!self.pinned() && !self.writing());
+    /// Remove covered generations without editing their partitions. Active
+    /// writers may still consult those partitions via their reserved Arcs.
+    pub fn detach_frozen(
+        &mut self,
+        mut covered: impl FnMut(&Cut) -> bool,
+    ) -> Vec<Arc<MemTable<C>>> {
+        debug_assert!(!self.pinned());
         self.frozen
-            .extract_if(.., |m| {
-                m.first
-                    .decided_through
-                    .get()
-                    .is_some_and(|&end| end <= through)
-            })
-            .flat_map(|g| {
+            .extract_if(.., |(_, cut)| covered(cut))
+            .flat_map(|(g, _)| {
                 std::iter::once(g.first).chain(g.extra.into_iter().map(|part| part.index))
             })
             .collect()
@@ -562,7 +583,7 @@ impl<C> Tablet<C> {
     pub fn prune(&mut self) -> bool {
         self.published
             .take_if(|m| m.read().unwrap().slots.is_empty());
-        self.frozen.retain(|m| !m.is_empty());
+        self.frozen.retain(|(m, _)| !m.is_empty());
         self.published.is_none()
             && self.frozen.is_empty()
             && !self.writing()
@@ -593,7 +614,7 @@ impl<C> Tablet<C> {
     }
 }
 
-impl<C: Default> Tablet<C> {
+impl<C: Default, Cut> Tablet<C, Cut> {
     /// An admission waiter can outlive its generation. Revalidate under
     /// the owner's exclusive latch. Cursors retain the original slot layout,
     /// whereas admitted writers retain chains and the generation pin only.
@@ -656,7 +677,12 @@ impl<C: Default> Tablet<C> {
             .unwrap();
         let (target, new_key) = published.reserve(key, false);
         let mut removed = 0;
-        for generation in self.frozen.iter().chain(std::iter::once(&self.active)) {
+        for generation in self
+            .frozen
+            .iter()
+            .map(|(g, _)| g)
+            .chain(std::iter::once(&self.active))
+        {
             let m = generation.for_key(key);
             if count == 0 {
                 break;
@@ -672,20 +698,14 @@ impl<C: Default> Tablet<C> {
         removed - usize::from(new_key)
     }
 
-    pub fn freeze(&mut self, decided_through: Option<u64>) -> Result<Option<Cursor<C>>, Busy> {
+    /// Only consume owner metadata when rotation actually takes place.
+    pub fn freeze(&mut self, cut: impl FnOnce() -> Cut) -> Result<Option<Cursor<C>>, Busy> {
         if self.writing() {
             return Err(Busy);
         }
         if !self.active.is_empty() {
-            if let Some(end) = decided_through {
-                self.active
-                    .first
-                    .decided_through
-                    .set(end)
-                    .expect("only the active generation can be sealed");
-            }
             self.invalidate_points();
-            self.frozen.push(std::mem::take(&mut self.active));
+            self.frozen.push((std::mem::take(&mut self.active), cut()));
         }
         Ok(Cursor::new(self.older()))
     }

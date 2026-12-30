@@ -12,141 +12,191 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use wal::{DurableApply, TrackedAppend, TrackedAppendBatch};
+use std::sync::atomic::Ordering;
+use std::{
+    collections::VecDeque,
+    sync::mpsc::{self, SyncSender},
+};
+use wal::TrackedAppendBatch;
 
-use super::{ActiveWriter, CommitPublisher, Engine, Error, Reader, Result, State, TabletId, TxId};
+use super::{ActiveWriter, ApplyRequest, CommitPublisher, Engine, Error, Result, State, TabletId, TxId};
 
-pub(super) enum RedoAppend {
-    Queued(TrackedAppend),
-    Durable(DurableApply, Vec<DurableApply>),
+/// The writer owns only metadata. WAL owns the bytes and delivers each
+/// receipt in order. Small transactions never allocate this queue.
+#[derive(Default)]
+pub(super) struct PendingRedo {
+    batches: VecDeque<Batch>,
 }
 
-/// The WAL owns the encoded bytes. Only the mapping needed to advance the
-/// transaction's checkpointable prefix travels through this bounded queue.
-pub(super) struct RedoSpill<T = TrackedAppendBatch> {
-    id: TxId,
+struct Batch {
     through: u64,
     tablets: Vec<TabletId>,
-    ticket: T,
-    done: SyncSender<()>,
+    waiter: Option<SyncSender<()>>,
 }
 
-impl RedoSpill {
-    pub(super) fn prepare(
-        writer: &mut ActiveWriter, id: TxId, through: u64, tablets: Vec<TabletId>, ticket: TrackedAppendBatch,
-    ) -> Self {
-        let (done, completion) = mpsc::sync_channel(1);
-        // The operation guard serializes submissions per transaction. The
-        // single consumer completes all earlier spills before this one.
-        writer.queued_parts += tablets.len() as u64;
-        writer.redo_completion = Some(completion);
-        Self { id, through, tablets, ticket, done }
-    }
+const MAX_OUTSTANDING: usize = 4;
 
-    fn wait(self) -> Result<RedoSpill<Vec<DurableApply>>> {
-        let (mut records, last) = self.ticket.wait().map_err(Error::Wal)?;
+impl ActiveWriter {
+    pub(super) fn queued_parts(&self) -> u64 {
+        self.pending_redo.as_ref().map_or(0, |redo| {
+            redo.batches.iter().map(|batch| batch.tablets.len() as u64).sum()
+        })
+    }
+}
+
+impl State {
+    pub(super) fn cancel_redo_waiters(&self) {
+        for (_, entry) in self.transactions.active_entries() {
+            let Some(ws) = entry.workspace.get() else { continue };
+            let mut writer = ws.writer.lock().unwrap();
+            if let Some(redo) = &mut writer.pending_redo {
+                for batch in &mut redo.batches {
+                    batch.waiter.take();
+                }
+            }
+        }
+    }
+}
+
+impl CommitPublisher {
+    pub(super) fn apply_spill(&self, id: TxId, through: u64, ticket: TrackedAppendBatch) -> Result<()> {
+        let (mut records, last) = ticket.wait().map_err(Error::Wal)?;
         records.push(last);
-        Ok(RedoSpill { id: self.id, through: self.through, tablets: self.tablets, ticket: records, done: self.done })
-    }
-}
-
-impl RedoSpill<Vec<DurableApply>> {
-    fn confirm(&self, state: &mut State) {
-        let entry = state.transactions.get_mut(&self.id).unwrap();
-        let writer = entry.workspace_mut().writer.get_mut().unwrap();
-        writer.queued_parts -= self.ticket.len() as u64;
-        debug_assert_eq!(self.tablets.len(), self.ticket.len());
-        state.confirm_redo(self.id, self.through, self.tablets.iter().copied(), &self.ticket);
-    }
-
-    fn finish(mut self) -> Result<()> {
-        let last = self.ticket.pop().unwrap();
-        last.mark_applied_with(self.ticket).map_err(Error::Wal)?;
-        // A later spill may already have replaced this receiver.
-        let _ = self.done.send(());
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        let writer = state
+            .transactions
+            .get_mut(&id)
+            .ok_or(Error::Fenced)?
+            .workspace_mut()
+            .writer
+            .get_mut()
+            .unwrap();
+        let batch = writer
+            .pending_redo
+            .as_mut()
+            .and_then(|q| q.batches.pop_front())
+            .ok_or(Error::Fenced)?;
+        if batch.through != through || batch.tablets.len() != records.len() {
+            return Err(Error::Fenced);
+        }
+        state.confirm_redo(id, through, batch.tablets.into_iter(), &records);
+        drop(state);
+        let last = records.pop().unwrap();
+        last.mark_applied_with(records).map_err(Error::Wal)?;
+        if let Some(waiter) = batch.waiter {
+            let _ = waiter.send(());
+        }
         Ok(())
     }
 }
 
 impl Engine {
+    /// Register under the writer lock, then release all locks before sleeping.
+    /// The operation guard excludes other producers and waiters on this writer.
+    pub(super) fn wait_for_redo(&self, id: TxId) -> Result<()> {
+        self.wait_for_batch(id, |batches| batches.back_mut())
+    }
+
+    fn wait_for_batch(
+        &self,
+        id: TxId,
+        select: impl FnOnce(&mut VecDeque<Batch>) -> Option<&mut Batch>,
+    ) -> Result<()> {
+        let done = {
+            let state = self.reader.state.read().unwrap();
+            state.running()?;
+            let mut writer = state.transactions[&id].workspace().writer.lock().unwrap();
+            let Some(redo) = &mut writer.pending_redo else {
+                return Ok(());
+            };
+            let Some(batch) = select(&mut redo.batches) else {
+                return Ok(());
+            };
+            let (send, recv) = mpsc::sync_channel(1);
+            debug_assert!(batch.waiter.is_none());
+            batch.waiter = Some(send);
+            recv
+        };
+        done.recv().map_err(|_| Error::Fenced)
+    }
+
     pub(super) fn spill_buffered_redo(&self, id: TxId) -> Result<()> {
-        let records = self.reader.state.read().unwrap().buffered_records(id);
-        let ticket = self.submit_append(|wal| wal.submit_owned_batch_for_apply(records),
-            |error| self.handle_append_error(error))?;
-        let spill = {
-            // Transfer the private tail and register its completion under
-            // the same writer lock. No global transaction state changes here.
+        self.submit_spill(id, None)
+    }
+
+    pub(super) fn spill_row(
+        &self,
+        id: TxId,
+        tablet: TabletId,
+        through: u64,
+        count: usize,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        self.submit_spill(id, Some((tablet, through, count, payload)))
+    }
+
+    /// Only the owner may append or retract the tail. The publisher can
+    /// concurrently remove an earlier head, including during a rejected append.
+    fn submit_spill(&self, id: TxId, direct: Option<(TabletId, u64, usize, Vec<u8>)>) -> Result<()> {
+        self.wait_for_batch(id, |batches| {
+            if batches.len() < MAX_OUTSTANDING {
+                None
+            } else {
+                batches.front_mut()
+            }
+        })?;
+        let (through, records, buffer, staged) = {
+            let state = self.reader.state.read().unwrap();
+            state.running()?;
+            let entry = &state.transactions[&id];
+            let mut writer = entry.workspace().writer.lock().unwrap();
+            let (tablets, records, buffer, staged) = if let Some((tablet, through, count, payload)) = direct {
+                entry.visibility.resident_rows.fetch_add(count, Ordering::Relaxed);
+                entry
+                    .visibility
+                    .buffered_rows
+                    .fetch_add(count as u64, Ordering::Release);
+                debug_assert_eq!(entry.current_sequence(), through);
+                (vec![tablet], vec![payload], None, count)
+            } else {
+                let buffer = writer.buffered_redo.take().unwrap();
+                let (tablets, records) = buffer
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(tablet, bytes)| (tablet, bytes.to_vec()))
+                    .unzip();
+                (tablets, records, Some(buffer), 0)
+            };
+            let through = entry.current_sequence();
+            writer
+                .pending_redo
+                .get_or_insert_with(Box::default)
+                .batches
+                .push_back(Batch {
+                    through,
+                    tablets,
+                    waiter: None,
+                });
+            (through, records, buffer, staged)
+        };
+        if let Err(error) = self.submit_apply(records, ApplyRequest::Redo { id, through }) {
             let state = self.reader.state.read().unwrap();
             let entry = &state.transactions[&id];
             let mut writer = entry.workspace().writer.lock().unwrap();
-            let buffer = writer.buffered_redo.take().unwrap();
-            let redo = buffer.lock().unwrap();
-            let tablets = redo.iter().map(|(tablet, _)| tablet).collect();
-            RedoSpill::prepare(&mut writer, id, entry.current_sequence(), tablets, ticket)
-        };
-        self.queue_spill(spill)
-    }
-
-    pub(super) fn queue_spill(&self, spill: RedoSpill) -> Result<()> {
-        // Backpressure must never hold the state lock needed by the consumer.
-        self.spills.send(spill).map_err(|_| {
-            self.fence_unpublished_effects();
-            Error::Fenced
-        })
-    }
-}
-
-impl CommitPublisher {
-    pub(super) fn apply_spills(&self, receiver: Receiver<RedoSpill>) {
-        if self.drain_spills(receiver).is_err() {
-            self.fence_pending(&mut self.pending.lock().unwrap());
-        }
-    }
-
-    fn drain_spills(&self, receiver: Receiver<RedoSpill>) -> Result<()> {
-        // Only consume the durable FIFO prefix. Never wait for a follower,
-        // and bound the work that can delay other users of transaction state.
-        const MAX_GROUP: usize = 32;
-        let mut ready = Vec::new();
-        let mut next = None;
-        while let Some(first) = next.take().or_else(|| receiver.recv().ok()) {
-            ready.push(first.wait()?);
-            while ready.len() < MAX_GROUP {
-                let Ok(spill) = receiver.try_recv() else { break };
-                if !spill.ticket.is_complete() {
-                    next = Some(spill);
-                    break;
-                }
-                ready.push(spill.wait()?);
-            }
-            {
-                let mut state = self.reader.state.write().unwrap();
-                state.running()?;
-                for spill in &ready {
-                    spill.confirm(&mut state);
-                }
-            }
-            for spill in ready.drain(..) {
-                spill.finish()?;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Reader {
-    /// Drained before undo, abort and synchronous fragment writes. For commits
-    /// the decision has already been queued and proves the prefix durable.
-    pub(super) fn wait_for_redo(&self, id: TxId) -> Result<()> {
-        let completion = {
-            let state = self.state.read().unwrap();
-            state.running()?;
-            let mut writer = state.transactions[&id].workspace().writer.lock().unwrap();
-            writer.redo_completion.take()
-        };
-        if let Some(done) = completion {
-            done.recv().map_err(|_| Error::Fenced)?;
+            let tail = writer.pending_redo.as_mut().unwrap().batches.pop_back().unwrap();
+            debug_assert_eq!(through, tail.through);
+            writer.buffered_redo = buffer;
+            entry
+                .visibility
+                .resident_rows
+                .fetch_sub(staged, Ordering::Relaxed);
+            entry
+                .visibility
+                .buffered_rows
+                .fetch_sub(staged as u64, Ordering::Release);
+            return Err(error);
         }
         Ok(())
     }
