@@ -301,11 +301,16 @@ fn instead_triggers(reader: Reader<'_>, class: &Class) -> Result<Events> {
     Ok(events)
 }
 
+struct ResolvedWrites {
+    writes: RelationWrites,
+    depth: usize,
+}
+
 /// Memoize shared view chains within a single metadata scan and snapshot.
 #[derive(Default)]
 pub(crate) struct WriteCapabilities {
     include_triggers: bool,
-    relations: BTreeMap<Oid, RelationWrites>,
+    relations: BTreeMap<Oid, ResolvedWrites>,
 }
 
 impl WriteCapabilities {
@@ -318,7 +323,7 @@ impl WriteCapabilities {
 
     pub fn get(&mut self, reader: Reader<'_>, class: &Class) -> Result<&RelationWrites> {
         self.resolve(reader, class)?;
-        Ok(&self.relations[&class.oid])
+        Ok(&self.relations[&class.oid].writes)
     }
 
     fn resolve(&mut self, reader: Reader<'_>, class: &Class) -> Result<()> {
@@ -340,11 +345,11 @@ impl WriteCapabilities {
             let mut writes = RelationWrites::default();
             if matches!(current.relkind.as_str(), "r" | "p") {
                 writes.events = Events::ALL;
-                self.relations.insert(current.oid, writes);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: 0 });
                 break;
             }
             if current.relkind != "v" || SystemView::from_oid(current.oid).is_some() {
-                self.relations.insert(current.oid, writes);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
                 break;
             }
             writes.triggers = instead_triggers(reader, &current)?;
@@ -356,7 +361,7 @@ impl WriteCapabilities {
             let rowid = ViewMapping::rowid_source(reader, &query)?;
             let Ok(mapping) = ViewMapping::analyze(query, rowid) else {
                 writes.columns = Some(columns);
-                self.relations.insert(current.oid, writes);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
                 break;
             };
             let base_oid = mapping.source.id;
@@ -364,7 +369,7 @@ impl WriteCapabilities {
             // automatically updatable and must not fail metadata scans.
             if base_oid == current.oid || visiting.contains(&base_oid) {
                 writes.columns = Some(columns);
-                self.relations.insert(current.oid, writes);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
                 break;
             }
             let targets = mapping.columns.into_iter().map(|field| field.target.ok()).collect();
@@ -381,20 +386,29 @@ impl WriteCapabilities {
         }
 
         while let Some(mut frame) = chain.pop() {
-            if let Some(source) = self.relations.get(&frame.base_oid) {
-                // DELETE only needs a writable source, even if every
-                // projected column is an expression.
-                frame.writes.events.0 |= source.events.0 & Events::DELETE;
-                for (column, target) in frame.columns.iter_mut().zip(frame.targets) {
-                    if let Some(id) = target {
-                        column.0 |= source.column(id).0;
+            let depth = match self.relations.get(&frame.base_oid) {
+                Some(source) => {
+                    let depth = source.depth.saturating_add(1);
+                    // Match rewrite::expand_views and writable_view so metadata
+                    // stays consistent regardless of cache warm-up or OID order.
+                    if depth <= query::MAX_VIEW_DEPTH {
+                        // DELETE only needs a writable source, even if every
+                        // projected column is an expression.
+                        frame.writes.events.0 |= source.writes.events.0 & Events::DELETE;
+                        for (column, target) in frame.columns.iter_mut().zip(frame.targets) {
+                            if let Some(id) = target {
+                                column.0 |= source.writes.column(id).0;
+                            }
+                            column.0 |= source.writes.events.0 & Events::DELETE;
+                            frame.writes.events.0 |= column.0;
+                        }
                     }
-                    column.0 |= source.events.0 & Events::DELETE;
-                    frame.writes.events.0 |= column.0;
+                    depth
                 }
-            }
+                None => usize::MAX,
+            };
             frame.writes.columns = Some(frame.columns);
-            self.relations.insert(frame.oid, frame.writes);
+            self.relations.insert(frame.oid, ResolvedWrites { writes: frame.writes, depth });
         }
         Ok(())
     }

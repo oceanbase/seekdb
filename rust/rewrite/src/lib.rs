@@ -23,7 +23,7 @@ mod write;
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 pub use write::{ViewChecks, ViewFilter, ViewProjection, WriteViewError};
 
-pub const MAX_VIEW_DEPTH: usize = 128;
+pub use query::MAX_VIEW_DEPTH;
 
 pub enum ViewError {
     Recursion(String),

@@ -26,9 +26,8 @@ DELETE FROM v_cyc1;
 DROP VIEW v_cyc1, v_cyc2;
 DROP TABLE v_cyc_base;
 
--- 2. Deep non-cyclic view chains (64 and 70 layers) stay updatable and consistent
---    across fresh pg_relation_is_updatable, information_schema.columns, SELECT,
---    plain DML, and RETURNING.
+-- 2. Deep non-cyclic view chains share MAX_VIEW_DEPTH = 128 across metadata,
+--    SELECT, plain DML, and RETURNING regardless of cache warm-up or OID order.
 CREATE TABLE v_deep_base (a int);
 CREATE VIEW v_deep_1 AS SELECT a FROM v_deep_base;
 --delimiter //
@@ -36,22 +35,26 @@ DO $$
 DECLARE
     i int;
 BEGIN
-    FOR i IN 2..70 LOOP
+    FOR i IN 2..129 LOOP
         EXECUTE format('CREATE VIEW v_deep_%s AS SELECT a FROM v_deep_%s', i, i - 1);
     END LOOP;
 END;
 $$//
 --delimiter ;
 
--- Query pg_relation_is_updatable BEFORE information_schema.columns (fresh cache).
-SELECT pg_relation_is_updatable('v_deep_64'::regclass, false) AS upd_64,
+-- Query v_deep_129 BEFORE v_deep_128 and BEFORE information_schema.columns.
+SELECT pg_relation_is_updatable('v_deep_129'::regclass, false) AS upd_129,
+       pg_column_is_updatable('v_deep_129'::regclass, 1::smallint, false) AS col_129,
+       pg_relation_is_updatable('v_deep_128'::regclass, false) AS upd_128,
+       pg_column_is_updatable('v_deep_128'::regclass, 1::smallint, false) AS col_128,
+       pg_relation_is_updatable('v_deep_64'::regclass, false) AS upd_64,
        pg_column_is_updatable('v_deep_64'::regclass, 1::smallint, false) AS col_64,
        pg_relation_is_updatable('v_deep_70'::regclass, false) AS upd_70,
        pg_column_is_updatable('v_deep_70'::regclass, 1::smallint, false) AS col_70;
 
 SELECT table_name, is_updatable
 FROM information_schema.columns
-WHERE table_name IN ('v_deep_64', 'v_deep_70')
+WHERE table_name IN ('v_deep_64', 'v_deep_70', 'v_deep_128', 'v_deep_129')
 ORDER BY table_name;
 
 INSERT INTO v_deep_64 VALUES (10);
@@ -60,17 +63,28 @@ SELECT a FROM v_deep_64 ORDER BY a;
 SELECT a FROM v_deep_70 ORDER BY a;
 UPDATE v_deep_64 SET a = 11 WHERE a = 10;
 DELETE FROM v_deep_70 WHERE a = 20;
-INSERT INTO v_deep_70 VALUES (6) RETURNING a;
-UPDATE v_deep_70 SET a = a + 1 WHERE a = 6 RETURNING a;
-DELETE FROM v_deep_70 WHERE a = 7 RETURNING a;
-SELECT a FROM v_deep_base ORDER BY a;
+INSERT INTO v_deep_128 VALUES (6) RETURNING a;
+UPDATE v_deep_128 SET a = a + 1 WHERE a = 6 RETURNING a;
+DELETE FROM v_deep_128 WHERE a = 7 RETURNING a;
+SELECT a FROM v_deep_128 ORDER BY a;
+
+--error 54000
+SELECT a FROM v_deep_129;
+--error 54000
+INSERT INTO v_deep_129 VALUES (9);
+--error 54000
+INSERT INTO v_deep_129 VALUES (9) RETURNING a;
+--error 54000
+UPDATE v_deep_129 SET a = 10 RETURNING a;
+--error 54000
+DELETE FROM v_deep_129 RETURNING a;
 
 --delimiter //
 DO $$
 DECLARE
     i int;
 BEGIN
-    FOR i IN REVERSE 70..1 LOOP
+    FOR i IN REVERSE 129..1 LOOP
         EXECUTE format('DROP VIEW v_deep_%s', i);
     END LOOP;
 END;
