@@ -43,3 +43,38 @@ using measurements on new deployments.
   and presentation differences separately and keep the original test status.
   Check downstream pg044_json_empty_array_comparison and record the tested
   revision, job results or a justified skip.
+
+## First P1 implementation
+
+At `877d016871`, the three unchanged path suites pass against the pinned
+PostgreSQL 19 regression files. The [project cases](../../../tests/pgtest/cases/dml/t/jsonpath_functions.test)
+exercise the SQL entry points. The [GIN cases](../../../tests/pgtest/cases/index/t/jsonb_postings.test)
+also check plans and rechecks. Local checks covered text and binary libpq
+parameters and results, restart, cancellation and the 22 queries from
+`pg044_json_empty_array_comparison` at `seekdb_test` revision `985c9b6e6`.
+The downstream pipeline is still pending.
+
+One difference from PostgreSQL 19.0 depends on the order of operations.
+Run lines 386–396 of [jsonb_jsonpath.sql](../../../tests/pg_regress/core/sql/jsonb_jsonpath.sql)
+in one session. After filling the date template cache and calling
+`to_char`, 19.0 accepts `HH24zMI`. The pinned upstream version and this
+implementation reject the unquoted separator with SQLSTATE `22007`.
+
+The following local measurements compare `0055812c02` and `877d016871`.
+Both used Linux x86-64, Rust 1.100.0, a development build without debug
+symbols and one psql client over loopback. Numbers are median elapsed
+milliseconds across seven executions after one warmup, with one JSONB
+row selected by primary key. Use a release build for capacity planning.
+
+| Query on a stored document | Baseline ms | First P1 ms |
+| --- | ---: | ---: |
+| Match a small object with `$.x == 2` | 2.38 | 1.74 |
+| First match in an array of 30,000 numbers | 208.95 | 1.84 |
+| No match in the same array | 191.24 | 153.09 |
+| Follow 30 nested arrays with `[0]` | 2.35 | 4.21 |
+| Return the first element five times using one subscript list | 36.67 | 2.83 |
+| Wrap a 100,000-character string in an array | 5.17 | 2.74 |
+
+Peak server RSS across these queries was 80,108 KiB and 76,664 KiB,
+respectively. Nested traversal still scans children repeatedly. Profile
+that case before choosing a different document representation.

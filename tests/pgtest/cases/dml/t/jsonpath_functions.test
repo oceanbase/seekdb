@@ -48,3 +48,8 @@ SELECT 'exists($.v) is unknown'::jsonpath;
 SELECT 'exists(1+2)'::jsonpath AS expression, '($ == 1) is unknown'::jsonpath AS predicate;
 SELECT jsonb_path_match('"abc"', '$ starts with $1abc', '{"1abc":"ab"}') AS prefix,
        jsonb_path_match('"abc"', '$ like_regex "^a"') AS regex;
+-- The replacement would expand to 100 MB. Silent mode must not hide a memory error.
+--error 53200
+SELECT length(jsonb_path_query_array(to_jsonb(repeat('a',10000)),
+    ('$.replace("a","' || repeat('b',10000) || '")')::jsonpath, silent=>true)::text);
+SELECT jsonb_path_query_first('[1]', '$[0]') AS recovered;
