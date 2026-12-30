@@ -255,6 +255,8 @@ impl Info {
 
 struct Portal {
     serial: u64,
+    // Origin survives transitions through Running, Ready and Failed.
+    wire: bool,
     info: Info,
     state: State,
 }
@@ -265,7 +267,18 @@ enum State {
     Failed,
     Ready(Box<Cursor>),
     Bound(Vec<ScalarValue>),
+    Buffered(Box<BufferedResult>),
     Executing,
+}
+
+// Commands such as RETURNING execute exactly once. Only completed rows
+// may survive a pause, together with the labels from their statement.
+#[derive(Default)]
+struct BufferedResult {
+    columns: Vec<crate::SelectColumn>,
+    rows: std::collections::VecDeque<Vec<ScalarValue>>,
+    labels: Option<super::SavedLabels>,
+    command: Option<Reply>,
 }
 
 impl Portal {
@@ -277,7 +290,7 @@ impl Portal {
         if let State::Ready(cursor) = &mut self.state { Some(cursor) } else { None }
     }
 
-    fn wire(&self) -> bool { matches!(self.state, State::Bound(_) | State::Executing) }
+    fn wire(&self) -> bool { self.wire }
 }
 
 #[derive(Default)]
@@ -382,7 +395,7 @@ impl Portals {
         }
         let info = Info::new(source)?;
         self.serial += 1;
-        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, state: State::Opening });
+        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, wire: false, state: State::Opening });
         Ok(())
     }
 
@@ -412,7 +425,7 @@ impl Portals {
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
         if name.is_empty() {
-            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound(_)));
+            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound(_) | State::Buffered(_)));
             Ok(())
         } else {
             self.close_single(name)
@@ -485,14 +498,103 @@ impl Session {
         }
         if name.is_empty() { self.forget_portal(name); }
         self.reserve_portal(name, sql)?;
-        self.activity
-            .cursors
-            .get_mut()
-            .entries
-            .get_mut(name)
-            .ok_or_else(|| missing(name))?
-            .state = State::Bound(parameters);
+        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+        portal.wire = true;
+        portal.state = State::Bound(parameters);
         Ok(())
+    }
+
+    /// Bind owns typed values until the first Execute. A limited read then
+    /// owns the same plan, snapshot and operator state as a SQL cursor.
+    pub(super) fn open_bound_read(
+        &mut self, name: &str, query: crate::QuerySource<'_>,
+        metadata: &super::PreparedMetadata, values: &[ScalarValue],
+    ) -> error::Result<()> {
+        self.mode_fixed = true;
+        let types = metadata.binding_parameters();
+        let cursor = self.with_read_access(
+            |access, _| {
+                metadata.records.validate(access.resolver()?, true)?;
+                let plan = super::plan_read(access, query, types, super::ScanParameters::Execute(values))?;
+                metadata.validate_result(plan.columns())?;
+                let arguments = crate::relation_names::bind(access, types, values)?.into_owned();
+                Ok(super::ReadExecution::Ordinary(plan, arguments))
+            },
+            |session, access, mut execution| {
+                let calls = super::functions::Calls::new(session, access);
+                super::prepared::keys::initialize(&mut execution, access, &calls)?;
+                let super::ReadExecution::Ordinary(mut plan, arguments) = execution else {
+                    return Err(sql_error::invalid_row());
+                };
+                let locks = query.node.contains_query_lock().then(|| LockScan::retain(&mut plan, access)).transpose()?;
+                let columns = plan.columns().to_vec();
+                let pending = PendingRead {
+                    plan, arguments, bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
+                };
+                let mut cursor = Self::ready_cursor(access, query.node, Some(false), None,
+                    Some(Box::new(pending)), columns, Vec::new())?;
+                cursor.lock_scan = locks;
+                Ok(cursor)
+            },
+        );
+        self.activity.cursors.get_mut().finish(name, cursor)
+    }
+
+    pub fn bound_cursor_active(&self, name: &str) -> bool {
+        self.activity.cursors.borrow().entries.get(name)
+            .is_some_and(|portal| portal.wire && matches!(portal.state, State::Ready(_) | State::Buffered(_)))
+    }
+
+    /// None indicates PortalSuspended. An unlimited continuation drains
+    /// the same execution, even after a Sync inside an explicit transaction.
+    pub fn execute_bound_cursor(
+        &mut self, name: &str, statement: &super::PreparedStatement, max_rows: i32,
+        mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Option<Reply>> {
+        if !self.bound_cursor_active(name) {
+            if self.active.is_none() {
+                self.begin()?;
+                self.implicit_block = true;
+            }
+            self.with_portal(name, |session, values| {
+                let mut buffered = BufferedResult::default();
+                let reply = session.query(statement.sql.as_bytes(), Some((&statement.metadata, values)), false,
+                    Some(name), |columns, row, names| {
+                        if buffered.columns.is_empty() {
+                            buffered.columns = columns.to_vec();
+                            if let Some(super::Labels::Saved(labels)) = names.labels {
+                                buffered.labels = Some(labels.clone());
+                            }
+                        }
+                        if let Some(row) = row { buffered.rows.push_back(row.to_vec()); }
+                        Ok(())
+                    })?;
+                let portal = session.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+                if matches!(portal.state, State::Executing) {
+                    buffered.command = Some(reply);
+                    portal.state = State::Buffered(Box::new(buffered));
+                }
+                Ok(())
+            })?;
+        } else {
+            self.reset_wait_limits();
+        }
+        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+        if let State::Buffered(result) = &mut portal.state {
+            let names = ObjectNames::new(result.labels.as_ref().map(super::Labels::Saved));
+            let mut count = 0;
+            while max_rows == 0 || count < max_rows {
+                let Some(row) = result.rows.pop_front() else {
+                    if count == 0 { emit(&result.columns, None, names)?; }
+                    return Ok(result.command.take());
+                };
+                emit(&result.columns, Some(&row), names)?;
+                count += 1;
+            }
+            return Ok(None);
+        }
+        let (_, suspended) = self.execute_cursor_portal(name, max_rows, &mut emit)?;
+        Ok((!suspended).then_some(Reply::Rows))
     }
 
     /// Describe a non-wire portal (SQL `DECLARE` cursor or procedural `refcursor`)
@@ -508,7 +610,7 @@ impl Session {
         let portal = portals.entries.get(name).ok_or_else(|| missing_portal(name))?;
         match &portal.state {
             State::Ready(cursor) => Ok((cursor.columns.clone(), cursor.binary)),
-            State::Bound(_) => Err(missing_portal(name)),
+            State::Bound(_) | State::Buffered(_) => Err(missing_portal(name)),
             State::Opening | State::Running | State::Failed | State::Executing => {
                 Err(portal_busy(name))
             }
@@ -562,7 +664,7 @@ impl Session {
                     State::Opening | State::Running | State::Failed | State::Executing => {
                         return Err(portal_busy(name));
                     }
-                    State::Bound(_) => return Err(missing_portal(name)),
+                    State::Bound(_) | State::Buffered(_) => return Err(missing_portal(name)),
                 }
             }
             self.fetch_declared_cursor(name, motion, false, false, emit)?

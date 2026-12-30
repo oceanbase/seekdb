@@ -1318,10 +1318,55 @@ def check_portal_lifetime(sock, reader):
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
     expect([*one, idle], count_bind, run, sync)
 
-    # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
-    # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
+    # Bounded Execute resumes the bound statement with its original
+    # parameters and result formats, including across an explicit Sync.
     suspended = (b"s", b"")
     closed = (b"3", b"")
+    limited = parse_frame(b"limited", b"SELECT i+$1::int FROM generate_series(1,3) g(i)", [23])
+    page = bind_frame(b"limited", b"page", [b"10"], outputs=[1])
+    binary_rows = [(b"D", wire_values([struct.pack("!i", i)])) for i in (11, 12, 13)]
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([parsed, bound, *binary_rows[:2], suspended, active],
+           limited, page, execute_frame(b"page", 2), sync)
+    expect([binary_rows[2], (b"C", b"SELECT 1\0"), active], execute_frame(b"page"), sync)
+    expect([closed, active], frame(b"C", b"Ppage\0"), sync)
+    expect([bound, *binary_rows, suspended, (b"C", b"SELECT 0\0"), active],
+           page, execute_frame(b"page", 3), execute_frame(b"page", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+    expect([missing, idle], execute_frame(b"page", 2), sync)
+
+    # Unnamed portals also resume within an implicit transaction. Sync
+    # drops the remaining execution, even if the client stopped early.
+    expect([bound, binary_rows[0], suspended, *binary_rows[1:], (b"C", b"SELECT 2\0"), idle],
+           bind_frame(b"limited", values=[b"10"], outputs=[1]),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([bound, binary_rows[0], suspended, idle], page, execute_frame(b"page", 1), sync)
+    expect([missing, idle], execute_frame(b"page", 1), sync)
+
+    # The second row cannot be evaluated during the first Execute.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    later_error = parse_frame(b"later", b"SELECT 7/(2-i) FROM generate_series(1,2) g(i)")
+    expect([parsed, bound, row[0], suspended, active],
+           later_error, bind_frame(b"later", b"paused"), execute_frame(b"paused", 1), sync)
+    expect([closed, active], frame(b"C", b"Ppaused\0"), sync)
+    expect([bound, row[0], suspended, active],
+           bind_frame(b"later", b"paused"), execute_frame(b"paused", 1), sync)
+    expect([(b"E", b"22012"), failed], execute_frame(b"paused", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A suspension can split delivery of RETURNING, never the write itself.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"CREATE TEMP TABLE returned_once(id int PRIMARY KEY)\0"))
+    insert = parse_frame(b"write_page", b"INSERT INTO returned_once VALUES (7),(8) RETURNING id")
+    expect([parsed, bound, row[0], suspended, active],
+           insert, bind_frame(b"write_page", b"changed"), execute_frame(b"changed", 1), sync)
+    expect([(b"D", wire_values([b"8"])), (b"C", b"INSERT 0 2\0"), active],
+           execute_frame(b"changed"), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
+    # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
     expect([(b"C", b"BEGIN\0"), active], begin)
     expect([(b"C", b"DECLARE CURSOR\0"), active],
            frame(b"Q", b"DECLARE sql_cur CURSOR FOR SELECT generate_series(1, 3) AS n\0"))

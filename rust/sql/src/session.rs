@@ -81,7 +81,7 @@ impl<'a> ObjectNames<'a> {
     pub fn binary_cursor(self) -> bool { self.binary_cursor }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct SavedLabels {
     objects: std::collections::BTreeMap<(Oid, u32), String>,
     records: std::collections::BTreeMap<Oid, Vec<Oid>>,
@@ -196,6 +196,8 @@ fn emit_materialized(
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
+    // Even a zero-column SELECT can produce rows.
+    returns_rows: bool,
     // Rebinding under fresh relation locks must not reinterpret constants.
     input: Option<Arc<crate::temporal::Input>>,
     // Direct write targets in binding order, including data-modifying WITH items.
@@ -212,8 +214,11 @@ impl PreparedMetadata {
         }
     }
 
+    pub fn returns_rows(&self) -> bool { self.returns_rows }
+
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
         Self {
+            returns_rows: !columns.is_empty(),
             parameters,
             columns,
             input: None,
@@ -831,6 +836,7 @@ impl Session {
         }
         let mut write_targets = Vec::new();
         let mut records = record::RecordCasts::default();
+        let select = matches!(statement, Statement::Select { .. });
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
@@ -910,6 +916,7 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.returns_rows |= select;
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;
@@ -988,6 +995,7 @@ impl Session {
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
+        result_portal: Option<&str>,
         mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
@@ -1372,6 +1380,12 @@ impl Session {
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
+            }
+            Statement::Select { query, explain: None } if result_portal.is_some() => {
+                let name = result_portal.ok_or_else(sql_error::invalid_row)?;
+                let (metadata, values) = prepared.ok_or_else(sql_error::invalid_parameters)?;
+                self.open_bound_read(name, query, metadata, values).map_err(|err| parsed.locate(err))?;
+                Ok(Reply::Rows)
             }
             Statement::Select {
                 query,

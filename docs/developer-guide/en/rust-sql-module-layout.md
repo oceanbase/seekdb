@@ -49,7 +49,7 @@ their own input rows.
 | Crate | Responsibility |
 | --- | --- |
 | `physical_plan` | [operator.rs](../../../rust/physical-plan/src/operator.rs) defines `PhysicalPlan` and its root `Operator`. [write.rs](../../../rust/physical-plan/src/write.rs) defines `WriteOperation` and assignments. |
-| `physical_expr` | [expression.rs](../../../rust/physical-expr/src/expression.rs) defines `PhysicalExpr` and `PhysicalExprKind`. The [evaluator](../../../rust/physical-expr/src/evaluate.rs) handles constants during planning and row values during execution. |
+| `physical_expr` | [expression.rs](../../../rust/physical-expr/src/expression.rs) defines `PhysicalExpr` and `PhysicalExprKind`. [ColumnEvaluation](../../../rust/physical-expr/src/column.rs) evaluates one position or a set of positions through the same expression tree. |
 | `executor` | [operator.rs](../../../rust/executor/src/operator.rs) exposes the runtime entry points, storage interfaces, memory budget and batch types. |
 
 For example, a projection can forward an input slot directly or compute a
@@ -57,7 +57,11 @@ value for an output column. The [expression layout](../../../rust/physical-expr/
 records result destinations and function argument positions. At execution time,
 [EvalContext](../../../rust/physical-expr/src/context.rs) supplies statement
 state and services. The [expression workspace](../../../rust/physical-expr/src/workspace.rs)
-holds reusable argument slots and memoized values for the current row.
+retains reusable slots. Shared temporary values expire by the end of the batch.
+[Column batches](../../../rust/column-batch/src/lib.rs) carry the visible row set
+and read-only vectors. A forwarded column can share an Arrow array with the
+input. A computed result owns its output buffers until publication. The
+worker can reuse them once the last reader releases them.
 
 For a built-in aggregate, [AggregateCall](../../../rust/physical-plan/src/aggregate.rs)
 binds input slots and a prepared function. The executor creates an
@@ -68,10 +72,31 @@ and final calculation to [sql-function](../../../rust/sql-function/src/builtins/
 [Query execution](../../../rust/executor/src/operator/query.rs) opens a read
 against a `StatementReader`. [OperatorState](../../../rust/executor/src/operator/query/state.rs)
 tracks progress such as the scan cursor, the current append branch and the
-remaining limit. A caller sets the requested row count on a `RowBatch` and
-calls [QueryBatches::read_into](../../../rust/executor/src/operator/query/batch.rs).
-A short batch can be followed by more rows. An empty batch signals the end
-of the stream.
+remaining limit. A caller passes a positive row limit and a reusable
+`DataChunk` to [QueryBatches::next](../../../rust/executor/src/operator/query/batch.rs).
+A short batch can be followed by more rows. A return value of `false`
+signals the end of the stream.
+
+[Delivery order](../../../rust/executor/src/operator/order.rs) depends on
+observable effects, fallible operations and the consumer. For example, an
+index probe must let a projection advance a sequence for the current match
+before a later match can fail. Both join implementations use the same rule.
+The SQL layer requests rows without inspecting the physical operators.
+
+[SQL cursors and bound portals](../../../rust/sql/src/session/cursor.rs)
+retain the snapshot, parameters and [execution state](../../../rust/executor/src/operator/query/portal.rs)
+between requests. A forward fetch releases batches after delivery while
+preserving the row identity required by `CURRENT OF`. Scrollable cursors
+keep rows for repositioning. A locking cursor acquires row locks as it
+advances. A limited PostgreSQL Execute can suspend and resume a read.
+For `RETURNING`, the write finishes once and the portal delivers the
+remaining results on subsequent requests.
+
+[WASM functions](../../../rust/wasm-runtime/src/core.rs) receive compact
+segments of selected rows in a fixed-size wasm32 memory. When planning a
+new instance for variable-width inputs, the host sizes the first segment
+within the declared row limit and checks the largest individual row.
+Output and fuel limits apply across all segments of a call.
 
 [WriteState](../../../rust/executor/src/operator/write.rs) evaluates write
 operations through a `StatementWriter`. The SQL session controls statement

@@ -535,7 +535,7 @@ impl QueryHandler {
         output.set_format(&session);
         let mut execute = |session: &mut Session, values: &[ScalarValue]| {
             let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
-            session.query(sql.as_bytes(), parameters, failed, |columns, row, names| {
+            session.query(sql.as_bytes(), parameters, failed, None, |columns, row, names| {
                 output.write(columns, row, names)
             })
         };
@@ -593,11 +593,12 @@ impl QueryHandler {
     fn execute_cursor_portal(
         &self,
         portal: &str,
+        bound: Option<&Portal<Prepared>>,
         max_rows: i32,
         database: Option<&str>,
         failed: bool,
         store: &impl PortalStore,
-    ) -> PgWireResult<(u64, bool)> {
+    ) -> PgWireResult<Option<Tag>> {
         let mut session = self.session.lock();
         if failed {
             session
@@ -605,19 +606,24 @@ impl QueryHandler {
                 .map_err(errors::query_error)?;
         }
         session.start(database).map_err(errors::query_error)?;
-        let (columns, binary) = session
-            .describe_portal(portal)
-            .map_err(errors::query_error)?;
-        let format = if binary {
-            Format::UnifiedBinary
+        let declared;
+        let (columns, format) = if let Some(bound) = bound {
+            (&bound.statement.statement.metadata.columns, &bound.result_column_format)
         } else {
-            Format::UnifiedText
+            let (columns, binary) = session.describe_portal(portal).map_err(errors::query_error)?;
+            declared = (columns, if binary { Format::UnifiedBinary } else { Format::UnifiedText });
+            (&declared.0, &declared.1)
         };
-        let mut output = output::Rows::new(&self.output, &format, Some(&columns));
+        let mut output = output::Rows::new(&self.output, format, Some(columns));
         output.set_format(&session);
-        let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, row, names| {
+        let mut emit = |cols: &[sql::SelectColumn], row: Option<&[ScalarValue]>, names: sql::ObjectNames<'_>| {
             output.write(cols, row, names)
-        });
+        };
+        let reply = match bound {
+            Some(bound) => session.execute_bound_cursor(portal, &bound.statement.statement, max_rows, &mut emit),
+            None => session.execute_cursor_portal(portal, max_rows, &mut emit)
+                .map(|(_, suspended)| (!suspended).then_some(Reply::Rows)),
+        };
         for name in session.take_closed_portals() {
             store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
         }
@@ -628,7 +634,15 @@ impl QueryHandler {
         for notice in session.drain_notices() {
             output.notice(notice).map_err(errors::query_error)?;
         }
-        reply.map_err(errors::query_error)
+        match reply.map_err(errors::query_error)? {
+            None => Ok(None),
+            Some(Reply::Rows) => Ok(Some(Tag::new("SELECT").with_rows(output.count()))),
+            Some(Reply::Command(command, rows)) => match response(Reply::Command(command, rows)) {
+                Response::Execution(tag) => Ok(Some(tag)),
+                _ => Err(errors::query_error(sql_error::invalid_row())),
+            },
+            _ => Err(errors::query_error(sql_error::unsupported())),
+        }
     }
 }
 
@@ -925,50 +939,50 @@ impl ExtendedQueryHandler for QueryHandler {
     {
         self.start_query(client).await;
         let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
-        match client.portal_store().get_portal(name) {
-            Some(Entry::Value(portal)) => {
-                self.resume_transaction(client, &portal.statement.statement.sql);
-            }
-            Some(Entry::Empty) => {}
-            None => {
-                if !matches!(
-                    client.state(),
-                    pgwire::api::PgWireConnectionState::ReadyForQuery
-                ) {
-                    return Err(PgWireError::NotReadyForQuery);
-                }
-                client.flush().await?;
-                let (fetched, suspended) = self.execute_cursor_portal(
-                    portal_name(name),
-                    message.max_rows,
-                    client.metadata().get("database").map(String::as_str),
-                    client.transaction_status() == TransactionStatus::Error,
-                    client.portal_store(),
-                )?;
-                if suspended {
-                    client
-                        .feed(PgWireBackendMessage::PortalSuspended(
-                            PortalSuspended::new(),
-                        ))
-                        .await?;
-                } else {
-                    pgwire::api::query::send_execution_response(
-                        client,
-                        Tag::new("SELECT").with_rows(fetched as usize),
-                    )
-                    .await?;
-                }
-                return Ok(());
-            }
+        if message.max_rows < 0 {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "negative Execute row count"));
         }
-        self._on_execute(client, message).await
+        let bound = match client.portal_store().get_portal(name) {
+            Some(Entry::Value(portal)) => {
+                let statement = &portal.statement.statement;
+                self.resume_transaction(client, &statement.sql);
+                if !statement.metadata.returns_rows()
+                    || (message.max_rows == 0 && !self.session.lock().bound_cursor_active(portal_name(name)))
+                    || !matches!(*portal.state().lock().await, PortalExecutionState::Initial)
+                {
+                    return self._on_execute(client, message).await;
+                }
+                Some(portal)
+            }
+            Some(Entry::Empty) => return self._on_execute(client, message).await,
+            None => None,
+        };
+        if !matches!(client.state(), pgwire::api::PgWireConnectionState::ReadyForQuery) {
+            return Err(PgWireError::NotReadyForQuery);
+        }
+        client.flush().await?;
+        let completed = self.execute_cursor_portal(
+            portal_name(name), bound.as_deref(), message.max_rows,
+            client.metadata().get("database").map(String::as_str),
+            client.transaction_status() == TransactionStatus::Error,
+            client.portal_store(),
+        )?;
+        if let Some(tag) = completed {
+            if let Some(portal) = bound {
+                *portal.state().lock().await = PortalExecutionState::Finished;
+            }
+            pgwire::api::query::send_execution_response(client, tag).await?;
+        } else {
+            client.feed(PgWireBackendMessage::PortalSuspended(PortalSuspended::new())).await?;
+        }
+        Ok(())
     }
 
     async fn do_query<C>(
         &self,
         client: &mut C,
         portal: &Portal<Prepared>,
-        max_rows: usize,
+        _max_rows: usize,
     ) -> PgWireResult<Response>
     where
         C: ClientInfo
@@ -981,12 +995,6 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        if max_rows != 0 {
-            return Err(errors::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "suspended PostgreSQL portals are not supported",
-            ));
-        }
         let statement = &portal.statement.statement;
         client.flush().await?;
         let response = self.execute(
