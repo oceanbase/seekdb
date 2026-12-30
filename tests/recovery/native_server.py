@@ -853,7 +853,7 @@ def check_type_metadata(client):
     client.execute("DROP TABLE temporal_probe")
     # A client-provided OID must not leak into ParameterDescription without a type row.
     unknown = pg.prepare(b"unregistered", b"SELECT j FROM type_probe WHERE j=$1", [4000000000])
-    assert unknown.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"0A000", unknown.error_message
+    assert unknown.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"XX000", unknown.error_message
     extra = pg.prepare(b"extra_type", b"SELECT 1", [0])
     assert extra.error_field(psycopg.pq.DiagnosticField.SQLSTATE) == b"08P01", extra.error_message
     # A new relation can reuse a result signature, but a new typmod changes it.
@@ -936,11 +936,14 @@ def run_catalog(binary, work):
                 raise AssertionError("accepted changed result type on empty replacement")
 
 
-def run_catalog_format(binary, work):
+def run_catalog_format(binary, work, previous=None):
     directory = work / "catalog-format"
-    with server(binary, directory, None, work / "format.log", stop=signal.SIGTERM) as port:
+    with server(previous or binary, directory, None, work / "format.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client:
-            client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
+            client.execute("CREATE TYPE saved_enum AS ENUM ('a','b')")
+            client.execute("CREATE TYPE saved_pair AS (n int, label saved_enum)")
+            client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY, label saved_enum, pair saved_pair)")
+            client.execute("INSERT INTO preserved VALUES (1, 'a', ROW(2,'b'::saved_enum)::saved_pair)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
     assert version == b"pg-catalog-v37", version
@@ -986,7 +989,11 @@ def run_catalog_format(binary, work):
     marker.write_bytes(version)
     with server(binary, directory, None, work / "format.log") as port:
         with closing(connect(port, "")) as client:
-            assert client.execute("SELECT * FROM preserved").fetchall() == []
+            assert client.execute("SELECT * FROM preserved").fetchall() == [(1, "a", "(2,b)")]
+            enum, array = client.execute("SELECT oid, typarray FROM pg_type WHERE typname='saved_enum'").fetchone()
+            check_payload(client.pgconn, enum, b'a', b'a')
+            check_payload(client.pgconn, array, b'{a,NULL,b}', array_binary(enum, b'a', None, b'b'))
+            assert marker.read_bytes() == version
 
 
 def run_prepared_path(binary, work):
@@ -1808,7 +1815,172 @@ def check_statement_lifecycle(client):
     client.execute("CLOSE bc")
 
 
+def check_enum_protocol(client):
+    pg = client.pgconn
+    client.execute(r"""CREATE TYPE wire_enum AS ENUM ('a', 'b', '', '中文', 'a,b', '"', '\', 'NULL')""")
+    client.execute("CREATE TYPE wire_other AS ENUM ('a')")
+    enum, array = client.execute("""
+        SELECT e.oid, e.typarray FROM pg_type e JOIN pg_type a ON a.oid=e.typarray
+        WHERE e.typnamespace='public'::regnamespace AND e.typname='wire_enum' AND a.typelem=e.oid
+    """).fetchone()
+    labels = [b'a', b'b', b'', '中文'.encode(), b'a,b', b'"', b'\\', b'NULL']
+    for label in [*labels, None]:
+        check_payload(pg, enum, label, label)
+    for text, data in (
+        (None, None), (b'{}', array_binary(enum)), (b'{NULL,NULL}', array_binary(enum, None, None)),
+        (r'{a,b,"",中文,"a,b","\"","\\","NULL",NULL}'.encode(), array_binary(enum, *labels, None)),
+        (b'[0:1][3:4]={{a,NULL},{b,a}}', array_binary(enum, b'a', None, b'b', b'a', dims=[(2, 0), (2, 3)])),
+    ):
+        check_payload(pg, array, text, data)
+
+    for hints in ([], [0], [705]):
+        for expr, param, result in (
+            (b'$1', 25, 25), (b'$1::wire_enum', enum, enum), (b'$1::wire_enum[]', array, array),
+            (b"'a'::wire_enum = ANY($1)", array, 16), (b"'a'::wire_enum <> ALL($1)", array, 16),
+            (b"$1 = ANY(ARRAY['a'::wire_enum])", enum, 16), (b'unnest($1::wire_enum[])', array, enum),
+            (b'$1::text[]::wire_enum[]', 1009, array),
+        ):
+            parsed = pg.prepare(b'', b'SELECT ' + expr, hints)
+            assert parsed.status == ExecStatus.COMMAND_OK, (expr, hints, parsed.error_message)
+            desc = pg.describe_prepared(b'')
+            assert desc.nparams == desc.nfields == 1 and desc.param_type(0) == param, (expr, desc.error_message)
+            assert (desc.ftype(0), desc.fformat(0), desc.fmod(0)) == (result, 0, -1), expr
+            assert desc.fsize(0) == {16: 1, enum: 4}.get(result, -1), expr
+        invalid = pg.prepare(b'', b'SELECT $1 IS NULL', hints)
+        assert invalid.error_field(DiagnosticField.SQLSTATE) == b'42P18', invalid.error_message
+
+    for expr, hint, value, result, expected in (
+        (b'$1::wire_enum', 25, b'a', enum, b'a'),
+        (b'$1::wire_enum[]', 25, b'{a,NULL}', array, b'{a,NULL}'),
+        (b'$1::wire_enum[]', 1009, b'[0:1][3:4]={{a,NULL},{b,a}}', array, b'[0:1][3:4]={{a,NULL},{b,a}}'),
+        (b'$1::text[]', array, b'{a,NULL,"NULL"}', 1009, b'{a,NULL,"NULL"}'),
+    ):
+        parsed = pg.prepare(b'', b'SELECT ' + expr, [hint])
+        assert parsed.status == ExecStatus.COMMAND_OK, (expr, parsed.error_message)
+        desc = pg.describe_prepared(b'')
+        assert (desc.param_type(0), desc.ftype(0)) == (hint, result)
+        row = pg.exec_prepared(b'', [value])
+        assert row.status == ExecStatus.TUPLES_OK and row.get_value(0, 0) == expected, row.error_message
+    for expr, hint, state in (
+        (b'$1', 99999999, b'XX000'), (b"'a'::wire_enum = ANY($1)", 1009, b'42883'),
+        (b'$1::wire_enum', 23, b'42846'), (b'$1::wire_enum', 1009, b'42846'),
+        (b'$1::wire_enum[]', enum, b'42846'), (b'$1::wire_enum[]', 1007, b'42846'),
+        (b'$1::wire_other[]', array, b'42846'),
+    ):
+        invalid = pg.prepare(b'', b'SELECT ' + expr, [hint])
+        assert invalid.error_field(DiagnosticField.SQLSTATE) == state, (expr, hint, invalid.error_message)
+
+    client.execute("PREPARE wire_sql(wire_enum[]) AS SELECT unnest($1) AS label")
+    desc = pg.describe_prepared(b'wire_sql')
+    assert desc.param_type(0) == array and desc.ftype(0) == enum
+    client.execute("ALTER TYPE wire_enum ADD VALUE 'new'")
+    client.execute("ALTER TYPE wire_enum RENAME VALUE 'new' TO 'renamed'")
+    rows = pg.exec_prepared(b'wire_sql', [b'{renamed,NULL,a}'], result_format=1)
+    assert rows.status == ExecStatus.TUPLES_OK, rows.error_message
+    assert [rows.get_value(i, 0) for i in range(rows.ntuples)] == [b'renamed', None, b'a']
+    client.execute("BEGIN")
+    client.execute("ALTER TYPE wire_enum ADD VALUE 'uncommitted'")
+    invalid = pg.exec_prepared(b'wire_sql', [b'{uncommitted}'])
+    assert invalid.error_field(DiagnosticField.SQLSTATE) == b'55P04', invalid.error_message
+    client.execute("ROLLBACK")
+    invalid = pg.exec_prepared(b'wire_sql', [b'{uncommitted}'])
+    assert invalid.error_field(DiagnosticField.SQLSTATE) == b'22P02', invalid.error_message
+    client.execute("DEALLOCATE wire_sql")
+    with socket.socket(fileno=os.dup(pg.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile("rb") as reader:
+            check_enum_frames(sock, reader, enum, array)
+    client.execute("CREATE TEMP TABLE wire_projection(old_label int)")
+    assert pg.prepare(b'projection', b'SELECT * FROM wire_projection').status == ExecStatus.COMMAND_OK
+    client.execute("ALTER TABLE wire_projection RENAME COLUMN old_label TO new_label")
+    with socket.socket(fileno=os.dup(pg.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile("rb") as reader:
+            error = [(b'E', b'0A000'), (b'Z', b'I')]
+            assert exchange(sock, reader, frame(b'D', b'Sprojection\0'), frame(b'S')) == [(b't', b'\0\0'), *error]
+            assert exchange(sock, reader, bind_frame(b'projection'), frame(b'S')) == error
+    client.execute("DROP TABLE wire_projection")
+    client.execute("DROP TYPE wire_other")
+    client.execute("DROP TYPE wire_enum")
+
+
+def check_enum_frames(sock, reader, enum, array):
+    sync = frame(b'S')
+    idle, active, failed = (b'Z', b'I'), (b'Z', b'T'), (b'Z', b'E')
+    parsed, bound = (b'1', b''), (b'2', b'')
+    def check(want, *messages):
+        got = exchange(sock, reader, *messages, sync)
+        assert got == want, (want, got)
+
+    query = b'SELECT $1 AS e, $2 AS a'
+    args = [b'a', array_binary(enum, b'a', None)]
+    desc = struct.pack('!h', 2)
+    for name, oid, size, fmt in ((b'e', enum, 4, 1), (b'a', array, -1, 0)):
+        desc += name + b'\0' + struct.pack('!IhIhih', 0, 0, oid, size, -1, fmt)
+    check([parsed, bound, (b'T', desc), (b'D', wire_values([b'a', b'{a,NULL}'])), (b'C', b'SELECT 1\0'), idle],
+          parse_frame(b'wire_mixed', query, [enum, array]),
+          bind_frame(b'wire_mixed', b'mix', args, [0, 1], [1, 0]), frame(b'D', b'Pmix\0'), execute_frame(b'mix'))
+    for oid, raw, state in (
+        (enum, b'\xff', b'22021'), (enum, b'x' * 64, b'22P02'), (enum, b'bad', b'22P02'),
+        (array, array_binary(enum, b'\xff'), b'22021'), (array, array_binary(enum, b'bad'), b'22P02'),
+        (array, b'\0', b'08P01'), (array, array_binary(enum) + b'!', b'22P03'),
+        (array, struct.pack('!i', 7), b'54000'), (1007, array_binary(25, None), b'42804'),
+    ):
+        check([parsed, (b'E', state), idle], parse_frame(b'', b'SELECT $1', [oid]),
+              bind_frame(b'', b'bad', [raw], [1]))
+    check([parsed, bound, (b'E', b'22P02'), idle], parse_frame(b'', b'SELECT $1::wire_enum[]', [1009]),
+          bind_frame(b'', values=[b'{bad}']), execute_frame())
+    check([parsed, bound, (b'C', b'BEGIN\0'), active], parse_frame(b'', b'BEGIN'), bind_frame(b''), execute_frame())
+    check([bound, active], bind_frame(b'wire_mixed', b'rename', args, [0, 1], [1, 0]))
+    changed = exchange(sock, reader, frame(b'Q', b"ALTER TYPE wire_enum RENAME VALUE 'a' TO 'fresh'\0"))
+    assert changed == [(b'C', b'ALTER TYPE\0'), active], changed
+    check([(b'T', desc), (b'D', wire_values([b'fresh', b'{fresh,NULL}'])), (b'C', b'SELECT 1\0'), active],
+          frame(b'D', b'Prename\0'), execute_frame(b'rename'))
+    check([parsed, (b'E', b'22P02'), failed], parse_frame(b'', b'SELECT $1', [enum]), bind_frame(b'', values=[b'bad']))
+    for hint in (enum, 99999999, 705):
+        check([(b'E', b'25P02'), failed], parse_frame(b'', b'SELECT $1', [hint]))
+    check([(b'E', b'25P02'), failed], frame(b'D', b'Swire_mixed\0'))
+    check([(b'E', b'25P02'), failed], bind_frame(b'wire_mixed', values=[b'bad', b'bad']))
+    check([parsed, failed], parse_frame(b'', b''))
+    check([parsed, bound, (b'C', b'ROLLBACK\0'), idle], parse_frame(b'', b'ROLLBACK'), bind_frame(b''), execute_frame())
+    check([parsed, bound, (b'D', wire_values([b'1'])), (b'C', b'SELECT 1\0'), idle],
+          parse_frame(b'', b'SELECT 1'), bind_frame(b''), execute_frame())
+
+
+def check_record_array_formats(client):
+    pg = client.pgconn
+    with socket.socket(fileno=os.dup(pg.socket)) as sock:
+        sock.settimeout(10)
+        with sock.makefile('rb') as reader:
+            for query, formats in (
+                (b'SELECT ARRAY[ROW(1)]', [1]),
+                (b'SELECT (ARRAY[ROW(1)])[2:3]', [1]),
+                (b'SELECT array_agg(row(i)) FROM (SELECT 1 AS i) t WHERE false', [1]),
+                (b'SELECT ARRAY[ROW(1)] WHERE false', [1]),
+                (b'SELECT 7, ARRAY[ROW(1)]', [0, 1]),
+            ):
+                got = exchange(sock, reader, parse_frame(b'', query), bind_frame(b'', b'guard', outputs=formats),
+                               frame(b'D', b'Pguard\0'), execute_frame(b'guard'), frame(b'S'))
+                assert got == [(b'1', b''), (b'E', b'0A000'), (b'Z', b'I')], (query, got)
+                got = exchange(sock, reader, frame(b'D', b'Pguard\0'), frame(b'S'))
+                assert got == [(b'E', b'34000'), (b'Z', b'I')], got
+            got = exchange(sock, reader, bind_frame(b'', outputs=[1, 0]), execute_frame(), frame(b'S'))
+            assert got == [(b'2', b''), (b'D', wire_values([struct.pack('!i', 7), b'{(1)}'])),
+                           (b'C', b'SELECT 1\0'), (b'Z', b'I')], got
+    for describe in (True, False):
+        client.execute("BEGIN")
+        client.execute("DECLARE record_guard BINARY CURSOR FOR SELECT ARRAY[ROW(1)]")
+        if describe:
+            result = pg.describe_portal(b'record_guard')
+        else:
+            result = pg.exec_(b'FETCH ALL FROM record_guard')
+        assert result.error_field(DiagnosticField.SQLSTATE) == b'0A000', result.error_message
+        client.execute("ROLLBACK")
+
+
 def check_extended_protocol(client):
+    check_record_array_formats(client)
+    check_enum_protocol(client)
     check_named_time_zones(client)
     check_object_portal(client)
     check_array_inference(client.pgconn)

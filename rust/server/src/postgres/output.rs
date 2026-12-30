@@ -142,18 +142,7 @@ impl<'a> Rows<'a> {
                     .collect();
             }
             if let Some(expected) = self.expected {
-                if expected.len() != columns.len()
-                    || expected
-                        .iter()
-                        .zip(columns)
-                        .any(|(old, new)| old.descriptor.sql_type != new.descriptor.sql_type)
-                {
-                    return Err(sql_error::Diagnostic::error(
-                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                        "cached statement cannot change result type",
-                    )
-                    .into());
-                }
+                sql::PreparedMetadata::check_signature(expected, columns)?;
             } else {
                 self.send(&RowDescription::new(
                     fields.iter().map(Into::into).collect(),

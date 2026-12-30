@@ -106,7 +106,7 @@ impl Session {
     /// Classify only after resolving functions. A NOT MATERIALIZED request
     /// cannot override a volatile expression or a locking SELECT.
     pub(in crate::session) fn read_cte_policy(
-        &self, query: QuerySource<'_>, types: Parameters<'_>,
+        &self, query: QuerySource<'_>, types: Parameters<'_>, view: &crate::WireInput<'_>,
     ) -> error::Result<Option<parser::Node>> {
         use crate::select::{analyze_select, SelectPurpose};
         let clause = query.node.with_clause();
@@ -115,9 +115,9 @@ impl Session {
             let Some(lifted) = query.node.lift_shared_definitions() else { return Ok(None) };
             // Lifting a WITH definition into a command would eagerly execute
             // a materialized input whose only consumers are dead sublinks.
-            let access = self.read_access()?;
+            let access = view.access()?;
             if let Ok(mut analyzed) = analyze_select(access.resolver()?, b"", query,
-                SelectPurpose::Execute(types), || Ok(&access))
+                SelectPurpose::Execute(types), || Ok(access))
             {
                 if optimizer::prune_scalar_outputs(&mut analyzed.query, &mut Vec::new()).is_some() {
                     return Ok(None);
@@ -129,9 +129,9 @@ impl Session {
             || query.node.as_query().is_none() || def.query.as_query().is_none()
             || !def.inline_requested && query.node.requires_cte_materialization()
         { return Ok(None); }
-        let access = self.read_access()?;
+        let access = view.access()?;
         let part = QuerySource { node: def.query, ..query };
-        let Ok(analyzed) = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(&access))
+        let Ok(analyzed) = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))
             else { return Ok(None) };
         if analyzed.can_inline_cte() {
             Ok(query.node.inline_shared_definition())
@@ -197,7 +197,7 @@ impl Session {
     }
 
     pub(in crate::session) fn describe_writable_query(
-        &self,
+        access: &Access<'_>,
         query: QuerySource<'_>,
         hints: Parameters<'_>,
         count: usize,
@@ -205,7 +205,7 @@ impl Session {
         records: &mut crate::session::record::RecordCasts,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
-        let (columns, _) = walk_query(&self.read_access()?, query, hints, |scope, part| {
+        let (columns, _) = walk_query(access, query, hints, |scope, part| {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
                 records.include(scope.resolver()?, &plan, true)?;

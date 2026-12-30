@@ -41,6 +41,8 @@ pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
 mod record;
+mod wire;
+pub use wire::WireInput;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
@@ -794,10 +796,9 @@ impl Session {
         Ok(())
     }
 
-    pub fn describe_prepared(
-        &mut self, source: &[u8], supplied: &[Option<SqlType>],
+    fn describe_in(
+        &self, source: &[u8], supplied: &[Option<SqlType>], view: &WireInput<'_>,
     ) -> error::Result<Option<PreparedMetadata>> {
-        self.reset_wait_limits();
         let parsed = parse(source, self.compile_settings())?;
         if parsed.is_empty() {
             return Ok(None);
@@ -810,7 +811,7 @@ impl Session {
         let rewritten;
         if let Statement::Select { query, .. } = &mut statement {
             rewritten = self
-                .read_cte_policy(*query, hints)
+                .read_cte_policy(*query, hints, view)
                 .map_err(|e| parsed.locate(e))?;
             if let Some(node) = &rewritten {
                 query.node = node;
@@ -850,41 +851,41 @@ impl Session {
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 let inputs = if query.node.requires_cte_materialization() {
-                    self.describe_writable_query(query, hints, count, &mut write_targets, &mut records)?.0
+                    Self::describe_writable_query(view.access()?, query, hints, count, &mut write_targets, &mut records)?.0
                 } else if let Some(node) = query.node.merge_read() {
-                    plan_read(&self.read_access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?.parameter_types(count)
+                    plan_read(view.access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?.parameter_types(count)
                 } else if query.node.as_query().is_none() {
-                    let plan = write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
+                    let plan = write::WritePlan::compile(view.access()?, crate::WriteSource {
                         node: query.node, source: query.source, settings: query.settings,
                     }, hints)?;
                     write_targets.push(plan.target_version());
                     plan.parameter_types(count)
                 } else {
-                    plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
+                    plan_read(view.access()?, query, hints, ScanParameters::Describe)
                         .map_err(|err| parsed.locate(err))?.parameter_types(count)
                 };
                 (inputs, explain::plan_columns(options))
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
-                self.describe_writable_query(query, hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
+                Self::describe_writable_query(view.access()?, query, hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Select { query, explain: None } => {
-                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
+                let plan = plan_read(view.access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;
-                records = record::RecordCasts::capture(self.read_access()?.resolver()?, &plan, true)?;
+                records = record::RecordCasts::capture(view.access()?.resolver()?, &plan, true)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
             Statement::Write(write) if let Some(node) = write.node.merge_read() => {
                 let query = crate::QuerySource { node, source: write.source, settings: write.settings };
-                let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)?;
+                let plan = plan_read(view.access()?, query, hints, ScanParameters::Describe)?;
                 (plan.parameter_types(count), Vec::new())
             }
             Statement::Write(write) if write.node.requires_cte_materialization() => {
-                self.describe_writable_query(write.into(), hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
+                Self::describe_writable_query(view.access()?, write.into(), hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Write(write) => {
-                let access = self.read_access()?;
-                let plan = write::WritePlan::compile(&access, write, hints)
+                let access = view.access()?;
+                let plan = write::WritePlan::compile(access, write, hints)
                     .map_err(|err| parsed.locate(err))?;
                 write_targets.push(plan.target_version());
                 (plan.parameter_types(count), plan.columns().to_vec())
@@ -1042,7 +1043,7 @@ impl Session {
         }
         let rewritten;
         if let Statement::Select { query, .. } = &mut statement {
-            rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
+            rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0, &self.wire_input()).map_err(|e| parsed.locate(e))?;
             if let Some(node) = &rewritten { query.node = node; }
         }
         // Planning is deferred to execution. Count the selected mode once,

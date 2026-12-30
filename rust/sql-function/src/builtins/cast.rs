@@ -551,6 +551,13 @@ pub fn convert_value(
             .services
             .call(SessionFunction::ObjectId(target), &[value]);
     }
+    if let Some(element) = result.enum_element().filter(|ty| ty.is_named_enum()) {
+        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
+            .map_err(|_| FunctionError::InvalidText)?;
+        let mut array = Array::try_parse(raw, Oid::TEXT_ARRAY).map_err(|e| array_input_error(raw, e))?;
+        context.services.enum_array_input(element, &mut array)?;
+        return Ok(text(array.to_string()));
+    }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
         return Ok(text(render(Some(context), value.view(source_type)?, source)?));
     }

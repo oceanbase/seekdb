@@ -655,7 +655,7 @@ pub(crate) fn coerce(
             let oid = element.oid();
             return record::array(catalog, value, target, oid, context);
         }
-        return enum_array_input(catalog, value, &target, element);
+        return enum_array_input(catalog, value, &target, element, path);
     }
     if let Some(element) = target.record_element() {
         return record::array(catalog, value, target, element, context);
@@ -680,10 +680,7 @@ pub(crate) fn coerce(
                 return_type: target,
             })));
         }
-        if let Some(source) = value.try_return_type().filter(|ty| ty.is_named_enum()) {
-            return Err(Diagnostic::error(SqlState::CANNOT_COERCE,
-                format!("cannot cast type {} to {}", catalog.type_label(source.oid())?, catalog.type_label(target.oid())?)).into());
-        }
+        check_enum_cast(catalog, &value, &target, path)?;
         return call(Function::EnumCast(target.oid()), vec![value], target);
     }
     let Some(to) = target.builtin() else {
@@ -777,14 +774,29 @@ pub(crate) fn coerce(
     checked_call(catalog, function, value, target)
 }
 
+fn check_enum_cast(
+    catalog: &dyn Builtins, value: &Expr, target: &SqlType, path: Option<resolve::ConversionPath>,
+) -> error::Result<()> {
+    if path.is_some() {
+        return Ok(());
+    }
+    let source = value.sql_type().ok_or_else(sql_error::unsupported)?;
+    Err(Diagnostic::error(SqlState::CANNOT_COERCE, format!("cannot cast type {} to {}",
+        catalog.type_label(source.oid())?, catalog.type_label(target.oid())?)).into())
+}
+
 fn enum_array_input(
     catalog: &dyn Builtins, value: Expr, target: &SqlType, element: &SqlType,
+    path: Option<resolve::ConversionPath>,
 ) -> error::Result<Expr> {
     if value.try_return_type() == Some(target) { return Ok(value); }
     if matches!(value, Expr::Null) {
         return call(Function::Cast, vec![value], target.clone());
     }
-    let InputType::String(text) = InputType::of(&value) else { return Err(sql_error::unsupported()) };
+    let InputType::String(text) = InputType::of(&value) else {
+        check_enum_cast(catalog, &value, target, path)?;
+        return call(Function::Cast, vec![value], target.clone());
+    };
     let raw = std::str::from_utf8(text)?;
     let mut array = sql_types::postgres::Array::parse(raw, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,

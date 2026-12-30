@@ -1589,6 +1589,18 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn enum_array_input(
+        &self, element: &sql_types::SqlType, array: &mut sql_types::postgres::Array,
+    ) -> Result<(), FunctionError> {
+        let resolver = self.access.resolver().map_err(|e| self.service_failure(e))?;
+        for label in array.elements.iter_mut().flatten() {
+            let member = binding::catalog::enum_input(resolver, element, label)
+                .map_err(|e| self.service_failure(e))?;
+            *label = member.0.to_string();
+        }
+        Ok(())
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
@@ -1648,7 +1660,14 @@ impl ExecutionServices for Calls<'_> {
                     .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
                 let mut rows = Vec::with_capacity(array.elements.len());
                 for item in array.elements {
-                    let value = item.map_or(ScalarValue::NULL, system_view::text);
+                    let value = match item {
+                        Some(id) if result.is_named_enum() => {
+                            let member = Oid(id.parse().map_err(|_| FunctionError::TypeMismatch)?);
+                            ScalarValue::named_enum(result, member)?
+                        }
+                        Some(raw) => system_view::text(raw),
+                        None => ScalarValue::NULL,
+                    };
                     let row = match &fields {
                         Some(types) => physical_expr::record::expand(&value, types.clone())
                             .map_err(|e| self.service_failure(e.into()))?,
