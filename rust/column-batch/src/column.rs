@@ -18,132 +18,78 @@ use arrow_array::{
     Int64Array, LargeBinaryArray, NullArray, StructArray, UInt32Array,
 };
 use arrow_buffer::{BooleanBuffer, NullBuffer, OffsetBuffer, ScalarBuffer};
-use arrow_schema::{DataType, Field, Fields};
+use arrow_schema::{DataType, Field};
 use sql_types::{Oid, SqlType};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use values::{Error, ScalarValue};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    Null,
-    Bool,
-    Signed16,
-    Signed32,
-    Signed64,
-    Float32,
-    Float64,
-    Enum,
-    StoredBytes { large: bool },
-    Bytes { large: bool },
-    Numeric,
-    Record,
-}
-
-impl Encoding {
-    fn for_type(declaration: &SqlType) -> Result<Self, Error> {
-        // Some catalog declarations (e.g. arrays of named ranges) only
-        // have type metadata. Carry their typed NULLs in a NullArray.
-        // The writer rejects every non-null value for this encoding.
-        if !declaration.supports_projection() {
-            return Ok(Self::Null);
-        }
-        let ty = declaration.base_type();
-        let large = || {
-            ty.max_bytes()
-                .is_none_or(|bytes| u64::from(bytes) * MAX_ROWS as u64 > i32::MAX as u64)
-        };
-        Ok(match ty.oid() {
-            _ if ty.is_null() => Self::Null,
-            Oid::BOOL => Self::Bool,
-            Oid::INT2 => Self::Signed16,
-            Oid::INT4 => Self::Signed32,
-            Oid::FLOAT4 => Self::Float32,
-            Oid::FLOAT8 => Self::Float64,
-            Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA => {
-                Self::StoredBytes { large: large() }
+/// All physical types are fixed by the SQL declaration, including the
+/// offset width of an empty or all-NULL column.
+pub fn arrow_data_type(declaration: &SqlType) -> &'static DataType {
+    // Some catalog types (e.g. arrays of named ranges) can only carry NULL.
+    if !declaration.supports_projection() {
+        return &DataType::Null;
+    }
+    let base = declaration.base_type();
+    let fits_i32 = || {
+        base.max_bytes()
+            .is_some_and(|bytes| u64::from(bytes) * MAX_ROWS as u64 <= i32::MAX as u64)
+    };
+    match base.oid() {
+        _ if base.is_null() => &DataType::Null,
+        Oid::BOOL => &DataType::Boolean,
+        Oid::INT2 => &DataType::Int16,
+        Oid::INT4 => &DataType::Int32,
+        Oid::FLOAT4 => &DataType::Float32,
+        Oid::FLOAT8 => &DataType::Float64,
+        _ if base.is_integer() => &DataType::Int64,
+        _ if base.is_named_enum() => &DataType::UInt32,
+        _ if has_storage_width(base) => {
+            static SMALL: LazyLock<DataType> = LazyLock::new(|| stored_bytes(DataType::Binary));
+            static LARGE: LazyLock<DataType> =
+                LazyLock::new(|| stored_bytes(DataType::LargeBinary));
+            if fits_i32() {
+                &SMALL
+            } else {
+                &LARGE
             }
-            _ if ty.is_integer() => Self::Signed64,
-            _ if ty.is_named_enum() => Self::Enum,
-            _ if ty.is_decimal() => Self::Numeric,
-            // Any type that can carry a runtime layout uses tagged bytes.
-            Oid::CHAR
-            | Oid::NAME
-            | Oid::BIT
-            | Oid::VARBIT
-            | Oid::UUID
-            | Oid::MACADDR
-            | Oid::MACADDR8 => Self::Bytes { large: large() },
-            _ => Self::Record,
-        })
-    }
-
-    fn offset_width(self) -> usize {
-        match self {
-            Self::StoredBytes { large: false } | Self::Bytes { large: false } => 4,
-            Self::StoredBytes { large: true }
-            | Self::Bytes { large: true }
-            | Self::Numeric
-            | Self::Record => 8,
-            _ => 0,
         }
-    }
-
-    fn fixed_width(self) -> usize {
-        match self {
-            Self::Signed16 => 2,
-            Self::Signed32 | Self::Float32 | Self::Enum => 4,
-            Self::Signed64 | Self::Float64 => 8,
-            _ => 0,
-        }
-    }
-
-    fn binary_type(self) -> DataType {
-        if self.offset_width() == 4 {
-            DataType::Binary
-        } else {
-            DataType::LargeBinary
-        }
-    }
-
-    fn stored_fields(self) -> Fields {
-        // Only the offset width changes the physical fields. Reuse the
-        // immutable Arrow metadata on sealing and on every edge check.
-        static SMALL: std::sync::OnceLock<Fields> = std::sync::OnceLock::new();
-        static LARGE: std::sync::OnceLock<Fields> = std::sync::OnceLock::new();
-        let fields = if self.offset_width() == 4 {
-            &SMALL
-        } else {
-            &LARGE
-        };
-        fields
-            .get_or_init(|| {
-                vec![
-                    Field::new("value", self.binary_type(), false),
-                    Field::new("storage", DataType::Int32, false),
-                ]
-                .into()
-            })
-            .clone()
-    }
-
-    fn data_type(self) -> DataType {
-        match self {
-            Self::Null => DataType::Null,
-            Self::Bool => DataType::Boolean,
-            Self::Signed16 => DataType::Int16,
-            Self::Signed32 => DataType::Int32,
-            Self::Signed64 => DataType::Int64,
-            Self::Float32 => DataType::Float32,
-            Self::Float64 => DataType::Float64,
-            Self::Enum => DataType::UInt32,
-            Self::StoredBytes { .. } => DataType::Struct(self.stored_fields()),
-            _ => self.binary_type(),
-        }
+        _ if has_raw_bytes(base) && fits_i32() => &DataType::Binary,
+        _ => &DataType::LargeBinary,
     }
 }
 
-pub fn arrow_data_type(declaration: &SqlType) -> Result<DataType, Error> {
-    Encoding::for_type(declaration).map(Encoding::data_type)
+fn stored_bytes(value: DataType) -> DataType {
+    DataType::Struct(
+        vec![
+            Field::new("value", value, false),
+            Field::new("storage", DataType::Int32, false),
+        ]
+        .into(),
+    )
+}
+
+fn has_storage_width(base: &SqlType) -> bool {
+    matches!(
+        base.oid(),
+        Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA
+    )
+}
+
+// Binary arrays can also contain encoded numerics and tagged records.
+fn has_raw_bytes(base: &SqlType) -> bool {
+    has_storage_width(base)
+        || base.is_binary_string()
+        || matches!(base.oid(), Oid::CHAR | Oid::NAME)
+}
+
+fn offset_width(data_type: &DataType) -> usize {
+    match data_type {
+        DataType::Binary => 4,
+        DataType::LargeBinary => 8,
+        DataType::Struct(fields) => offset_width(fields[0].data_type()),
+        _ => 0,
+    }
 }
 
 impl values::ColumnBytes for BufferWriter {
@@ -176,7 +122,7 @@ impl Content {
 /// unselected rows, are initialized as SQL NULL before the Arrow array is sealed.
 pub struct ColumnWriter<'a> {
     declaration: &'a SqlType,
-    encoding: Encoding,
+    data_type: &'static DataType,
     capacity: usize,
     len: usize,
     nullable: bool,
@@ -200,31 +146,32 @@ impl<'a> ColumnWriter<'a> {
         if capacity > MAX_ROWS {
             return Err(Error::InvalidRow.into());
         }
-        let encoding = Encoding::for_type(declaration)?;
+        let data_type = arrow_data_type(declaration);
         let bitmap_len = capacity.div_ceil(8);
         let mut validity = cache.borrow(bitmap_len)?;
         validity.resize(bitmap_len)?;
-        let mut values = cache.borrow(if encoding == Encoding::Bool {
+        let mut values = cache.borrow(if data_type == &DataType::Boolean {
             bitmap_len
         } else {
-            capacity * encoding.fixed_width()
+            capacity * data_type.primitive_width().unwrap_or(0)
         })?;
-        if encoding == Encoding::Bool {
+        if data_type == &DataType::Boolean {
             values.resize(bitmap_len)?;
         }
-        let offsets = if encoding.offset_width() > 0 {
-            let mut offsets = cache.borrow((capacity + 1) * encoding.offset_width())?;
-            offsets.resize(encoding.offset_width())?;
+        let width = offset_width(data_type);
+        let offsets = if width > 0 {
+            let mut offsets = cache.borrow((capacity + 1) * width)?;
+            offsets.resize(width)?;
             Some(offsets)
         } else {
             None
         };
-        let storage = matches!(encoding, Encoding::StoredBytes { .. })
+        let storage = matches!(data_type, DataType::Struct(_))
             .then(|| cache.borrow(capacity * 4))
             .transpose()?;
         Ok(Self {
             declaration,
-            encoding,
+            data_type,
             capacity,
             len: 0,
             nullable: false,
@@ -276,17 +223,14 @@ impl<'a> ColumnWriter<'a> {
     /// large fields directly from the source until the append completes.
     pub(super) fn append_from(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
         if let Vector::Array(array) = vector {
-            if matches!(
-                self.encoding,
-                Encoding::Bytes { .. } | Encoding::StoredBytes { .. }
-            ) {
+            if has_raw_bytes(self.declaration.base_type()) {
                 if self.len >= self.capacity || index >= array.len() {
                     return Err(Error::InvalidRow.into());
                 }
                 if array.is_null(index) {
                     return self.append(&ScalarValue::NULL);
                 }
-                let (bytes, width) = byte_field(array.as_ref(), index, self.encoding)?;
+                let (bytes, width) = byte_field(array.as_ref(), index, self.data_type)?;
                 ScalarValue::validate_bytes(self.declaration.base_type(), bytes)?;
                 self.prefix.resume(&mut self.values);
                 self.values
@@ -339,39 +283,45 @@ impl<'a> ColumnWriter<'a> {
         }
         if value.is_null() {
             self.nullable = true;
-            self.values.extend(&[0; 8][..self.encoding.fixed_width()])?;
+            if let Some(width) = self.data_type.primitive_width() {
+                self.values.resize(self.values.len() + width)?;
+            }
         } else {
             value.validate_type(self.declaration)?;
-            match self.encoding {
-                Encoding::Null => return Err(Error::TypeMismatch.into()),
-                Encoding::Signed16 => self.values.extend(&(signed(value)? as i16).to_ne_bytes())?,
-                Encoding::Signed32 => self.values.extend(&(signed(value)? as i32).to_ne_bytes())?,
-                Encoding::Signed64 => self.values.extend(&signed(value)?.to_ne_bytes())?,
-                Encoding::Enum => self.values.extend(
+            match self.data_type {
+                DataType::Int16 => self.values.extend(&(signed(value)? as i16).to_ne_bytes())?,
+                DataType::Int32 => self.values.extend(&(signed(value)? as i32).to_ne_bytes())?,
+                DataType::Int64 => self.values.extend(&signed(value)?.to_ne_bytes())?,
+                DataType::UInt32 => self.values.extend(
                     &value
                         .enum_member()
                         .ok_or(Error::TypeMismatch)?
                         .0
                         .to_ne_bytes(),
                 )?,
-                Encoding::Float32 => self.values.extend(&float32(value)?.to_ne_bytes())?,
-                Encoding::Float64 => self
+                DataType::Float32 => self.values.extend(&float32(value)?.to_ne_bytes())?,
+                DataType::Float64 => self
                     .values
                     .extend(&value.as_float()?.ok_or(Error::TypeMismatch)?.to_ne_bytes())?,
-                Encoding::Bool => {
+                DataType::Boolean => {
                     if signed(value)? != 0 {
                         let index = self.len;
                         self.values.bytes_mut()[index / 8] |= 1 << (index % 8);
                     }
                 }
-                Encoding::Bytes { .. } | Encoding::StoredBytes { .. } => {
-                    // The last position cannot use any speculative capacity.
-                    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-                    self.values
-                        .append_bytes(bytes, self.capacity - self.len - 1)?;
+                DataType::Binary | DataType::LargeBinary | DataType::Struct(_) => {
+                    let base = self.declaration.base_type();
+                    if has_raw_bytes(base) {
+                        let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+                        self.values
+                            .append_bytes(bytes, self.capacity - self.len - 1)?;
+                    } else if base.is_decimal() {
+                        value.encode_column_numeric(&mut self.values)?;
+                    } else {
+                        value.encode_column_record(&mut self.values)?;
+                    }
                 }
-                Encoding::Numeric => value.encode_column_numeric(&mut self.values)?,
-                Encoding::Record => value.encode_column_record(&mut self.values)?,
+                _ => return Err(Error::TypeMismatch.into()),
             }
             self.validity.bytes_mut()[self.len / 8] |= 1 << (self.len % 8);
         }
@@ -383,7 +333,7 @@ impl<'a> ColumnWriter<'a> {
             storage.extend(&width.to_ne_bytes())?;
         }
         if let Some(offsets) = &mut self.offsets {
-            if self.encoding.offset_width() == 4 {
+            if offset_width(self.data_type) == 4 {
                 offsets.extend(
                     &i32::try_from(position)
                         .map_err(|_| BatchError::CapacityOverflow)?
@@ -410,7 +360,7 @@ impl<'a> ColumnWriter<'a> {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        if !matches!(self.encoding, Encoding::StoredBytes { .. }) {
+        if self.storage.is_none() {
             return Err(Error::TypeMismatch.into());
         }
         self.prefix.resume(&mut self.values);
@@ -502,11 +452,11 @@ impl<'a> ColumnWriter<'a> {
     fn bytes_for(&self, rows: usize) -> usize {
         let bitmap = rows.div_ceil(8);
         let data = if self.offsets.is_some() {
-            self.values.len() + self.prefix.len() + (rows + 1) * self.encoding.offset_width()
-        } else if self.encoding == Encoding::Bool {
+            self.values.len() + self.prefix.len() + (rows + 1) * offset_width(self.data_type)
+        } else if self.data_type == &DataType::Boolean {
             bitmap
         } else {
-            rows * self.encoding.fixed_width()
+            rows * self.data_type.primitive_width().unwrap_or(0)
         };
         data + bitmap + self.storage.as_ref().map_or(0, |_| 4 * rows)
     }
@@ -532,7 +482,7 @@ impl<'a> ColumnWriter<'a> {
         }
         self.prefix.resume(&mut self.values);
         self.validity.resize(self.len.div_ceil(8))?;
-        if self.encoding == Encoding::Bool {
+        if self.data_type == &DataType::Boolean {
             self.values.resize(self.len.div_ceil(8))?;
         } else if self.offsets.is_some() {
             self.values.trim_spare()?;
@@ -552,7 +502,7 @@ impl<'a> ColumnWriter<'a> {
         }
         let Self {
             len,
-            encoding,
+            data_type,
             nullable,
             validity,
             values,
@@ -567,25 +517,25 @@ impl<'a> ColumnWriter<'a> {
                 Arc::new($array::new(ScalarBuffer::new(values, 0, len), nulls))
             };
         }
-        let array: ArrayRef = match encoding {
-            Encoding::Null => Arc::new(NullArray::new(len)),
-            Encoding::Bool => {
+        let array: ArrayRef = match data_type {
+            DataType::Null => Arc::new(NullArray::new(len)),
+            DataType::Boolean => {
                 Arc::new(BooleanArray::new(BooleanBuffer::new(values, 0, len), nulls))
             }
-            Encoding::Signed16 => primitive!(Int16Array),
-            Encoding::Signed32 => primitive!(Int32Array),
-            Encoding::Signed64 => primitive!(Int64Array),
-            Encoding::Float32 => primitive!(Float32Array),
-            Encoding::Float64 => primitive!(Float64Array),
-            Encoding::Enum => primitive!(UInt32Array),
-            _ => {
+            DataType::Int16 => primitive!(Int16Array),
+            DataType::Int32 => primitive!(Int32Array),
+            DataType::Int64 => primitive!(Int64Array),
+            DataType::Float32 => primitive!(Float32Array),
+            DataType::Float64 => primitive!(Float64Array),
+            DataType::UInt32 => primitive!(UInt32Array),
+            DataType::Binary | DataType::LargeBinary | DataType::Struct(_) => {
                 let offsets = offsets.ok_or(Error::InvalidRow)?.seal();
                 let (value_nulls, parent_nulls) = if storage.is_some() {
                     (None, nulls)
                 } else {
                     (nulls, None)
                 };
-                let value: ArrayRef = if encoding.offset_width() == 4 {
+                let value: ArrayRef = if offset_width(data_type) == 4 {
                     Arc::new(
                         BinaryArray::try_new(
                             OffsetBuffer::new(ScalarBuffer::new(offsets, 0, len + 1)),
@@ -604,24 +554,26 @@ impl<'a> ColumnWriter<'a> {
                         .map_err(|_| Error::InvalidRow)?,
                     )
                 };
-                match storage {
-                    None => value,
-                    Some(storage) => {
+                match data_type {
+                    DataType::Struct(fields) => {
+                        let storage = storage.ok_or(Error::InvalidRow)?;
                         let storage = Arc::new(Int32Array::new(
                             ScalarBuffer::new(storage.seal(), 0, len),
                             None,
                         ));
                         Arc::new(
                             StructArray::try_new(
-                                encoding.stored_fields(),
+                                fields.clone(),
                                 vec![value, storage],
                                 parent_nulls,
                             )
                             .map_err(|_| Error::InvalidRow)?,
                         )
                     }
+                    _ => value,
                 }
             }
+            _ => return Err(Error::TypeMismatch.into()),
         };
         Ok(Vector::Array(array))
     }
@@ -642,16 +594,12 @@ fn downcast<T: Array + 'static>(array: &dyn Array) -> Result<&T, Error> {
     array.as_any().downcast_ref().ok_or(Error::TypeMismatch)
 }
 
-fn binary(array: &dyn Array, index: usize, encoding: Encoding) -> Result<&[u8], Error> {
-    if encoding.offset_width() == 4 {
-        Ok(downcast::<BinaryArray>(array)?.value(index))
-    } else {
-        Ok(downcast::<LargeBinaryArray>(array)?.value(index))
-    }
-}
-
-fn byte_field(array: &dyn Array, index: usize, encoding: Encoding) -> Result<(&[u8], i32), Error> {
-    if matches!(encoding, Encoding::StoredBytes { .. }) {
+fn byte_field<'a>(
+    array: &'a dyn Array,
+    index: usize,
+    data_type: &DataType,
+) -> Result<(&'a [u8], i32), Error> {
+    let (array, data_type, width) = if let DataType::Struct(fields) = data_type {
         let [value, storage] = downcast::<StructArray>(array)?.columns() else {
             return Err(Error::InvalidRow);
         };
@@ -659,10 +607,16 @@ fn byte_field(array: &dyn Array, index: usize, encoding: Encoding) -> Result<(&[
         if width == i32::MIN {
             return Err(Error::InvalidRow);
         }
-        Ok((binary(value.as_ref(), index, encoding)?, width))
+        (value.as_ref(), fields[0].data_type(), width)
     } else {
-        Ok((binary(array, index, encoding)?, 0))
-    }
+        (array, data_type, 0)
+    };
+    let bytes = match data_type {
+        DataType::Binary => downcast::<BinaryArray>(array)?.value(index),
+        DataType::LargeBinary => downcast::<LargeBinaryArray>(array)?.value(index),
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok((bytes, width))
 }
 
 pub(super) fn bytes<'a>(
@@ -676,16 +630,16 @@ pub(super) fn bytes<'a>(
     if array.data_type() == &DataType::Null || array.is_null(index) {
         return Ok(None);
     }
-    let encoding = Encoding::for_type(declaration)?;
-    match encoding {
-        Encoding::StoredBytes { .. } | Encoding::Bytes { .. } => {
-            byte_field(array, index, encoding).map(|(value, _)| Some(value))
-        }
-        Encoding::Record => {
-            ScalarValue::column_record_payload(declaration, binary(array, index, encoding)?)
-                .map(Some)
-        }
-        _ => Err(Error::TypeMismatch),
+    let base = declaration.base_type();
+    if base.is_decimal() {
+        return Err(Error::TypeMismatch);
+    }
+    // VectorRef validated the array against the declaration at construction.
+    let (payload, _) = byte_field(array, index, array.data_type())?;
+    if has_raw_bytes(base) {
+        Ok(Some(payload))
+    } else {
+        ScalarValue::column_record_payload(declaration, payload).map(Some)
     }
 }
 
@@ -700,28 +654,29 @@ pub(super) fn read(
     if array.data_type() == &DataType::Null || array.is_null(index) {
         return Ok(ScalarValue::NULL);
     }
-    let encoding = Encoding::for_type(declaration)?;
-    Ok(match encoding {
-        Encoding::Null => return Err(Error::TypeMismatch),
-        Encoding::Bool => ScalarValue::boolean(downcast::<BooleanArray>(array)?.value(index)),
-        Encoding::Signed16 => ScalarValue::smallint(downcast::<Int16Array>(array)?.value(index)),
-        Encoding::Signed32 => ScalarValue::integer(downcast::<Int32Array>(array)?.value(index)),
-        Encoding::Signed64 => ScalarValue::bigint(downcast::<Int64Array>(array)?.value(index)),
-        Encoding::Float32 => ScalarValue::float(downcast::<Float32Array>(array)?.value(index)),
-        Encoding::Float64 => ScalarValue::double(downcast::<Float64Array>(array)?.value(index)),
-        Encoding::Enum => ScalarValue::named_enum(
+    let data_type = arrow_data_type(declaration);
+    Ok(match data_type {
+        DataType::Boolean => ScalarValue::boolean(downcast::<BooleanArray>(array)?.value(index)),
+        DataType::Int16 => ScalarValue::smallint(downcast::<Int16Array>(array)?.value(index)),
+        DataType::Int32 => ScalarValue::integer(downcast::<Int32Array>(array)?.value(index)),
+        DataType::Int64 => ScalarValue::bigint(downcast::<Int64Array>(array)?.value(index)),
+        DataType::Float32 => ScalarValue::float(downcast::<Float32Array>(array)?.value(index)),
+        DataType::Float64 => ScalarValue::double(downcast::<Float64Array>(array)?.value(index)),
+        DataType::UInt32 => ScalarValue::named_enum(
             declaration.base_type(),
             Oid(downcast::<UInt32Array>(array)?.value(index)),
         )?,
-        Encoding::StoredBytes { .. } | Encoding::Bytes { .. } => {
-            let (value, width) = byte_field(array, index, encoding)?;
-            ScalarValue::from_column_bytes(declaration, value, width)?
+        DataType::Binary | DataType::LargeBinary | DataType::Struct(_) => {
+            let (payload, width) = byte_field(array, index, data_type)?;
+            let base = declaration.base_type();
+            if has_raw_bytes(base) {
+                ScalarValue::from_column_bytes(declaration, payload, width)?
+            } else if base.is_decimal() {
+                ScalarValue::decode_column_numeric(declaration, payload)?
+            } else {
+                ScalarValue::decode_column_record(declaration, payload)?
+            }
         }
-        Encoding::Numeric => {
-            ScalarValue::decode_column_numeric(declaration, binary(array, index, encoding)?)?
-        }
-        Encoding::Record => {
-            ScalarValue::decode_column_record(declaration, binary(array, index, encoding)?)?
-        }
+        _ => return Err(Error::TypeMismatch),
     })
 }

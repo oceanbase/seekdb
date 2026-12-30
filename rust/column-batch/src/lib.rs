@@ -62,9 +62,7 @@ impl Vector {
     fn matches(&self, declaration: &SqlType, physical_len: usize) -> bool {
         match self {
             Self::Array(array) => {
-                array.len() == physical_len
-                    && arrow_data_type(declaration)
-                        .is_ok_and(|expected| &expected == array.data_type())
+                array.len() == physical_len && arrow_data_type(declaration) == array.data_type()
             }
             Self::Constant(value) => value.validate_type(declaration).is_ok(),
         }
@@ -201,12 +199,17 @@ impl DataChunk {
     /// Additional storage held when a consumer queues this chunk. The
     /// vector cache already accounts for Arrow data and selection buffers.
     pub fn retained_metadata_bytes(&self) -> usize {
-        let slots = self.columns.capacity().saturating_mul(size_of::<Vector>())
+        let slots = self
+            .columns
+            .capacity()
+            .saturating_mul(size_of::<Vector>())
             .saturating_add(self.aliases.capacity().saturating_mul(size_of::<usize>()));
-        self.columns.iter().fold(slots, |bytes, vector| match vector {
-            Vector::Constant(value) => bytes.saturating_add(value.retained_payload_bytes()),
-            Vector::Array(_) => bytes,
-        })
+        self.columns
+            .iter()
+            .fold(slots, |bytes, vector| match vector {
+                Vector::Constant(value) => bytes.saturating_add(value.retained_payload_bytes()),
+                Vector::Array(_) => bytes,
+            })
     }
 
     /// Physical payload for this batch. Repeated projection slots

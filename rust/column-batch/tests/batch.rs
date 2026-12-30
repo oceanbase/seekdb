@@ -439,8 +439,8 @@ fn stored_offsets_follow_the_declaration_across_all_null_batches() {
         (Oid::TEXT.sql_type(), DataType::LargeBinary),
         (SqlType::varbinary(3), DataType::Binary),
     ] {
-        let wanted = arrow_data_type(&declaration).unwrap();
-        let DataType::Struct(fields) = &wanted else {
+        let wanted = arrow_data_type(&declaration);
+        let DataType::Struct(fields) = wanted else {
             panic!("missing storage fields")
         };
         assert_eq!(fields[0].data_type(), &expected);
@@ -452,7 +452,7 @@ fn stored_offsets_follow_the_declaration_across_all_null_batches() {
             let Vector::Array(array) = writer.seal().unwrap() else {
                 panic!("missing array")
             };
-            assert_eq!(array.data_type(), &wanted);
+            assert_eq!(array.data_type(), wanted);
             assert_eq!(array.null_count(), size);
         }
     }
@@ -461,7 +461,8 @@ fn stored_offsets_follow_the_declaration_across_all_null_batches() {
 
 #[test]
 fn projected_types_round_trip_through_slices_and_sparse_materialization() {
-    use column_batch::arrow_data_type;
+    use arrow_schema::DataType;
+    use column_batch::{arrow_data_type, VectorRef};
     use sql_types::SqlType;
 
     let cache = VectorCache::new(8192);
@@ -488,7 +489,23 @@ fn projected_types_round_trip_through_slices_and_sparse_materialization() {
         let Vector::Array(array) = column else {
             panic!("materialized column is missing")
         };
-        assert_eq!(array.data_type(), &arrow_data_type(&declaration).unwrap());
+        assert_eq!(array.data_type(), arrow_data_type(&declaration));
+        // These declarations have the same physical type but expose different
+        // SQL payloads after a slice and a sparse copy.
+        let base = declaration.base_type();
+        if matches!(base.oid(), Oid::NUMERIC | Oid::VARBIT | Oid::RECORD_ARRAY) {
+            assert_eq!(array.data_type(), &DataType::LargeBinary);
+            let view = VectorRef::new(column, &declaration, &RowSet::All, 2).unwrap();
+            if base.is_decimal() {
+                assert!(view.bytes(0).is_err());
+            } else {
+                assert_eq!(view.bytes(0).unwrap(), value.as_bytes().unwrap());
+            }
+            assert_eq!(
+                view.read(1).unwrap().record_array_types(),
+                value.record_array_types()
+            );
+        }
         for i in 0..2 {
             assert_eq!(
                 column.read(&declaration, i).unwrap(),
@@ -536,6 +553,11 @@ fn projected_types_round_trip_through_slices_and_sparse_materialization() {
         };
         round_trip(declaration, value);
     }
+    let records = SqlType::domain(Oid(80003), Oid::RECORD_ARRAY.sql_type()).unwrap();
+    round_trip(
+        records,
+        ScalarValue::record_array(b"{1}".as_slice().into(), vec![Oid::INT4.sql_type()]),
+    );
     let declaration = SqlType::named_enum(Oid(80001), [(Oid(80002), "blue".into())]).unwrap();
     let value = ScalarValue::named_enum(&declaration, Oid(80002)).unwrap();
     round_trip(declaration, value);
@@ -558,11 +580,11 @@ fn imports_check_the_declared_type_and_storage_marker_before_use() {
     assert!(batch.replace(&layout, 1, [wrong], RowSet::All).is_err());
     assert_eq!(batch.logical_len(), 0);
     let declaration = Oid::TEXT.sql_type();
-    let DataType::Struct(fields) = arrow_data_type(&declaration).unwrap() else {
+    let DataType::Struct(fields) = arrow_data_type(&declaration) else {
         panic!("expected storage fields")
     };
     let malformed = Vector::Array(Arc::new(StructArray::new(
-        fields,
+        fields.clone(),
         vec![
             Arc::new(LargeBinaryArray::from(vec![b"x".as_slice()])),
             Arc::new(Int32Array::from(vec![i32::MIN])),
