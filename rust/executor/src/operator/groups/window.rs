@@ -397,7 +397,7 @@ impl WindowStream {
                 expressions,
                 ..
             } => {
-                let ordered = crate::operator::projection::ordered_transition(input, expressions);
+                let ordered = crate::operator::order::ordered_transition(input, expressions);
                 let state = WindowState::Aggregates(Box::new(Aggregates::new(
                     expressions,
                     budget,

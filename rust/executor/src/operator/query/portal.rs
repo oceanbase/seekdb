@@ -51,7 +51,7 @@ impl<
     ) -> Self {
         let delivery = if super::batch::Order::bind(&plan.root).operators {
             Delivery::Row
-        } else if crate::operator::projection::ordered_stream(&plan.root) {
+        } else if crate::operator::order::ordered_stream(&plan.root) {
             Delivery::Stream
         } else {
             Delivery::Batch
@@ -73,7 +73,7 @@ impl<
         parameters: Vec<ScalarValue>,
         memory: &MemoryBudget,
     ) -> Self {
-        let ordered = crate::operator::projection::needs_row_order(&plan.root);
+        let ordered = crate::operator::order::needs_row_order(&plan.root);
         Self::open(
             plan,
             parameters,

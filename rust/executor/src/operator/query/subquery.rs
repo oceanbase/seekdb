@@ -279,7 +279,7 @@ impl Filter {
             input,
             reusable,
             ordered: !reusable
-                || crate::operator::projection::ordered_probe(outer, predicates, test),
+                || crate::operator::order::ordered_probe(outer, predicates, test),
             index: None,
             workspace: ExpressionWorkspace::default(),
             decision: None,

@@ -29,7 +29,7 @@ type Entry = (i64, usize, Vec<ScalarValue>);
 // A blocking parent may request a full batch even if its own consumer needs
 // one row. Check the child independently before increasing its demand.
 pub(super) fn build_request<T, I>(input: &Operator<T, I>, max: NonZeroUsize) -> NonZeroUsize {
-    if crate::operator::projection::needs_row_order(input) {
+    if crate::operator::order::needs_row_order(input) {
         NonZeroUsize::MIN
     } else {
         max
@@ -85,7 +85,7 @@ pub(super) fn join_input<'a, R: StatementReader>(
                     | JoinMethod::RecordMerge { .. } | JoinMethod::OrderedFull { .. }
                     | JoinMethod::MergeRightAnti { .. }, ..
             });
-            if probe && crate::operator::projection::ordered_join_input(&plan.root) {
+            if probe && crate::operator::order::ordered_join_input(&plan.root) {
                 let child = derived_context(ctx);
                 let request = build_request(&plan.root, NonZeroUsize::new(64).unwrap());
                 let mut chunks = Vec::new();

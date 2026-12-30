@@ -759,3 +759,27 @@ CREATE TEMP TABLE wide_probe(k int PRIMARY KEY, pad text);
 INSERT INTO wide_probe VALUES (1, repeat('x', 1048576));
 SELECT i, (SELECT w.xmin::text FROM wide_probe w WHERE w.k <= i LIMIT 1) IS NOT NULL AS found
 FROM generate_series(0, 2) AS g(i) ORDER BY i;
+
+-- A nonunique index probe must deliver the first match to the volatile
+-- projection before the next residual predicate fails.
+CREATE TEMP TABLE probe_left(k int PRIMARY KEY);
+CREATE TEMP TABLE probe_right(id int PRIMARY KEY, k int);
+INSERT INTO probe_left VALUES (1);
+INSERT INTO probe_right VALUES (1,1),(2,1);
+INSERT INTO probe_right SELECT i,i FROM generate_series(3,3000) g(i);
+CREATE INDEX probe_right_k ON probe_right(k);
+ANALYZE probe_left;
+ANALYZE probe_right;
+CREATE SEQUENCE probe_effect;
+SET enable_hashjoin = off;
+SET enable_mergejoin = off;
+BEGIN;
+DECLARE indexed NO SCROLL CURSOR FOR
+  SELECT r.id, nextval('probe_effect') FROM probe_left l JOIN probe_right r
+    ON l.k = r.k AND 7/(l.k+1-r.id) <> 0;
+--error 22012
+FETCH 2 FROM indexed;
+ROLLBACK;
+SELECT nextval('probe_effect') AS after_probe;
+RESET enable_hashjoin;
+RESET enable_mergejoin;

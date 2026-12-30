@@ -39,12 +39,13 @@ pub(super) struct Order {
     consumer: bool,
     callback: bool,
     labels: bool,
+    stream_first: bool,
 }
 
 impl Order {
     pub(super) fn bind<T, I>(root: &physical_plan::Operator<T, I>) -> Self {
-        let operators = crate::operator::projection::needs_row_order(root);
-        let consumer = operators || crate::operator::projection::ordered_consumer(root);
+        let operators = crate::operator::order::needs_row_order(root);
+        let consumer = operators || crate::operator::order::ordered_consumer(root);
         // Text encoding resolves symbolic OIDs against the current session.
         // Deliver the row before later effects can change its search path.
         use sql_types::Oid;
@@ -65,12 +66,13 @@ impl Order {
                         | Oid::REGDICTIONARY
                 )
             });
-        let callback = consumer || crate::operator::projection::ordered_callback(root);
+        let callback = consumer || crate::operator::order::ordered_callback(root);
         Self {
             operators: operators || labels,
             consumer,
             callback,
             labels,
+            stream_first: crate::operator::order::stream_first(root),
         }
     }
 }
@@ -110,6 +112,15 @@ impl<'a, E: From<ReadInterruption> + From<physical_expr::Error>> QueryBatches<'a
 
     pub fn requires_ordered_callback(&self) -> bool {
         self.order.callback
+    }
+
+    /// Initial demand for a live result stream. Subsequent pulls use its normal limit.
+    pub fn initial_demand(&self, limit: NonZeroUsize) -> NonZeroUsize {
+        if self.order.stream_first {
+            NonZeroUsize::MIN
+        } else {
+            limit
+        }
     }
 
     pub fn layout(&self) -> &RowLayout {

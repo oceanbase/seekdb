@@ -172,8 +172,8 @@ impl GroupStream {
                 let consume_all = max < INPUT_BATCH
                     && keys.is_empty()
                     && sets.is_empty()
-                    && !crate::operator::projection::needs_row_order(input)
-                    && !crate::operator::projection::ordered_transition(input, expressions);
+                    && !crate::operator::order::needs_row_order(input)
+                    && !crate::operator::order::ordered_transition(input, expressions);
                 let source = Input {
                     child,
                     layout: input_layout,

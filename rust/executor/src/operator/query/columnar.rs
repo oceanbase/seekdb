@@ -919,9 +919,9 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 // Each arm can publish a successful prefix before its next
                 // pull fails. Preserve this boundary even with a fused LIMIT.
                 let ordered = if !inputs.emitting {
-                    crate::operator::projection::needs_row_order(child)
+                    crate::operator::order::needs_row_order(child)
                 } else {
-                    crate::operator::projection::ordered_stream(child)
+                    crate::operator::order::ordered_stream(child)
                 };
                 let request = if ordered { NonZeroUsize::MIN } else { limit };
                 // Skipped arms and siblings past a LIMIT never need a workspace.

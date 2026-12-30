@@ -349,18 +349,7 @@ impl<'a> Calls<'a> {
         let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         self.evaluate(|eval| {
             plan.execute(parameters, self.access, control, eval, |mut batches| {
-                // A scan can fill a whole batch on its first pull.
-                // Deliver the first native computation before asking for more,
-                // so the protocol can flush a result even if a later row fails.
-                // Guest calls keep the original domain of the first batch.
-                use physical_plan::{OperatorKind, Projection, ProjectionItem};
-                let stream_first = matches!(&plan.root().kind,
-                    OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }
-                    if matches!(input.kind, OperatorKind::FunctionScan { input: None, .. } | OperatorKind::Scan { .. })
-                        && items.iter().any(|item| matches!(item, ProjectionItem::Compute { .. }))
-                        && !items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if expr.calls_wasm()
-                            || (matches!(input.kind, OperatorKind::Scan { .. }) && !expr.independent()))));
-                let mut demand = if stream_first { std::num::NonZeroUsize::MIN } else { limit };
+                let mut demand = batches.initial_demand(limit);
                 let mut chunk = column_batch::DataChunk::default();
                 while batches.next(demand, &mut chunk)? {
                     deliver(&chunk)?;

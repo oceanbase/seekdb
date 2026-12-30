@@ -388,7 +388,7 @@ impl<
                 let bound = ctx.control.sort_bound;
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Sort(child(input, ctx)?, Box::new(Sort::new(ctx.memory, *presorted, *window_order,
-                    bound, crate::operator::projection::needs_row_order(input))))
+                    bound, crate::operator::order::needs_row_order(input))))
             }
             N { kind: OperatorKind::Aggregate { input, .. } | OperatorKind::SetOp { input, .. }, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
@@ -807,7 +807,7 @@ impl<
                 Self::Page { child: child(input), state: None }
             }
             N { kind: OperatorKind::Sort { input, presorted, window_order, .. }, .. } => {
-                Self::Sort(child(input), Box::new(Sort::new(memory, *presorted, *window_order, None, crate::operator::projection::needs_row_order(input))))
+                Self::Sort(child(input), Box::new(Sort::new(memory, *presorted, *window_order, None, crate::operator::order::needs_row_order(input))))
             }
             N { kind: OperatorKind::WindowRows { input, .. }
                 | OperatorKind::WindowAggregates { input, .. }, .. } => Self::Window(child(input), None),

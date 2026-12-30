@@ -19,6 +19,7 @@ pub use retrieval::{CandidateLookup, FulltextSource};
 
 mod access;
 mod projection;
+mod order;
 mod groups;
 mod query;
 mod sort;
