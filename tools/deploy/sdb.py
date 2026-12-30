@@ -191,13 +191,15 @@ def command_wait_ready(args):
 
     while time.monotonic() < deadline:
         try:
-            managed_pid = inspect_instance_process(base_dir, expected_binary)
+            managed_pid = inspect_instance_process(base_dir, expected_binary, deadline)
         except (OSError, RuntimeError) as exc:
             _error("managed seekdb process is unavailable: {}".format(exc))
             return 1
 
         remaining = deadline - time.monotonic()
-        attempt_timeout = min(CLIENT_ATTEMPT_TIMEOUT, max(remaining, 0.001))
+        if remaining <= 0:
+            break
+        attempt_timeout = min(CLIENT_ATTEMPT_TIMEOUT, remaining)
         try:
             result = subprocess.run(
                 command,
@@ -213,18 +215,25 @@ def command_wait_ready(args):
             return 1
 
         if result is not None and result.returncode == 0:
-            if managed_pid is None:
-                try:
-                    managed_pid = inspect_instance_process(base_dir, expected_binary)
-                except (OSError, RuntimeError) as exc:
-                    _error("managed seekdb process is unavailable: {}".format(exc))
-                    return 1
-            if managed_pid is None:
+            if time.monotonic() >= deadline:
+                break
+            # The managed process may have exited or restarted during SELECT 1.
+            try:
+                current_pid = inspect_instance_process(base_dir, expected_binary, deadline)
+            except (OSError, RuntimeError) as exc:
+                _error("managed seekdb process is unavailable: {}".format(exc))
+                return 1
+            if time.monotonic() >= deadline:
+                break
+            if current_pid is None:
                 _error(
                     "endpoint {}:{} responded without a managed seekdb process".format(
                         args.host, args.port
                     )
                 )
+                return 1
+            if managed_pid is not None and current_pid != managed_pid:
+                _error("managed seekdb process changed during readiness check")
                 return 1
             print("ready")
             return 0
@@ -268,7 +277,7 @@ def wait_process_exit(pid, timeout):
     return not process_exists(pid)
 
 
-def read_process_arguments(pid):
+def read_process_arguments(pid, deadline=None):
     if os.name == "nt":
         raise RuntimeError("Windows is not supported yet")
 
@@ -283,17 +292,24 @@ def read_process_arguments(pid):
             if argument
         ]
 
+    timeout = PROCESS_QUERY_TIMEOUT
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise RuntimeError("timed out inspecting the seekdb process")
     try:
         result = subprocess.run(
             ["ps", "-p", str(pid), "-ww", "-o", "args="],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=PROCESS_QUERY_TIMEOUT,
+            timeout=timeout,
             universal_newlines=True,
             check=False,
         )
     except FileNotFoundError:
         raise RuntimeError("ps is required to inspect the seekdb process")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("timed out inspecting the seekdb process")
     if result.returncode != 0 or not result.stdout.strip():
         return None
     try:
@@ -302,8 +318,8 @@ def read_process_arguments(pid):
         raise RuntimeError("failed to parse process {} arguments: {}".format(pid, exc))
 
 
-def process_matches_instance(pid, base_dir, expected_binary):
-    arguments = read_process_arguments(pid)
+def process_matches_instance(pid, base_dir, expected_binary, deadline=None):
+    arguments = read_process_arguments(pid, deadline)
     if not arguments:
         return False
 
@@ -319,7 +335,7 @@ def process_matches_instance(pid, base_dir, expected_binary):
     return executable == expected_binary.resolve() and expected_base_dir in arguments
 
 
-def inspect_instance_process(base_dir, expected_binary):
+def inspect_instance_process(base_dir, expected_binary, deadline=None):
     pid_file = base_dir / "run" / "seekdb.pid"
     try:
         pid_text = pid_file.read_text(encoding="utf-8").strip()
@@ -337,7 +353,7 @@ def inspect_instance_process(base_dir, expected_binary):
 
     if not process_exists(pid):
         raise RuntimeError("seekdb pid={} is not running".format(pid))
-    if not process_matches_instance(pid, base_dir, expected_binary):
+    if not process_matches_instance(pid, base_dir, expected_binary, deadline):
         raise RuntimeError("pid={} does not match this seekdb instance".format(pid))
     return pid
 
