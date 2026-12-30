@@ -167,6 +167,15 @@ impl Reservation {
         Ok(())
     }
 
+    /// The caller accounts for the row directory separately from each payload.
+    pub fn retain_row(&mut self, row: &Vec<ScalarValue>) -> Result<(), MemoryLimit> {
+        self.grow(row_bytes(row))
+    }
+
+    pub fn release_row(&mut self, row: &Vec<ScalarValue>) {
+        self.release(row_bytes(row));
+    }
+
     pub fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }

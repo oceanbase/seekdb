@@ -88,9 +88,18 @@ retain the snapshot, parameters and [execution state](../../../rust/executor/src
 between requests. A forward fetch releases batches after delivery while
 preserving the row identity required by `CURRENT OF`. Scrollable cursors
 keep rows for repositioning. A locking cursor acquires row locks as it
-advances. A limited PostgreSQL Execute can suspend and resume a read.
-For `RETURNING`, the write finishes once and the portal delivers the
-remaining results on subsequent requests.
+advances, including locks introduced by a view. After acquiring a lock,
+the reader checks the key against the cursor snapshot. If another
+transaction committed an update or deletion, the cursor fails with
+`40001` even at `READ COMMITTED`. Replaying the query could repeat effects
+or previously delivered rows.
+
+A limited PostgreSQL `Execute` can suspend and resume a read. For
+`RETURNING` and writable CTEs, the command runs to completion once.
+Its result moves into the portal with the saved display names. Suspended
+portals share [session memory accounting](../../../rust/executor/src/operator/memory.rs).
+Delivery releases each row's payload. Completion, closing the portal or
+ending the transaction releases the remaining storage.
 
 [WASM functions](../../../rust/wasm-runtime/src/core.rs) receive compact
 segments of selected rows in a fixed-size wasm32 memory. When planning a

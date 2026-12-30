@@ -535,7 +535,7 @@ impl QueryHandler {
         output.set_format(&session);
         let mut execute = |session: &mut Session, values: &[ScalarValue]| {
             let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
-            session.query(sql.as_bytes(), parameters, failed, None, |columns, row, names| {
+            session.query(sql.as_bytes(), parameters, failed, |columns, row, names| {
                 output.write(columns, row, names)
             })
         };

@@ -1430,6 +1430,7 @@ impl Session {
         &mut self,
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
+        result_portal: Option<&mut super::cursor::BoundOutput<'_>>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
@@ -1443,8 +1444,8 @@ impl Session {
             Ok((result, labels, notices))
         })?;
         self.publish_settings(result.settings)?;
-        if let Some((columns, rows)) = result.returned {
-            super::emit_materialized(emit, &columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
+        if let Some(rows) = result.returned {
+            super::cursor::BoundOutput::deliver(result_portal, emit, rows, labels)?;
         }
         Ok((result.reply, notices))
     }

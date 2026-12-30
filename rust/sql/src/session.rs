@@ -995,7 +995,15 @@ impl Session {
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
-        result_portal: Option<&str>,
+        emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        self.query_to(query, prepared, failed_transaction, None, emit)
+    }
+
+    fn query_to(
+        &mut self, query: &[u8], prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        failed_transaction: bool,
+        result_portal: Option<&mut cursor::BoundOutput<'_>>,
         mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
@@ -1230,7 +1238,7 @@ impl Session {
                                 let rows = self.explain_query(query, prepared, options)?;
                                 return self.emit_rows(rows, &mut emit);
                             }
-                            return self.materialized_query(query, prepared, &mut emit);
+                            return self.materialized_query(query, prepared, result_portal, &mut emit);
                         }
                         let types = statement.metadata.binding_parameters();
                         if let Some(options) = explain {
@@ -1285,7 +1293,7 @@ impl Session {
                     Statement::Write(write) => {
                         self.mode_fixed = true;
                         statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
-                        self.write(write, Some((&statement.metadata, &values)), &mut emit)
+                        self.write(write, Some((&statement.metadata, &values)), result_portal, &mut emit)
                             .map(|(reply, _)| reply)
                             .map_err(|err| parsed.locate(err))
                     }
@@ -1371,7 +1379,7 @@ impl Session {
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 if options.analyze && query.node.as_query().is_none() {
                     self.mode_fixed = true;
-                    self.write(query.analyzed_write(options), prepared, &mut emit)
+                    self.write(query.analyzed_write(options), prepared, result_portal, &mut emit)
                         .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
                 } else {
                     let rows = self.explain_query(query, prepared, options).map_err(|err| parsed.locate(err))?;
@@ -1379,10 +1387,10 @@ impl Session {
                 }
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
-                self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
+                self.materialized_query(query, prepared, result_portal, &mut emit).map_err(|err| parsed.locate(err))
             }
             Statement::Select { query, explain: None } if result_portal.is_some() => {
-                let name = result_portal.ok_or_else(sql_error::invalid_row)?;
+                let name = result_portal.ok_or_else(sql_error::invalid_row)?.name;
                 let (metadata, values) = prepared.ok_or_else(sql_error::invalid_parameters)?;
                 self.open_bound_read(name, query, metadata, values).map_err(|err| parsed.locate(err))?;
                 Ok(Reply::Rows)
@@ -1397,7 +1405,7 @@ impl Session {
                 self.mode_fixed = true;
                 let positioned = self.positioned_write(write.node)?;
                 let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
-                self.write(write, prepared, &mut emit).map(|(reply, _)| reply)
+                self.write(write, prepared, result_portal, &mut emit).map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),
@@ -1428,6 +1436,7 @@ impl Session {
         &mut self,
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        result_portal: Option<&mut cursor::BoundOutput<'_>>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
@@ -1441,7 +1450,7 @@ impl Session {
             let labels = write::returning_labels(access, Some(&rows))?;
             Ok((rows, labels))
         })?;
-        emit_materialized(emit, &columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
+        cursor::BoundOutput::deliver(result_portal, emit, (columns, rows), labels)?;
         Ok(Reply::Rows)
     }
 

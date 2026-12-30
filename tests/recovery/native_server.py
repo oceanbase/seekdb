@@ -1363,6 +1363,34 @@ def check_portal_lifetime(sock, reader):
            insert, bind_frame(b"write_page", b"changed"), execute_frame(b"changed", 1), sync)
     expect([(b"D", wire_values([b"8"])), (b"C", b"INSERT 0 2\0"), active],
            execute_frame(b"changed"), sync)
+    cte = parse_frame(b"cte_page", b"WITH saved AS (INSERT INTO returned_once VALUES (11),(22) "
+                      b"RETURNING id) SELECT id FROM saved ORDER BY id")
+    expect([parsed, bound, (b"D", wire_values([b"11"])), suspended, active],
+           cte, bind_frame(b"cte_page", b"saved"), execute_frame(b"saved", 1), sync)
+    expect([(b"D", wire_values([b"22"])), (b"C", b"SELECT 1\0"), active], execute_frame(b"saved"), sync)
+    expect([(b"C", b"SELECT 0\0"), active], execute_frame(b"saved", 2), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A zero-column SELECT still has a row count and a resumable position.
+    empty = parse_frame(b"zero_cols", b"SELECT FROM generate_series(1,2)")
+    empty_row = (b"D", wire_values([]))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"SELECT 1\0"), idle],
+           empty, bind_frame(b"zero_cols"), execute_frame(max_rows=1), execute_frame(), sync)
+
+    # Each paused result owns a 13 MiB value. A fifth cannot fit in the
+    # shared 64 MiB allowance. Closing a portal must return its capacity.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"BEGIN; CREATE TEMP TABLE mem_portal(id int)\0"))
+    payload = parse_frame(b"payload", b"INSERT INTO mem_portal VALUES (0),(1) "
+                          b"RETURNING repeat('x',id*13*1024*1024)")
+    expect([parsed, active], payload, sync)
+    held = [bound, (b"D", wire_values([b""])), suspended, active]
+    for name in (b"p1", b"p2", b"p3", b"p4"):
+        expect(held, bind_frame(b"payload", name), execute_frame(name, 1), sync)
+    expect([closed, active], frame(b"C", b"Pp1\0"), sync)
+    expect(held, bind_frame(b"payload", b"p5"), execute_frame(b"p5", 1), sync)
+    expect([bound, (b"E", b"53200"), failed],
+           bind_frame(b"payload", b"p6"), execute_frame(b"p6", 1), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
     # A direct Execute starts a new timeout window after the client was idle.
@@ -1385,12 +1413,14 @@ def check_portal_lifetime(sock, reader):
     expect([parsed, active], labels, sync)
     first_label = (b"D", wire_values([b"start", b"wire_path.item2"]))
     last_label = (b"D", wire_values([b"wire_path", None]))
-    for size in (0, 1, 2):
+    for size, page_rows in (
+        (0, [first_label, last_label, (b"C", b"SELECT 2\0")]),
+        (1, [first_label, suspended]),
+        (2, [first_label, last_label, suspended]),
+    ):
         expect([(b"C", b"SET\0"), active], frame(b"Q", b"SET LOCAL search_path=public\0"))
         portal = b"names" + str(size).encode()
-        page_rows = [first_label, suspended] if size == 1 else [first_label, last_label]
-        page_end = [suspended] if size == 2 else [(b"C", b"SELECT 2\0")] if size == 0 else []
-        expect([bound, *page_rows, *page_end, active], bind_frame(b"labels", portal), execute_frame(portal, size), sync)
+        expect([bound, *page_rows, active], bind_frame(b"labels", portal), execute_frame(portal, size), sync)
         if size == 1:
             expect([last_label, (b"C", b"SELECT 1\0"), active], execute_frame(portal), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)

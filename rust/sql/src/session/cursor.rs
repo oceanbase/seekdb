@@ -280,12 +280,54 @@ enum State {
 
 // Commands such as RETURNING execute exactly once. Only completed rows
 // may survive a pause, together with the labels from their statement.
-#[derive(Default)]
+pub(super) struct BoundOutput<'a> {
+    pub(super) name: &'a str,
+    completed: Option<(Vec<Vec<ScalarValue>>, super::SavedLabels)>,
+}
+
+impl BoundOutput<'_> {
+    pub(super) fn deliver(
+        portal: Option<&mut Self>, emit: &mut impl FnMut(
+            &[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>,
+        ) -> error::Result<()>,
+        (columns, rows): super::QueryRows, labels: super::SavedLabels,
+    ) -> error::Result<()> {
+        if let Some(portal) = portal {
+            // Bind already owns the validated result descriptor. Move the
+            // materialized rows into the portal without cloning their values.
+            portal.completed = Some((rows, labels));
+            Ok(())
+        } else {
+            super::emit_materialized(emit, &columns, rows, ObjectNames::new(Some(super::Labels::Saved(&labels))))
+        }
+    }
+}
+
 struct BufferedResult {
-    columns: Vec<crate::SelectColumn>,
-    rows: std::collections::VecDeque<Vec<ScalarValue>>,
+    rows: std::vec::IntoIter<Vec<ScalarValue>>,
     labels: Option<super::SavedLabels>,
     command: Option<Reply>,
+    held: executor::Reservation,
+}
+
+impl BufferedResult {
+    fn fetch(
+        &mut self, columns: &[crate::SelectColumn], max_rows: i32,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Option<Reply>> {
+        let names = ObjectNames::new(self.labels.as_ref().map(super::Labels::Saved));
+        let mut count = 0;
+        while max_rows == 0 || count < max_rows {
+            let Some(row) = self.rows.next() else {
+                if count == 0 { emit(columns, None, names)?; }
+                return Ok(self.command.take());
+            };
+            emit(columns, Some(&row), names)?;
+            self.held.release_row(&row);
+            count += 1;
+        }
+        Ok(None)
+    }
 }
 
 impl Portal {
@@ -564,22 +606,43 @@ impl Session {
                 self.implicit_block = true;
             }
             self.with_portal(name, |session, values| {
-                let mut buffered = BufferedResult::default();
-                let reply = session.query(statement.sql.as_bytes(), Some((&statement.metadata, values)), false,
-                    Some(name), |columns, row, names| {
-                        if buffered.columns.is_empty() {
-                            buffered.columns = columns.to_vec();
-                            if let Some(super::Labels::Saved(labels)) = names.labels {
-                                buffered.labels = Some(labels.clone());
-                            }
+                let mut output = BoundOutput { name, completed: None };
+                let mut held = session.memory.reserve();
+                let mut rows = Vec::new();
+                let mut labels = None;
+                let reply = session.query_to(statement.sql.as_bytes(), Some((&statement.metadata, values)), false,
+                    Some(&mut output), |_, row, names| {
+                        // Utility commands can produce rows directly.
+                        if let (None, Some(super::Labels::Saved(saved))) = (&labels, names.labels) {
+                            labels = Some(saved.clone());
                         }
-                        if let Some(row) = row { buffered.rows.push_back(row.to_vec()); }
+                        if let Some(row) = row {
+                            held.reserve_slot(&mut rows)?;
+                            let row = row.to_vec();
+                            held.retain_row(&row)?;
+                            rows.push(row);
+                        }
                         Ok(())
                     })?;
                 let portal = session.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
                 if matches!(portal.state, State::Executing) {
-                    buffered.command = Some(reply);
-                    portal.state = State::Buffered(Box::new(buffered));
+                    if let Some((completed, saved)) = output.completed {
+                        held.grow(completed.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()))?;
+                        for row in &completed { held.retain_row(row)?; }
+                        rows = completed;
+                        labels = Some(saved);
+                    }
+                    if let Some(saved) = &labels {
+                        for (key, value) in &saved.objects {
+                            held.grow(std::mem::size_of_val(key) + std::mem::size_of_val(value) + value.capacity())?;
+                        }
+                        for (key, value) in &saved.records {
+                            held.grow(std::mem::size_of_val(key) + std::mem::size_of_val(value) + value.capacity() * size_of::<sql_types::Oid>())?;
+                        }
+                    }
+                    portal.state = State::Buffered(Box::new(BufferedResult {
+                        rows: rows.into_iter(), labels, command: Some(reply), held,
+                    }));
                 }
                 Ok(())
             })?;
@@ -588,17 +651,13 @@ impl Session {
         }
         let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
         if let State::Buffered(result) = &mut portal.state {
-            let names = ObjectNames::new(result.labels.as_ref().map(super::Labels::Saved));
-            let mut count = 0;
-            while max_rows == 0 || count < max_rows {
-                let Some(row) = result.rows.pop_front() else {
-                    if count == 0 { emit(&result.columns, None, names)?; }
-                    return Ok(result.command.take());
-                };
-                emit(&result.columns, Some(&row), names)?;
-                count += 1;
+            let reply = result.fetch(&statement.metadata.columns, max_rows, &mut emit);
+            if !matches!(reply, Ok(None)) {
+                // The wire store tracks completion. Release even the row
+                // directory and saved labels now, without waiting for Close.
+                portal.state = if reply.is_ok() { State::Bound(Vec::new()) } else { State::Failed };
             }
-            return Ok(None);
+            return reply;
         }
         let (_, suspended) = self.fetch_portal(name, max_rows, &mut emit)?;
         Ok((!suspended).then_some(Reply::Rows))
