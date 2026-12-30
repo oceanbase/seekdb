@@ -37,6 +37,7 @@ use crate::system_view;
 mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
+mod batches;
 pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
@@ -66,12 +67,13 @@ use point_reads::PointReads;
 #[derive(Clone, Copy)]
 pub struct ObjectNames<'a> {
     labels: Option<Labels<'a>>,
+    pending: Option<&'a functions::AttemptSettings>,
     binary_cursor: bool,
 }
 
 impl<'a> ObjectNames<'a> {
     fn new(labels: Option<Labels<'a>>) -> Self {
-        Self { labels, binary_cursor: false }
+        Self { labels, pending: None, binary_cursor: false }
     }
 
     /// A binary SQL cursor supplies the default for simple-query FETCH.
@@ -127,7 +129,11 @@ impl ObjectNames<'_> {
             }
         }
         match self.labels.ok_or_else(sql_error::invalid_row)? {
-            Labels::Live(access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
+            Labels::Live(access) => {
+                let pending = self.pending.or(access.statement_settings).map(|settings| settings.borrow());
+                let resolver = access.runtime_resolver(pending.as_deref().and_then(Option::as_deref))?;
+                Ok(resolver.object_name(kind, catalog::Oid(id))?)
+            }
             Labels::Saved(map) => map.objects.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
         }
     }
@@ -144,35 +150,9 @@ pub enum Reply {
     Rows,
 }
 
-// Bound the input and output rows held before the next socket write.
-// Large or unknown payloads and ordered diagnostics stay row-at-a-time.
-fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
-    const MAX_ROWS: usize = 1024;
-    const MEMORY_BUDGET: usize = 64 * 1024;
-    let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
-        return Ok(NonZeroUsize::MIN);
-    };
-    let relation = access.resolve(table)?;
-    let layout = relation.codec().layout();
-    let mut row_bytes = 2 * size_of::<Vec<ScalarValue>>();
-    for column in layout
-        .columns()
-        .iter()
-        .chain(plan.columns().iter().map(|c| &c.descriptor))
-    {
-        let declaration = &column.sql_type;
-        row_bytes = row_bytes.saturating_add(size_of::<ScalarValue>());
-        if declaration.is_text() || declaration.is_binary_string() {
-            let Some(payload) = declaration.max_bytes() else {
-                return Ok(NonZeroUsize::MIN);
-            };
-            row_bytes = row_bytes.saturating_add(payload as usize);
-        } else if declaration.is_decimal() {
-            return Ok(NonZeroUsize::MIN);
-        }
-    }
-    Ok(NonZeroUsize::new((MEMORY_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN))
-}
+// The consumer supplies a row ceiling. Sources choose their initial
+// request, and writers can deliver earlier based on observed payloads.
+const OUTPUT_BATCH_ROWS: NonZeroUsize = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
@@ -1483,7 +1463,7 @@ impl Session {
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            let limit = output_batch_size(plan, access)?;
+            let limit = OUTPUT_BATCH_ROWS;
             let mut rows = Vec::new();
             let mut retained = 0;
             functions.evaluate(|eval| {
@@ -1538,7 +1518,9 @@ impl Session {
             functions.run_read(plan, parameters, control, mode, |batch| {
                 records.validate_live(access)?;
                 let output = functions.output_columns(columns, &batch)?;
-                emit(&output, batch, ObjectNames::new(Some(Labels::Live(access))))
+                let mut names = ObjectNames::new(Some(Labels::Live(access)));
+                names.pending = Some(functions.attempt());
+                emit(&output, batch, names)
             })?;
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };

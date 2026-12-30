@@ -53,7 +53,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                 if let Some(id) = args[1].enum_member() {
                     args[1] = text(id.0.to_string());
                 }
-                return call.context().services.call(search(Oid::TEXT_ARRAY), &args);
+                return call.context().call_service(search(Oid::TEXT_ARRAY), &args);
             }
             search(array.domain_array_storage().unwrap_or(array.oid()))
         }
@@ -66,12 +66,12 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                 args.push(value.clone());
             }
             let variadic = call.info.description.variadic_array;
-            return call.context().services.call(SessionFunction::HashPartition { variadic }, &args);
+            return call.context().call_service(SessionFunction::HashPartition { variadic }, &args);
         }
         SessionFunction::JsonBuild { object, binary } => {
             // Report an unmatched key before attempting any key conversion.
             if object && !call.arguments().len().is_multiple_of(2) {
-                return call.context().services.call(function, call.arguments());
+                return call.context().call_service(function, call.arguments());
             }
             let mut values = Vec::with_capacity(call.arguments().len());
             for (i, value) in call.arguments().iter().enumerate() {
@@ -87,15 +87,15 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                 } else {
                     SessionFunction::ToJson(ty)
                 };
-                values.push(call.context().services.call(conversion, std::slice::from_ref(value))?);
+                values.push(call.context().call_service(conversion, std::slice::from_ref(value))?);
             }
-            return call.context().services.call(function, &values);
+            return call.context().call_service(function, &values);
         }
         _ => function,
     };
-    let services = call.context().services;
+    let context = call.context();
     let Some(start) = function.variadic_start() else {
-        return services.call(function, call.arguments());
+        return context.call_service(function, call.arguments());
     };
     let mut arguments = call.arguments().to_vec();
     for (index, value) in arguments.iter_mut().enumerate().skip(start) {
@@ -112,7 +112,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         )?;
         *value = text(output);
     }
-    services.call(function, &arguments)
+    context.call_service(function, &arguments)
 }
 
 pub(crate) fn serial_sequence(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

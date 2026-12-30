@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Window output slots are reserved by projection and populated in place.
+use physical_plan::OperatorKind;
 use super::aggregate::Origins;
 use super::{
     expressions, sort_keys, Access, Description, Input, Label, Node, Operator, Slots, Source,
@@ -152,7 +153,7 @@ impl<'a> Description<'a> {
         outer: Option<&Slots>,
     ) -> Option<Input> {
         let (layout, partition, peers, conditions, rows, frame, aggregates, outputs) = match node {
-            Node::WindowAggregates {
+            Node { kind: OperatorKind::WindowAggregates {
                 input_layout,
                 partition,
                 peers,
@@ -160,7 +161,7 @@ impl<'a> Description<'a> {
                 expressions,
                 outputs,
                 ..
-            } => (
+            }, .. } => (
                 input_layout,
                 partition,
                 peers,
@@ -170,7 +171,7 @@ impl<'a> Description<'a> {
                 expressions.as_slice(),
                 outputs.as_slice(),
             ),
-            Node::WindowRows {
+            Node { kind: OperatorKind::WindowRows {
                 input_layout,
                 partition,
                 peers,
@@ -178,7 +179,7 @@ impl<'a> Description<'a> {
                 outputs,
                 frame,
                 ..
-            } => {
+            }, .. } => {
                 let (aggs, dest) = frame.as_ref().map_or((&[][..], &[][..]), |f| {
                     (f.expressions.as_slice(), f.outputs.as_slice())
                 });

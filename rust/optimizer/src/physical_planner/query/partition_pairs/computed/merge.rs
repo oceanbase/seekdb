@@ -14,6 +14,7 @@
 
 //! Merge paths for aligned expression partitions. Build explicit input
 //! sorts so the key ordering is available to subsequent merge joins.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::SortKey;
 
@@ -32,7 +33,7 @@ pub(in super::super) fn sort<T, I>(
     columns: &[ColumnDesc],
     slot: InputSlot,
 ) -> Node<T, I> {
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(node),
         input_layout: Arc::new(RowLayout::new(columns.to_vec())),
         keys: vec![SortKey {
@@ -43,7 +44,7 @@ pub(in super::super) fn sort<T, I>(
         }],
         presorted: 0,
         window_order: false,
-    }
+    })
 }
 
 pub(in super::super) fn join<T, I>(
@@ -53,7 +54,7 @@ pub(in super::super) fn join<T, I>(
     keys: (InputSlot, InputSlot),
     output: JoinOutput,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: inner,
@@ -69,7 +70,7 @@ pub(in super::super) fn join<T, I>(
             output,
             predicates: Default::default(),
         },
-    }
+    })
 }
 
 // (A LEFT B) RIGHT C can start with C LEFT A. Only the surviving A
@@ -113,8 +114,8 @@ pub(super) fn preserved<T, I>(
         .chain(0..k.0)
         .map(|s| Item::Forward(InputSlot(s)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(result),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }

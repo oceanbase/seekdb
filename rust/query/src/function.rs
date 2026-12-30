@@ -128,7 +128,14 @@ pub enum FunctionBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         insert: Option<Box<AtomicInsert>>,
     },
-    Wasm { result: Oid, library: String, digest: [u8; 32] },
+    Wasm {
+        result: Oid,
+        library: String,
+        digest: [u8; 32],
+        /// Set only after validating the export against the module digest.
+        #[serde(default)]
+        independent: bool,
+    },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block {
         result: Oid,

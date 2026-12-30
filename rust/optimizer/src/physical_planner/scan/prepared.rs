@@ -15,6 +15,7 @@
 //! Parameter-sensitive equality scans. The session owns cache policy
 //! and snapshot access. Only the optimizer selects and installs a path.
 
+use physical_plan::OperatorKind;
 use physical_plan::{
     IndexSearch, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
 };
@@ -67,16 +68,16 @@ fn simple_scan<T, I>(
     aggregate: bool,
 ) -> Option<(&T, &mut ScanAccess<I>)> {
     match node {
-        Operator::Aggregate { input, keys, .. } if keys.is_empty() && !aggregate => {
+        Operator { kind: OperatorKind::Aggregate { input, keys, .. }, .. } if keys.is_empty() && !aggregate => {
             simple_scan(input, true)
         }
-        Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
+        Operator { kind: OperatorKind::Projection { input, .. }, .. } | Operator { kind: OperatorKind::Filter { input, .. }, .. } => {
             simple_scan(input, aggregate)
         }
-        Operator::Scan {
+        Operator { kind: OperatorKind::Scan {
             table,
             access: path @ ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } => Some((table, path)),
+        }, .. } => Some((table, path)),
         _ => None,
     }
 }

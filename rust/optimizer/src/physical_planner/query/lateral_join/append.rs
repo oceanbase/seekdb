@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Parameter dependencies of UNION ALL branches in lateral joins.
+use physical_plan::OperatorKind;
 use super::*;
 use dependent::{simple, strict, unrestricted};
 
@@ -30,13 +31,13 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
     // single bound row can be tested without reading another input.
     let mut pending = Vec::new();
     for child in children {
-        let Node::Projection { input, expressions } = child else {
+        let Node { kind: OperatorKind::Projection { input, expressions }, .. } = child else {
             return None;
         };
         let Projection::Expressions { items, memo_slots: 0, .. } = expressions else {
             return None;
         };
-        if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+        if !matches!(&**input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. })) {
             return None;
         }
         let expr = match items.as_slice() {
@@ -63,11 +64,11 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
         ));
     }
     for (input, check) in pending {
-        let source = std::mem::replace(input.as_mut(), Node::OneRow);
-        **input = Node::Filter {
+        let source = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
+        **input = Node::draft(OperatorKind::Filter {
             input: Box::new(source),
             predicates: physical_expr::ExpressionGroup::predicates(vec![check]),
-        };
+        });
     }
     Some(())
 }
@@ -79,12 +80,12 @@ fn branches<'a, T, I>(
     &'a mut [Node<T, I>],
     &'a mut JoinCondition<T, I>,
 )> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -96,17 +97,17 @@ fn branches<'a, T, I>(
     {
         return None;
     }
-    let Node::Append { children } = &mut plan.root else {
+    let Node { kind: OperatorKind::Append { children }, .. } = &mut plan.root else {
         return None;
     };
     Some((outer, children, condition))
 }
 
 pub(in super::super) fn filter<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Option<()> {
-    let Node::Projection { input: source, .. } = root else {
+    let Node { kind: OperatorKind::Projection { input: source, .. }, .. } = root else {
         return None;
     };
-    let Node::Filter { input, predicates } = source.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = source.as_mut() else {
         return None;
     };
     let [test] = predicates.as_slice() else {
@@ -122,12 +123,12 @@ pub(in super::super) fn filter<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) 
     // hash chains in bucket order before evaluating its dependent branches.
     if let (
         [left, right],
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             inner: Inner::Table(_),
             method,
             condition,
             ..
-        },
+        }, .. },
     ) = (prefix, outer)
     {
         if matches!(method, JoinMethod::Hash { .. })
@@ -142,7 +143,7 @@ pub(in super::super) fn filter<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) 
             }
         }
     }
-    **source = std::mem::replace(input.as_mut(), Node::OneRow);
+    **source = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
     Some(())
 }
 
@@ -164,22 +165,22 @@ fn shift<T, I>(
     };
     let mut pending = Vec::new();
     for child in children {
-        let Node::Projection { input, expressions } = child else {
+        let Node { kind: OperatorKind::Projection { input, expressions }, .. } = child else {
             return None;
         };
         let Projection::Expressions { items, memo_slots: 0, .. } = expressions else {
             return None;
         };
-        let Node::Filter { input, predicates } = input.as_mut() else {
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else {
             return None;
         };
-        let Node::BindOuter { input } = input.as_ref() else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
             return None;
         };
         if !(if result {
-            matches!(**input, Node::OneRow)
+            matches!(**input, Node { kind: OperatorKind::OneRow, .. })
         } else {
-            matches!(**input, Node::Scan { .. })
+            matches!(**input, Node { kind: OperatorKind::Scan { .. }, .. })
         }) {
             return None;
         }
@@ -238,25 +239,25 @@ pub(in super::super) fn buffer<T, I>(
     mut columns: Vec<sql_types::ColumnDesc>,
 ) -> Option<()> {
     let [a, b, _, _] = slots else { return None };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Table(_),
         condition: prefix,
         method: JoinMethod::NestedLoop { probe: None },
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
-    if !matches!(**driver, Node::Scan { .. })
+    if !matches!(**driver, Node { kind: OperatorKind::Scan { .. }, .. })
         || !unrestricted(prefix)
         || columns.len() != b.len()
         || !condition.lateral
@@ -276,7 +277,7 @@ pub(in super::super) fn buffer<T, I>(
     }
     let check = remap(test, &|i| i.checked_sub(skip))?;
     let (scan, children, c) = branches(&mut plan.root)?;
-    if !matches!(scan, Node::Scan { .. })
+    if !matches!(scan, Node { kind: OperatorKind::Scan { .. }, .. })
         || c.parent_width != skip + b.len()
         || !c.predicates.is_empty()
     {
@@ -289,21 +290,21 @@ pub(in super::super) fn buffer<T, I>(
         col.nullable = true;
         col
     }));
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method,
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         condition: mut prefix,
         method: strategy,
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
@@ -311,18 +312,18 @@ pub(in super::super) fn buffer<T, I>(
         null_width: columns.len(),
     };
     prefix.reuse = InnerReuse::Materialize;
-    let branch = Node::Join {
-        outer: Box::new(Node::Scan {
+    let branch = Node::draft(OperatorKind::Join {
+        outer: Box::new(Node::draft(OperatorKind::Scan {
             table,
             access: physical_plan::ScanAccess::Table(super::super::PrimaryScan::Serial(
                 super::super::PrimaryKeySelection::Full,
             )),
-        }),
+        })),
         inner,
         condition,
         method,
-    };
-    *root = Node::Join {
+    });
+    *root = Node::draft(OperatorKind::Join {
         outer,
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: branch,
@@ -330,6 +331,6 @@ pub(in super::super) fn buffer<T, I>(
         })),
         condition: prefix,
         method: strategy,
-    };
+    });
     Some(())
 }

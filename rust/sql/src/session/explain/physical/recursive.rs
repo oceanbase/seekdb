@@ -14,6 +14,7 @@
 
 //! A recursive node owns its queue and fixed-table access. Only the
 //! anchor is a separate physical child in the executor.
+use physical_plan::OperatorKind;
 use super::{
     expressions, Access, Algorithm, Description, Edge, Input, Label, Node, Operator, Origins, Plan,
     Role, Runtime, Slots, Source, Step,
@@ -155,7 +156,7 @@ impl<'a> Description<'a> {
         inputs: &mut Vec<Input>,
         outer: Option<&Slots>,
     ) -> Option<Input> {
-        let Node::Recursive {
+        let Node { kind: OperatorKind::Recursive {
             lookup,
             joined,
             distinct,
@@ -164,7 +165,7 @@ impl<'a> Description<'a> {
             traversal,
             parent_width,
             ..
-        } = node
+        }, .. } = node
         else {
             return None;
         };

@@ -14,6 +14,7 @@
 
 //! Narrow a LEFT JOIN chain with a range scan and use its surviving
 //! prefix to parameterize the last scan or an entire inner join group.
+use physical_plan::OperatorKind;
 use super::{access, lateral_join, LogicalPlan, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
@@ -74,7 +75,7 @@ pub(super) fn candidate(
 }
 
 fn forward<T, I>(node: Node<T, I>, start: usize, n: usize) -> Node<T, I> {
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(node),
         expressions: Projection::from_items(
             (start..start + n)
@@ -82,11 +83,11 @@ fn forward<T, I>(node: Node<T, I>, start: usize, n: usize) -> Node<T, I> {
                 .collect(),
             0,
         ),
-    }
+    })
 }
 
 fn scan<T, I>(table: T, index: I, slot: InputSlot) -> Node<T, I> {
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary {
             index,
@@ -96,7 +97,7 @@ fn scan<T, I>(table: T, index: I, slot: InputSlot) -> Node<T, I> {
                 covered: false,
             },
         },
-    }
+    })
 }
 
 fn eligible<T, I>(c: &JoinCondition<T, I>) -> bool {
@@ -115,7 +116,7 @@ fn single<T, I>(
     on: &[Predicate],
     columns: &[catalog_types::Column],
 ) {
-    let Node::IndexNestedLoopJoin(j) = node else {
+    let Node { kind: OperatorKind::IndexNestedLoopJoin(j), .. } = node else {
         return;
     };
     if on.is_empty()
@@ -169,20 +170,20 @@ fn single<T, I>(
     else {
         return;
     };
-    let Node::IndexNestedLoopJoin(j) = std::mem::replace(node, Node::OneRow) else {
+    let Node { kind: OperatorKind::IndexNestedLoopJoin(j), .. } = std::mem::replace(node, Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
     let input = scan(j.inner.table, j.inner.index, j.outer_slot);
-    let filter = Node::Filter {
-        input: Box::new(Node::BindOuter {
+    let filter = Node::draft(OperatorKind::Filter {
+        input: Box::new(Node::draft(OperatorKind::BindOuter {
             input: Box::new(input),
-        }),
+        })),
         predicates: physical_expr::ExpressionGroup::predicates(local),
-    };
+    });
     let mut condition = j.condition;
     condition.predicates = physical_expr::ExpressionGroup::predicates(other);
     condition.lateral = true;
-    *node = Node::Join {
+    *node = Node::draft(OperatorKind::Join {
         outer: j.outer,
         condition,
         inner: Inner::Query(Box::new(PhysicalPlan {
@@ -190,7 +191,7 @@ fn single<T, I>(
             output: RowLayout::new(layout),
         })),
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
 }
 
 fn binding(
@@ -224,31 +225,31 @@ pub(super) fn bind<C: PlanCatalog>(
         single(node, slots, prefix, on, columns);
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(pair),
         condition,
         method,
         ..
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
     if slots.len() != prefix + 2 || !eligible(condition) || condition.predicates.len() != on.len() {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(b),
         condition: local,
         ..
-    } = &pair.root
+    }, .. } = &pair.root
     else {
         return Ok(());
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table: a,
         access: ScanAccess::Table(_),
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return Ok(());
     };
@@ -296,33 +297,33 @@ pub(super) fn bind<C: PlanCatalog>(
             .filter(|(k, _)| *k != i && *k != j)
             .map(|(_, p)| p.clone()),
     );
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(b),
         condition: mut local,
         ..
-    } = std::mem::replace(&mut pair.root, Node::OneRow)
+    }, .. } = std::mem::replace(&mut pair.root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Scan { table: a, .. } = *outer else {
+    let Node { kind: OperatorKind::Scan { table: a, .. }, .. } = *outer else {
         unreachable!()
     };
     let n = slots[prefix].len();
     let layout = RowLayout::new(pair.output.columns()[n..].to_vec());
     local.predicates = physical_expr::ExpressionGroup::predicates(tests);
     local.reuse = InnerReuse::Scan;
-    let branch = Node::Join {
-        outer: Box::new(Node::BindOuter {
+    let branch = Node::draft(OperatorKind::Join {
+        outer: Box::new(Node::draft(OperatorKind::BindOuter {
             input: Box::new(scan(a, first.storage, u)),
-        }),
+        })),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: scan(b, second.storage, v),
             output: layout,
         })),
         condition: local,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     pair.root = forward(branch, width, pair.output.columns().len());
     condition.predicates = Default::default();
     condition.lateral = true;

@@ -14,6 +14,7 @@
 
 //! Split unordered collection aggregates at a heap scan. Keep SQL evaluation
 //! that needs a session, including anonymous row construction, on the leader.
+use physical_plan::OperatorKind;
 use super::{AggregateExpr as Agg, Node, PlanCatalog};
 use physical_plan::{Projection, ProjectionItem, ScanAccess};
 use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
@@ -45,10 +46,10 @@ fn safe(expr: &PhysicalExpr) -> bool {
 }
 
 fn simple<T, I>(node: &Node<T, I>) -> Option<&T> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -67,37 +68,37 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
     catalog: &C,
 ) -> Result<(), C::Error> {
     match node {
-        Node::Projection { input, .. }
-        | Node::ProjectSet { input, .. }
-        | Node::Sort { input, .. }
-        | Node::Aggregate { input, .. }
-        | Node::Filter { input, .. }
-        | Node::Limit { input, .. } => rewrite(input, catalog)?,
+        Node { kind: OperatorKind::Projection { input, .. }, .. }
+        | Node { kind: OperatorKind::ProjectSet { input, .. }, .. }
+        | Node { kind: OperatorKind::Sort { input, .. }, .. }
+        | Node { kind: OperatorKind::Aggregate { input, .. }, .. }
+        | Node { kind: OperatorKind::Filter { input, .. }, .. }
+        | Node { kind: OperatorKind::Limit { input, .. }, .. } => rewrite(input, catalog)?,
         _ => return Ok(()),
     }
     // A sorted group emits rows in key order. A prefix projection can
     // forward that order unchanged through an expanded view.
-    if let Node::Sort {
+    if let Node { kind: OperatorKind::Sort {
         input,
         keys,
         presorted: 0,
         window_order: false,
         ..
-    } = node
+    }, .. } = node
     {
         if grouped_in_order(input, keys) {
-            *node = *std::mem::replace(input, Box::new(Node::OneRow));
+            *node = *std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
         }
         return Ok(());
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         hashed,
         input_layout,
         keys,
         sets,
         expressions,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
@@ -115,34 +116,34 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
     }) {
         // Anonymous records have no transferable descriptor. Gather the
         // projected base columns and construct each record in the parent.
-        if let Node::Projection { input: source, .. } = &mut **input {
+        if let Node { kind: OperatorKind::Projection { input: source, .. }, .. } = &mut **input {
             if let Some(table) = simple(source) {
                 if let Some(scan) = catalog.parallel_scan(table, false, false, 1)? {
-                    let child = std::mem::replace(source, Box::new(Node::OneRow));
-                    **source = Node::Gather {
+                    let child = std::mem::replace(source, Box::new(Node::draft(OperatorKind::OneRow)));
+                    **source = Node::draft(OperatorKind::Gather {
                         mode: physical_plan::GatherMode::Ranges,
                         input: child,
                         splits: scan.splits,
                         leader_end: None,
                         keys: vec![],
-                    };
+                    });
                 }
             }
         }
         return Ok(());
     }
     let source = match &**input {
-        Node::Sort {
+        Node { kind: OperatorKind::Sort {
             input, keys: order, ..
-        } if order.len() == keys.len() => &**input,
+        }, .. } if order.len() == keys.len() => &**input,
         source => source,
     };
     let (table, append) = if let Some(table) = simple(source) {
         (table, None)
-    } else if let Node::Projection {
+    } else if let Node { kind: OperatorKind::Projection {
         input, expressions: Projection::Expressions { items, .. },
-    } = source {
-        let Node::Append { children } = &**input else { return Ok(()) };
+    }, .. } = source {
+        let Node { kind: OperatorKind::Append { children }, .. } = &**input else { return Ok(()) };
         if !keys.is_empty() || !expressions.iter().all(|e| matches!(e, Agg::Call(_)))
             || items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if !safe(expr))) {
             return Ok(());
@@ -264,63 +265,63 @@ pub(in crate::physical_planner::query) fn rewrite<C: PlanCatalog>(
         }
     };
     let index = match source {
-        Node::Projection { expressions: Projection::Expressions { items, .. }, .. }
+        Node { kind: OperatorKind::Projection { expressions: Projection::Expressions { items, .. }, .. }, .. }
             if !is_append && keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
                 [ProjectionItem::Forward(slot)] => catalog.parallel_aggregate_index(table, slot.0, &mut scan)?,
                 _ => None,
             },
         _ => None,
     };
-    let mut source = std::mem::replace(input, Box::new(Node::OneRow));
-    if let Node::Sort { input, .. } = *source {
+    let mut source = std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
+    if let Node { kind: OperatorKind::Sort { input, .. }, .. } = *source {
         source = input;
     }
-    if let (Some(index), Node::Projection { input, .. }) = (index, &mut *source) {
-        if let Node::Scan { access, .. } = &mut **input {
+    if let (Some(index), Node { kind: OperatorKind::Projection { input, .. }, .. }) = (index, &mut *source) {
+        if let Node { kind: OperatorKind::Scan { access, .. }, .. } = &mut **input {
             *access = ScanAccess::Secondary { index, key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
                 heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
             }) };
         }
     }
     *hashed = !keys.is_empty();
-    let local = Node::Aggregate {
+    let local = Node::draft(OperatorKind::Aggregate {
         input: source,
         input_layout: input_layout.clone(),
         hashed: *hashed,
         keys: std::mem::replace(keys, final_keys),
         sets: vec![],
         expressions: partial,
-    };
-    **input = Node::Gather {
+    });
+    **input = Node::draft(OperatorKind::Gather {
         mode: physical_plan::GatherMode::Ranges,
         input: Box::new(local),
         splits: scan.splits,
         leader_end: scan.leader_end,
         keys: vec![],
-    };
+    });
     *expressions = combine;
     *input_layout = RowLayout::new(columns).into();
     Ok(())
 }
 
 fn grouped_in_order<T, I>(mut node: &Node<T, I>, order: &[physical_plan::SortKey]) -> bool {
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(width),
-    } = node
+    }, .. } = node
     {
         if order.iter().any(|key| key.slot.0 >= *width) {
             return false;
         }
         node = input;
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         keys,
         sets,
         expressions,
         hashed: false,
         ..
-    } = node
+    }, .. } = node
     else {
         return false;
     };

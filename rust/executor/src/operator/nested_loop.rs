@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::operator::query::{Pull, Run};
-use crate::operator::memory::{row_bytes, MemoryBudget};
+use crate::operator::memory::{row_bytes, MemoryBudget, RowHandoff};
 use physical_plan::JoinOutput;
 use crate::operator::{BatchSource, MemoryLimit};
 use physical_expr::{Error, InputSlot};
@@ -147,75 +147,125 @@ impl<S> JoinState<S> {
 /// RIGHT and FULL need a stable identity for every right row, including
 /// duplicates and NULL keys. Materialize that side once under the query
 /// budget. Only rows passing the complete ON predicate count as matches.
-pub(super) fn preserve_right<E: From<Error> + From<MemoryLimit>>(
-    outer: &mut Pull<'_, E>,
-    mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-    mut stats: Option<&mut (usize, crate::operator::ProbeStats)>,
-    left_width: usize,
-    right_width: Option<usize>,
-    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
-) -> Result<(), E> {
-    let mut saved = budget.reserve();
-    let mut inner = Vec::new();
-    while let Some(row) = next()? {
-        saved.grow(row_bytes(&row).saturating_add(size_of::<(Vec<ScalarValue>, bool)>()))?;
-        inner.push((row, false));
+pub(super) struct Preserved {
+    inner: Vec<(Vec<ScalarValue>, bool)>,
+    saved: crate::operator::memory::Reservation,
+    reservation: crate::operator::memory::Reservation,
+    held: Option<Vec<ScalarValue>>,
+    matched: bool,
+    cursor: usize,
+    draining: bool,
+}
+
+impl Preserved {
+    pub(super) fn build<E: From<MemoryLimit>>(
+        mut next: impl FnMut() -> Result<Option<Vec<ScalarValue>>, E>,
+        budget: &MemoryBudget,
+    ) -> Result<Self, E> {
+        let mut saved = budget.reserve();
+        let mut inner = Vec::new();
+        while let Some(row) = next()? {
+            saved.reserve_slot(&mut inner)?;
+            saved.grow(row_bytes(&row))?;
+            inner.push((row, false));
+        }
+        Ok(Self {
+            inner, saved, reservation: budget.reserve(),
+            held: None, matched: false, cursor: 0, draining: false,
+        })
     }
-    if let Some((stored, _)) = &mut stats { *stored = inner.len(); }
-    let mut reservation = budget.reserve();
-    let mut held = None;
-    let mut matched = false;
-    let mut cursor = 0;
-    let mut draining = false;
-    run(&mut |limit| {
-        let mut batch = Vec::new();
-        while batch.len() < limit.get() {
-            if draining {
-                let Some((right, seen)) = inner.get_mut(cursor) else { break };
-                cursor += 1;
-                if !*seen {
+
+    pub(super) fn len(&self) -> usize { self.inner.len() }
+
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        outer: &mut Pull<'_, E>,
+        mut stats: Option<&mut crate::operator::ProbeStats>,
+        left_width: usize,
+        output: JoinOutput,
+        limit: NonZeroUsize,
+        handoff: &RowHandoff,
+        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
+        let Self { inner, saved, reservation, held, matched, cursor, draining } = self;
+        let right_width = match output {
+            JoinOutput::PreserveLeft { null_width } => Some(null_width),
+            JoinOutput::Matches => None,
+            JoinOutput::Anti | JoinOutput::Semi => return Err(Error::InvalidProgram.into()),
+        };
+        let mut delivered = 0;
+        let mut uses_outer = false;
+        crate::operator::Scan(|| loop {
+            if *draining {
+                let Some((right, seen)) = inner.get_mut(*cursor) else { return Ok(None) };
+                let mut right = std::mem::take(right);
+                let emit = !*seen;
+                if emit {
+                    delivered += 1;
+                    handoff.transfer(saved, row_bytes(&right), delivered)?;
+                } else {
+                    saved.release(row_bytes(&right));
+                }
+                *cursor += 1;
+                if *cursor == inner.len() {
+                    *inner = Vec::new();
+                    saved.resize(0)?;
+                }
+                if emit {
                     let mut row = vec![ScalarValue::NULL; left_width];
-                    row.append(right);
-                    batch.push(row);
+                    row.append(&mut right);
+                    return Ok(Some(row));
                 }
                 continue;
             }
             if held.is_none() {
                 let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
-                    draining = true;
-                    cursor = 0;
+                    *draining = true;
+                    *cursor = 0;
+                    // Pack matches before retiring their shared build rows.
+                    if delivered != 0 { return Ok(None); }
                     continue;
                 };
                 if rows.len() != 1 || rows[0].len() != left_width {
                     return Err(Error::InvalidRow.into());
                 }
                 reservation.resize(row_bytes(&rows[0]))?;
-                if let Some((_, read)) = &mut stats { read.loops += 1; }
-                held = rows.pop();
-                cursor = 0;
-                matched = false;
+                if let Some(read) = &mut stats { read.loops += 1; }
+                *held = rows.pop();
+                uses_outer = false;
+                *cursor = 0;
+                *matched = false;
             }
-            if let Some((right, seen)) = inner.get_mut(cursor) {
-                if let Some((_, read)) = &mut stats { read.rows += 1; }
-                cursor += 1;
+            if let Some((right, seen)) = inner.get_mut(*cursor) {
+                if let Some(read) = &mut stats { read.rows += 1; }
+                *cursor += 1;
                 let mut row = held.as_ref().unwrap().clone();
                 row.extend(right.iter().cloned());
                 if accept(&row)? {
-                    matched = true;
+                    *matched = true;
                     *seen = true;
-                    batch.push(row);
+                    delivered += 1;
+                    uses_outer = true;
+                    if *cursor == inner.len() {
+                        *held = None;
+                        handoff.transfer(reservation, reservation.bytes(), delivered)?;
+                    }
+                    return Ok(Some(row));
                 }
             } else {
                 let mut row = held.take().unwrap();
-                reservation.resize(0)?;
-                if let Some(width) = right_width.filter(|_| !matched) {
+                let padding = right_width.filter(|_| !*matched);
+                if uses_outer || padding.is_some() {
+                    handoff.transfer(reservation, reservation.bytes(), delivered + usize::from(padding.is_some()))?;
+                } else {
+                    reservation.resize(0)?;
+                }
+                if let Some(width) = padding {
+                    delivered += 1;
                     row.resize(left_width + width, ScalarValue::NULL);
-                    batch.push(row);
+                    return Ok(Some(row));
                 }
             }
-        }
-        Ok((!batch.is_empty()).then_some(batch))
-    })
+        }).next_batch(limit)
+    }
 }

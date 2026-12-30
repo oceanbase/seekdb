@@ -24,11 +24,13 @@ pub struct RowExpression {
     evaluate:
         Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
+    independent: bool,
 }
 
 impl RowExpression {
     pub fn new(
         heap_bytes: usize,
+        independent: bool,
         evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue>
             + Send
             + Sync
@@ -36,9 +38,14 @@ impl RowExpression {
     ) -> Self {
         Self {
             owner: None,
+            independent,
             heap_bytes: heap_bytes + size_of_val(&evaluate),
             evaluate: Box::new(evaluate),
         }
+    }
+
+    pub fn independent(&self) -> bool {
+        self.independent
     }
 
     pub fn with_owner(mut self, owner: Option<&str>) -> Self {

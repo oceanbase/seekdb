@@ -39,19 +39,41 @@ pub(super) use large_object::Descriptors;
 mod range;
 mod sequence;
 
-fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]) -> error::Result<Vec<Option<String>>> {
-    if input.is_null() { return Ok(Vec::new()); }
-    let input = text_arg(input)?;
-    let delimiter = (!delimiter.is_null()).then(|| text_arg(delimiter)).transpose()?;
-    let null = rest.first().filter(|arg| !arg.is_null()).map(text_arg).transpose()?;
-    let part = |s: &str| (Some(s) != null).then(|| s.to_owned());
-    let elements = match delimiter {
-        _ if input.is_empty() => Vec::new(),
-        None => input.char_indices().map(|(i, c)| part(&input[i..i+c.len_utf8()])).collect(),
-        Some("") => vec![part(input)],
-        Some(separator) => input.split(separator).map(part).collect(),
-    };
-    Ok(elements)
+// Keep a single source and a byte position, including the empty field
+// after a trailing delimiter. Only the array form collects all elements.
+fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue],
+    charge: Option<Box<dyn column_batch::CapacityReservation>>)
+    -> error::Result<impl Iterator<Item = Option<String>> + use<>> {
+    let input = if input.is_null() { String::new() } else { text_arg(input)?.to_owned() };
+    let delimiter = (!delimiter.is_null()).then(|| text_arg(delimiter)).transpose()?.map(str::to_owned);
+    let null = rest.first().filter(|arg| !arg.is_null()).map(text_arg).transpose()?.map(str::to_owned);
+    let mut start = (!input.is_empty()).then_some(0);
+    let mut source = start.map(|_| (input, delimiter, null, charge));
+    Ok(std::iter::from_fn(move || {
+        let position = start.take()?;
+        let (input, delimiter, null, _) = source.as_ref()?;
+        let remaining = &input[position..];
+        let part = match delimiter.as_deref() {
+            None => {
+                let width = remaining.chars().next()?.len_utf8();
+                start = (width < remaining.len()).then_some(position + width);
+                &remaining[..width]
+            }
+            Some("") => remaining,
+            Some(separator) => match remaining.split_once(separator) {
+                None => remaining,
+                Some((part, _)) => {
+                    start = Some(position + part.len() + separator.len());
+                    part
+                }
+            },
+        };
+        let result = (Some(part) != null.as_deref()).then(|| part.to_owned());
+        // A portal can suspend after precisely the last field without
+        // asking the iterator for EOF. Release its input at that point.
+        if start.is_none() { source = None; }
+        Some(result)
+    }))
 }
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
@@ -110,10 +132,10 @@ pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
 impl ExecutionServices for StoredCalls<'_> {
     fn session_value(&self, function: SessionFunction, args: &[ScalarValue])
         -> Option<Result<ScalarValue, FunctionError>> {
-        Some(self.call(function, args))
+        Some(self.invoke_row(function, args, None))
     }
 
-    fn call(&self, function: SessionFunction, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+    fn invoke_row(&self, function: SessionFunction, args: &[ScalarValue], _caller: Option<&FunctionContext<'_>>) -> Result<ScalarValue, FunctionError> {
         match (function, args) {
             (SessionFunction::User, []) => self.0.map(system_view::text).ok_or(FunctionError::MissingInput),
             (SessionFunction::CurrentSetting, [name])
@@ -192,18 +214,32 @@ enum ViewFilter {
 mod routine;
 pub(crate) type AttemptSettings = RefCell<Option<Box<SessionSettings>>>;
 
+/// A portal owns its guest instances across service borrows. No caller,
+/// statement context or writable buffer can survive suspension here.
+#[derive(Default)]
+pub(super) struct GuestInstances(std::collections::BTreeMap<Oid, wasm::BoundExecution>);
+
+/// Retain only the last namespace used by this execution attempt. Other
+/// settings can change without invalidating the procedure name index.
+struct PendingLabels {
+    path: Vec<String>,
+    user: String,
+    labels: Arc<ProcedureLabels>,
+}
+
 pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
-    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
+    wasm: RefCell<std::collections::BTreeMap<Oid, wasm::BoundExecution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
     namespace: OnceCell<Option<String>>,
     labels: OnceCell<Arc<ProcedureLabels>>,
+    pending_labels: RefCell<Option<PendingLabels>>,
     service_error: RefCell<Option<error::Error>>,
     pending: AttemptSettings,
     shared: Option<&'a AttemptSettings>,
@@ -218,7 +254,25 @@ pub(super) struct Calls<'a> {
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
 
+/// Type input can recurse through records, domains and JSON fields. Keep
+/// callback state on this invocation, never on the shared statement.
+struct TypeInput<'call, 'session> {
+    calls: &'call Calls<'session>,
+    control: &'call dyn sql_function::ExecutionControl,
+    batch_row: Option<(usize, &'call column_batch::VectorCache)>,
+}
+
+impl TypeInput<'_, '_> {
+    fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
+        self.calls.invoke_at(function, arguments, self.control, self.batch_row)
+    }
+}
+
 impl<'a> Calls<'a> {
+    fn type_input(&self) -> TypeInput<'_, 'a> {
+        TypeInput { calls: self, control: &self.control, batch_row: None }
+    }
+
     pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
         Self {
             session,
@@ -232,6 +286,7 @@ impl<'a> Calls<'a> {
             expressions: ExpressionState::default(),
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
+            pending_labels: RefCell::default(),
             service_error: RefCell::new(None),
             pending: RefCell::default(),
             shared: None,
@@ -246,7 +301,7 @@ impl<'a> Calls<'a> {
         }
     }
 
-    fn attempt(&self) -> &AttemptSettings { self.pending() }
+    pub(super) fn attempt(&self) -> &AttemptSettings { self.pending() }
 
     pub(super) fn with_settings(mut self, settings: &'a AttemptSettings) -> Self {
         self.shared = Some(settings);
@@ -284,7 +339,7 @@ impl<'a> Calls<'a> {
     ) -> error::Result<Option<u64>> {
         use super::parallel::Mode;
 
-        let limit = super::output_batch_size(plan, self.access)?;
+        let limit = super::OUTPUT_BATCH_ROWS;
         if let Mode::SingleCopy = mode {
             if let Some((batch, reads)) =
                 self.session.gather(self.access, plan, parameters, control)?
@@ -296,13 +351,40 @@ impl<'a> Calls<'a> {
         let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         self.evaluate(|eval| {
             plan.execute(parameters, self.access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(limit)? {
+                // A scan can fill a whole batch on its first pull.
+                // Deliver the first native computation before asking for more,
+                // so the protocol can flush a result even if a later row fails.
+                // Guest calls keep the original domain of the first batch.
+                use physical_plan::{OperatorKind, Projection, ProjectionItem};
+                let stream_first = matches!(&plan.root().kind,
+                    OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }
+                    if matches!(input.kind, OperatorKind::FunctionScan { input: None, .. } | OperatorKind::Scan { .. })
+                        && items.iter().any(|item| matches!(item, ProjectionItem::Compute { .. }))
+                        && !items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if expr.calls_wasm()
+                            || (matches!(input.kind, OperatorKind::Scan { .. }) && !expr.independent()))));
+                let mut demand = if stream_first { std::num::NonZeroUsize::MIN } else { limit };
+                while let Some(batch) = batches.next_batch(demand)? {
                     deliver(batch)?;
+                    demand = limit;
                 }
                 Ok(())
             })
         })?;
         Ok(None)
+    }
+
+    pub(super) fn resume<T>(
+        &self,
+        guests: &mut GuestInstances,
+        run: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        for guest in guests.0.values() {
+            guest.revalidate(self)?;
+        }
+        self.wasm.replace(std::mem::take(&mut guests.0));
+        let result = self.evaluate(run)?;
+        guests.0 = self.wasm.take();
+        Ok(result)
     }
 
     pub(super) fn evaluate<T>(
@@ -316,6 +398,7 @@ impl<'a> Calls<'a> {
 
     fn context(&self) -> EvalContext<'_> {
         let functions = FunctionContext {
+            batch_row: None,
             session: &self.statement,
             services: self,
             control: &self.control,
@@ -338,12 +421,29 @@ impl<'a> Calls<'a> {
         self.service_error.take().unwrap_or(error)
     }
 
-    fn procedure_labels(&self) -> error::Result<&Arc<ProcedureLabels>> {
+    fn procedure_labels(&self) -> error::Result<Cow<'_, Arc<ProcedureLabels>>> {
+        // A changed namespace can require qualifying a previously visible name.
+        let pending = self.pending().borrow();
+        if let Some(settings) = pending.as_deref() {
+            if let Some(cached) = self.pending_labels.borrow().as_ref() {
+                if cached.path == settings.search_path() && cached.user == settings.current_user() {
+                    return Ok(Cow::Owned(cached.labels.clone()));
+                }
+            }
+            let resolver = self.access.runtime_resolver(Some(settings))?;
+            let labels = Arc::new(ProcedureLabels::load(resolver)?);
+            self.pending_labels.replace(Some(PendingLabels {
+                path: settings.search_path().to_vec(),
+                user: settings.current_user().to_owned(),
+                labels: labels.clone(),
+            }));
+            return Ok(Cow::Owned(labels));
+        }
         if let Some(labels) = self.labels.get() {
-            return Ok(labels);
+            return Ok(Cow::Borrowed(labels));
         }
         let labels = ProcedureLabels::load(self.access.resolver()?)?;
-        Ok(self.labels.get_or_init(|| Arc::new(labels)))
+        Ok(Cow::Borrowed(self.labels.get_or_init(|| Arc::new(labels))))
     }
 
     /// Only a non-null regproc value sent in this batch needs display names.
@@ -369,7 +469,7 @@ impl<'a> Calls<'a> {
                     .iter()
                     .any(|row| row.get(index).is_some_and(|value| !value.is_null()))
             {
-                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.clone());
+                output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.into_owned());
             }
         }
         Ok(output)
@@ -393,22 +493,31 @@ impl<'a> Calls<'a> {
     }
 
     pub(super) fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
+        self.invoke_at(function, arguments, &self.control, None)
+    }
+
+    fn invoke_at(
+        &self, function: SessionFunction, arguments: &[ScalarValue],
+        control: &dyn sql_function::ExecutionControl,
+        batch_row: Option<(usize, &column_batch::VectorCache)>,
+    ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
         use sql_types::postgres::Oid;
         use system_view::text;
         match (function, arguments) {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
+Ok(text(self.access.runtime_resolver(self.pending().borrow().as_deref())?.object_name(kind, Oid(id as u32))?))
             }
             (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
                 self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
             )),
             (ObjectId(ty @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)), [name]) => {
-                Ok(ScalarValue::bigint(binding::registered_object(self.access.resolver()?, ty, text_arg(name)?)?.into()))
+                Ok(ScalarValue::bigint(binding::registered_object(self.access.runtime_resolver(self.pending().borrow().as_deref())?, ty, text_arg(name)?)?.into()))
             }
             (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc | ToObject(_), [name]) => {
                 let raw = text_arg(name)?.trim();
-                let resolver = self.access.resolver()?;
+                let pending = self.pending().borrow();
+                let resolver = self.access.runtime_resolver(pending.as_deref())?;
                 let catalog = binding::state::Binder::simple(resolver);
                 let lookup = || -> error::Result<ScalarValue> {
                     if let ToObject(ty) = function {
@@ -451,11 +560,12 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 })
             }
             (ObjectId(Oid::REGCLASS), [name]) => {
-                let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
+                let oid = binding::catalog::regclass_input(self.access.runtime_resolver(self.pending().borrow().as_deref())?, text_arg(name)?)?;
                 Ok(ScalarValue::bigint(oid.into()))
             }
             (ObjectId(Oid::REGTYPE), [name]) => {
-                let catalog = binding::state::Binder::simple(self.access.resolver()?);
+                let pending = self.pending().borrow();
+                let catalog = binding::state::Binder::simple(self.access.runtime_resolver(pending.as_deref())?);
                 Ok(ScalarValue::bigint(binding::regtype_input(&catalog, text_arg(name)?)?.into()))
             }
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -477,7 +587,8 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 let Some((schema, name)) = parsed else {
                     return if matches!(function, ObjectId(_)) { Err(sql_error::syntax()) } else { Ok(ScalarValue::NULL) };
                 };
-                let resolver = self.access.resolver()?;
+                let pending = self.pending().borrow();
+                let resolver = self.access.runtime_resolver(pending.as_deref())?;
                 if matches!(function, ObjectId(sql_types::postgres::Oid::REGPROC)) {
                     let binder = binding::state::Binder::simple(resolver);
                     return Ok(ScalarValue::bigint(binding::procedure_name_input(&binder, raw)?.into()));
@@ -627,7 +738,21 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 };
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
-            (Wasm(oid), args) => self.invoke_wasm(oid, args),
+            (Wasm { oid, .. }, args) => {
+                if args.iter().any(ScalarValue::is_null) {
+                    return Ok(ScalarValue::NULL);
+                }
+                // Stored row checks route through a RowCall and do not keep
+                // their expression tree here. Use the resolved signature.
+                let definition = self.access.resolver()?.block_function(oid)?.definition;
+                let query::FunctionBody::Wasm { result, .. } = definition.body else {
+                    return Err(sql_error::invalid_row());
+                };
+                sql_function::execute_one(
+                    &function, definition.args.iter(), args, &result.sql_type(),
+                    &FunctionContext { control, ..self.context().functions }, batch_row,
+                ).map_err(|failure| self.execution_error(physical_expr::Error::from(failure).into()))
+            }
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(physical_expr::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
@@ -645,7 +770,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     json::build(args, false, binary)
                 }
             }
-            (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args, None),
+            (JsonPopulate { mode, target, .. }, args) => TypeInput { calls: self, control, batch_row }.populate_scalar(target, mode, args, None),
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuild { object, binary }, args) => json::build(args, object, binary),
@@ -711,7 +836,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (StringToArray, [input, delimiter, rest @ ..]) => {
                 if input.is_null() { return Ok(ScalarValue::NULL); }
-                Ok(physical_expr::text_array(split_text(input, delimiter, rest)?))
+                Ok(physical_expr::text_array(split_text(input, delimiter, rest, None)?.collect()))
             }
             (SplitPart, [input, delimiter, field]) => {
                 let input = text_arg(input)?;
@@ -927,7 +1052,8 @@ Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::
             }
             (TableVisible | FunctionVisible | TypeVisible, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let resolver = self.access.resolver()?;
+                let pending = self.pending().borrow();
+                let resolver = self.access.runtime_resolver(pending.as_deref())?;
                 let oid = Oid(oid as u32);
                 let visible = match function {
                     TableVisible => resolver.table_visible(oid)?,
@@ -1051,7 +1177,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = std::sync::Arc::clone(checks);
                 drop(cache);
                 for check in checks.iter() {
-                    if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args)) {
+                    if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke_at(f, args, control, batch_row)) {
                         if let Some(offset) = position {
                             if matches!(error.downcast_ref::<catalog::Error>(),
                                 Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))
@@ -1079,7 +1205,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let fields = std::sync::Arc::clone(fields);
                 drop(cache);
                 physical_expr::record::normalize(value, &fields, |oid, field| {
-                    self.invoke(DomainInput(oid, None), std::slice::from_ref(field)).map(|_| ())
+                    self.invoke_at(DomainInput(oid, None), std::slice::from_ref(field), control, batch_row).map(|_| ())
                 })
             }
             (EnumRange(oid), [_] | [_, _]) => {
@@ -1144,10 +1270,10 @@ Ok(self.access.resolver()?.constraint_definition(
                 // Sessions share a process. Never deliver an OS signal using a session ID.
                 Err(sql_error::unsupported())
             }
-            (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
+            (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(TypeInput { calls: self, control, batch_row }.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
                 let types = function.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
-                Ok(physical_expr::record::construct(self.output_row(function, args)?, &types)?)
+                Ok(physical_expr::record::construct(self.output_row(function, args, TypeInput { calls: self, control, batch_row })?, &types)?)
             }
             (SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
@@ -1379,10 +1505,10 @@ Ok(self.access.resolver()?.constraint_definition(
 impl Calls<'_> {
     /// A scalar with OUT arguments produces the same single row as a
     /// FROM item and as a composite expression.
-    fn output_row(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<Vec<ScalarValue>> {
+    fn output_row(&self, function: SessionFunction, arguments: &[ScalarValue], input: TypeInput<'_, '_>) -> error::Result<Vec<ScalarValue>> {
         use SessionFunction::*;
         match (function, arguments) {
-            (InputErrorInfo, [value, name]) => self.input_error_fields(value, name),
+            (InputErrorInfo, [value, name]) => input.input_error_fields(value, name),
             (SequenceParameters | SequenceData, [id]) => self.sequence_record(function, id),
             _ => Err(sql_error::invalid_row()),
         }
@@ -1395,12 +1521,12 @@ impl Calls<'_> {
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, physical_expr::Error> {
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
-                let rows = self.populate_rows(target, mode, args, None).map_err(function_error)?;
+                let rows = self.type_input().populate_rows(target, mode, args, None).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
-                let rows = split_text(input, delimiter, rest).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|part| vec![part.map_or(ScalarValue::NULL, system_view::text)])))
+                let rows = split_text(input, delimiter, rest, None).map_err(function_error)?;
+                Ok(Box::new(rows.map(|part| vec![part.map_or(ScalarValue::NULL, system_view::text)])))
             }
             (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
@@ -1474,7 +1600,7 @@ impl Calls<'_> {
                 Ok(Box::new(rows))
             }
             (SessionFunction::InputErrorInfo | SessionFunction::SequenceParameters | SessionFunction::SequenceData, args) => {
-                let row = self.output_row(function, args).map_err(function_error)?;
+                let row = self.output_row(function, args, self.type_input()).map_err(function_error)?;
                 Ok(Box::new(std::iter::once(row)))
             }
             (SessionFunction::PartitionTree, [id]) => {
@@ -1589,6 +1715,10 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn column_cache(&self) -> column_batch::VectorCache {
+        column_batch::VectorCache::with_account(0, Arc::new(self.access.memory.clone()))
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
@@ -1596,42 +1726,95 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn session_value(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Option<Result<ScalarValue, FunctionError>> {
-        Some(self.call(function, arguments))
+        Some(self.invoke_row(function, arguments, None))
     }
 
-    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
-        self.invoke(function, arguments).map_err(|error| self.service_failure(error))
+    fn invoke_row(
+        &self, function: SessionFunction, arguments: &[ScalarValue], caller: Option<&FunctionContext<'_>>,
+    ) -> Result<ScalarValue, FunctionError> {
+        match caller {
+            Some(context) => self.invoke_at(function, arguments, context.control, context.batch_row),
+            None => self.invoke(function, arguments),
+        }.map_err(|error| self.service_failure(error))
     }
 
-    fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
-        -> Result<ScalarValue, FunctionError> {
-        if let SessionFunction::JsonPopulate { mode, target, .. } = function {
-            return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
+    fn execute(
+        &self, function: SessionFunction, control: &dyn sql_function::ExecutionControl,
+        input: sql_function::FunctionInput<'_>, output: &mut column_batch::ColumnWriter<'_>,
+    ) -> Result<(), FunctionError> {
+        if let SessionFunction::Wasm { oid, .. } = function {
+            return self.execute_wasm(oid, control, input, output).map_err(|error| self.service_failure(error));
         }
-        let value = self.call(function, args)?;
-        if !value.is_null()
-            && result.is_composite()
-            && matches!(function, SessionFunction::Stored(_))
-        {
-            let resolver = self
-                .access
-                .resolver()
-                .map_err(|e| self.service_failure(e))?;
-            self.returned_records
-                .borrow_mut()
-                .observe(resolver, result.oid())
-                .map_err(|e| self.service_failure(e))?;
-        }
-        Ok(value)
+        let result = output.sql_type();
+        input.for_each_row(control, output, |position, args| {
+            if let SessionFunction::JsonPopulate { mode, target, .. } = function {
+                return TypeInput { calls: self, control, batch_row: Some((position, input.cache())) }
+                    .populate_scalar(target, mode, args, Some(result))
+                    .map_err(|e| self.service_failure(e));
+            }
+            let value = self.invoke_at(function, args, control, Some((position, input.cache())))
+                .map_err(|error| self.service_failure(error))?;
+            if !value.is_null()
+                && result.is_composite()
+                && matches!(function, SessionFunction::Stored(_))
+            {
+                let resolver = self
+                    .access
+                    .resolver()
+                    .map_err(|e| self.service_failure(e))?;
+                self.returned_records
+                    .borrow_mut()
+                    .observe(resolver, result.oid())
+                    .map_err(|e| self.service_failure(e))?;
+            }
+            Ok(value)
+        })
     }
 
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
-        set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
+        fields: &[(String, Oid)], memory: &dyn column_batch::MemoryAccount) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::Stored(call) = function {
-            let rows = self
-                .invoke_routine_set(call, arguments, set, result)
+            let mut charge = memory.reserve_bytes(0)?;
+            let mut retained = 0usize;
+            let mut reserve = |bytes| {
+                let Some(total) = retained.checked_add(bytes) else { return false };
+                if charge.resize(total).is_err() { return false; }
+                retained = total;
+                true
+            };
+            let set = sql_function::SetContext { fields, reserve: &mut reserve };
+            let rows = self.invoke_routine_set(call, arguments, set, result)
                 .map_err(|e| self.service_failure(e))?;
-            return Ok(Box::new(rows.into_iter().map(Ok)));
+            // SQL and PL/pgSQL reserve the backing Vec and each row separately.
+            // IntoIter transfers ownership of the row to the caller. Keep only
+            // the slots and remaining payloads charged across a suspended FETCH.
+            let mut pending = Some((rows.into_iter(), charge));
+            return Ok(Box::new(std::iter::from_fn(move || {
+                let (rows, charge) = pending.as_mut()?;
+                let Some(row) = rows.next() else {
+                    pending = None;
+                    return None;
+                };
+                let bytes = row.iter().fold(row.capacity() * size_of::<ScalarValue>(), |total, value| {
+                    total.saturating_add(value.retained_payload_bytes())
+                });
+                retained = retained.saturating_sub(bytes);
+                if rows.len() == 0 {
+                    pending = None;
+                    return Some(Ok(row));
+                }
+                Some(charge.resize(retained).map(|()| row).map_err(FunctionError::from))
+            })));
+        }
+        if let (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) = (function, arguments) {
+            let bytes = arguments.iter().try_fold(0usize, |total, value| {
+                let len = value.as_bytes()?.map_or(0, <[u8]>::len);
+                total.checked_add(len).ok_or(FunctionError::ProgramLimit)
+            })?;
+            let charge = memory.reserve_bytes(bytes)?;
+            let rows = split_text(input, delimiter, rest, Some(charge))
+                .map_err(|error| self.service_failure(error))?;
+            return Ok(Box::new(rows.map(|part| Ok(vec![part.map_or(ScalarValue::NULL, system_view::text)]))));
         }
         self.call_set_typed(function, arguments, result)
     }
@@ -1660,7 +1843,7 @@ impl ExecutionServices for Calls<'_> {
             }
         }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
-            let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
+            let rows = self.type_input().populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
@@ -1763,7 +1946,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
-        self.names.convert(value).map_err(|error| self.service_failure(error))
+        self.names.convert(value, self.pending().borrow().as_deref()).map_err(|error| self.service_failure(error))
     }
 
     fn view_definition(&self, value: &ScalarValue, pretty: bool) -> Result<ScalarValue, FunctionError> {
@@ -1807,7 +1990,10 @@ impl ExecutionServices for Calls<'_> {
 
     fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError> {
         self.procedure_labels()
-            .map(|labels| labels.label(function_oid))
+            .map(|labels| match labels {
+                Cow::Borrowed(labels) => labels.label(function_oid),
+                Cow::Owned(labels) => Cow::Owned(labels.label(function_oid).into_owned()),
+            })
             .map_err(|error| self.service_failure(error))
     }
 }

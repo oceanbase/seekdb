@@ -14,6 +14,7 @@
 
 //! Plan repeated reads of a derived scan with a constant restriction.
 //! Keep the restriction at the scan even if its projected input vanished.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
@@ -61,25 +62,25 @@ pub(in super::super) fn apply<C: PlanCatalog>(
 ) -> Result<(), C::Error> {
     let [left, right] = slots else { return Ok(()) };
     let n = left.len();
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
     if !items
         .iter()
-        .all(|item| matches!(item, Item::Constant(_)) || matches!(item,Item::Forward(i) if i.0<n))
+        .all(|item| matches!(item, Item::Constant(..)) || matches!(item,Item::Forward(i) if i.0<n))
     {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(q),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
@@ -93,24 +94,24 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: fields, .. },
-    } = &mut q.root
+    }, .. } = &mut q.root
     else {
         return Ok(());
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: scan,
         predicates,
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
     if shape::full_scan(scan).is_none()
         || !fields
             .iter()
-            .all(|f| matches!(f, Item::Constant(_) | Item::Forward(_)))
+            .all(|f| matches!(f, Item::Constant(..) | Item::Forward(_)))
     {
         return Ok(());
     }
@@ -160,7 +161,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Scan { table, access } = &mut **scan else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = &mut **scan else {
         return Ok(());
     };
     let Some(path) = catalog
@@ -177,10 +178,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             expr: expr.clone(),
             result_type: expr.result_type().clone(),
         });
-        **outer = Node::Projection {
-            input: std::mem::replace(outer, Box::new(Node::OneRow)),
+        **outer = Node::draft(OperatorKind::Projection {
+            input: std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow))),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         InputSlot(n)
     };
     *access = ScanAccess::Secondary {
@@ -207,22 +208,22 @@ pub(in super::super) fn buffer_key<T, I>(
     slots: &[Vec<u64>],
 ) -> Option<()> {
     let [left, right] = slots else { return None };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return None;
     };
     let [Item::Forward(key)] = items.as_mut_slice() else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &**input
+    }, .. } = &**input
     else {
         return None;
     };
@@ -236,10 +237,10 @@ pub(in super::super) fn buffer_key<T, I>(
     {
         return None;
     }
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: scan,
         predicates,
-    } = &**outer
+    }, .. } = &**outer
     else {
         return None;
     };
@@ -268,19 +269,19 @@ pub(in super::super) fn buffer_key<T, I>(
             i.checked_sub(left.len())
         }
     })?;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition: c,
         ..
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         unreachable!()
     };
-    let root = Node::Projection {
-        input: std::mem::replace(outer, Box::new(Node::OneRow)),
+    let root = Node::draft(OperatorKind::Projection {
+        input: std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow))),
         expressions: Projection::from_items(vec![Item::Forward(*key)], 0),
-    };
+    });
     let build = Inner::Query(Box::new(PhysicalPlan {
         root,
         output: plan.output.clone(),

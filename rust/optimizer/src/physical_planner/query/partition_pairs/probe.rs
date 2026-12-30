@@ -15,6 +15,7 @@
 //! A strict comparison above a LEFT JOIN rejects null-extended rows.
 //! Drive the leaf lookup from the projected side, keeping computed
 //! values below the join so they are evaluated in their original scope.
+use physical_plan::OperatorKind;
 use super::super::lateral_join;
 use super::*;
 use physical_plan::{
@@ -136,26 +137,26 @@ pub(in super::super) fn apply<C: PlanCatalog>(
 ) -> Result<(), C::Error> {
     let [l, r] = slots else { return Ok(()) };
     let (node, order) = match root {
-        Node::Sort {
+        Node { kind: OperatorKind::Sort {
             input,
             keys,
             presorted: 0,
             window_order: false,
             ..
-        } => (input.as_mut(), Some(keys)),
+        }, .. } => (input.as_mut(), Some(keys)),
         n => (n, None),
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: targets, .. },
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: join,
         predicates,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -182,12 +183,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if (x.0 < l.len()) == (y.0 < l.len()) {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = join.as_ref()
+    }, .. } = join.as_ref()
     else {
         return Ok(());
     };
@@ -202,10 +203,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: source,
         expressions,
-    } = &inner.root
+    }, .. } = &inner.root
     else {
         return Ok(());
     };
@@ -219,7 +220,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     }
     let (source, filters) = match source.as_ref() {
-        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
         node => (node, &[][..]),
     };
     let Some(right) = shape::full_scan(source) else {
@@ -258,16 +259,16 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         let mut node = outer_node(Inner::Table(driver));
         if !filters.is_empty() {
-            node = Node::Filter {
+            node = Node::draft(OperatorKind::Filter {
                 input: Box::new(node),
                 predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
-            };
+            });
         }
-        let outer = Box::new(Node::Projection {
+        let outer = Box::new(Node::draft(OperatorKind::Projection {
             input: Box::new(node),
             expressions: expressions.clone(),
-        });
-        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        }));
+        let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer,
             outer_slot: b,
             inner: IndexProbe { table, index },
@@ -281,8 +282,8 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 parent_width: 0,
                 on_probes: vec![],
             },
-        });
-        children.push(Node::Projection {
+        }));
+        children.push(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(
                 (r.len()..width)
@@ -291,9 +292,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                     .collect(),
                 0,
             ),
-        });
+        }));
     }
-    **input = Node::Append { children };
+    **input = Node::draft(OperatorKind::Append { children });
     // On surviving matches the two joined integer keys are equal.
     if let Some(keys) = order {
         let mut seen = false;

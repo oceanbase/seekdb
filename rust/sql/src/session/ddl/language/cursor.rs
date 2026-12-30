@@ -84,7 +84,7 @@ impl Cursors for Invocation<'_, '_> {
                 receive.is_none(),
             )?;
             if let Some(receive) = receive {
-                let (columns, values) = rows.row();
+                let (columns, values) = rows.row()?;
                 receive(&statement::columns(columns)?, values, n)?;
             }
             Ok(n)

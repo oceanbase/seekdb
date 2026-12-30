@@ -74,6 +74,16 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    pub fn at<'row>(self, position: usize, cache: &'row column_batch::VectorCache) -> EvalContext<'row>
+    where
+        'a: 'row,
+    {
+        EvalContext {
+            functions: FunctionContext { batch_row: Some((position, cache)), ..self.functions },
+            ..self
+        }
+    }
+
     pub fn with_control<'execution>(
         self,
         control: &'execution ExecControl<'execution>,

@@ -14,6 +14,7 @@
 
 //! A strict membership test in WHERE needs at most one match. Only
 //! EXISTS may invert that test: NOT IN must retain its NULL handling.
+use physical_plan::OperatorKind;
 use super::super::Input;
 use super::*;
 use physical_plan::{ScanAccess, SubqueryTest};
@@ -29,10 +30,10 @@ fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     if predicates.is_empty() {
         scan
     } else {
-        Node::Filter {
+        Node::draft(OperatorKind::Filter {
             input: Box::new(scan),
             predicates: physical_expr::ExpressionGroup::predicates(predicates.to_vec()),
-        }
+        })
     }
 }
 
@@ -147,7 +148,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
         // Prefer a buffered scan if there are fewer candidate comparisons
         // than key insertions and probes for a hash table.
         let loops = catalog.join_methods().nested_loop && n * m < n + m;
-        children.push(Node::Join {
+        children.push(Node::draft(OperatorKind::Join {
             outer: Box::new(filtered(left, &outer_tests)),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered(right, &inner_tests),
@@ -174,9 +175,9 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     InnerReuse::Scan
                 },
             },
-        });
+        }));
     }
-    Ok(Some(Node::Append { children }))
+    Ok(Some(Node::draft(OperatorKind::Append { children })))
 }
 
 /// Partition a positive IN above a plain inner join. The member key
@@ -210,7 +211,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
     let [left, right] = slots else {
         return Ok(false);
     };
-    let Node::Append { children } = outer else {
+    let Node { kind: OperatorKind::Append { children }, .. } = outer else {
         return Ok(false);
     };
     let Inner::Table(member) = &inner.source else {
@@ -236,12 +237,12 @@ pub(in super::super) fn extend<C: PlanCatalog>(
     };
     let mut leaves = Vec::new();
     for child in children.iter() {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(input),
             method: JoinMethod::HashPairs { widths, .. },
             condition,
-        } = child
+        }, .. } = child
         else {
             return Ok(false);
         };
@@ -271,7 +272,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
     *children = std::mem::take(children)
         .into_iter()
         .zip(pairs)
-        .map(|(outer, [_, (table, _)])| Node::Join {
+        .map(|(outer, [_, (table, _)])| Node::draft(OperatorKind::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered(table, &[]),
@@ -290,7 +291,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
                 on_probes: vec![],
                 reuse: InnerReuse::Scan,
             },
-        })
+        }))
         .collect();
     Ok(true)
 }

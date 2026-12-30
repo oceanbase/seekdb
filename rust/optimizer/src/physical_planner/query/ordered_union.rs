@@ -14,6 +14,7 @@
 
 //! Merge ordered UNION ALL scans under a simple derived table. Local
 //! projections run against the parent layout, including for reordered leaves.
+use physical_plan::OperatorKind;
 use super::{Input, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
@@ -117,7 +118,7 @@ pub(super) fn apply<C: PlanCatalog>(
     let Inner::Query(plan) = &mut child.source else {
         return Ok(());
     };
-    let Node::Append { children } = &plan.root else {
+    let Node { kind: OperatorKind::Append { children }, .. } = &plan.root else {
         return Ok(());
     };
     if children.len() != order.expressions.len() || children.len() < 2 {
@@ -135,7 +136,7 @@ pub(super) fn apply<C: PlanCatalog>(
     let mut arms = Vec::new();
     for (branch, expr) in children.iter().zip(&order.expressions) {
         let (scan, projection) = match branch {
-            Node::Projection { input, expressions } => (&**input, Some(expressions)),
+            Node { kind: OperatorKind::Projection { input, expressions }, .. } => (&**input, Some(expressions)),
             node => (node, None),
         };
         let Some(table) = super::shape::full_scan(scan) else {
@@ -163,20 +164,20 @@ pub(super) fn apply<C: PlanCatalog>(
             } else {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
             };
-            let mut stream = Node::Scan { table, access };
+            let mut stream = Node::draft(OperatorKind::Scan { table, access });
             if let Some(expressions) = projection {
-                stream = Node::Projection {
+                stream = Node::draft(OperatorKind::Projection {
                     input: Box::new(stream),
                     expressions: expressions.clone(),
-                };
+                });
             }
             if !sorted {
-                stream = Node::Sort {
+                stream = Node::draft(OperatorKind::Sort {
                     input: Box::new(stream),
                     presorted: 0, window_order: false,
                     keys: vec![key],
                     input_layout: layout.clone(),
-                };
+                });
             }
             streams.push(stream);
         }
@@ -208,12 +209,12 @@ pub(super) fn merge_keys<T, I>(
     // Pruning may leave no streams. An empty Append is already ordered
     // and terminates immediately without constructing a merge cursor.
     if nodes.len() < 2 {
-        return nodes.pop().unwrap_or(Node::Append { children: nodes });
+        return nodes.pop().unwrap_or(Node::draft(OperatorKind::Append { children: nodes }));
     }
     let right = nodes.split_off(nodes.len() / 2);
-    Node::MergeAppend {
+    Node::draft(OperatorKind::MergeAppend {
         children: Box::new([merge_keys(nodes, keys, layout), merge_keys(right, keys, layout)]),
         keys: keys.to_vec(),
         input_layout: layout.clone(),
-    }
+    })
 }

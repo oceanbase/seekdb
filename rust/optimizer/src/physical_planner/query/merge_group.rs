@@ -14,6 +14,7 @@
 
 //! Order a binary equijoin by its outer path, exposing the merge order
 //! to a streaming aggregate. Keep both original table slot layouts.
+use physical_plan::OperatorKind;
 use super::{access, Input, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
@@ -40,13 +41,13 @@ pub(super) fn sort<T, I>(
     if prefix == keys.len() {
         return input;
     }
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(input),
         input_layout: layout.into(),
         keys,
         presorted: prefix,
         window_order: false,
-    }
+    })
 }
 
 pub(super) fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
@@ -70,10 +71,10 @@ pub(super) fn bind<C: PlanCatalog>(
     conditions: &[Predicate],
     order: &mut Vec<(Expr, Expr)>,
 ) -> Result<Option<JoinMethod>, C::Error> {
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table: left,
         access: lhs,
-    } = root
+    }, .. } = root
     else {
         return Ok(None);
     };
@@ -135,7 +136,7 @@ pub(super) fn bind<C: PlanCatalog>(
     let mut desc = Vec::new();
     inner.append_columns(&mut desc)?;
     let plan = PhysicalPlan {
-        root: Node::OneRow,
+        root: Node::draft(OperatorKind::OneRow),
         output: RowLayout::new(desc),
     };
     let mut child = super::outer_node(std::mem::replace(
@@ -145,7 +146,7 @@ pub(super) fn bind<C: PlanCatalog>(
     // The materialized inner must support replaying an entire matching
     // run. Sort it in full unless the access path supplies every key.
     let mut supplied = 0;
-    if let (Some(path), Node::Scan { access, .. }) = (path, &mut child) {
+    if let (Some(path), Node { kind: OperatorKind::Scan { access, .. }, .. }) = (path, &mut child) {
         if path.positions.iter().copied().eq(0..keys.len()) {
             supplied = keys.len();
         }
@@ -161,7 +162,7 @@ pub(super) fn bind<C: PlanCatalog>(
         supplied,
     );
     *root = sort(
-        std::mem::replace(root, Node::OneRow),
+        std::mem::replace(root, Node::draft(OperatorKind::OneRow)),
         RowLayout::new(columns.to_vec()),
         keys.iter().map(|p| p.0),
         prefix,
@@ -201,12 +202,12 @@ pub(super) fn ordered_sets<T, I>(
     let Expr::Column(ColumnRef::Column(key)) = expr else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         method,
         condition,
         inner: Inner::Query(plan),
         ..
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -229,10 +230,10 @@ pub(super) fn ordered_sets<T, I>(
     {
         return None;
     }
-    let Node::ProjectSet { input, targets } = &plan.root else {
+    let Node { kind: OperatorKind::ProjectSet { input, targets }, .. } = &plan.root else {
         return None;
     };
-    let Node::Distinct { keys, .. } = &**input else {
+    let Node { kind: OperatorKind::Distinct { keys, .. }, .. } = &**input else {
         return None;
     };
     let first = keys.first()?;
@@ -257,10 +258,10 @@ pub(super) fn partial<C: PlanCatalog>(
     filters: &mut Vec<Predicate>,
 ) -> Result<Option<JoinMethod>, C::Error> {
     let (
-        Node::Scan {
+        Node { kind: OperatorKind::Scan {
             table: left,
             access: lhs,
-        },
+        }, .. },
         Inner::Table(right),
     ) = (&mut *root, &inner.source)
     else {
@@ -307,20 +308,20 @@ pub(super) fn partial<C: PlanCatalog>(
         let mut fields = Vec::new();
         inner.append_columns(&mut fields)?;
         let plan = PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output: RowLayout::new(fields),
         };
         let source = std::mem::replace(&mut inner.source, Inner::Query(Box::new(plan)));
         let (Inner::Table(table), Inner::Query(plan)) = (source, &mut inner.source) else {
             unreachable!()
         };
-        plan.root = Node::Scan {
+        plan.root = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Secondary {
                 index: j,
                 key: other,
             },
-        };
+        });
         *lhs = ScanAccess::Secondary { index: i, key };
         filters.clear();
         return Ok(Some(JoinMethod::Merge {
@@ -339,14 +340,14 @@ pub(super) fn count_runs<C: PlanCatalog>(
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
     use physical_plan::{AggregateExpr as Agg, JoinOutput, Projection, ProjectionItem};
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         hashed: false,
         keys,
         input,
         input_layout,
         expressions,
         sets,
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
@@ -368,13 +369,13 @@ pub(super) fn count_runs<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys: order,
         input_layout: sort_layout,
         presorted: prefix,
         ..
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
@@ -386,7 +387,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -394,16 +395,16 @@ pub(super) fn count_runs<C: PlanCatalog>(
                 memo_slots: 0,
                 ..
             },
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(rhs),
         condition,
         method,
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
@@ -428,27 +429,27 @@ pub(super) fn count_runs<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input: driver,
         keys: driver_order,
         input_layout: driver_layout,
         ..
-    } = &mut **outer
+    }, .. } = &mut **outer
     else {
         return Ok(());
     };
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input: lookup,
         keys: probe_order,
         ..
-    } = &mut rhs.root
+    }, .. } = &mut rhs.root
     else {
         return Ok(());
     };
-    let Node::Scan { table, access } = &mut **lookup else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = &mut **lookup else {
         return Ok(());
     };
-    if !matches!(**driver, Node::Scan { .. })
+    if !matches!(**driver, Node { kind: OperatorKind::Scan { .. }, .. })
         || !matches!(driver_order.as_slice(),[k] if k.slot==a)
         || !matches!(probe_order.as_slice(),[k] if k.slot==b)
     {
@@ -499,14 +500,14 @@ pub(super) fn count_runs<C: PlanCatalog>(
     };
     let key = SortKey { slot: b, ..keys[0] };
     driver_order[0] = SortKey { slot: a, ..key };
-    let local = Node::Aggregate {
-        input: std::mem::replace(lookup, Box::new(Node::OneRow)),
+    let local = Node::draft(OperatorKind::Aggregate {
+        input: std::mem::replace(lookup, Box::new(Node::draft(OperatorKind::OneRow))),
         input_layout: rhs.output.clone().into(),
         hashed: false,
         keys: vec![key],
         sets: vec![],
         expressions: vec![Agg::GroupKey(b), Agg::Call(partial)],
-    };
+    });
     rhs.output = (**driver_layout).clone();
     rhs.root = std::mem::replace(&mut **outer, local);
     *method = JoinMethod::MergeDescending {

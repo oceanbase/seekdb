@@ -42,6 +42,9 @@ const CRATES: &[Crate] = &[
     member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("sql").used_by(&["server"])
         .private(&[
+            member("column_batch")
+                .used_by(&["binding", "physical_plan", "plan_builder", "optimizer"])
+                .used_and_exposed_by(&["sql_function", "physical_expr", "executor"]),
             member("sql_session").used_by(&["binding", "executor", "plan_builder", "optimizer", "physical_expr", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
             member("sql_function").used_by(&["binding", "plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "executor"]),
@@ -91,19 +94,19 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
         .used_by(&["plpgsql", "binding", "server"])
-        .used_and_exposed_by(&["ddl", "physical_expr", "physical_plan", "optimizer", "sql_spi", "catalog", "plan_builder", "executor", "row_format", "row_store", "sql", "sql_function"]),
+        .used_and_exposed_by(&["column_batch", "ddl", "physical_expr", "physical_plan", "optimizer", "sql_spi", "catalog", "plan_builder", "executor", "row_format", "row_store", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "plan_builder", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
         .used_by(&["plpgsql", "row_store", "server"])
-        .used_and_exposed_by(&["physical_expr", "physical_plan", "sql_spi",
+        .used_and_exposed_by(&["column_batch", "physical_expr", "physical_plan", "sql_spi",
             "binding", "catalog", "catalog_types", "plan_builder", "ddl", "executor", "optimizer",
             "parser", "query", "rewrite", "row_format", "sql", "sql_function", "values",
         ]),
     member("charset")
         .used_by(&[
-            "catalog", "plan_builder", "ddl", "executor", "optimizer", "parser", "physical_plan", "plpgsql", "sql_spi", "rewrite",
+            "column_batch", "catalog", "plan_builder", "ddl", "executor", "optimizer", "parser", "physical_plan", "plpgsql", "sql_spi", "rewrite",
             "row_format", "row_store", "server", "sql", "sql_function",
         ])
         .used_and_exposed_by(&["physical_expr",

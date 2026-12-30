@@ -16,6 +16,7 @@
 use super::*;
 use crate::operator::projection::ProjectionExt;
 use crate::operator::Reservation;
+use physical_plan::OperatorKind;
 use physical_plan::{ProbeScope, ScalarApplication, ScalarProbe};
 use std::cell::{OnceCell, RefCell};
 
@@ -58,7 +59,8 @@ impl Constants {
         memory: &MemoryBudget,
         evaluate: impl FnOnce() -> Result<ScalarValue, E>,
     ) -> Result<ScalarValue, E> {
-        if !probe.fixed_for_scan() || matches!(probe.kind, physical_plan::ProbeKind::StartupFilter) {
+        if !probe.fixed_for_scan() || matches!(probe.kind, physical_plan::ProbeKind::StartupFilter)
+        {
             return evaluate();
         }
         let shared = match (self, probe.scope) {
@@ -95,6 +97,8 @@ pub(super) struct Cache {
     filter_workspace: physical_expr::ExpressionWorkspace,
     projection_workspace: physical_expr::ExpressionWorkspace,
     live_scan: bool,
+    input: DataChunk,
+    position: usize,
     shared: Option<Vec<usize>>,
     memberships: Vec<OnceCell<Option<inner::NumericKeys>>>,
     lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
@@ -124,7 +128,7 @@ impl Cache {
         );
         let live_scan = probes.iter().any(|probe| {
             matches!(&probe.input,
-            Operator::Scan { table, .. } if !ctx.reader.cacheable(table))
+            Operator { kind: OperatorKind::Scan { table, .. }, .. } if !ctx.reader.cacheable(table))
         });
 
         let build = probes.iter().enumerate().find_map(|(i, probe)| {
@@ -136,7 +140,11 @@ impl Cache {
             else {
                 return None;
             };
-            let Operator::Scan { .. } = &probe.input else {
+            let Operator {
+                kind: OperatorKind::Scan { .. },
+                ..
+            } = &probe.input
+            else {
                 return None;
             };
             Some((i, outer, inner))
@@ -150,6 +158,8 @@ impl Cache {
                 .map(ProjectionExt::workspace)
                 .unwrap_or_default(),
             live_scan,
+            input: DataChunk::default(),
+            position: 0,
             shared: ScalarProbe::shared_slots(probes),
             memberships: probes.iter().map(|_| OnceCell::new()).collect(),
             lookups: probes.iter().map(|_| OnceCell::new()).collect(),
@@ -176,9 +186,7 @@ impl Cache {
             }
             control.check()?;
             let value = execute_probe(probe, ctx.inputs, reader, control, eval, memory)?;
-            if value.truth().map_err(physical_expr::Error::from)?
-                != values::Truth::True
-            {
+            if value.truth().map_err(physical_expr::Error::from)? != values::Truth::True {
                 return Ok(None);
             }
             let mut held = memory.reserve();
@@ -194,15 +202,18 @@ impl Cache {
         node: &Operator<R::Table, R::Index>,
         application: &ScalarApplication<'_, R::Table, R::Index>,
         ctx: &Context<'_, R>,
-        child: &mut Pull<'_, R::Error>,
+        child: &mut ColumnPull<'_, R::Error>,
         max: NonZeroUsize,
+        output: &mut DataChunk,
         rejected: &mut Option<u64>,
-    ) -> Batch<R::Error> {
+    ) -> Result<bool, R::Error> {
         let Self {
             filters,
             filter_workspace,
             projection_workspace,
             live_scan,
+            input,
+            position,
             shared,
             memberships,
             lookups,
@@ -226,7 +237,7 @@ impl Cache {
         let projection = application.projection;
         if let Some((i, outer, inner)) = build.take() {
             let (rows, complete) = inner::right_semi_join(
-                child,
+                &mut |n| columnar::read_rows(child, n, &application.outer.output, input),
                 reader,
                 &probes[i].input,
                 node,
@@ -240,267 +251,287 @@ impl Cache {
                 *joined = Some(i);
             }
         }
-        collect_rows(max, |request| {
-            let batch = if !buffered.is_empty() {
-                buffered
-                    .drain(..request.get().min(buffered.len()))
-                    .collect()
+        // Keep the outer batch and its next logical position across short
+        // output. Only the current scalar probe needs a row representation.
+        // Evaluate a potentially expanding target before pulling its next
+        // input. Two wide values on different rows need not coexist, and
+        // a one-row result must not reserve a full set of offset buffers.
+        let expands = matches!(projection, Some(physical_plan::Projection::Expressions { items, .. })
+            if items.iter().any(|item| matches!(item,
+                physical_plan::ProjectionItem::Compute { expr, .. } if expr.produces_payload())));
+        let max = if expands { NonZeroUsize::MIN } else { max };
+        let mut columns = columnar::Columns::new(&node.output, inputs.cache, max.get());
+        let mut left = Vec::new();
+        let mut remaining = max.get();
+        while let Some(demand) = NonZeroUsize::new(remaining) {
+            control.check()?;
+            if let Some(row) = buffered.pop_front() {
+                left = row;
             } else if joined.is_some() {
-                return Ok(None);
-            } else if let Some(rows) = child(if *live_scan {
-                NonZeroUsize::MIN
+                break;
             } else {
-                request
-            })? {
-                rows
-            } else {
-                return Ok(None);
-            };
-            let mut output = Vec::new();
-            for left in batch {
-                // Treat each subquery as a lazy slot. CASE and COALESCE
-                // must not evaluate a branch the expression never reads.
-                let slots: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-                let get = |slot: usize| -> Result<&ScalarValue, Error> {
-                    if let Some(value) = left.get(slot) {
-                        return Ok(value);
-                    }
-                    let index = slot - left.len();
-                    let index = shared
-                        .as_ref()
-                        .and_then(|map| map.get(index))
-                        .copied()
-                        .unwrap_or(index);
-                    let cell = slots
-                        .get(index)
-                        .ok_or(physical_expr::Error::MissingInput)?;
-                    if let Some((value, _)) = constants[index].get() {
-                        return Ok(value);
-                    }
-                    let value = cell.get_or_init(|| {
-                        let parent = left.as_slice();
-                        if let physical_plan::ProbeKind::IntegerLookup {
-                            key,
-                            inner,
-                            output,
-                            first_only,
-                        } = &probes[index].kind
-                        {
-                            let scan = &probes[index].input;
-                            let previous = control
-                                .metrics
-                                .map(|_| lookups[index].get().map(Option::is_some));
-                            let result = inner::integer_lookup(
-                                &lookups[index],
-                                reader,
-                                scan,
-                                || key.evaluate_with_values(parent, params, eval),
-                                *inner,
-                                *output,
-                                *first_only,
-                                control,
-                                memory,
-                            )?;
-                            if let (Some(metrics), Some(previous)) = (control.metrics, previous) {
-                                let hit = previous == Some(true);
-                                metrics.record_probes(
-                                    scan,
-                                    crate::operator::ProbeStats {
-                                        loops: 1,
-                                        rows: result.is_some().into(),
-                                    },
-                                );
-                                metrics.record_cache(
-                                    scan,
-                                    crate::operator::CacheStats {
-                                        hits: hit.into(),
-                                        misses: (!hit).into(),
-                                        overflows: (previous.is_none()
-                                            && lookups[index].get().is_some_and(Option::is_none))
-                                        .into(),
-                                    },
-                                );
-                            }
-                            return Ok(result.unwrap_or(ScalarValue::NULL));
-                        }
-                        if *joined == Some(index) {
-                            return Ok(ScalarValue::bigint(1));
-                        }
-                        if let physical_plan::ProbeKind::IntegerExists {
-                            outer,
-                            inner,
-                            strategy,
-                        } = probes[index].kind
-                        {
-                            let value = inner::exists(
-                                (strategy != physical_plan::ExistsStrategy::Rescan)
-                                    .then_some(&memberships[index]),
-                                reader,
-                                &probes[index].input,
-                                inputs,
-                                parent.get(outer.0),
-                                inner,
-                                control,
-                                memory,
-                            )?;
-                            if let Some(metrics) = control.metrics {
-                                let matched =
-                                    value.truth().map_err(physical_expr::Error::from)?
-                                        == values::Truth::True;
-                                metrics.record_probes(
-                                    &probes[index].input,
-                                    crate::operator::ProbeStats {
-                                        loops: 1,
-                                        rows: matched.into(),
-                                    },
-                                );
-                            }
-                            return Ok(value);
-                        }
-                        let context = EvalContext {
-                            outer: Some(parent),
-                            ..eval
-                        };
-                        if let physical_plan::ProbeKind::RowTest {
-                            comparison,
-                            any,
-                            materialize: true,
-                            ..
-                        } = &probes[index].kind
-                        {
-                            let cache = &buffered_tests[index];
-                            if cache.get().is_none() {
-                                let mut rows = Vec::new();
-                                let mut held = memory.reserve();
-                                let mut complete = true;
-                                instantiate(
-                                    &probes[index].input,
-                                    inputs.rescanned(rescans).subquery(),
-                                    reader,
-                                    control,
-                                    eval,
-                                    memory,
-                                    &mut |pull| {
-                                        while let Some(batch) = pull(NonZeroUsize::MIN)? {
-                                            for row in batch {
-                                                let size =
-                                                    row_bytes(&row) + size_of::<Vec<ScalarValue>>();
-                                                if held.exceeds_sort_target(size)
-                                                    || held.grow(size).is_err()
-                                                {
-                                                    complete = false;
-                                                    return Ok(());
-                                                }
-                                                rows.push(row);
-                                            }
-                                        }
-                                        Ok(())
-                                    },
-                                )?;
-                                // If it does not fit, discard the prefix and stream
-                                // on demand for this and all following outer rows.
-                                if let Some(metrics) = control.metrics {
-                                    // A rejected row has already been read from the producer.
-                                    let read = rows.len() as u64 + u64::from(!complete);
-                                    metrics.record_build(
-                                        &probes[index].input,
-                                        read,
-                                        complete.then_some(rows.len()),
-                                    );
-                                }
-                                cache.get_or_init(|| complete.then_some((rows, held)));
-                            }
-                            if let Some(Some((rows, _))) = cache.get() {
-                                let mut answer = ScalarValue::bigint(i64::from(!*any));
-                                let mut remaining = rows.iter();
-                                for row in remaining.by_ref() {
-                                    control.check()?;
-                                    let truth =
-                                        compare_probe_row(comparison, row, params, context)?
-                                            .truth()
-                                            .map_err(Error::from)?;
-                                    match truth {
-                                        values::Truth::Unknown => {
-                                            answer = ScalarValue::NULL
-                                        }
-                                        t if (t == values::Truth::True) == *any => {
-                                            answer = ScalarValue::bigint(i64::from(*any));
-                                            break;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if let Some(metrics) = control.metrics {
-                                    metrics.record_probes(
-                                        &probes[index].input,
-                                        crate::operator::ProbeStats {
-                                            loops: 1,
-                                            rows: (rows.len() - remaining.len()) as u64,
-                                        },
-                                    );
-                                }
-                                return Ok(answer);
-                            }
-                        }
-                        let probe = &probes[index];
-                        let inputs = if probe.scope == ProbeScope::Row {
-                            inputs.rescanned(rescans)
-                        } else {
-                            inputs
-                        };
-                        evaluate_probe(
-                            probe,
-                            inputs,
-                            Some(&constants[index]),
-                            reader,
-                            control,
-                            context,
-                            memory,
-                        )
-                    });
-                    value.as_ref().map_err(|_| Error::InvalidRow)
-                };
-                let row = (|| -> Result<_, Error> {
-                    if !filters.matches_with_input(
-                        |slot, ty| Ok(get(slot.0)?.view(ty)?),
-                        params,
-                        eval,
-                        filter_workspace,
-                    )? {
-                        if let Some(count) = rejected {
-                            *count += 1;
-                        }
-                        return Ok(None);
-                    }
-                    match &projection {
-                        Some(project) => crate::operator::projection::project_slots(
-                            project,
-                            get,
-                            params,
-                            eval,
-                            projection_workspace,
-                        )
-                        .map(Some),
-                        None => (0..left.len() + probes.len())
-                            .map(|slot| get(slot).cloned())
-                            .collect::<Result<Vec<_>, _>>()
-                            .map(Some),
-                    }
-                })();
-                // The borrowed input interface can only carry scalar errors.
-                // Return the original storage or SQL error at this boundary.
-                if row.is_err() {
-                    for slot in slots {
-                        if let Some(Err(error)) = slot.into_inner() {
-                            return Err(error);
-                        }
+                if input.logical_len() == 0 {
+                    let demand = if *live_scan {
+                        NonZeroUsize::MIN
+                    } else {
+                        demand
+                    };
+                    if child(demand, input)? == PullResult::End {
+                        break;
                     }
                 }
-                if let Some(row) = row? {
-                    output.push(row);
+                let physical = input
+                    .rows()
+                    .position(*position, input.physical_len())
+                    .ok_or(Error::InvalidRow)?;
+                input
+                    .row(&application.outer.output, physical, &mut left)
+                    .map_err(Error::from)?;
+                *position += 1;
+                if *position == input.logical_len() {
+                    *position = 0;
+                    input.clear();
                 }
             }
-            Ok(Some(output))
-        })
+            // Treat each subquery as a lazy slot. CASE and COALESCE
+            // must not evaluate a branch the expression never reads.
+            let slots: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+            let get = |slot: usize| -> Result<&ScalarValue, Error> {
+                if let Some(value) = left.get(slot) {
+                    return Ok(value);
+                }
+                let index = slot - left.len();
+                let index = shared
+                    .as_ref()
+                    .and_then(|map| map.get(index))
+                    .copied()
+                    .unwrap_or(index);
+                let cell = slots.get(index).ok_or(physical_expr::Error::MissingInput)?;
+                if let Some((value, _)) = constants[index].get() {
+                    return Ok(value);
+                }
+                let value = cell.get_or_init(|| {
+                    let parent = left.as_slice();
+                    if let physical_plan::ProbeKind::IntegerLookup {
+                        key,
+                        inner,
+                        output,
+                        first_only,
+                    } = &probes[index].kind
+                    {
+                        let scan = &probes[index].input;
+                        let previous = control
+                            .metrics
+                            .map(|_| lookups[index].get().map(Option::is_some));
+                        let result = inner::integer_lookup(
+                            &lookups[index],
+                            reader,
+                            scan,
+                            || key.evaluate_with_values(parent, params, eval),
+                            *inner,
+                            *output,
+                            *first_only,
+                            control,
+                            memory,
+                        )?;
+                        if let (Some(metrics), Some(previous)) = (control.metrics, previous) {
+                            let hit = previous == Some(true);
+                            metrics.record_probes(
+                                scan,
+                                crate::operator::ProbeStats {
+                                    loops: 1,
+                                    rows: result.is_some().into(),
+                                },
+                            );
+                            metrics.record_cache(
+                                scan,
+                                crate::operator::CacheStats {
+                                    hits: hit.into(),
+                                    misses: (!hit).into(),
+                                    overflows: (previous.is_none()
+                                        && lookups[index].get().is_some_and(Option::is_none))
+                                    .into(),
+                                },
+                            );
+                        }
+                        return Ok(result.unwrap_or(ScalarValue::NULL));
+                    }
+                    if *joined == Some(index) {
+                        return Ok(ScalarValue::bigint(1));
+                    }
+                    if let physical_plan::ProbeKind::IntegerExists {
+                        outer,
+                        inner,
+                        strategy,
+                    } = probes[index].kind
+                    {
+                        let value = inner::exists(
+                            (strategy != physical_plan::ExistsStrategy::Rescan)
+                                .then_some(&memberships[index]),
+                            reader,
+                            &probes[index].input,
+                            inputs,
+                            parent.get(outer.0),
+                            inner,
+                            control,
+                            memory,
+                        )?;
+                        if let Some(metrics) = control.metrics {
+                            let matched = value.truth().map_err(physical_expr::Error::from)?
+                                == values::Truth::True;
+                            metrics.record_probes(
+                                &probes[index].input,
+                                crate::operator::ProbeStats {
+                                    loops: 1,
+                                    rows: matched.into(),
+                                },
+                            );
+                        }
+                        return Ok(value);
+                    }
+                    let context = EvalContext {
+                        outer: Some(parent),
+                        ..eval
+                    };
+                    if let physical_plan::ProbeKind::RowTest {
+                        comparison,
+                        any,
+                        materialize: true,
+                        ..
+                    } = &probes[index].kind
+                    {
+                        let cache = &buffered_tests[index];
+                        if cache.get().is_none() {
+                            let mut rows = Vec::new();
+                            let mut held = memory.reserve();
+                            let mut complete = true;
+                            instantiate(
+                                &probes[index].input,
+                                inputs.rescanned(rescans).subquery(),
+                                reader,
+                                control,
+                                eval,
+                                memory,
+                                &mut |pull| {
+                                    while let Some(batch) = pull(NonZeroUsize::MIN)? {
+                                        for row in batch {
+                                            let size =
+                                                row_bytes(&row) + size_of::<Vec<ScalarValue>>();
+                                            if held.exceeds_sort_target(size)
+                                                || held.grow(size).is_err()
+                                            {
+                                                complete = false;
+                                                return Ok(());
+                                            }
+                                            rows.push(row);
+                                        }
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                            // If it does not fit, discard the prefix and stream
+                            // on demand for this and all following outer rows.
+                            if let Some(metrics) = control.metrics {
+                                // A rejected row has already been read from the producer.
+                                let read = rows.len() as u64 + u64::from(!complete);
+                                metrics.record_build(
+                                    &probes[index].input,
+                                    read,
+                                    complete.then_some(rows.len()),
+                                );
+                            }
+                            cache.get_or_init(|| complete.then_some((rows, held)));
+                        }
+                        if let Some(Some((rows, _))) = cache.get() {
+                            let mut answer = ScalarValue::bigint(i64::from(!*any));
+                            let mut remaining = rows.iter();
+                            for row in remaining.by_ref() {
+                                control.check()?;
+                                let truth = compare_probe_row(comparison, row, params, context)?
+                                    .truth()
+                                    .map_err(Error::from)?;
+                                match truth {
+                                    values::Truth::Unknown => answer = ScalarValue::NULL,
+                                    t if (t == values::Truth::True) == *any => {
+                                        answer = ScalarValue::bigint(i64::from(*any));
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(metrics) = control.metrics {
+                                metrics.record_probes(
+                                    &probes[index].input,
+                                    crate::operator::ProbeStats {
+                                        loops: 1,
+                                        rows: (rows.len() - remaining.len()) as u64,
+                                    },
+                                );
+                            }
+                            return Ok(answer);
+                        }
+                    }
+                    let probe = &probes[index];
+                    let inputs = if probe.scope == ProbeScope::Row {
+                        inputs.rescanned(rescans)
+                    } else {
+                        inputs
+                    };
+                    evaluate_probe(
+                        probe,
+                        inputs,
+                        Some(&constants[index]),
+                        reader,
+                        control,
+                        context,
+                        memory,
+                    )
+                });
+                value.as_ref().map_err(|_| Error::InvalidRow)
+            };
+            let row = (|| -> Result<_, Error> {
+                if !filters.matches_with_input(
+                    |slot, ty| Ok(get(slot.0)?.view(ty)?),
+                    params,
+                    eval,
+                    filter_workspace,
+                )? {
+                    if let Some(count) = rejected {
+                        *count += 1;
+                    }
+                    return Ok(None);
+                }
+                match &projection {
+                    Some(project) => crate::operator::projection::project_slots(
+                        project,
+                        get,
+                        params,
+                        eval,
+                        projection_workspace,
+                    )
+                    .map(Some),
+                    None => (0..left.len() + probes.len())
+                        .map(|slot| get(slot).cloned())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(Some),
+                }
+            })();
+            // The borrowed input interface can only carry scalar errors.
+            // Return the original storage or SQL error at this boundary.
+            if row.is_err() {
+                for slot in slots {
+                    if let Some(Err(error)) = slot.into_inner() {
+                        return Err(error);
+                    }
+                }
+            }
+            if let Some(row) = row? {
+                remaining -= 1;
+                if !columns.append(&row)? {
+                    break;
+                }
+            }
+        }
+        Ok(columns.finish(output)?)
     }
 }

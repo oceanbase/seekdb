@@ -34,6 +34,11 @@ impl<'a> SearchPath<'a> {
         Self { configured, user, temporary: None }
     }
 
+    /// Refresh session settings without losing the snapshot's temporary namespace.
+    pub fn with_settings(self, configured: &'a [String], user: &'a str) -> Self {
+        Self { configured, user, ..self }
+    }
+
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
         Self { temporary: namespace, ..self }
     }

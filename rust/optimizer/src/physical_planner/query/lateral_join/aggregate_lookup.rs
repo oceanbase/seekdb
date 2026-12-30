@@ -15,6 +15,7 @@
 //! Drive a covering tuple lookup from independent, one-row aggregates.
 //! A key can depend on both results. Their mutual equality is still a
 //! join filter, even when an equivalent term is also an index bound.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
@@ -59,7 +60,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<
 }
 
 fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
-    while let Node::Projection { input, expressions } = n {
+    while let Node { kind: OperatorKind::Projection { input, expressions }, .. } = n {
         if let Projection::Expressions { items, .. } = expressions {
             if items
                 .iter()
@@ -70,12 +71,12 @@ fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
         }
         n = input;
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         keys,
         expressions,
         ..
-    } = n
+    }, .. } = n
     else {
         return false;
     };
@@ -88,7 +89,7 @@ fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
         return false;
     }
     let mut scan = input.as_ref();
-    while let Node::Projection { input, expressions } = scan {
+    while let Node { kind: OperatorKind::Projection { input, expressions }, .. } = scan {
         if matches!(expressions,Projection::Expressions{items,..} if items.iter().any(|i| !matches!(i,Item::Forward(_))))
         {
             return false;
@@ -99,12 +100,12 @@ fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
 }
 
 fn parts<T, I>(node: &Node<T, I>) -> Option<&Node<T, I>> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         method: JoinMethod::NestedLoop { probe: None },
         condition: c,
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -192,7 +193,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(scan) = parts(node).and_then(parts) else {
         return Ok(());
     };
-    let Node::Scan { table, .. } = scan else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = scan else {
         return Ok(());
     };
     let Some(path) = Lookup::bind(spec, slots) else {
@@ -222,32 +223,32 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             items.push(Item::Compute { expr, result_type });
         }
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(second),
         ..
-    } = std::mem::replace(node, Node::OneRow)
+    }, .. } = std::mem::replace(node, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(first),
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
-    let Node::Scan { table, .. } = *outer else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = *outer else {
         unreachable!()
     };
-    let bound = Node::Projection {
-        input: Box::new(Node::BindOuter {
+    let bound = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::BindOuter {
             input: Box::new(second.root),
-        }),
+        })),
         expressions: Projection::from_items(items, 0),
-    };
-    let index = Node::Scan {
+    });
+    let index = Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary {
             index: idx.storage,
@@ -256,11 +257,11 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 covered: true,
             },
         },
-    };
+    });
     let start = 1 + driver.len();
     driver.extend_from_slice(&columns);
     let mut lookup = seek::dependent(bound, index, columns);
-    let Node::Join { condition, .. } = &mut lookup else {
+    let Node { kind: OperatorKind::Join { condition, .. }, .. } = &mut lookup else {
         unreachable!()
     };
     condition.predicates = physical_expr::ExpressionGroup::predicates(path.checks);
@@ -270,10 +271,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         .chain([0, 2])
         .map(|i| Item::Forward(InputSlot(i)))
         .collect();
-    *node = Node::Projection {
+    *node = Node::draft(OperatorKind::Projection {
         input: Box::new(result),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     spec.filter.clear();
     Ok(())
 }

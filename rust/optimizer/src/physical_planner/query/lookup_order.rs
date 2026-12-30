@@ -16,6 +16,7 @@
 //! nullable lookup can move after that input if the new key depends only on
 //! preserved rows. A RIGHT JOIN can supply an additional leading parameter
 //! while retaining its own unmatched rows outside the reordered subtree.
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
@@ -191,7 +192,7 @@ fn join<T, I>(
     columns: Vec<ColumnDesc>,
     condition: JoinCondition<T, I>,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root,
@@ -199,13 +200,13 @@ fn join<T, I>(
         })),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    }
+    })
 }
 fn scan<T, I>(table: T, index: I, key: IndexSearch) -> Node<T, I> {
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary { index, key },
-    }
+    })
 }
 
 impl Request {
@@ -216,11 +217,11 @@ impl Request {
         slots: &[Vec<u64>],
     ) -> Result<(), C::Error> {
         let branch = if self.parent.is_some() {
-            let Node::Join {
+            let Node { kind: OperatorKind::Join {
                 outer,
                 inner: Inner::Table(_),
                 ..
-            } = &*root
+            }, .. } = &*root
             else {
                 return Ok(());
             };
@@ -228,21 +229,21 @@ impl Request {
         } else {
             &*root
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(_),
             ..
-        } = branch
+        }, .. } = branch
         else {
             return Ok(());
         };
-        let Node::IndexNestedLoopJoin(c) = outer.as_ref() else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(c), .. } = outer.as_ref() else {
             return Ok(());
         };
-        let Node::IndexNestedLoopJoin(b) = c.outer.as_ref() else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(b), .. } = c.outer.as_ref() else {
             return Ok(());
         };
-        let Node::Scan { table: a, .. } = b.outer.as_ref() else {
+        let Node { kind: OperatorKind::Scan { table: a, .. }, .. } = b.outer.as_ref() else {
             return Ok(());
         };
         let Some(ai) = catalog
@@ -300,13 +301,13 @@ impl Request {
             layouts.push(cols);
             rest = next;
         }
-        let tree = std::mem::replace(root, Node::OneRow);
+        let tree = std::mem::replace(root, Node::draft(OperatorKind::OneRow));
         let (branch, parent) = if self.parent.is_some() {
-            let Node::Join {
+            let Node { kind: OperatorKind::Join {
                 outer,
                 inner: Inner::Table(t),
                 ..
-            } = tree
+            }, .. } = tree
             else {
                 unreachable!()
             };
@@ -314,21 +315,21 @@ impl Request {
         } else {
             (tree, None)
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(t),
             ..
-        } = branch
+        }, .. } = branch
         else {
             unreachable!()
         };
-        let Node::IndexNestedLoopJoin(c) = *outer else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(c), .. } = *outer else {
             unreachable!()
         };
-        let Node::IndexNestedLoopJoin(b) = *c.outer else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(b), .. } = *c.outer else {
             unreachable!()
         };
-        let Node::Scan { table: a, .. } = *b.outer else {
+        let Node { kind: OperatorKind::Scan { table: a, .. }, .. } = *b.outer else {
             unreachable!()
         };
         let param = parent.as_ref().map_or(0, |_| slots[4].len());
@@ -391,10 +392,10 @@ impl Request {
             .flat_map(|(i, s)| offsets[i]..offsets[i] + s.len())
             .map(|i| ProjectionItem::Forward(InputSlot(i)))
             .collect();
-        *root = Node::Projection {
+        *root = Node::draft(OperatorKind::Projection {
             input: Box::new(tree),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         Ok(())
     }
 }

@@ -14,6 +14,7 @@
 
 //! Keep the row layout of an indexed pair when a later join reads
 //! non-key attributes of the driver. Only the probe can be index-only.
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
@@ -116,19 +117,19 @@ impl Path {
         if self.columns.len() != a.len() + b.len() + c.len() || filter.len() != 1 {
             return Ok(());
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner,
             method: JoinMethod::NestedLoop { probe: None },
             condition,
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
         let Inner::Table(tail) = inner else {
             return Ok(());
         };
-        let Node::IndexNestedLoopJoin(pair) = &mut **outer else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(pair), .. } = &mut **outer else {
             return Ok(());
         };
         let Some(table) = super::shape::full_scan(&*pair.outer) else {
@@ -156,11 +157,11 @@ impl Path {
         ) else {
             return Ok(());
         };
-        let Node::IndexNestedLoopJoin(mut pair) = std::mem::replace(&mut **outer, Node::OneRow)
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(mut pair), .. } = std::mem::replace(&mut **outer, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
-        let Node::Scan { access, .. } = &mut *pair.outer else {
+        let Node { kind: OperatorKind::Scan { access, .. }, .. } = &mut *pair.outer else {
             unreachable!()
         };
         *access = ScanAccess::Secondary {
@@ -174,10 +175,10 @@ impl Path {
         };
         let input = |table, index, key, columns| {
             Inner::Query(Box::new(PhysicalPlan {
-                root: Node::Scan {
+                root: Node::draft(OperatorKind::Scan {
                     table,
                     access: ScanAccess::Secondary { index, key },
-                },
+                }),
                 output: RowLayout::new(columns),
             }))
         };
@@ -208,12 +209,12 @@ impl Path {
             },
             last,
         );
-        **outer = Node::Join {
+        **outer = Node::draft(OperatorKind::Join {
             outer: pair.outer,
             inner: std::mem::replace(inner, scan),
             method: JoinMethod::NestedLoop { probe: None },
             condition: pair.condition,
-        };
+        });
         condition.reuse = InnerReuse::Materialize;
         filter.clear();
         Ok(())

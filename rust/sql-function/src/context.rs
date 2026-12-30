@@ -22,9 +22,18 @@ use values::ScalarValue;
 
 #[derive(Clone, Copy)]
 pub struct FunctionContext<'execution> {
+    /// Present when an internal service is entered from a batch position.
+    pub batch_row: Option<(usize, &'execution column_batch::VectorCache)>,
     pub session: &'execution sql_session::StatementSession<'execution>,
     pub services: &'execution dyn ExecutionServices,
     pub control: &'execution dyn ExecutionControl,
+}
+
+impl FunctionContext<'_> {
+    /// Service callbacks are internal to scalar bodies and stored checks.
+    pub fn call_service(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+        self.services.invoke_row(function, arguments, Some(self))
+    }
 }
 
 pub struct SetContext<'a> {
@@ -33,6 +42,11 @@ pub struct SetContext<'a> {
 }
 
 pub trait ExecutionServices {
+    /// Standalone evaluation has no worker. A session supplies its existing
+    /// account for one-row calls outside the executor.
+    fn column_cache(&self) -> column_batch::VectorCache {
+        column_batch::VectorCache::new(0)
+    }
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(
@@ -42,10 +56,11 @@ pub trait ExecutionServices {
     ) -> Option<Result<ScalarValue, FunctionError>> {
         None
     }
-    fn call(
+    fn invoke_row(
         &self,
         _function: SessionFunction,
         _arguments: &[ScalarValue],
+        _caller: Option<&FunctionContext<'_>>,
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
@@ -56,11 +71,11 @@ pub trait ExecutionServices {
     ) -> Result<crate::SetRows, FunctionError> {
         Err(FunctionError::MissingInput)
     }
-    /// Polymorphic calls can carry an anonymous result descriptor that
-    /// cannot be reconstructed from the procedure OID.
-    fn call_typed(&self, function: SessionFunction, arguments: &[ScalarValue], _result: &sql_types::SqlType)
-        -> Result<ScalarValue, FunctionError> {
-        self.call(function, arguments)
+    fn execute(
+        &self, function: SessionFunction, control: &dyn ExecutionControl,
+        input: crate::FunctionInput<'_>, output: &mut column_batch::ColumnWriter<'_>,
+    ) -> Result<(), FunctionError> {
+        input.for_each_row(control, output, |_, row| self.invoke_row(function, row, None))
     }
     fn call_set_typed(&self, function: SessionFunction, arguments: &[ScalarValue], _result: &sql_types::SqlType)
         -> Result<crate::SetRows, FunctionError> {
@@ -71,7 +86,8 @@ pub trait ExecutionServices {
         function: SessionFunction,
         arguments: &[ScalarValue],
         result: &sql_types::SqlType,
-        _set: SetContext<'_>,
+        _fields: &[(String, Oid)],
+        _memory: &dyn column_batch::MemoryAccount,
     ) -> Result<crate::SetRows, FunctionError> {
         self.call_set_typed(function, arguments, result)
     }
@@ -140,6 +156,8 @@ pub trait ExecutionServices {
 pub const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 pub trait ExecutionControl {
+    fn deadline(&self) -> Option<std::time::Instant> { None }
+
     fn memory_budget_bytes(&self) -> usize {
         DEFAULT_MEMORY_BUDGET_BYTES
     }
@@ -171,7 +189,7 @@ impl ExecutionServices for Standalone<'_> {
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> { self.zone }
     fn transaction_micros(&self) -> Option<i64> { self.transaction_micros }
 
-    fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
+    fn invoke_row(&self, function: SessionFunction, arguments: &[ScalarValue], _caller: Option<&FunctionContext<'_>>) -> Result<ScalarValue, FunctionError> {
         if let (SessionFunction::CurrentSetting, [name]) = (function, arguments) {
             if name.as_bytes()?.is_some_and(|n| n.eq_ignore_ascii_case(b"search_path")) {
                 let path = sql_types::postgres::MAINTENANCE_SEARCH_PATH;
@@ -231,6 +249,6 @@ impl Standalone<'_> {
     fn run<T>(&self, run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
         let state = sql_session::SessionState::new(0);
         let session = state.begin_statement();
-        run(FunctionContext { session: &session, services: self, control: self })
+        run(FunctionContext { batch_row: None, session: &session, services: self, control: self })
     }
 }

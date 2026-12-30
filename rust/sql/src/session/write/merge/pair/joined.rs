@@ -14,6 +14,7 @@
 
 //! A multi-relation USING is a single input to MERGE. Its column numbers
 //! are local to the source query, independent of the target's position.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::session::ReadPlan;
 use std::num::NonZeroUsize;
@@ -164,12 +165,12 @@ impl Joined {
         if count == 1 {
             use physical_plan::Operator;
             let mut root = read.root();
-            while let Operator::Projection { input, .. } = root {
+            while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = root {
                 root = input;
             }
             match (root, cte_slot) {
-                (Operator::OneRow, None) => {}
-                (Operator::Scan { table, .. }, Some(slot))
+                (Operator { kind: OperatorKind::OneRow, .. }, None) => {}
+                (Operator { kind: OperatorKind::Scan { table, .. }, .. }, Some(slot))
                     if table.common_slot() == Some(slot) => {}
                 _ => return None,
             }

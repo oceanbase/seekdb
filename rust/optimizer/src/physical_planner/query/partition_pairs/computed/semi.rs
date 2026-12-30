@@ -14,6 +14,7 @@
 
 //! A strict, positive IN over a computed partition key can hash the
 //! filtered RHS once per leaf. A NULL or a miss cannot pass WHERE.
+use physical_plan::OperatorKind;
 use super::super::super::Input;
 use super::*;
 
@@ -87,10 +88,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
         .map(|[(a, _), (b, _)]| {
             let mut outer = outer_node(Inner::Table(a));
             if !tests.is_empty() {
-                outer = Node::Filter {
+                outer = Node::draft(OperatorKind::Filter {
                     input: Box::new(outer),
                     predicates: physical_expr::ExpressionGroup::predicates(tests.clone()),
-                }
+                })
             }
             let inner = keyed(b, n, &expr, &rhs_tests);
             if let Some(fields) = merge_fields.as_ref() {
@@ -102,7 +103,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     JoinOutput::Semi,
                 );
             }
-            Node::Join {
+            Node::draft(OperatorKind::Join {
                 outer: Box::new(outer),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: inner,
@@ -121,8 +122,8 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     on_probes: vec![],
                     output: JoinOutput::Semi,
                 },
-            }
+            })
         })
         .collect();
-    Ok(Some(Node::Append { children }))
+    Ok(Some(Node::draft(OperatorKind::Append { children })))
 }

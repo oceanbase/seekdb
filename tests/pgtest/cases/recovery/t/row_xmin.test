@@ -38,3 +38,16 @@ CREATE TABLE writer_probe(k int);
 SELECT xmin::text=pg_current_xact_id()::text AS class_writer FROM pg_class WHERE oid='writer_probe'::regclass;
 SELECT xmin::text=pg_current_xact_id()::text AS attribute_writer FROM pg_attribute WHERE attrelid='writer_probe'::regclass AND attname='k';
 ROLLBACK;
+
+CREATE ROLE version_reader;
+CREATE TABLE private_versions(k numeric PRIMARY KEY, expected xid);
+INSERT INTO private_versions VALUES (1, pg_current_xact_id()::xid), (2, pg_current_xact_id()::xid);
+ALTER TABLE private_versions ENABLE ROW LEVEL SECURITY;
+CREATE POLICY visible_version ON private_versions TO version_reader USING (k = 1::numeric);
+GRANT SELECT, DELETE ON private_versions TO version_reader;
+SET ROLE version_reader;
+DELETE FROM private_versions RETURNING k, xmin::text=expected::text AS policy_version;
+RESET ROLE;
+SELECT k AS remaining FROM private_versions;
+DROP TABLE private_versions;
+DROP ROLE version_reader;

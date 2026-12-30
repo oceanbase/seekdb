@@ -15,6 +15,7 @@
 //! An empty nullable input can be joined once above the partitioned
 //! stream. With a further inner equality on the preserved input, join
 //! those two sources locally before null-extending their rows.
+use physical_plan::OperatorKind;
 use super::*;
 use computed::chain::{filtered, hash, split};
 
@@ -182,15 +183,15 @@ impl Request {
         if children.is_empty() {
             return Ok(());
         }
-        let empty = Node::Filter {
-            input: Box::new(Node::OneRow),
+        let empty = Node::draft(OperatorKind::Filter {
+            input: Box::new(Node::draft(OperatorKind::OneRow)),
             predicates: physical_expr::ExpressionGroup::predicates(vec![PhysicalExpr::constant(
                 values::ScalarValue::boolean(false),
                 sql_types::Oid::BOOL.sql_type(),
             )]),
-        };
+        });
         let joined = computed::chain::keyed_hash(
-            Node::Append { children },
+            Node::draft(OperatorKind::Append { children }),
             empty,
             self.empty.layout,
             z + y,
@@ -206,10 +207,10 @@ impl Request {
             .chain(0..z)
             .map(|i| ProjectionItem::Forward(InputSlot(i)))
             .collect();
-        *root = Node::Projection {
+        *root = Node::draft(OperatorKind::Projection {
             input: Box::new(joined),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         spec.filter.clear();
         Ok(())
     }

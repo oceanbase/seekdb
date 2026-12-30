@@ -14,10 +14,12 @@
 
 //! One execution state per plan node. Only a rescan with a new correlated
 //! input reinitializes a subtree. Returning a batch leaves every node live.
+use physical_plan::OperatorKind;
 use super::*;
-use crate::operator::groups::StreamingRows;
+use super::batch::{ColumnRun, PullResult};
+use crate::operator::merge_join;
+use crate::operator::groups::WindowStream;
 use crate::operator::memory::Reservation;
-use crate::operator::projection::ProjectionExt;
 
 // A rescanned subtree owns its measurements until the parent moves to the
 // next outer row, reaches EOF, or stops pulling. Scoped nodes use instantiate()
@@ -66,11 +68,12 @@ impl JoinState {
 pub(super) struct Join<E> {
     active: crate::operator::nested_loop::JoinState<ScanRows<E>>,
     inner: Option<inner::Suspended>,
+    prefiltered: bool,
     tests: Option<JoinState>,
 }
 
 pub(super) struct HashProbe<E> {
-    inner: Option<OwnedScan<E>>,
+    inner: Option<inner::JoinInput<E>>,
     state: Option<crate::operator::full_hash::ProbeState>,
     tests: Option<JoinState>,
 }
@@ -95,7 +98,7 @@ impl FilterState {
         control: ExecContext<'_>,
         check: impl Fn() -> Result<(), E>,
     ) -> Result<Self, E> {
-        let Operator::Filter { input, predicates } = node else {
+        let Operator { kind: OperatorKind::Filter { input, predicates }, .. } = node else {
             return Err(Error::InvalidProgram.into());
         };
         let gate = |pass| if pass { Self::Pass } else { Self::Reject };
@@ -115,7 +118,7 @@ impl FilterState {
             }
         }
         if let [predicate] = predicates.as_slice() {
-            if matches!(**input, Operator::Join { .. })
+            if matches!(**input, Operator { kind: OperatorKind::Join { .. }, .. })
                 && physical_expr::startup_test(predicate)
             {
                 check()?;
@@ -208,34 +211,54 @@ impl FilterState {
 }
 
 pub(super) enum OperatorState<E> {
+    Gather(Box<partitions::Gather<E>>),
+    Recursive(Box<Self>, Box<recursive::Recursive<E>>),
+    Counts(Box<Self>, Option<Box<crate::operator::full_hash::Counts>>),
     Hash(Box<Self>, Box<HashProbe<E>>),
+    Preserve(Box<Self>, Option<Box<(crate::operator::nested_loop::Preserved, JoinState)>>),
+    MergeJoin(Box<Self>, Option<Box<(merge_join::Merge, JoinState)>>),
+    RightAnti(Box<Self>, Option<Box<(inner::JoinInput<E>, merge_join::RightAnti)>>),
+    ConstantFull(Box<Self>, Option<Box<crate::operator::merge_join::ConstantFull>>),
     Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
-    Exists(Box<Self>, Option<Box<inner::Suspended>>, Option<bool>),
+    Subquery(Box<Self>, Option<Box<subquery::Filter>>),
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
+    Images(usize),
+    Expand {
+        child: Box<Self>,
+        input: DataChunk,
+        active: Option<(project_set::Expansion, Reservation)>,
+    },
     Values(usize, physical_expr::ExpressionWorkspace),
-    Function(Option<(physical_expr::SetRows, Reservation)>),
-    Scan(source::Source<E>),
+    Function(Option<Box<Self>>, Option<physical_expr::SetRows>),
+    Merge([Box<Self>; 2], Box<crate::operator::sort::Merge>),
+    Group(Box<Self>, Option<Box<crate::operator::groups::GroupStream>>),
+    Distinct(Box<Self>, Box<crate::operator::groups::Distinct>),
+    Scan {
+        source: source::Source<E>,
+        target_rows: usize,
+        slots: Option<Vec<usize>>,
+    },
     Append {
-        branches: Vec<Box<Self>>,
+        active: Option<Box<Self>>,
         current: usize,
     },
-    Bind(Box<Self>),
+    Bind(Box<Self>, DataChunk),
     Apply(Box<Self>, Option<Box<apply::Cache>>),
-    Project(Box<Self>, physical_expr::ExpressionWorkspace),
-    Filter(Box<Self>, Option<Box<FilterState>>),
+    Project(Box<Self>, Box<project::Project>),
+    Sample(Box<Self>, Option<sample::Sample>),
+    Lock(Box<Self>, bool),
+    Filter(Box<Self>, Option<Box<FilterState>>, DataChunk),
     Input,
+    Buffered { source: Box<Self>, tail: columnar::Remainder },
     Scalar(Box<Self>, bool),
-    Limit {
+    Page {
         child: Box<Self>,
-        skip: u64,
-        remaining: u64,
+        state: Option<Box<pagination::Page>>,
     },
     Empty,
-    Window(Box<Self>, Option<Box<StreamingRows>>),
-    // SQL operators with a scoped reader, such as parallel gathers,
-    // must finish consuming it before the snapshot borrow ends.
-    Scoped(Option<(std::vec::IntoIter<Row>, Reservation)>),
+    Sort(Box<Self>, Box<Sort>),
+    Window(Box<Self>, Option<Box<WindowStream>>),
 }
 
 impl<
@@ -248,10 +271,11 @@ impl<
     pub(super) fn run<R: StatementReader<Error = E>>(
         node: &Operator<R::Table, R::Index>,
         mut ctx: Context<'_, R>,
-        run: &mut Run<'_, E>,
+        run: &mut ColumnRun<'_, E>,
     ) -> Result<(), E> {
         let mut tail = None;
-        let root = Self::prefix(node, &mut ctx, &mut tail)?;
+        let mut measurements = ctx.control.metrics.map(Measurements::new);
+        let root = Self::prefix(node, &mut ctx, &mut tail, &mut measurements)?;
         let Context {
             inputs,
             reader,
@@ -259,13 +283,13 @@ impl<
             eval,
             memory,
         } = ctx;
-        let Some(mut root) = root else {
-            return instantiate_scoped(node, inputs, reader, control, eval, memory, run);
-        };
+        let mut root = root.unwrap_or_else(|| {
+            tail = Some(node);
+            Box::new(Self::Input)
+        });
         // The bound accumulated while descending the prefix belongs only to
         // its scoped input. Lateral and scalar subplans have their own limits.
         ctx.control = control.with_sort_bound(None);
-        let mut measurements = control.metrics.map(Measurements::new);
         if let Some(input) = tail {
             instantiate_scoped(
                 input,
@@ -276,11 +300,11 @@ impl<
                 memory,
                 &mut |source| {
                     let mut stream = Some(source);
-                    run(&mut |max| root.next(node, &ctx, &mut measurements, &mut stream, max))
+                    run(&mut |max, output| root.next(node, &ctx, &mut measurements, &mut stream, max, output))
                 },
             )
         } else {
-            run(&mut |max| root.next(node, &ctx, &mut measurements, &mut None, max))
+            run(&mut |max, output| root.next(node, &ctx, &mut measurements, &mut None, max, output))
         }
     }
 
@@ -288,10 +312,30 @@ impl<
         node: &'a Operator<R::Table, R::Index>,
         ctx: &mut Context<'_, R>,
         tail: &mut Option<&'a Operator<R::Table, R::Index>>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
+    ) -> Result<Option<Box<Self>>, E> {
+        let Some(samples) = measurements else {
+            return Self::open_prefix(node, ctx, tail, measurements);
+        };
+        let mut sample = Invocation::new(samples.metrics, node);
+        let opening = sample.start_open();
+        let state = Self::open_prefix(node, ctx, tail, measurements)?;
+        sample.finish_open(opening);
+        if let (Some(_), Some(samples)) = (&state, measurements) {
+            samples.active.insert(std::ptr::from_ref(node).addr(), sample);
+        }
+        Ok(state)
+    }
+
+    fn open_prefix<'a, R: StatementReader<Error = E>>(
+        node: &'a Operator<R::Table, R::Index>,
+        ctx: &mut Context<'_, R>,
+        tail: &mut Option<&'a Operator<R::Table, R::Index>>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
     ) -> Result<Option<Box<Self>>, E> {
         use Operator as N;
         let mut child = |input: &'a Operator<R::Table, R::Index>, ctx: &mut Context<'_, R>| {
-            Ok::<_, E>(Self::prefix(input, ctx, tail)?.unwrap_or_else(|| {
+            Ok::<_, E>(Self::prefix(input, ctx, tail, measurements)?.unwrap_or_else(|| {
                 *tail = Some(input);
                 Box::new(Self::Input)
             }))
@@ -305,10 +349,39 @@ impl<
             return Ok(Some(Box::new(state)));
         }
         let state = match node {
-            N::Projection { input, expressions } => {
-                Self::Project(child(input, ctx)?, expressions.workspace())
+            N { kind: OperatorKind::Recursive { input, parent_width, .. }, .. } => {
+                if ctx.eval.outer.unwrap_or_default().len() != *parent_width {
+                    return Err(Error::MissingInput.into());
+                }
+                ctx.control = ctx.control.with_sort_bound(None);
+                ctx.inputs = ctx.inputs.subquery();
+                Self::Recursive(child(input, ctx)?, Box::new(recursive::Recursive::new(ctx.memory)))
             }
-            N::Filter { input, .. } => {
+            N { kind: OperatorKind::WindowAggregates { input, .. }, .. } => {
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Window(child(input, ctx)?, None)
+            }
+            N { kind: OperatorKind::ProjectSet { input, .. }, .. } => {
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Expand { child: child(input, ctx)?, input: DataChunk::default(), active: None }
+            }
+            N { kind: OperatorKind::Images { .. }, .. } => Self::Images(0),
+            N { kind: OperatorKind::Sample { input, block, percent, seed }, .. } => {
+                let sample = sample::Sample::new(*block, percent, seed.as_deref(), ctx.inputs.parameters, ctx.eval)?;
+                if sample.empty() { return Ok(Some(Box::new(Self::Sample(Box::new(Self::Empty), Some(sample))))); }
+                ctx.inputs = ctx.inputs.subquery();
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Sample(child(input, ctx)?, Some(sample))
+            }
+            N { kind: OperatorKind::LockRows { input, .. }, .. } => {
+                columnar::prepare_locks(node, ctx.reader)?;
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Lock(child(input, ctx)?, true)
+            }
+            N { kind: OperatorKind::Projection { input, expressions }, .. } => {
+                Self::project(node, child(input, ctx)?, expressions)
+            }
+            N { kind: OperatorKind::Filter { input, .. }, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 let filter =
                     FilterState::start(node, ctx.inputs.parameters, ctx.eval, ctx.control, || {
@@ -319,52 +392,328 @@ impl<
                 } else {
                     child(input, ctx)?
                 };
-                Self::Filter(input, Some(Box::new(filter)))
+                Self::Filter(input, Some(Box::new(filter)), DataChunk::default())
             }
-            N::Limit {
-                input, count: 0, ..
-            } => {
-                validate_tables(input, ctx.reader)?;
-                Self::Limit {
-                    child: Box::new(Self::Empty),
-                    skip: 0,
-                    remaining: 0,
-                }
+            // Keep the fused Append path for positive constant limits.
+            N { kind: OperatorKind::Page { input, .. } | OperatorKind::Limit { input, .. }, .. }
+                if !matches!(&node.kind, OperatorKind::Limit { count: 1.., .. })
+                || !matches!(&input.kind, OperatorKind::Append { .. } | OperatorKind::ValueRows { .. }) => {
+                let page = pagination::Page::open(node, ctx)?;
+                let tied = matches!(&node.kind, OperatorKind::Page { ties: Some(_), .. });
+                ctx.control = ctx.control.with_sort_bound(page.bound().filter(|_| !tied));
+                let child = if page.done() { Box::new(Self::Empty) } else { child(input, ctx)? };
+                Self::Page { child, state: Some(Box::new(page)) }
             }
-            // The fused Append path skips branches before opening their cursors.
-            N::Limit {
-                input,
-                count,
-                offset,
-            } if !matches!(**input, N::Append { .. } | N::ValueRows { .. }) => {
-                ctx.control = ctx
-                    .control
-                    .with_sort_bound(count.checked_add(*offset).and_then(|n| n.try_into().ok()));
-                Self::Limit {
-                    child: child(input, ctx)?,
-                    skip: *offset,
-                    remaining: *count,
-                }
-            }
-            N::BindOuter { input } => {
+            N { kind: OperatorKind::BindOuter { input }, .. } => {
                 ctx.eval.outer.ok_or(Error::MissingInput)?;
                 ctx.control = ctx.control.with_sort_bound(None);
-                Self::Bind(child(input, ctx)?)
+                Self::Bind(child(input, ctx)?, DataChunk::default())
             }
-            N::ScalarSubquery { input, .. } => {
+            N { kind: OperatorKind::ScalarSubquery { input, .. }, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Scalar(child(input, ctx)?, true)
             }
-            N::Join {
+            N { kind: OperatorKind::Join {
                 outer, condition, ..
-            } if condition.lateral => {
+            }, .. } if condition.lateral => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Lateral(child(outer, ctx)?, None)
             }
-            N::OneRow | N::Values { .. } => return Ok(Some(Self::start(node, ctx.memory))),
+            N { kind: OperatorKind::Scan {
+                access: ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(_)), ..
+            }, .. } if ctx.inputs.worker.is_none() => return Ok(Some(Self::start(node, ctx.memory))),
+            N { kind: OperatorKind::FunctionScan { input: None, functions, ordinality }, .. } => {
+                Self::Function(None, Some(super::function_rows(
+                    functions, *ordinality, ctx.inputs.parameters, ctx.eval, ctx.memory,
+                )?))
+            }
+            N { kind: OperatorKind::OneRow, .. } | N { kind: OperatorKind::Values { .. }, .. } => return Ok(Some(Self::start(node, ctx.memory))),
             _ => return Ok(None),
         };
         Ok(Some(Box::new(state)))
+    }
+
+    /// Match the ordinary join's startup order. In particular a LIMIT or
+    /// one-time predicate on the outer side runs before the right build.
+    /// Opening a streaming prefix does not consume the first outer row.
+    fn open_outer<'a, R: StatementReader<Error = E>>(
+        &mut self, node: &'a Operator<R::Table, R::Index>, ctx: &Context<'_, R>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
+        stream: &mut Option<&mut ColumnPull<'_, E>>,
+    ) -> Result<(), E> {
+        let Context { reader, control, memory, eval, .. } = *ctx;
+        use physical_plan::JoinMethod;
+        use OperatorKind::*;
+        if let Self::Apply(child, cache) = self {
+            let application = node.scalar_application().ok_or_else(R::invalid_row)?;
+            if cache.is_none() {
+                *cache = apply::Cache::start(&application, ctx)?;
+                if cache.is_none() {
+                    *self = Self::Empty;
+                    return Ok(());
+                }
+            }
+            return child.open_outer(application.outer, ctx, measurements, stream);
+        }
+        if let Self::Function(child, source) = self {
+            if source.is_none() {
+                *source = Some(Self::open_function(child, node, ctx, measurements, stream)?);
+            }
+            return Ok(());
+        }
+        match (self, &node.kind) {
+            (Self::Join(child, state), Join { outer, inner: source, condition, method }) => {
+                let table = match source {
+                    physical_plan::Inner::Table(table) => Some(table),
+                    physical_plan::Inner::Query(_) => None,
+                };
+                if state.inner.is_none() {
+                    use inner::{Prepared, Suspended};
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    let mut rejected = control.metrics.map(|_| 0);
+                    state.inner = Some(
+                        if condition.reuse == physical_plan::InnerReuse::Empty {
+                            if let Some(table) = table { reader.validate(table)?; }
+                            Suspended::Buffer(std::sync::Arc::new(Vec::new()), memory.reserve())
+                        } else if let Some(table) = table.filter(|table| !reader.cacheable(table)) {
+                            // An empty outer input never opens the first live probe.
+                            reader.validate(table)?;
+                            Suspended::Rescan
+                        } else if table.is_some() && matches!(method, JoinMethod::NestedLoop { .. })
+                            && condition.reuse == physical_plan::InnerReuse::Scan
+                        {
+                            Suspended::Rescan
+                        } else {
+                            let base = inner::prepare(source, ctx.inputs, reader, control, eval, memory, node)?;
+                            let (storage, _) = reuse_inner::<R>(
+                                base, source, condition, ctx.inputs, reader, control, eval, memory, &mut rejected,
+                            )?;
+                            state.prefiltered = matches!(condition.reuse, physical_plan::InnerReuse::Filtered { .. })
+                                && matches!(storage, Prepared::Buffered { .. });
+                            let storage = match method {
+                                JoinMethod::Hash { outer, inner } => storage
+                                    .with_lookup(reader, outer, *inner, control, memory, node)?,
+                                JoinMethod::RecordHash { outer, inner } =>
+                                    storage.with_record_lookup::<R>(outer, *inner, control)?,
+                                _ => storage,
+                            };
+                            match storage {
+                                Prepared::Table(..) => Suspended::Rescan,
+                                Prepared::Buffered { values, _memory, .. }
+                                | Prepared::Rows { values, _memory, .. } => Suspended::Buffer(std::sync::Arc::new(values), _memory),
+                                Prepared::Lookup {
+                                    entries, field,
+                                    buckets,
+                                    _memory,
+                                    ..
+                                } => Suspended::Lookup {
+                                    entries: std::sync::Arc::new(entries), field,
+                                    buckets,
+                                    _memory,
+                                },
+                                Prepared::Function(_, _, _, _, saved) => Suspended::Function(saved),
+                            }
+                        },
+                    );
+                    if let Some(metrics) = control.metrics.filter(|_| {
+                        matches!(method, JoinMethod::NestedLoop { .. })
+                            && table.is_some()
+                            && matches!(condition.reuse, physical_plan::InnerReuse::Materialize
+                                | physical_plan::InnerReuse::Filtered { .. })
+                    }) {
+                        let stored = match state.inner.as_ref() {
+                            Some(Suspended::Buffer(values, _)) => Some(values.len()),
+                            _ => None,
+                        };
+                        let read = stored.map_or(0, |rows| rows as u64 + rejected.unwrap_or(0));
+                        metrics.record_build(node, read, stored);
+                    }
+                }
+            }
+            (Self::Preserve(child, state), Join { outer, inner, condition, .. }) => {
+                if state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    let mut input = inner::join_input(inner, ctx, node)?;
+                    let join = crate::operator::nested_loop::Preserved::build(|| {
+                        control.check()?;
+                        input.rows.next().transpose()
+                    }, memory)?;
+                    if let Some(metrics) = control.metrics {
+                        metrics.record_build(node, join.len() as u64, Some(join.len()));
+                    }
+                    *state = Some(Box::new((join, JoinState::new(condition, control))));
+                }
+            }
+            (Self::MergeJoin(child, state), Join { outer, inner, method, condition }) => {
+                if state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    let mut input = inner::join_input(inner, ctx, node)?;
+                    let mut reads = crate::operator::ProbeStats::default();
+                    let mut samples = control.metrics.map(|_| Default::default());
+                    let join = merge_join::Merge::build(
+                        &mut |max| child.read_rows(outer, ctx, measurements, stream, max),
+                        || {
+                            let row = input.rows.next().transpose()?;
+                            reads.loops = 1;
+                            reads.rows += u64::from(row.is_some());
+                            Ok::<_, E>(row)
+                        },
+                        method, samples.as_mut(), control, memory, condition.output, condition.left_nulls,
+                    )?;
+                    if let (Some(metrics), Some(samples)) = (control.metrics, samples) {
+                        metrics.record_probes(node, reads);
+                        metrics.record_merge(node, samples);
+                    }
+                    *state = Some(Box::new((join, JoinState::new(condition, control))));
+                }
+            }
+            (Self::RightAnti(child, state), Join { outer, inner, .. }) => {
+                if state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    *state = Some(Box::new((inner::join_input(inner, ctx, node)?, merge_join::RightAnti::default())));
+                    if let Some(metrics) = control.metrics {
+                        metrics.record_probes(node, crate::operator::ProbeStats { loops: 1, rows: 0 });
+                    }
+                }
+            }
+            (Self::ConstantFull(child, state), Join {
+                outer, inner, method: JoinMethod::ConstantFull { matches }, ..
+            }) => {
+                if state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    let mut input = inner::join_input(inner, ctx, node)?;
+                    let mut probes = crate::operator::ProbeStats { loops: 1, rows: 0 };
+                    let join = crate::operator::merge_join::ConstantFull::build(|| {
+                        let row = input.rows.next().transpose()?;
+                        probes.rows += u64::from(row.is_some());
+                        Ok::<_, E>(row)
+                    }, *matches, control, memory)?;
+                    if let Some(metrics) = control.metrics { metrics.record_probes(node, probes); }
+                    *state = Some(Box::new(join));
+                }
+            }
+            (Self::Counts(child, counts), Join { outer, inner: physical_plan::Inner::Query(build), .. }) => {
+                if counts.is_none() {
+                    instantiate(&build.root, ctx.inputs, reader, control, eval, memory, &mut |keys| {
+                        *counts = Some(Box::new(crate::operator::full_hash::Counts::build(keys, control, memory)?));
+                        Ok(())
+                    })?;
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                }
+            }
+            (Self::Hash(child, state), Join {
+                outer, inner, method: method @ (JoinMethod::HashPairs { keys, .. }
+                    | JoinMethod::HashRightSemi { keys, .. }), ..
+            }) => {
+                let build_left = matches!(method, JoinMethod::HashPairs { build_left: true, .. });
+                if state.state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    let mut input = inner::join_input(inner, ctx, node)?;
+                    let mut stored = 0;
+                    let table = crate::operator::full_hash::ProbeState::build(
+                        || {
+                            control.check()?;
+                            let row = if build_left {
+                                match child.read_rows(outer, ctx, measurements, stream, NonZeroUsize::MIN)? {
+                                    Some(mut rows) if rows.len() == 1 => rows.pop(),
+                                    None => None,
+                                    _ => return Err(R::invalid_row()),
+                                }
+                            } else {
+                                input.rows.next().transpose()?
+                            };
+                            stored += usize::from(row.is_some());
+                            Ok::<_, E>(row)
+                        }, keys, build_left, control, memory,
+                    )?;
+                    if let Some(metrics) = control.metrics {
+                        metrics.record_build(node, stored as u64, Some(stored));
+                    }
+                    state.state = Some(table);
+                    if build_left { state.inner = Some(input); }
+                }
+            }
+            (Self::Join(child, _), IndexNestedLoopJoin(join)) => child.open_outer(&join.outer, ctx, measurements, stream)?,
+            (Self::Lateral(child, _), Join { outer, .. }) => child.open_outer(outer, ctx, measurements, stream)?,
+            (Self::Subquery(child, state), SubqueryFilter { outer, .. }) => {
+                if state.is_none() {
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                    *state = Some(Box::new(subquery::Filter::open(node, ctx)?.0));
+                }
+            }
+            (Self::Sort(child, _), Sort { input, .. })
+            | (Self::Distinct(child, _), Distinct { input, .. })
+            | (Self::Window(child, _), WindowRows { input, .. } | WindowAggregates { input, .. })
+            | (Self::Group(child, _), Aggregate { input, .. } | SetOp { input, .. }) =>
+                child.open_outer(input, ctx, measurements, stream)?,
+            (Self::Page { child, state }, Page { input, .. } | Limit { input, .. }) => {
+                if state.is_none() {
+                    *state = Some(Self::open_page(child, node, ctx)?);
+                }
+                if !state.as_ref().unwrap().done() {
+                    child.open_outer(input, ctx, measurements, stream)?;
+                }
+            }
+            (Self::Filter(child, state, _), Filter { input, .. }) => {
+                if state.is_none() {
+                    *state = Some(Box::new(FilterState::start(
+                        node, ctx.inputs.parameters, ctx.eval, ctx.control, || ctx.control.check().map_err(E::from),
+                    )?));
+                }
+                if !matches!(state.as_deref(), Some(FilterState::Reject)) {
+                    child.open_outer(input, ctx, measurements, stream)?;
+                }
+            }
+            (Self::Sample(child, state), Sample { input, block, percent, seed }) => {
+                if state.is_none() {
+                    *state = Some(sample::Sample::new(*block, percent, seed.as_deref(), ctx.inputs.parameters, ctx.eval)?);
+                }
+                if !state.as_ref().unwrap().empty() { child.open_outer(input, ctx, measurements, stream)?; }
+            }
+            (Self::Project(child, _), Projection { input, .. })
+            | (Self::Bind(child, _), BindOuter { input })
+            | (Self::Scalar(child, _), ScalarSubquery { input, .. })
+            | (Self::Expand { child, .. }, ProjectSet { input, .. }) => child.open_outer(input, ctx, measurements, stream)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_page<R: StatementReader<Error = E>>(
+        child: &mut Self, node: &Operator<R::Table, R::Index>, ctx: &Context<'_, R>,
+    ) -> Result<Box<pagination::Page>, E> {
+        let page = pagination::Page::open(node, ctx)?;
+        // Only projections preserve the demand of a bounded page through
+        // to its sort. WITH TIES may require additional rows.
+        if !matches!(node.kind, OperatorKind::Page { ties: Some(_), .. }) {
+            let mut source = child;
+            while let Self::Project(inner, _) = source { source = inner.as_mut(); }
+            if let Self::Sort(_, sort) = source { sort.set_bound(page.bound()); }
+        }
+        Ok(Box::new(page))
+    }
+
+    fn new_join(child: Box<Self>, memory: &MemoryBudget) -> Self {
+        Self::Join(child, Box::new(Join {
+            active: crate::operator::nested_loop::JoinState::new(memory),
+            inner: None, prefiltered: false,
+            tests: None,
+        }))
+    }
+
+    fn project<T, I>(
+        node: &Operator<T, I>, mut child: Box<Self>, projection: &physical_plan::Projection,
+    ) -> Self {
+        // Only the projection directly above filters and bindings owns
+        // the table slot mapping. Other operators may need the full row.
+        let mut input = child.as_mut();
+        while let Self::Filter(inner, ..) | Self::Bind(inner, _) = input {
+            input = inner.as_mut();
+        }
+        if let Self::Scan { slots, .. } = input {
+            *slots = physical_plan::projected_columns(node);
+        }
+        Self::Project(child, project::Project::new(projection))
     }
 
     pub fn start<T, I>(node: &Operator<T, I>, memory: &MemoryBudget) -> Box<Self> {
@@ -374,45 +723,50 @@ impl<
             return Box::new(Self::Apply(child(application.outer), None));
         }
         Box::new(match node {
-            N::Join {
+            N { kind: OperatorKind::Gather { input, .. }, .. } =>
+                Self::Gather(Box::new(partitions::Gather::new(child(input)))),
+            N { kind: OperatorKind::Recursive { input, .. }, .. } =>
+                Self::Recursive(child(input), Box::new(recursive::Recursive::new(memory))),
+            N { kind: OperatorKind::Join {
                 outer, condition, ..
-            } if condition.lateral => Self::Lateral(child(outer), None),
-            N::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
+            }, .. } if condition.lateral => Self::Lateral(child(outer), None),
+            N { kind: OperatorKind::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                 outer,
-                suffix: None,
                 ..
-            })
-            | N::Join {
-                outer,
-                method:
-                    physical_plan::JoinMethod::NestedLoop { .. } | physical_plan::JoinMethod::Hash { .. },
-                inner: physical_plan::Inner::Table(_),
-                condition:
-                    physical_plan::JoinCondition {
-                        lateral: false,
-                        left_nulls: None,
-                        reuse: physical_plan::InnerReuse::Scan | physical_plan::InnerReuse::Materialize,
-                        ..
-                    },
-            } => Self::Join(
-                child(outer),
-                Box::new(Join {
-                    active: crate::operator::nested_loop::JoinState::new(memory),
-                    inner: None,
-                    tests: None,
-                }),
-            ),
-            N::Join {
-                outer,
-                method: physical_plan::JoinMethod::HashPairs { .. },
-                inner: physical_plan::Inner::Table(_),
-                condition:
-                    physical_plan::JoinCondition {
-                        lateral: false,
-                        reuse: physical_plan::InnerReuse::Scan,
-                        ..
-                    },
-            } => Self::Hash(
+            }), .. }
+            => Self::new_join(child(outer), memory),
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::NestedLoop { .. }
+                    | physical_plan::JoinMethod::Hash { .. } | physical_plan::JoinMethod::RecordHash { .. },
+                condition, ..
+            }, .. } => {
+                if condition.left_nulls.is_some() {
+                    Self::Preserve(child(outer), None)
+                } else {
+                    Self::new_join(child(outer), memory)
+                }
+            }
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::MergeRightAnti { .. }, ..
+            }, .. } => Self::RightAnti(child(outer), None),
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::Merge { .. }
+                    | physical_plan::JoinMethod::MergeDescending { .. }
+                    | physical_plan::JoinMethod::MergeFromRight { .. }
+                    | physical_plan::JoinMethod::MergeUsing { .. }
+                    | physical_plan::JoinMethod::RecordMerge { .. }
+                    | physical_plan::JoinMethod::OrderedFull { .. }, ..
+            }, .. } => Self::MergeJoin(child(outer), None),
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::ConstantFull { .. }, ..
+            }, .. } => Self::ConstantFull(child(outer), None),
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::CountedHash { .. }, ..
+            }, .. } => Self::Counts(child(outer), None),
+            N { kind: OperatorKind::Join {
+                outer, method: physical_plan::JoinMethod::HashPairs { .. }
+                    | physical_plan::JoinMethod::HashRightSemi { .. }, ..
+            }, .. } => Self::Hash(
                 child(outer),
                 Box::new(HashProbe {
                     inner: None,
@@ -420,150 +774,128 @@ impl<
                     tests: None,
                 }),
             ),
-            N::SubqueryFilter {
-                outer,
-                inner: physical_plan::Inner::Table(_),
-                test:
-                    physical_plan::SubqueryTest::Exists {
-                        membership: None,
-                        local,
-                        ..
-                    },
-                ..
-            } if local.is_empty() => Self::Exists(child(outer), None, None),
-            N::OneRow => Self::One(true),
-            N::Values { rows } => Self::Values(
+            N { kind: OperatorKind::SubqueryFilter { outer, .. }, .. } => Self::Subquery(child(outer), None),
+            N { kind: OperatorKind::OneRow, .. } => Self::One(true),
+            N { kind: OperatorKind::Images { .. }, .. } => Self::Images(0),
+            N { kind: OperatorKind::ProjectSet { input, .. }, .. } => Self::Expand {
+                child: child(input), input: DataChunk::default(), active: None,
+            },
+            N { kind: OperatorKind::Values { rows }, .. } => Self::Values(
                 0,
                 physical_expr::ExpressionWorkspace::for_groups(rows.iter()),
             ),
-            N::FunctionScan { input: None, .. } => Self::Function(None),
-            N::Scan {
-                access:
-                    ScanAccess::Table(_)
-                    | ScanAccess::Secondary {
-                        key:
-                            IndexSearch::Point(_)
-                            | IndexSearch::SignedRange { .. }
-                            | IndexSearch::Tuple(_),
-                        ..
-                    },
-                ..
-            } => Self::Scan(source::Source::new()),
-            N::Append { children } | N::ValueRows { children } => Self::Append {
-                branches: children.iter().map(child).collect(),
+            N { kind: OperatorKind::FunctionScan { input, .. }, .. } => Self::Function(input.as_deref().map(child), None),
+            N { kind: OperatorKind::MergeAppend { children, .. }, .. } => Self::Merge(
+                [child(&children[0]), child(&children[1])],
+                Box::new(crate::operator::sort::Merge::new(memory)),
+            ),
+            N { kind: OperatorKind::Aggregate { input, .. } | OperatorKind::SetOp { input, .. }, .. } => Self::Group(child(input), None),
+            N { kind: OperatorKind::Distinct { input, .. }, .. } => Self::Distinct(
+                child(input), Box::new(crate::operator::groups::Distinct::new(memory)),
+            ),
+            N { kind: OperatorKind::Scan { .. }, .. } => Self::Scan {
+                source: source::Source::new(),
+                target_rows: columnar::initial_rows(node),
+                slots: None,
+            },
+            N { kind: OperatorKind::Append { .. } | OperatorKind::ValueRows { .. }, .. } => Self::Append {
+                active: None,
                 current: 0,
             },
-            N::BindOuter { input } => Self::Bind(child(input)),
-            N::Filter { input, .. } => Self::Filter(child(input), None),
-            N::Projection { input, expressions } => {
-                Self::Project(child(input), expressions.workspace())
+            N { kind: OperatorKind::BindOuter { input }, .. } => Self::Bind(child(input), DataChunk::default()),
+            N { kind: OperatorKind::Filter { input, .. }, .. } => Self::Filter(child(input), None, DataChunk::default()),
+            N { kind: OperatorKind::Sample { input, .. }, .. } => Self::Sample(child(input), None),
+            N { kind: OperatorKind::LockRows { input, .. }, .. } => Self::Lock(child(input), false),
+            N { kind: OperatorKind::Projection { input, expressions }, .. } => {
+                Self::project(node, child(input), expressions)
             }
 
-            N::ScalarSubquery { input, .. } => Self::Scalar(child(input), true),
-            // The scoped path validates access even when no row is requested.
-            N::Limit { count: 0, .. } => Self::Scoped(None),
-            N::Limit {
-                input,
-                offset,
-                count,
-            } => {
-                let child = child(input);
-                if child.has_scoped_input() {
-                    Self::Scoped(None)
-                } else {
-                    Self::Limit {
-                        child,
-                        skip: *offset,
-                        remaining: *count,
-                    }
-                }
+            N { kind: OperatorKind::ScalarSubquery { input, .. }, .. } => Self::Scalar(child(input), true),
+            N { kind: OperatorKind::Page { input, .. } | OperatorKind::Limit { input, .. }, .. } => {
+                Self::Page { child: child(input), state: None }
             }
-            N::WindowRows {
-                input,
-                conditions,
-                outputs,
-                frame: None,
-                ..
-            } if conditions.stop.is_empty()
-                && conditions.recheck.is_empty()
-                && outputs.iter().all(|(_, f)| {
-                    matches!(
-                        f,
-                        physical_plan::WindowValue::RowNumber | physical_plan::WindowValue::Lag(_)
-                    )
-                }) =>
-            {
-                Self::Window(child(input), None)
+            N { kind: OperatorKind::Sort { input, presorted, window_order, .. }, .. } => {
+                Self::Sort(child(input), Box::new(Sort::new(memory, *presorted, *window_order, None, crate::operator::projection::needs_row_order(input))))
             }
-            _ => Self::Scoped(None),
+            N { kind: OperatorKind::WindowRows { input, .. }
+                | OperatorKind::WindowAggregates { input, .. }, .. } => Self::Window(child(input), None),
+            N { kind: OperatorKind::ScalarApply { .. }, .. } => unreachable!("scalar application handled above"),
         })
     }
 
-    pub(super) fn has_scoped_input(&self) -> bool {
-        match self {
-            Self::Scoped(_) => true,
-            Self::Append { branches, .. } => {
-                branches.iter().any(|branch| branch.has_scoped_input())
-            }
-            Self::Join(child, _) | Self::Limit { child, .. } | Self::Scalar(child, _) => {
-                child.has_scoped_input()
-            }
-            Self::Hash(child, _) | Self::Exists(child, ..) | Self::Lateral(child, _) => {
-                child.has_scoped_input()
-            }
-            Self::Project(child, _)
-            | Self::Filter(child, _)
-            | Self::Bind(child)
-            | Self::Apply(child, _)
-            | Self::Window(child, _) => child.has_scoped_input(),
-            _ => false,
-        }
-    }
-
-    pub fn next<'a, R: StatementReader<Error = E>>(
+    pub(super) fn read_rows<'a, R: StatementReader<Error = E>>(
         &mut self,
         node: &'a Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
         measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
-        stream: &mut Option<&mut Pull<'_, E>>,
+        stream: &mut Option<&mut ColumnPull<'_, E>>,
         max: NonZeroUsize,
     ) -> Batch<E> {
-        if matches!(self, Self::Input) {
-            return stream.as_mut().ok_or_else(R::invalid_row)?(max);
-        }
-        let result = if measurements.is_none() || matches!(self, Self::Scoped(_)) {
-            self.pull(node, ctx, measurements, stream, max)
-        } else {
-            let key = std::ptr::from_ref(node).addr();
-            let samples = measurements.as_mut().unwrap();
-            let mut sample = samples
-                .active
-                .remove(&key)
-                .unwrap_or_else(|| Invocation::new(samples.metrics, node));
-            let result = sample.pull(|| self.pull(node, ctx, measurements, stream, max), Vec::len);
-            measurements.as_mut().unwrap().active.insert(key, sample);
-            result
-        };
-        // A parent may continue consuming another input after this one ends.
-        // Release local slots and any completed rescan owner at that boundary.
-        if !matches!(result, Ok(Some(_)))
-            && matches!(
-                self,
-                Self::Apply(..) | Self::Join(..) | Self::Hash(..) | Self::Lateral(..)
-            )
-        {
-            *self = Self::Empty;
-        }
-        result
+        columnar::read_rows(
+            &mut |limit, output| self.next(node, ctx, measurements, stream, limit, output),
+            max, &node.output, &mut DataChunk::default(),
+        )
     }
 
-    pub(super) fn pull<'a, R: StatementReader<Error = E>>(
+    /// The caller owns the receiving chunk. A failed pull is terminal and
+    /// releases all unconsumed inputs, including a partially probed join.
+    pub(super) fn next<'a, R: StatementReader<Error = E>>(
         &mut self,
         node: &'a Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
         measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
-        stream: &mut Option<&mut Pull<'_, E>>,
+        stream: &mut Option<&mut ColumnPull<'_, E>>,
         max: NonZeroUsize,
+        output: &mut DataChunk,
+    ) -> Result<PullResult, E> {
+        output.clear();
+        let max = max.min(NonZeroUsize::new(column_batch::MAX_ROWS).unwrap());
+        let producer = match &*self { Self::Buffered { source, .. } => &**source, other => &*other };
+        let measured = !matches!(producer, Self::Input | Self::Empty);
+        let mut sample = measurements.as_mut().filter(|_| measured).map(|samples| {
+            let key = std::ptr::from_ref(node).addr();
+            samples.active.remove(&key).unwrap_or_else(|| Invocation::new(samples.metrics, node))
+        });
+        let mut pull = || {
+            ctx.control.check()?;
+            if !self.produce(node, ctx, measurements, stream, max, output)? {
+                return Ok(None);
+            }
+            let count = output.logical_len();
+            if count == 0 || count > max.get() {
+                return Err(Error::InvalidRow.into());
+            }
+            Ok(Some(count))
+        };
+        let result = match &mut sample {
+            Some(sample) => sample.pull(pull, |count| *count),
+            None => pull(),
+        };
+        if let (Some(sample), Some(samples)) = (sample, measurements) {
+            if let Ok(count) = &result {
+                samples.metrics.record_batch(node, max, count.map(|_| &mut *output));
+            }
+            samples.active.insert(std::ptr::from_ref(node).addr(), sample);
+        }
+        match self {
+            Self::Bind(_, input) | Self::Filter(_, _, input) => input.clear(),
+            _ => (),
+        }
+        if !matches!(result, Ok(Some(_))) {
+            output.clear();
+            *self = Self::Empty;
+        }
+        result.map(|n| if n.is_some() { PullResult::Data } else { PullResult::End })
+    }
+
+    pub(super) fn produce_rows<'a, R: StatementReader<Error = E>>(
+        &mut self,
+        node: &'a Operator<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
+        stream: &mut Option<&mut ColumnPull<'_, E>>,
+        max: NonZeroUsize,
+        handoff: &super::RowHandoff,
     ) -> Batch<E> {
         use Operator as N;
         let params = ctx.inputs.parameters;
@@ -574,15 +906,38 @@ impl<
         let check = || control.check().map_err(E::from);
         macro_rules! pull {
             ($child:expr, $plan:expr) => {
-                &mut |n| $child.next($plan, ctx, measurements, stream, n)
+                &mut |n| $child.read_rows($plan, ctx, measurements, stream, n)
             };
         }
+        if matches!(&node.kind, OperatorKind::Join { .. } | OperatorKind::SubqueryFilter { .. }) {
+            self.open_outer(node, ctx, measurements, stream)?;
+        }
         match (self, node) {
+            (Self::Recursive(child, state), N { kind: OperatorKind::Recursive {
+                input, lookup, traversal, joined, distinct, predicates, expressions, parent_width
+            }, .. }) => {
+                if eval.outer.unwrap_or_default().len() != *parent_width {
+                    return Err(Error::MissingInput.into());
+                }
+                let anchor = Context {
+                    inputs: ctx.inputs.subquery(), reader, control: control.with_sort_bound(None), eval, memory,
+                };
+                let mut stats = control.metrics.map(|_| crate::operator::RecursiveStats::default());
+                let result = state.next(
+                    &mut |max| child.read_rows(input, &anchor, measurements, stream, max),
+                    reader, *lookup, traversal.as_deref(), joined.as_ref(), *distinct,
+                    predicates, expressions, params, eval, memory, &check, stats.as_mut(), max,
+                );
+                if let (Some(metrics), Some(sample)) = (control.metrics, stats) {
+                    metrics.record_recursive(node, sample);
+                }
+                result
+            }
             (
                 Self::Lateral(child, join),
-                N::Join {
+                N { kind: OperatorKind::Join {
                     outer, condition, ..
-                },
+                }, .. },
             ) => {
                 let join = join.get_or_insert_with(|| {
                     Box::new(memoize::Lateral::new(condition, control, memory))
@@ -601,77 +956,121 @@ impl<
                 result
             }
             (
-                Self::Hash(child, hash),
-                N::Join {
-                    outer,
-                    inner: physical_plan::Inner::Table(table),
-                    method:
-                        physical_plan::JoinMethod::HashPairs {
-                            keys,
-                            widths,
-                            build_left,
-                        },
-                    condition,
-                },
+                Self::Preserve(child, Some(state)),
+                N { kind: OperatorKind::Join { outer, condition, .. }, .. },
             ) => {
+                let (join, tests) = state.as_mut();
+                let mut probes = control.metrics.map(|_| Default::default());
+                let result = join.next(
+                    pull!(child, outer), probes.as_mut(),
+                    condition.left_nulls.ok_or_else(R::invalid_row)?, condition.output, max, handoff,
+                    |row| {
+                        check()?;
+                        qualify(row, condition, ctx.inputs, eval, reader, control, memory, tests)
+                    },
+                );
+                tests.record_pull(control, node, probes);
+                result
+            }
+            (
+                Self::MergeJoin(_, state),
+                N { kind: OperatorKind::Join { method, condition, .. }, .. },
+            ) => {
+                let (join, tests) = state.as_deref_mut().ok_or_else(R::invalid_row)?;
+                let result = join.next(method, control, condition.output, |row| {
+                    qualify(row, condition, ctx.inputs, eval, reader, control, memory, tests)
+                }, max);
+                tests.record_pull(control, node, None);
+                result
+            }
+            (
+                Self::RightAnti(child, state),
+                N { kind: OperatorKind::Join {
+                    outer, method: physical_plan::JoinMethod::MergeRightAnti { exclusion, candidate }, ..
+                }, .. },
+            ) => {
+                let (input, join) = state.as_deref_mut().ok_or_else(R::invalid_row)?;
+                let mut reads = crate::operator::ProbeStats::default();
+                let result = join.next(pull!(child, outer), || {
+                    let row = input.rows.next().transpose()?;
+                    reads.rows += u64::from(row.is_some());
+                    Ok::<_, E>(row)
+                }, *exclusion, *candidate, control, max);
+                if let Some(metrics) = control.metrics { metrics.record_probes(node, reads); }
+                result
+            }
+            (
+                Self::ConstantFull(child, state),
+                N { kind: OperatorKind::Join {
+                    outer, method: physical_plan::JoinMethod::ConstantFull { matches }, condition, ..
+                }, .. },
+            ) => {
+                let (Some(left), physical_plan::JoinOutput::PreserveLeft { null_width: right }) =
+                    (condition.left_nulls, condition.output) else { return Err(R::invalid_row()) };
+                let mut replay = control.metrics.map(|_| crate::operator::MergeInputStats::default());
+                let result = state.as_mut().unwrap().next(
+                    pull!(child, outer), *matches, (left, right), replay.as_mut(), control, max,
+                );
+                if let (Some(metrics), Some(replay)) = (control.metrics, replay) {
+                    metrics.record_merge(node, [Default::default(), replay]);
+                }
+                result
+            }
+            (
+                Self::Counts(child, Some(counts)),
+                N { kind: OperatorKind::Join {
+                    outer, method: physical_plan::JoinMethod::CountedHash { probe }, ..
+                }, .. },
+            ) => counts.next(pull!(child, outer), *probe, control, max),
+            (
+                Self::Hash(child, hash),
+                N { kind: OperatorKind::Join {
+                    outer, method: method @ (physical_plan::JoinMethod::HashPairs { keys, widths, .. }
+                        | physical_plan::JoinMethod::HashRightSemi { keys, widths }), condition, ..
+                }, .. },
+            ) => {
+                use physical_plan::JoinMethod;
+                let build_left = matches!(method, JoinMethod::HashPairs { build_left: true, .. });
+                let semi = matches!(method, JoinMethod::HashRightSemi { .. })
+                    || build_left && condition.output == physical_plan::JoinOutput::Semi;
                 let mut probes =
                     control
                         .metrics
-                        .filter(|_| *build_left)
+                        .filter(|_| build_left)
                         .map(|_| crate::operator::ProbeStats {
-                            loops: u64::from(hash.inner.is_none()),
+                            loops: u64::from(hash.tests.is_none()),
                             rows: 0,
                         });
-                if hash.inner.is_none() {
-                    hash.inner = Some(reader.resume_scan(memory, table, None, ScanBounds::Full)?);
-                }
-                let inner = hash.inner.as_mut().ok_or_else(R::invalid_row)?;
-                let mut next = |left: bool| {
+                let mut next = || {
                     check()?;
-                    if left {
-                        match child.next(outer, ctx, measurements, stream, NonZeroUsize::MIN)? {
+                    if !build_left {
+                        match child.read_rows(outer, ctx, measurements, stream, NonZeroUsize::MIN)? {
                             Some(mut rows) if rows.len() == 1 => Ok(rows.pop()),
                             None => Ok(None),
                             _ => Err(R::invalid_row()),
                         }
                     } else {
-                        let row = inner.next().transpose()?;
+                        let row = hash.inner.as_mut().ok_or_else(R::invalid_row)?.rows.next().transpose()?;
                         if let Some(sample) = &mut probes {
                             sample.rows += u64::from(row.is_some());
                         }
                         Ok(row)
                     }
                 };
-                if hash.state.is_none() {
-                    let mut stored = 0;
-                    hash.state = Some(crate::operator::full_hash::ProbeState::build(
-                        || {
-                            let row = next(*build_left)?;
-                            stored += usize::from(row.is_some());
-                            Ok::<_, E>(row)
-                        },
-                        keys,
-                        *build_left,
-                        control,
-                        memory,
-                    )?);
-                    if let Some(metrics) = control.metrics {
-                        metrics.record_build(node, stored as u64, Some(stored));
-                    }
-                }
                 let tests = hash
                     .tests
                     .get_or_insert_with(|| JoinState::new(condition, control));
                 let result = hash.state.as_mut().ok_or_else(R::invalid_row)?.pull(
-                    || next(!*build_left),
+                    &mut next,
                     keys,
                     *widths,
-                    *build_left,
+                    build_left,
                     condition.output,
                     condition.left_nulls.is_some(),
-                    *build_left && condition.output == physical_plan::JoinOutput::Semi,
+                    semi,
                     control,
                     max,
+                    handoff,
                     |row| {
                         qualify(
                             row, condition, ctx.inputs, eval, reader, control, memory, tests,
@@ -681,7 +1080,7 @@ impl<
                 tests.record_pull(control, node, probes);
                 result
             }
-            (Self::Join(child, state), N::IndexNestedLoopJoin(join)) => {
+            (Self::Join(child, state), N { kind: OperatorKind::IndexNestedLoopJoin(join), .. }) => {
                 let tests = state
                     .tests
                     .get_or_insert_with(|| JoinState::new(&join.condition, control));
@@ -696,8 +1095,8 @@ impl<
                         check()?;
                         let base = reader.prepare(&join.inner.table)?;
                         let probe = reader.prepare_index(&base, &join.inner.index)?;
-                        let search = IndexSearch::Point(key.ok_or_else(R::invalid_row)?.clone());
-                        reader.resume_index(memory, &base, &probe, &search, &mut || check())
+                        let search = search::nested(join, key.ok_or_else(R::invalid_row)?.clone());
+                        reader.resume_index(memory, &base, &probe, &search, None, None, &mut || check())
                     },
                     |rows, _, max| rows.read(control, max),
                     join.condition.output,
@@ -720,69 +1119,24 @@ impl<
             }
             (
                 Self::Join(child, state),
-                N::Join {
+                N { kind: OperatorKind::Join {
                     outer,
                     condition,
-                    inner: physical_plan::Inner::Table(table),
+                    inner: source,
                     method,
-                },
+                }, .. },
             ) => {
                 use physical_plan::JoinMethod;
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
+                    JoinMethod::RecordHash { outer, .. } => (None, std::slice::from_ref(&outer.input)),
                     _ => return Err(R::invalid_row()),
                 };
-                if state.inner.is_none() {
-                    use inner::{Prepared, Suspended};
-                    state.inner = Some(
-                        if !reader.cacheable(table) {
-                            // An empty outer input never opens the first live probe.
-                            reader.validate(table)?;
-                            Suspended::Rescan
-                        } else if matches!(method, JoinMethod::NestedLoop { .. })
-                            && condition.reuse == physical_plan::InnerReuse::Scan
-                        {
-                            Suspended::Rescan
-                        } else {
-                            let base = Prepared::Table(reader.prepare(table)?, None);
-                            let storage =
-                                base.reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
-                            let storage = match method {
-                                JoinMethod::Hash { outer, inner } => storage
-                                    .with_lookup(reader, outer, *inner, control, memory, node)?,
-                                _ => storage,
-                            };
-                            match storage {
-                                Prepared::Table(..) => Suspended::Rescan,
-                                Prepared::Buffered {
-                                    values, _memory, ..
-                                } => Suspended::Buffer(std::sync::Arc::new(values), _memory),
-                                Prepared::Lookup {
-                                    entries,
-                                    buckets,
-                                    _memory,
-                                    ..
-                                } => Suspended::Lookup {
-                                    entries: std::sync::Arc::new(entries),
-                                    buckets,
-                                    _memory,
-                                },
-                                _ => return Err(R::invalid_row()),
-                            }
-                        },
-                    );
-                    if let Some(metrics) = control.metrics.filter(|_| {
-                        matches!(method, JoinMethod::NestedLoop { .. })
-                            && condition.reuse == physical_plan::InnerReuse::Materialize
-                    }) {
-                        let stored = match state.inner.as_ref() {
-                            Some(Suspended::Buffer(values, _)) => Some(values.len()),
-                            _ => None,
-                        };
-                        metrics.record_build(node, stored.unwrap_or_default() as u64, stored);
-                    }
-                }
+                let table = match source {
+                    physical_plan::Inner::Table(table) => Some(table),
+                    physical_plan::Inner::Query(_) => None,
+                };
                 let inner = state.inner.as_ref().ok_or_else(R::invalid_row)?;
                 let tests = state
                     .tests
@@ -803,11 +1157,35 @@ impl<
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),
                         };
-                        inner.probe(reader, table, bounds, memory, left, slots).map(ScanRows::Visible)
+                        if let inner::Suspended::Function(saved) = inner {
+                            let physical_plan::Inner::Query(plan) = source else { return Err(R::invalid_row()) };
+                            let (functions, ordinality) = plan.root.parameterized_function().ok_or_else(R::invalid_row)?;
+                            let rows = inner::generated(functions, ordinality, memory, saved, left, ctx.inputs.parameters, eval)?;
+                            return Ok(ScanRows::Visible(Box::new(rows.map(|row| row.map_err(E::from)))));
+                        }
+                        let owner = control.metrics.map(|metrics| metrics.scan_owner(node));
+                        inner.probe(reader, table, bounds, memory, left, slots, owner).map(ScanRows::Visible)
                     },
                     |rows, _, max| rows.read(control, max),
                     condition.output,
                     |row| {
+                        if state.prefiltered { return Ok(true); }
+                        // A parallel semi-join can carry its only equality
+                        // in the hash keys. A bounded build may have fallen
+                        // back to a scan, which still has to test that key.
+                        if let JoinMethod::Hash { outer: keys, inner: key } = method {
+                            if condition.predicates.is_empty() && !matches!(inner, inner::Suspended::Lookup { .. }) {
+                                let value = |index: usize| -> Result<Option<i64>, E> {
+                                    Ok(row.get(index).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)?)
+                                };
+                                let Some(right) = value(outer.output.len() + key.0)? else { return Ok(false) };
+                                let mut matched = false;
+                                for slot in keys {
+                                    matched |= value(slot.0)? == Some(right);
+                                }
+                                if !matched { return Ok(false); }
+                            }
+                        }
                         qualify(
                             row, condition, ctx.inputs, eval, reader, control, memory, tests,
                         )
@@ -817,349 +1195,52 @@ impl<
                 tests.record_pull(control, node, probes);
                 result
             }
-            (
-                Self::Exists(child, storage, decision),
-                N::SubqueryFilter {
-                    outer,
-                    inner: physical_plan::Inner::Table(table),
-                    predicates,
-                    test: test @ physical_plan::SubqueryTest::Exists { negated, .. },
-                },
-            ) => {
-                use inner::{Prepared, Suspended};
-                if storage.is_none() {
-                    let mut base = Prepared::Table(reader.prepare(table)?, None);
-                    if reader.cacheable(table) && test.materializes(predicates.len()) {
-                        let mut read = 0;
-                        base = base.reuse(
-                            reader,
-                            physical_plan::InnerReuse::Materialize,
-                            control,
-                            memory,
-                            |_| {
-                                read += 1;
-                                Ok(true)
-                            },
-                        )?;
-                        if let Some(metrics) = control.metrics {
-                            let kept = match &base {
-                                Prepared::Buffered { values, .. } => Some(values.len()),
-                                _ => None,
-                            };
-                            metrics.record_build(node, read, kept);
-                        }
-                    }
-                    *storage = Some(Box::new(match base {
-                        Prepared::Table(..) => Suspended::Rescan,
-                        Prepared::Buffered {
-                            values, _memory, ..
-                        } => Suspended::Buffer(std::sync::Arc::new(values), _memory),
-                        _ => return Err(R::invalid_row()),
-                    }));
-                }
-                let input = storage.as_ref().ok_or_else(R::invalid_row)?;
-                let mut probes = control
-                    .metrics
-                    .map(|_| crate::operator::ProbeStats::default());
-                let mut removed = 0;
-                let result = collect_rows::<E>(max, |request| {
-                    let Some(batch) = child.next(outer, ctx, measurements, stream, request)? else {
-                        return Ok(None);
-                    };
-                    let mut selected = Vec::new();
-                    for left in batch {
-                        let accept = if let Some(accept) = *decision {
-                            accept
-                        } else {
-                            if let Some(sample) = &mut probes {
-                                sample.loops += 1;
-                            }
-                            let mut rows =
-                                input.probe(reader, table, ScanBounds::Full, memory, &left, &[])?;
-                            let pass = 'probe: loop {
-                                check()?;
-                                let Some(right) = rows.next().transpose()? else {
-                                    break *negated;
-                                };
-                                if let Some(sample) = &mut probes {
-                                    sample.rows += 1;
-                                }
-                                for predicate in predicates {
-                                    let value = predicate.evaluate_with_borrowed_input(
-                                        |slot, ty| {
-                                            let value = if slot.0 < left.len() {
-                                                &left[slot.0]
-                                            } else {
-                                                right
-                                                    .get(slot.0 - left.len())
-                                                    .ok_or(Error::MissingInput)?
-                                            };
-                                            Ok(value.view(ty)?)
-                                        },
-                                        params,
-                                        eval,
-                                    )?;
-                                    if value.truth().map_err(Error::from)?
-                                        != values::Truth::True
-                                    {
-                                        continue 'probe;
-                                    }
-                                }
-                                break !*negated;
-                            };
-                            let mut independent = true;
-                            for predicate in predicates {
-                                predicate
-                                    .visit_inputs(&mut |slot| independent &= slot.0 >= left.len());
-                            }
-                            if independent {
-                                *decision = Some(pass);
-                            }
-                            pass
-                        };
-                        if accept {
-                            selected.push(left);
-                        } else {
-                            removed += 1;
-                        }
-                    }
-                    Ok(Some(selected))
-                });
-                if let (Some(metrics), Some(probes)) = (control.metrics, probes) {
-                    metrics.record_probes(node, probes);
-                    metrics.record_filter(node, removed);
-                }
-                result
-            }
-            (Self::One(pending), _) => Ok(std::mem::take(pending).then(|| vec![Vec::new()])),
-            (Self::Values(pos, workspace), N::Values { rows }) => Scan(|| {
-                check()?;
-                let Some(row) = rows.get(*pos) else {
-                    return Ok(None);
-                };
-                *pos += 1;
-                let values = row.evaluate_values(params, eval, workspace)?;
-                Ok(Some(values))
-            })
-            .next_batch(max),
-            (
-                Self::Function(source),
-                N::FunctionScan {
-                    functions,
-                    ordinality,
-                    ..
-                },
-            ) => {
-                if source.is_none() {
-                    let mut charge = memory.reserve();
-                    let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
-                    *source = Some((rows, charge));
-                }
-                let (rows, _) = source.as_mut().unwrap();
-                Scan(|| {
-                    check()?;
-                    Ok(rows.next().transpose()?)
+            (Self::Subquery(child, Some(state)), N { kind: OperatorKind::SubqueryFilter { outer, .. }, .. }) =>
+                state.next(node, ctx, &mut None, pull!(child, outer), max),
+            (Self::Merge(branches, state), N { kind: OperatorKind::MergeAppend { children, keys, input_layout }, .. }) => {
+                let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
+                let order = physical_plan::SortKey::bind_all(keys, &layout)?;
+                state.next(&order, max, &check, |side| {
+                    let input = &children[side];
+                    let slots = crate::operator::projection::scan_slots(input);
+                    let inputs = Inputs { scan_slots: slots.as_deref(), ..ctx.inputs.subquery() };
+                    let child = Context { inputs, reader, control, eval, memory };
+                    branches[side].read_rows(input, &child, measurements, stream, NonZeroUsize::MIN)
                 })
-                .next_batch(max)
             }
-            (Self::Scan(source), N::Scan { table, access }) => source.read(table, access, ctx, max),
-            (
-                Self::Append { branches, current },
-                N::Append { children } | N::ValueRows { children },
-            ) => loop {
-                let Some(branch) = branches.get_mut(*current) else {
-                    return Ok(None);
-                };
-                check()?;
-                let child = &children[*current];
-                let request = if crate::operator::projection::needs_row_order(child) {
-                    NonZeroUsize::MIN
-                } else {
-                    max
-                };
-                // Parent slots refer to the Append output. Only a direct table
-                // scan is guaranteed to use that same layout.
-                let selected;
-                let mut inputs = ctx.inputs;
-                if !matches!(
-                    child,
-                    N::Scan {
-                        access: ScanAccess::Table(_),
-                        ..
-                    }
-                ) {
-                    selected = crate::operator::projection::scan_slots(child);
-                    inputs.scan_slots = selected.as_deref();
-                }
-                let branch_ctx = Context { inputs, ..*ctx };
-                if let Some(batch) =
-                    branch.next(child, &branch_ctx, measurements, stream, request)?
-                {
-                    return Ok(Some(batch));
-                }
-                **branch = Self::Empty;
-                *current += 1;
-            },
-            (Self::Apply(child, cache), _) => {
-                let application = node.scalar_application().ok_or_else(R::invalid_row)?;
-                if cache.is_none() {
-                    *cache = apply::Cache::start(&application, ctx)?;
-                    if cache.is_none() {
-                        return Ok(None);
-                    }
-                }
-                let mut rejected = control
-                    .metrics
-                    .filter(|_| !application.filters.is_empty())
-                    .map(|_| 0);
-                let result = cache.as_mut().unwrap().pull(
-                    node,
-                    &application,
-                    ctx,
-                    pull!(child, application.outer),
-                    max,
-                    &mut rejected,
-                );
-                if let (Some(metrics), Some(count)) = (control.metrics, rejected) {
-                    metrics.record_filter(node, count);
-                }
-                result
-            }
-            (Self::Bind(child), N::BindOuter { input }) => {
-                let outer = eval.outer.ok_or(Error::MissingInput)?;
-                Ok(child
-                    .next(input, ctx, measurements, stream, max)?
-                    .map(|rows| rows.into_iter().map(|r| [outer, &r].concat()).collect()))
-            }
-            (Self::Filter(child, state), N::Filter { input, predicates }) => {
+            (Self::Group(child, state), N { kind: OperatorKind::Aggregate { input, .. } | OperatorKind::SetOp { input, .. }, .. }) => {
                 if state.is_none() {
-                    *state = Some(Box::new(FilterState::start(
-                        node, params, eval, control, check,
-                    )?));
+                    *state = Some(Box::new(crate::operator::groups::GroupStream::open(&node.kind, memory, eval)?));
                 }
-                state.as_ref().unwrap().pull(
-                    node,
-                    predicates,
-                    params,
-                    eval,
-                    control,
-                    check,
-                    pull!(child, input),
-                    max,
-                )
+                state.as_mut().unwrap().next(&node.kind, pull!(child, input), params, eval, memory, &check, max)
             }
-            (Self::Project(child, workspace), N::Projection { input, expressions }) => child
-                .next(input, ctx, measurements, stream, max)?
-                .map(|rows| expressions.project(rows, params, eval, workspace))
-                .transpose()
-                .map_err(E::from),
-            (
-                Self::Scalar(child, pending),
-                N::ScalarSubquery {
-                    input, result_type, ..
-                },
-            ) => {
-                if !std::mem::take(pending) {
-                    return Ok(None);
-                }
-                check()?;
-                let Some(result) =
-                    child.next(input, ctx, measurements, stream, NonZeroUsize::MIN)?
-                else {
-                    return Ok(Some(vec![vec![ScalarValue::NULL]]));
-                };
-                if result.first().is_none_or(|row| row.len() != 1) {
-                    return Err(Error::InvalidRow.into());
-                }
-                if result.len() != 1
-                    || child
-                        .next(input, ctx, measurements, stream, NonZeroUsize::MIN)?
-                        .is_some()
-                {
-                    return Err(Error::SubqueryCardinality.into());
-                }
-                result[0][0]
-                    .validate_type(result_type)
-                    .map_err(Error::from)?;
-                Ok(Some(result))
+            (Self::Distinct(child, state), N { kind: OperatorKind::Distinct { input, input_layout, keys, .. }, .. }) => {
+                let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
+                state.next(pull!(child, input), keys, &layout, max)
             }
-            (Self::Empty, N::Limit { input, .. }) => {
-                validate_tables(input, reader)?;
-                Ok(None)
+            (Self::Sort(child, sort), N { kind: OperatorKind::Sort { input, input_layout, keys, .. }, .. }) => {
+                let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
+                let order = SortContext::bind(keys, &layout, &check, memory)?;
+                let result = sort.next_batch(&order, pull!(child, input), max)?;
+                if let Some(metrics) = control.metrics {
+                    metrics.record_sort(node, sort.stats);
+                }
+                Ok(result)
             }
             (Self::Empty, _) => Ok(None),
-            (
-                Self::Limit {
-                    child,
-                    skip,
-                    remaining,
-                },
-                N::Limit { input, .. },
-            ) => {
-                let batch = page(pull!(child, input), skip, remaining, max)?;
-                // A LIMIT can stop a live probe without asking it for EOF.
-                if *remaining == 0 {
-                    **child = Self::Empty;
-                }
-                Ok(batch)
-            }
-            (
-                Self::Window(child, state),
-                N::WindowRows {
-                    input,
-                    partition,
-                    input_layout,
-                    outputs,
-                    ..
-                },
-            ) => {
+            (Self::Window(child, state), N { kind: OperatorKind::WindowRows { input, conditions, .. }, .. }) => {
                 if state.is_none() {
-                    *state = Some(Box::new(StreamingRows::new(outputs.len(), memory)?));
+                    *state = Some(Box::new(WindowStream::open::<_, _, E>(&node.kind, memory, eval)?));
                 }
-                let layout =
-                    crate::operator::groups::comparison_layout(input_layout, partition, eval)?;
-                state.as_mut().unwrap().next(
-                    pull!(child, input),
-                    partition,
-                    &layout,
-                    outputs,
-                    &[],
-                    max,
-                )
-            }
-            (Self::Scoped(cache), _) => {
-                if cache.is_none() {
-                    let mut charge = memory.reserve();
-                    let mut result = Vec::new();
-                    instantiate(
-                        node,
-                        ctx.inputs,
-                        reader,
-                        control,
-                        eval,
-                        memory,
-                        &mut |pull| {
-                            while let Some(batch) = pull(NonZeroUsize::MIN)? {
-                                for row in batch {
-                                    charge.reserve_slot(&mut result)?;
-                                    charge.grow(row_bytes(&row))?;
-                                    result.push(row);
-                                }
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    *cache = Some((result.into_iter(), charge));
+                let window = state.as_mut().unwrap();
+                let before = window.removed();
+                let result = window.next(&node.kind, pull!(child, input), params, eval, &check, max);
+                if !conditions.pass_through && !conditions.recheck.is_empty() {
+                    if let Some(metrics) = control.metrics {
+                        metrics.record_filter(node, window.removed() - before);
+                    }
                 }
-                let (rows, charge) = cache.as_mut().unwrap();
-                Scan(|| {
-                    let Some(row) = rows.next() else {
-                        return Ok(None);
-                    };
-                    charge.release(row_bytes(&row));
-                    Ok(Some(row))
-                })
-                .next_batch(max)
+                result
             }
             _ => Err(R::invalid_row()),
         }

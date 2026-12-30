@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Prepare the description before execution, then attach the observations from that run.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::select;
 use crate::rows::DeferredChecks;
@@ -341,10 +342,10 @@ impl WriteSourcePlan {
             // inside the scans have independent counters.
             use physical_plan::Operator;
             let mut root = source.root();
-            while let Operator::Projection { input, .. } = root {
+            while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = root {
                 root = input;
             }
-            if let Operator::Filter { .. } = root {
+            if let Operator { kind: OperatorKind::Filter { .. }, .. } = root {
                 if let Some(removed) = metrics.get(root).and_then(|stats| stats.rows_removed) {
                     self.filtered.set(removed);
                 }

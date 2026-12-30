@@ -18,6 +18,7 @@
 //!
 //! ((A JOIN B ON f(B)) RIGHT C ON g(A)) LEFT D ON B.k = D.k
 //!   => C LEFT ((filter(B) LEFT D) CROSS filter(A)) ON true
+use physical_plan::OperatorKind;
 use super::*;
 
 fn restriction(p: &Predicate, range: usize) -> bool {
@@ -111,10 +112,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
             layout.push(&scan.slots);
             let test = PhysicalExprBuilder::join(layout).predicate(filter)?;
             source = plan(
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(outer_node(source)),
                     predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
-                },
+                }),
                 output.clone(),
             );
         }
@@ -131,12 +132,12 @@ pub(in super::super) fn build<C: PlanCatalog>(
     optional.output = JoinOutput::PreserveLeft {
         null_width: d_cols.len(),
     };
-    let joined = Node::Join {
+    let joined = Node::draft(OperatorKind::Join {
         outer: Box::new(outer_node(b)),
         inner: d,
         condition: optional,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     let cross = product(joined, a, vec![]);
     for col in &mut d_cols {
         col.nullable = true;
@@ -148,12 +149,12 @@ pub(in super::super) fn build<C: PlanCatalog>(
         null_width: branch.len(),
     };
     preserved.reuse = InnerReuse::Materialize;
-    let root = Node::Join {
+    let root = Node::draft(OperatorKind::Join {
         outer: Box::new(outer_node(c)),
         inner: plan(cross, branch),
         condition: preserved,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     let mut starts = [0; 4];
     let mut width = 0;
     for i in [2, 1, 3, 0] {
@@ -168,10 +169,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
         })
         .collect();
     Ok((
-        Node::Projection {
+        Node::draft(OperatorKind::Projection {
             input: Box::new(root),
             expressions: Projection::from_items(items, 0),
-        },
+        }),
         slots,
         origins,
     ))

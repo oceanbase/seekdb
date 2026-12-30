@@ -349,6 +349,14 @@ def run_streamed_lobs(binary, work):
                     assert error.sqlstate == "22003", error
                 else:
                     raise AssertionError("arithmetic error did not terminate the result stream")
+                rows = stream.stream("SELECT 10/(2-i), current_schema() FROM generate_series(1,2) g(i)")
+                assert next(rows)[0] == 10
+                try:
+                    next(rows)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "22012", error
+                else:
+                    raise AssertionError("division by zero did not terminate the result stream")
                 assert list(stream.stream("SELECT 1")) == [(1,)]
 
             with closing(connect(port, password)) as abandoned:

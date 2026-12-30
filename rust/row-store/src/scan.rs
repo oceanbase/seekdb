@@ -378,6 +378,15 @@ impl LocatorBitmap {
         });
     }
 
+    /// Compressed locator payload that will outlive the current fetch.
+    pub fn payload_bytes(&self) -> usize {
+        let fixed = self.0.len().saturating_mul(std::mem::size_of::<(i64, u64)>());
+        self.1.iter().fold(fixed, |bytes, key| {
+            bytes.saturating_add(std::mem::size_of::<crate::RowKey>())
+                .saturating_add(if key.spilled() { key.capacity() } else { 0 })
+        })
+    }
+
     /// Number of distinct heap locators, before consuming the bitmap.
     pub fn cardinality(&self) -> u64 {
         self.0.values().map(|bits| u64::from(bits.count_ones())).sum::<u64>() + self.1.len() as u64

@@ -79,27 +79,36 @@ impl<'a> RelationNames<'a> {
         if oid == Oid::INVALID {
             return Ok("-".into());
         }
-        if let Some(name) = self.labels.borrow().get(&oid) {
-            return Ok(name.clone());
+        let access = self.access.ok_or(catalog::Error::InvalidCatalog)?;
+        let pending = access.statement_settings.map(|settings| settings.borrow());
+        self.label_with_settings(oid, pending.as_deref().and_then(Option::as_deref))
+    }
+
+    fn label_with_settings(&self, oid: Oid, settings: Option<&variables::SessionSettings>) -> error::Result<Arc<str>> {
+        if oid == Oid::INVALID { return Ok("-".into()); }
+        let access = self.access.ok_or(catalog::Error::InvalidCatalog)?;
+        if settings.is_none() {
+            if let Some(name) = self.labels.borrow().get(&oid) {
+                return Ok(name.clone());
+            }
         }
-        let resolver = self
-            .access
-            .ok_or(catalog::Error::InvalidCatalog)?
-            .resolver()?;
+        let resolver = access.runtime_resolver(settings)?;
         let label: Arc<str> = match resolver.relation_label(oid)? {
             Some(name) => name.into(),
             None => return Ok(oid.to_string().into()),
         };
-        self.labels.borrow_mut().insert(oid, label.clone());
+        if settings.is_none() {
+            self.labels.borrow_mut().insert(oid, label.clone());
+        }
         Ok(label)
     }
 
-    pub(crate) fn convert(&self, value: &ScalarValue) -> error::Result<ScalarValue> {
+    pub(crate) fn convert(&self, value: &ScalarValue, settings: Option<&variables::SessionSettings>) -> error::Result<ScalarValue> {
         use physical_expr::Error;
         match (value.as_i64(),value.as_bytes()) {
             (Ok(Some(n)),_) => {
                 let label = self
-                    .label(Oid::try_from(n).map_err(|_| Error::InvalidText)?)
+                    .label_with_settings(Oid::try_from(n).map_err(|_| Error::InvalidText)?, settings)
                     .map_err(|_| Error::InvalidRow)?;
                 Ok(ScalarValue::binary(label.as_bytes().into()))
             }
@@ -107,10 +116,8 @@ impl<'a> RelationNames<'a> {
                 let text = std::str::from_utf8(bytes)
                     .map_err(|_| Error::InvalidText)?
                     .trim();
-                let resolver = self
-                    .access
-                    .ok_or(Error::MissingInput)?
-                    .resolver()
+                let access = self.access.ok_or(Error::MissingInput)?;
+                let resolver = access.runtime_resolver(settings)
                     .map_err(|_| Error::InvalidRow)?;
                 let oid = lookup(resolver, text)?;
                 Ok(ScalarValue::bigint(oid.into()))

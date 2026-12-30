@@ -14,6 +14,7 @@
 
 //! Use a common leading order of two derived inputs for a merge join.
 //! Extra equalities remain join filters, including repeated keys.
+use physical_plan::OperatorKind;
 use super::{reduce, LogicalPlan, PlanCatalog};
 use physical_plan::{
     Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
@@ -76,15 +77,15 @@ pub(super) fn merge_extension<T, I>(
     let Inner::Query(plan) = right else {
         return None;
     };
-    let Node::Projection { input, .. } = &plan.root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = &plan.root else {
         return None;
     };
     if !matches!(
         input.as_ref(),
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             method: JoinMethod::Merge { .. },
             ..
-        }
+        }, .. }
     ) || conditions.len() != 1
     {
         return None;
@@ -130,13 +131,13 @@ pub(super) fn common<T, I>(
     width: usize,
     bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<JoinMethod> {
-    let Node::Sort { keys: lhs, .. } = left else {
+    let Node { kind: OperatorKind::Sort { keys: lhs, .. }, .. } = left else {
         return None;
     };
     let Inner::Query(plan) = right else {
         return None;
     };
-    let Node::Sort { keys: rhs, .. } = &plan.root else {
+    let Node { kind: OperatorKind::Sort { keys: rhs, .. }, .. } = &plan.root else {
         return None;
     };
     let mut keys = Vec::new();
@@ -166,7 +167,7 @@ pub(super) fn order_scan<C: PlanCatalog>(
     let Inner::Query(plan) = inner else {
         return Ok(());
     };
-    let Node::Sort { keys, input, .. } = &mut plan.root else {
+    let Node { kind: OperatorKind::Sort { keys, input, .. }, .. } = &mut plan.root else {
         return Ok(());
     };
     let [key] = keys.as_slice() else {
@@ -175,17 +176,17 @@ pub(super) fn order_scan<C: PlanCatalog>(
     if !ascending(key, key.slot) || !expr.sql_type().is_some_and(|t| t.is_signed_integer()) {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: scan,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return Ok(());
     };
     if !matches!(items.get(key.slot.0), Some(ProjectionItem::Forward(_))) {
         return Ok(());
     }
-    let Node::Scan { table, access } = scan.as_mut() else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = scan.as_mut() else {
         return Ok(());
     };
     if !matches!(
@@ -207,7 +208,7 @@ pub(super) fn order_scan<C: PlanCatalog>(
         positions: vec![0],
         fetch_heap: true,
     });
-    plan.root = std::mem::replace(input.as_mut(), Node::OneRow);
+    plan.root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
     Ok(())
 }
 
@@ -225,7 +226,7 @@ pub(super) fn ordered_full<T, I>(
         return;
     };
     let Inner::Query(plan) = right else { return };
-    let Node::Sort { keys: order, .. } = &plan.root else {
+    let Node { kind: OperatorKind::Sort { keys: order, .. }, .. } = &plan.root else {
         return;
     };
     if keys.len() != tests || keys.len() > order.len() || columns.is_empty() {
@@ -247,13 +248,13 @@ pub(super) fn ordered_full<T, I>(
         }
         descending.push(key.descending);
     }
-    *left = Node::Sort {
-        input: Box::new(std::mem::replace(left, Node::OneRow)),
+    *left = Node::draft(OperatorKind::Sort {
+        input: Box::new(std::mem::replace(left, Node::draft(OperatorKind::OneRow))),
         input_layout: sql_types::RowLayout::new(columns.to_vec()).into(),
         keys: sort,
         presorted: 0,
         window_order: true,
-    };
+    });
     *method = JoinMethod::OrderedFull {
         keys: std::mem::take(keys),
         descending,

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Compare the cost of returning a prefix of the aligned join paths.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{HeapFetch, IndexSearch, ScanAccess, SortKey, TupleSearch};
 
@@ -125,16 +126,16 @@ impl Request {
         if l.len() + r.len() != columns.len() {
             return Ok(false);
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             condition,
             ..
-        } = root
+        }, .. } = root
         else {
             return Ok(false);
         };
-        let Node::Scan { table: left, .. } = outer.as_ref() else {
+        let Node { kind: OperatorKind::Scan { table: left, .. }, .. } = outer.as_ref() else {
             return Ok(false);
         };
         if condition.lateral || condition.left_nulls.is_some() {
@@ -226,7 +227,7 @@ impl Request {
                     };
                     let outer = if let Some(index) = first {
                         let backward = self.order.is_some_and(|k| k.descending);
-                        Node::Scan {
+                        Node::draft(OperatorKind::Scan {
                             table: left,
                             access: ScanAccess::Secondary {
                                 index,
@@ -241,11 +242,11 @@ impl Request {
                                     }),
                                 }),
                             },
-                        }
+                        })
                     } else {
                         seq(left)
                     };
-                    let inner = Node::Scan {
+                    let inner = Node::draft(OperatorKind::Scan {
                         table: right,
                         access: ScanAccess::Secondary {
                             index,
@@ -254,7 +255,7 @@ impl Request {
                                 covered: self.order.is_some(),
                             },
                         },
-                    };
+                    });
                     let policy = if reuse {
                         InnerReuse::Memoize {
                             slot: key,
@@ -266,7 +267,7 @@ impl Request {
                     (outer, inner, policy, vec![])
                 }
             };
-            children.push(Node::Join {
+            children.push(Node::draft(OperatorKind::Join {
                 outer: Box::new(outer),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: inner,
@@ -282,14 +283,14 @@ impl Request {
                     parent_width: 0,
                     on_probes: vec![],
                 },
-            });
+            }));
         }
         *root = if let Some(mut sort) = self.order {
             sort.slot = key;
             spec.order.clear();
             merge(children, sort, &RowLayout::new(columns.to_vec()).into())
         } else {
-            Node::Append { children }
+            Node::draft(OperatorKind::Append { children })
         };
         spec.filter.clear();
         Ok(true)

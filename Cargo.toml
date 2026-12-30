@@ -8,6 +8,7 @@ members = [
     "rust/sql-types",
     "rust/charset",
     "rust/checksum",
+    "rust/column-batch",
     "rust/plan-builder",
     "rust/compression",
     "rust/engine",
@@ -86,6 +87,7 @@ catalog-storage = { path = "rust/catalog-storage" }
 catalog-types = { path = "rust/catalog-types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
+column-batch = { path = "rust/column-batch" }
 compression = { path = "rust/compression" }
 ddl = { path = "rust/ddl" }
 engine = { path = "rust/engine" }

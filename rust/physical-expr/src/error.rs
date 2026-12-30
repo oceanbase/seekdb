@@ -70,6 +70,12 @@ pub enum Error {
     },
 }
 
+impl From<column_batch::BatchError> for Error {
+    fn from(error: column_batch::BatchError) -> Self {
+        FunctionError::from(error).into()
+    }
+}
+
 impl From<values::Error> for Error {
     fn from(error: values::Error) -> Self {
         FunctionError::from(error).into()

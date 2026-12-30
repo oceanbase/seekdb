@@ -15,6 +15,7 @@
 //! Attach an expression-partitioned third table to a column-key join.
 //! For (A LEFT B) RIGHT C the preserved input is C. Join it to A
 //! first and only look up B with a surviving A key.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{IndexNestedLoopJoin, IndexProbe};
 
@@ -30,22 +31,22 @@ pub(in super::super::super) struct Request {
 }
 
 fn table<T, I>(mut node: &Node<T, I>) -> Option<&T> {
-    while let Node::Filter { input, .. } = node {
+    while let Node { kind: OperatorKind::Filter { input, .. }, .. } = node {
         node = input
     }
     shape::full_scan(node)
 }
 
 pub(in super::super) fn split<T, I>(mut node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
-    while let Node::Filter { input, .. } = node {
+    while let Node { kind: OperatorKind::Filter { input, .. }, .. } = node {
         node = input
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(t),
         condition,
         ..
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -60,10 +61,10 @@ pub(in super::super) fn filtered<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) ->
     if tests.is_empty() {
         n
     } else {
-        Node::Filter {
+        Node::draft(OperatorKind::Filter {
             input: Box::new(n),
             predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
-        }
+        })
     }
 }
 
@@ -106,7 +107,7 @@ pub(in super::super) fn keyed_hash<T, I>(
     } else {
         JoinOutput::Matches
     };
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(left),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: right,
@@ -118,7 +119,7 @@ pub(in super::super) fn keyed_hash<T, I>(
             widths: (width, n),
             build_left,
         },
-    }
+    })
 }
 
 impl Request {
@@ -321,7 +322,7 @@ impl Request {
                     n < p,
                     JoinKind::Right,
                 );
-                let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                     outer: Box::new(local),
                     inner: IndexProbe {
                         table: middle,
@@ -330,17 +331,17 @@ impl Request {
                     outer_slot: i,
                     suffix: None,
                     condition: condition(JoinOutput::PreserveLeft { null_width: y }, None),
-                });
+                }));
                 let start = x + z + 1;
                 let items = (0..x)
                     .chain(start..start + y)
                     .chain(x..x + z)
                     .map(|k| Item::Forward(InputSlot(k)))
                     .collect();
-                children.push(Node::Projection {
+                children.push(Node::draft(OperatorKind::Projection {
                     input: Box::new(join),
                     expressions: Projection::from_items(items, 0),
-                });
+                }));
                 continue;
             }
             let n = Path::filtered_rows(catalog, &left, &self.filters, n)?;
@@ -357,13 +358,13 @@ impl Request {
                 if let Some((index, 0)) = catalog.parameter_index(&last, right_key)? {
                     let mut on = condition(JoinOutput::Matches, None);
                     on.predicates.push_predicate(check.clone());
-                    children.push(Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                    children.push(Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                         outer: Box::new(prefix),
                         inner: IndexProbe { table: last, index },
                         outer_slot: InputSlot(x + j.0),
                         suffix: None,
                         condition: on,
-                    }));
+                    })));
                     continue;
                 }
             }
@@ -376,12 +377,12 @@ impl Request {
                 n < p,
                 self.kind,
             );
-            children.push(Node::Projection {
+            children.push(Node::draft(OperatorKind::Projection {
                 input: Box::new(hash),
                 expressions: Projection::Prefix(x + y + z),
-            });
+            }));
         }
-        *root = Node::Append { children };
+        *root = Node::draft(OperatorKind::Append { children });
         spec.filter.clear();
         if self.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
             super::super::dedup_keys(spec, &[self.ids]);

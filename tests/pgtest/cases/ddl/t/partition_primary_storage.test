@@ -30,3 +30,13 @@ SELECT tableoid::regclass,v,code,tenant FROM pk_route ORDER BY tenant,code;
 SET enable_seqscan=off;
 SELECT v,code,tenant FROM pk_eu WHERE v=25;
 DROP TABLE pk_route;
+
+RESET enable_seqscan;
+CREATE TABLE pk_scale (k int, n numeric(8,2), PRIMARY KEY(n,k)) PARTITION BY LIST(k);
+CREATE TABLE pk_scale_one PARTITION OF pk_scale FOR VALUES IN (1);
+INSERT INTO pk_scale VALUES (1,1.00);
+SELECT i, (SELECT p.k FROM pk_scale p WHERE p.k <= i LIMIT 1) AS hit
+FROM generate_series(0,2) g(i) ORDER BY i;
+SELECT k FROM pk_scale;
+SELECT n FROM pk_scale;
+DROP TABLE pk_scale;

@@ -599,6 +599,13 @@ impl Relation {
             .chain(self.checks.iter().flat_map(|check| check.calls.iter())).copied()
     }
 
+    /// Permission dependencies only enumerate named functions. A conversion
+    /// can also invoke a domain constraint through a session callback.
+    pub fn independent_writes(&self) -> bool {
+        self.checks.iter().all(Check::independent)
+            && self.defaults.generated.iter().all(|(_, expression)| expression.independent())
+    }
+
     pub fn generated_columns(&self) -> &[(usize, row_store::RowExpression)] {
         &self.defaults.generated
     }

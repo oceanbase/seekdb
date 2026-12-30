@@ -547,9 +547,7 @@ pub fn convert_value(
     if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGDATABASE
         | Oid::REGCOLLATION | Oid::REGDICTIONARY | Oid::REGOPER | Oid::REGOPERATOR) && value.as_bytes().is_ok()
     {
-        return context
-            .services
-            .call(SessionFunction::ObjectId(target), &[value]);
+        return context.call_service(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
         return Ok(text(render(Some(context), value.view(source_type)?, source)?));
@@ -559,7 +557,7 @@ pub fn convert_value(
             .map_err(|_| FunctionError::InvalidText)?;
         let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
         for item in array.elements.iter_mut().flatten() {
-            let id = context.services.call(SessionFunction::ObjectId(Oid::REGTYPE), &[text(std::mem::take(item))])?;
+            let id = context.call_service(SessionFunction::ObjectId(Oid::REGTYPE), &[text(std::mem::take(item))])?;
             *item = id.as_i64()?.ok_or(FunctionError::InvalidText)?.to_string();
         }
         return Ok(text(array.to_string()));

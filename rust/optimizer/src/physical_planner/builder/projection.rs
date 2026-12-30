@@ -13,6 +13,7 @@
 // limitations under the License.
 
 
+use physical_plan::OperatorKind;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
@@ -73,12 +74,12 @@ pub(super) fn expand_sets<T, I>(
             query::permutation::apply(order, |a, b| lower.swap(a, b));
             targets = targets.into_iter().map(|e| rebind(e, &positions)).collect::<Result<_, _>>()?;
         }
-        root = Operator::ProjectSet { input: Box::new(root), targets: lower };
+        root = Operator::draft(OperatorKind::ProjectSet { input: Box::new(root), targets: lower });
     }
     Ok(if targets.iter().any(|e| e.returns_set()) {
-        Operator::ProjectSet { input: Box::new(root), targets }
+        Operator::draft(OperatorKind::ProjectSet { input: Box::new(root), targets })
     } else {
-        Operator::Projection { input: Box::new(root), expressions: share_projection(targets, output)? }
+        Operator::draft(OperatorKind::Projection { input: Box::new(root), expressions: share_projection(targets, output)? })
     })
 }
 

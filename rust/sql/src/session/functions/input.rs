@@ -15,11 +15,11 @@
 //! Non-throwing PostgreSQL type input on the current statement snapshot.
 
 use super::{
-    system_view::text, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, SqlState,
+    system_view::text, text_arg, TypeInput, Diagnostic, ScalarValue, SessionFunction, SqlState,
 };
 use sql_types::{Oid, SqlType};
 
-impl Calls<'_> {
+impl TypeInput<'_, '_> {
     pub(super) fn input_error_fields(
         &self,
         value: &ScalarValue,
@@ -44,7 +44,7 @@ impl Calls<'_> {
         value: &ScalarValue,
         name: &ScalarValue,
     ) -> error::Result<Option<Diagnostic>> {
-        let resolver = self.access.resolver()?;
+        let resolver = self.calls.access.resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let (oid, modifier) = binding::input_type(&catalog, text_arg(name)?)?;
         if oid == Oid::REGTYPE {
@@ -149,22 +149,22 @@ impl Calls<'_> {
             oid if base.is_named_enum() => self.invoke(SessionFunction::EnumInput(oid), args)?,
             oid if base.is_composite() => self.invoke(SessionFunction::RecordInput(oid), args)?,
             Oid::REGCLASS => ScalarValue::bigint(
-                binding::catalog::regclass_input(self.access.resolver()?, raw)?.into(),
+                binding::catalog::regclass_input(self.calls.access.resolver()?, raw)?.into(),
             ),
             Oid::REGCONFIG => ScalarValue::bigint(sql_types::postgres::SearchConfig::parse_oid(raw)
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_OBJECT,
                     format!(r#"text search configuration "{raw}" does not exist"#)))?.into()),
             oid @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDATABASE | Oid::REGCOLLATION | Oid::REGDICTIONARY) =>
-                ScalarValue::bigint(binding::registered_object(self.access.resolver()?, oid, raw)?.into()),
+                ScalarValue::bigint(binding::registered_object(self.calls.access.resolver()?, oid, raw)?.into()),
             Oid::REGPROCEDURE => {
-                let catalog = binding::state::Binder::simple(self.access.resolver()?);
+                let catalog = binding::state::Binder::simple(self.calls.access.resolver()?);
                 ScalarValue::bigint(binding::procedure_input(&catalog, raw)?.into())
             }
             oid @ (Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC) => {
                 self.invoke(SessionFunction::ObjectId(oid), args)?
             }
             _ => sql_function::conversion::input_value(
-                Some(&self.context().functions),
+                Some(&sql_function::FunctionContext { control: self.control, batch_row: self.batch_row, ..self.calls.context().functions }),
                 raw.to_owned(),
                 base,
             )

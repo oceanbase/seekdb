@@ -15,3 +15,9 @@ SELECT * FROM expanded ORDER BY msg;
 SELECT b.id, u.msg FROM batches b JOIN (SELECT unnest('{1,4}'::int[]) AS id, unnest('{a,b}'::text[]) AS msg) u ON b.id=u.id ORDER BY b.id;
 DROP TABLE expanded;
 DROP TABLE batches;
+
+-- A forwarded input is already charged by the suspended expansion.
+CREATE FUNCTION shared_one() RETURNS SETOF text LANGUAGE SQL AS
+  $$ SELECT repeat('x',25165824) FROM generate_series(1,1) $$;
+SELECT octet_length(v) + generate_series(1,1) AS size FROM shared_one() AS f(v);
+DROP FUNCTION shared_one();

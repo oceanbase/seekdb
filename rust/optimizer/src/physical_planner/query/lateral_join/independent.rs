@@ -15,6 +15,7 @@
 //! A lateral subquery may become independent after removing unused
 //! target expressions. Join its local partitions first and retain the
 //! parent's text equality and post-join filter at the outer level.
+use physical_plan::OperatorKind;
 use super::super::{outer_node, LogicalPlan, PlanCatalog};
 use super::*;
 
@@ -61,26 +62,26 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let [driver, _] = slots else { return Ok(()) };
     let width = driver.len();
     let node = match root {
-        Node::Sort { input, .. } => input.as_mut(),
+        Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_mut(),
         n => n,
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: targets, .. },
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
     let (node, filters) = match input.as_mut() {
-        Node::Filter { input, predicates } => (input.as_mut(), predicates.as_slice()),
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_mut(), predicates.as_slice()),
         n => (n, &[][..]),
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(q),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
@@ -122,15 +123,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((input, items)) = shape::projection(&q.root) else {
         return Ok(());
     };
-    let Node::BindOuter { input } = input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         method,
         condition: local,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -196,7 +197,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     }
     let children = pairs
         .into_iter()
-        .map(|[(left, n), (right, m)]| Node::Join {
+        .map(|[(left, n), (right, m)]| Node::draft(OperatorKind::Join {
             outer: Box::new(outer_node(Inner::Table(left))),
             inner: Inner::Table(right),
             method: JoinMethod::HashPairs {
@@ -213,20 +214,20 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
-        })
+        }))
         .collect();
-    let local = Node::Projection {
-        input: Box::new(Node::Append { children }),
+    let local = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::Append { children })),
         expressions: Projection::from_items(local_items, 0),
-    };
+    });
     let output = RowLayout::new(q.output.columns()[..keep].to_vec());
-    let driver = Node::Append {
+    let driver = Node::draft(OperatorKind::Append {
         children: drivers
             .into_iter()
             .map(|(t, _, _)| outer_node(Inner::Table(t)))
             .collect(),
-    };
-    *node = Node::Join {
+    });
+    *node = Node::draft(OperatorKind::Join {
         outer: Box::new(driver),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: local,
@@ -246,6 +247,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             output: JoinOutput::PreserveLeft { null_width: keep },
             left_nulls: None,
         },
-    };
+    });
     Ok(())
 }

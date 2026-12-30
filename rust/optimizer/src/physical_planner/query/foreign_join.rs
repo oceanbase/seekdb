@@ -15,6 +15,7 @@
 //! Cost an equijoin with a constant key and a further lookup on a
 //! remaining member of the key. A validated foreign key changes the
 //! estimate, never which predicates must be enforced.
+use physical_plan::OperatorKind;
 use super::{access, lateral_join, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
@@ -215,7 +216,7 @@ fn hash<T, I>(
     keys: Vec<(InputSlot, InputSlot)>,
     widths: (usize, usize),
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(left),
         inner: right,
         method: JoinMethod::HashPairs {
@@ -232,17 +233,17 @@ fn hash<T, I>(
             output: JoinOutput::Matches,
             left_nulls: None,
         },
-    }
+    })
 }
 
 impl Path {
     pub(super) fn apply<T, I>(mut self, root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Option<()> {
         let [a, b, c] = slots else { return None };
         let slot = |s: &[u64], x| s.iter().position(|&id| id == x).map(InputSlot);
-        let Node::IndexNestedLoopJoin(last) = root else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(last), .. } = root else {
             return None;
         };
-        let Node::IndexNestedLoopJoin(first) = &*last.outer else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(first), .. } = &*last.outer else {
             return None;
         };
         if first.suffix.is_some()
@@ -251,7 +252,7 @@ impl Path {
         {
             return None;
         }
-        let Node::Filter { predicates, .. } = &*first.outer else {
+        let Node { kind: OperatorKind::Filter { predicates, .. }, .. } = &*first.outer else {
             return None;
         };
         let [test] = predicates.as_slice() else {
@@ -268,18 +269,18 @@ impl Path {
             Some((y, z)) => Some((slot(b, y)?, slot(c, z)?)),
             None => None,
         };
-        let Node::IndexNestedLoopJoin(first) = std::mem::replace(&mut *last.outer, Node::OneRow)
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(first), .. } = std::mem::replace(&mut *last.outer, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
-        let scan = |table| Node::Scan {
+        let scan = |table| Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        };
-        let child = Node::Filter {
+        });
+        let child = Node::draft(OperatorKind::Filter {
             input: Box::new(scan(first.inner.table)),
             predicates: physical_expr::ExpressionGroup::predicates(vec![bound]),
-        };
+        });
         let parent = *first.outer;
         let mut columns = self.columns.split_off(a.len());
         let plan = |root, columns| {
@@ -289,7 +290,7 @@ impl Path {
             }))
         };
         if let Some(key) = lookup {
-            let Node::IndexNestedLoopJoin(last) = std::mem::replace(root, Node::OneRow) else {
+            let Node { kind: OperatorKind::IndexNestedLoopJoin(last), .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow)) else {
                 unreachable!()
             };
             let right = hash(

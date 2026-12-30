@@ -38,6 +38,41 @@ pub trait FulltextSource: Source {
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 
+fn make_ranker<S: FulltextSource>(source: &S) -> Result<Option<Ranker>, S::Error> {
+    let terms = source.terms();
+    let ranker = if terms == 0 {
+        None
+    } else {
+        Some(Ranker::new(Query {
+            boosts: vec![1.0; terms],
+            field_boost: 1.0,
+            rule: MatchRule::Minimum(1),
+            score: false,
+            mode: Mode::Ordered,
+            offset: 0,
+            limit: None,
+            lookup: None,
+        }).map_err(|error| source.rank_error(error))?)
+    };
+    Ok(ranker)
+}
+
+// A portal retains posting positions and the original snapshot lookup,
+// never the execution control borrowed by the previous FETCH.
+pub(super) fn documents<S: FulltextSource>(
+    mut source: S,
+) -> Result<impl Iterator<Item = Result<Option<Vec<ScalarValue>>, S::Error>>, S::Error> {
+    let mut ranker = make_ranker(&source)?;
+    Ok(std::iter::from_fn(move || {
+        let mut hit = [Hit { id: [0; 16], score: 0.0 }];
+        match ranker.as_mut()?.pull(&mut source, &mut hit) {
+            Err(error) => Some(Err(source.rank_error(error))),
+            Ok(0) => None,
+            Ok(_) => Some(source.lookup_document(hit[0].id).map(|value| value.map(|v| vec![v]))),
+        }
+    }))
+}
+
 pub(crate) struct FulltextScan<'a, S> {
     source: S,
     control: ExecContext<'a>,
@@ -46,21 +81,7 @@ pub(crate) struct FulltextScan<'a, S> {
 
 impl<'a, S: FulltextSource> FulltextScan<'a, S> {
     pub(crate) fn new(source: S, control: ExecContext<'a>) -> Result<Self, S::Error> {
-        let terms = source.terms();
-        let ranker = if terms == 0 {
-            None
-        } else {
-            Some(Ranker::new(Query {
-                boosts: vec![1.0; terms],
-                field_boost: 1.0,
-                rule: MatchRule::Minimum(1),
-                score: false,
-                mode: Mode::Ordered,
-                offset: 0,
-                limit: None,
-                lookup: None,
-            }).map_err(|error| source.rank_error(error))?)
-        };
+        let ranker = make_ranker(&source)?;
         Ok(Self { source, ranker, control })
     }
 }

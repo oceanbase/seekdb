@@ -14,6 +14,7 @@
 
 //! A lateral scan may replay only a complete, successfully read result.
 //! The cache and its memory charges are local to a nested-loop invocation.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::operator::memory::Reservation;
 use physical_plan::InnerReuse;
@@ -231,11 +232,11 @@ impl<
         child: &mut Pull<'_, E>,
         measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
     ) -> super::Batch<E> {
-        let Operator::Join {
+        let Operator { kind: OperatorKind::Join {
             inner: physical_plan::Inner::Query(plan),
             condition,
             ..
-        } = node
+        }, .. } = node
         else {
             return Err(R::invalid_row());
         };
@@ -302,7 +303,7 @@ impl<
                         control,
                         memory,
                     };
-                    let Some(mut batch) = inner.next(
+                    let Some(mut batch) = inner.read_rows(
                         &plan.root,
                         &context,
                         measurements,

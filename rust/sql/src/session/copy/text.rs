@@ -198,7 +198,7 @@ fn input_description(raw: Option<&[u8]>) -> String {
 
 pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: physical_expr::EvalContext<'_>) -> error::Result<()> {
     let calls = |function, args: &[ScalarValue]| {
-        Ok(eval.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
+        Ok(eval.functions.call_service(function, args).map_err(physical_expr::Error::from)?)
     };
     for check in &field.checks {
         if let Err(err) = check.verify_with_calls("", std::slice::from_ref(value), None, &calls) {

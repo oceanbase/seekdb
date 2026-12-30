@@ -78,6 +78,10 @@ CREATE TABLE vr_target(c vr_item);
 --error 22P07
 SELECT c FROM vr_stale;
 --error 22P07
+SELECT num_nonnulls(c) FROM vr_stale;
+--error 22P07
+SELECT NULL::vr_item *< c FROM vr_stale;
+--error 22P07
 INSERT INTO vr_target SELECT c FROM vr_stale;
 --error 22P07
 SELECT coalesce(c, NULL) FROM vr_stale;
@@ -111,6 +115,8 @@ END $$//
 --error 22P07
 SELECT c FROM vr_stale_a;
 --error 22P07
+SELECT num_nonnulls(c) FROM vr_stale_a;
+--error 22P07
 ALTER TYPE vr_item ADD ATTRIBUTE more int;
 UPDATE vr_stale_a SET c = NULL;
 ALTER TYPE vr_item ADD ATTRIBUTE more int;
@@ -131,6 +137,8 @@ END $$//
 --delimiter ;
 --error 22P07
 SELECT c FROM vr_stale_h;
+--error 22P07
+SELECT num_nonnulls(c) FROM vr_stale_h;
 --error 22P07
 ALTER TYPE vr_item ADD ATTRIBUTE more int;
 UPDATE vr_stale_h SET c = NULL;

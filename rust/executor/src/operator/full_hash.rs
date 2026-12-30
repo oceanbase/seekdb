@@ -15,8 +15,8 @@
 //! Outer joins must keep a match bit per build row, including duplicate keys.
 //! Preserve logical output positions independently of the physical build side.
 use crate::operator::query::{Pull, Run};
-use crate::operator::memory::{row_bytes, MemoryBudget};
-use crate::operator::{ExecContext, MemoryLimit, ReadInterruption};
+use crate::operator::memory::{row_bytes, MemoryBudget, RowHandoff};
+use crate::operator::{BatchSource, ExecContext, MemoryLimit, ReadInterruption, Scan};
 use physical_expr::{Error, InputSlot};
 use std::num::NonZeroUsize;
 use values::ScalarValue;
@@ -150,6 +150,7 @@ pub(super) fn execute<E>(
     built: impl FnOnce(usize),
     control: ExecContext<'_>,
     budget: &MemoryBudget,
+    handoff: &RowHandoff,
     run: &mut Run<'_, E>,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E>
@@ -167,7 +168,7 @@ where
     built(state.rows.len());
     run(&mut |limit| state.pull(
         || if build_left { right() } else { next_left() }, slots, widths, build_left,
-        output, preserve_right, emit_build_once, control, limit, &mut accept,
+        output, preserve_right, emit_build_once, control, limit, handoff, &mut accept,
     ))
 }
 
@@ -176,7 +177,7 @@ where
 pub(super) struct ProbeState {
     rows: Vec<(Option<i32>, Row, bool)>,
     chains: IntChains,
-    _saved: crate::operator::memory::Reservation,
+    saved: crate::operator::memory::Reservation,
     held: crate::operator::memory::Reservation,
     current: Option<(Option<i32>, Row)>,
     link: Option<usize>,
@@ -205,7 +206,7 @@ impl ProbeState {
         saved.grow(IntChains::bytes(rows.len()))?;
         let chains = IntChains::build(rows.iter().map(|r| r.0));
         Ok(Self {
-            rows, chains, _saved: saved, held: budget.reserve(), current: None,
+            rows, chains, saved, held: budget.reserve(), current: None,
             link: None, matched: false, draining: false, bucket: 0,
         })
     }
@@ -215,10 +216,11 @@ impl ProbeState {
         slots: &[(InputSlot, InputSlot)], widths: (usize, usize), build_left: bool,
         output: physical_plan::JoinOutput, preserve_right: bool, emit_build_once: bool,
         control: ExecContext<'_>, limit: NonZeroUsize,
+        handoff: &RowHandoff,
         mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
     ) -> Result<Option<Vec<Row>>, E>
     where E: From<Error> + From<MemoryLimit> + From<ReadInterruption> {
-        let Self { rows, chains, held, current, link, matched, draining, bucket, .. } = self;
+        let Self { rows, chains, saved, held, current, link, matched, draining, bucket } = self;
         use physical_plan::JoinOutput;
         let exclude = output == JoinOutput::Anti;
         if exclude && (!build_left || preserve_right || emit_build_once) {
@@ -251,25 +253,34 @@ impl ProbeState {
             }
             out
         };
-        let mut batch = Vec::new();
-        while batch.len() < limit.get() {
+        // Stop on either the byte target or the requested row count. Leave
+        // the chain link at the next candidate, including while draining.
+        let mut delivered = 0;
+        let mut uses_probe = false;
+        Scan(|| loop {
             control.check()?;
             if *draining {
                 while link.is_none() && *bucket <= chains.heads.len() {
                     *link = chains.heads.get(*bucket).copied().unwrap_or(chains.first_null);
                     *bucket += 1;
                 }
-                let Some(i) = *link else { break };
+                let Some(i) = *link else { return Ok(None) };
                 *link = chains.next(i);
+                let build = std::mem::take(&mut rows[i].1);
                 if !rows[i].2 {
-                    batch.push(if exclude { rows[i].1.clone() } else { combine(Some(&rows[i].1), None) });
+                    delivered += 1;
+                    handoff.transfer(saved, row_bytes(&build), delivered)?;
+                    return Ok(Some(if exclude { build } else { combine(Some(&build), None) }));
                 }
+                saved.release(row_bytes(&build));
                 continue;
             }
             if current.is_none() {
                 let Some(row) = probe_next()? else {
-                    if !preserve_build { break; }
+                    if !preserve_build { return Ok(None); }
                     *draining = true;
+                    // A match in this batch can still borrow a build payload.
+                    if delivered != 0 { return Ok(None); }
                     continue;
                 };
                 held.resize(row_bytes(&row))?;
@@ -277,6 +288,7 @@ impl ProbeState {
                 *link = k.and_then(|n| chains.first(n));
                 *current = Some((k, row));
                 *matched = false;
+                uses_probe = false;
             }
             let Some((k, probe)) = current.as_ref() else {
                 return Err(Error::InvalidRow.into());
@@ -296,24 +308,40 @@ impl ProbeState {
                     *seen = true;
                     *matched = true;
                     if !exclude {
-                        batch.push(if emit_build_once { build.clone() } else { row });
+                        delivered += 1;
+                        uses_probe = !emit_build_once;
+                        if link.is_none() {
+                            *current = None;
+                            if uses_probe {
+                                handoff.transfer(held, held.bytes(), delivered)?;
+                            } else {
+                                held.resize(0)?;
+                            }
+                        }
+                        return Ok(Some(if emit_build_once { build.clone() } else { row }));
                     }
                 }
             } else {
-                if preserve_probe && !*matched {
-                    batch.push(combine(None, Some(probe)));
-                }
+                let output = (preserve_probe && !*matched).then(|| combine(None, Some(probe)));
                 *current = None;
-                held.resize(0)?;
+                if uses_probe || output.is_some() {
+                    handoff.transfer(held, held.bytes(), delivered + usize::from(output.is_some()))?;
+                } else {
+                    held.resize(0)?;
+                }
+                if output.is_some() {
+                    delivered += 1;
+                    return Ok(output);
+                }
             }
-        }
-        Ok((!batch.is_empty()).then_some(batch))
+        }).next_batch(limit)
     }
 }
 
 /// A cardinality-only hash join stores one integer counter per distinct
 /// non-null key. A probe can span batches without retaining either tuple.
 pub(super) struct Counts {
+    remaining: usize,
     entries: std::collections::HashMap<i64, usize>,
     _held: crate::operator::memory::Reservation,
 }
@@ -345,45 +373,43 @@ impl Counts {
             }
         }
         Ok(Self {
+            remaining: 0,
             entries,
             _held: held,
         })
     }
 
-    pub(super) fn probe<E>(
-        &self,
+    pub(super) fn next<E>(
+        &mut self,
         input: &mut Pull<'_, E>,
         slot: InputSlot,
         control: ExecContext<'_>,
-        run: &mut Run<'_, E>,
-    ) -> Result<(), E>
+        max: NonZeroUsize,
+    ) -> Result<Option<Vec<Row>>, E>
     where
         E: From<Error> + From<ReadInterruption>,
     {
-        let mut remaining = 0;
-        run(&mut |max| {
-            let mut output = Vec::new();
-            while output.len() < max.get() {
-                control.check()?;
-                if remaining == 0 {
-                    let Some(rows) = input(NonZeroUsize::MIN)? else {
-                        break;
-                    };
-                    let [row] = rows.as_slice() else {
-                        return Err(Error::InvalidProgram.into());
-                    };
-                    let key = row
-                        .get(slot.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()
-                        .map_err(Error::from)?;
-                    remaining = key.and_then(|n| self.entries.get(&n)).copied().unwrap_or(0);
-                }
-                let take = remaining.min(max.get() - output.len());
-                output.resize_with(output.len() + take, Vec::new);
-                remaining -= take;
+        let mut output = Vec::new();
+        while output.len() < max.get() {
+            control.check()?;
+            if self.remaining == 0 {
+                let Some(rows) = input(NonZeroUsize::MIN)? else {
+                    break;
+                };
+                let [row] = rows.as_slice() else {
+                    return Err(Error::InvalidProgram.into());
+                };
+                let key = row
+                    .get(slot.0)
+                    .ok_or(Error::MissingInput)?
+                    .as_i64()
+                    .map_err(Error::from)?;
+                self.remaining = key.and_then(|n| self.entries.get(&n)).copied().unwrap_or(0);
             }
-            Ok((!output.is_empty()).then_some(output))
-        })
+            let take = self.remaining.min(max.get() - output.len());
+            output.resize_with(output.len() + take, Vec::new);
+            self.remaining -= take;
+        }
+        Ok((!output.is_empty()).then_some(output))
     }
 }

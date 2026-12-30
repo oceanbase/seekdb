@@ -72,6 +72,28 @@ impl Reads {
         if matches!((range.lower, range.upper), (Unbounded, Unbounded)) {
             return self.escalate();
         }
+        // Every physical page of a forward (or reverse) scan is contained
+        // in the original predicate. Counting the same range once per
+        // restart can promote two disjoint cursors to whole-table reads.
+        let covers = |outer: &Bound<Vec<u8>>, inner: Bound<&[u8]>, lower: bool| {
+            use Bound::Excluded;
+            match (outer, inner) {
+                (Unbounded, _) => true,
+                (_, Unbounded) => false,
+                (Included(a) | Excluded(a), Included(b) | Excluded(b)) => {
+                    match a.as_slice().cmp(b) {
+                        std::cmp::Ordering::Less => lower,
+                        std::cmp::Ordering::Greater => !lower,
+                        std::cmp::Ordering::Equal => !matches!((outer, inner), (Excluded(_), Included(_))),
+                    }
+                }
+            }
+        };
+        if self.ranges.iter().rev().any(|(lo, hi)| {
+            covers(lo, range.lower, true) && covers(hi, range.upper, false)
+        }) {
+            return;
+        }
         let size = |b: Bound<&[u8]>| match b {
             Unbounded => 0,
             Included(key) | Bound::Excluded(key) => key.len(),

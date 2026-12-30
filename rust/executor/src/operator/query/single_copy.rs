@@ -15,7 +15,7 @@
 //! A single-copy gather runs the complete child on one worker. The
 //! leader pulls batches on demand so early exit does not drain the child.
 use super::*;
-use std::sync::mpsc::sync_channel;
+use crate::operator::streams;
 
 pub(super) fn gather<R: StatementReader>(
     owner: &Operator<R::Table, R::Index>,
@@ -23,7 +23,8 @@ pub(super) fn gather<R: StatementReader>(
     parameters: &[ScalarValue],
     reader: &R,
     control: ExecContext<'_>,
-    run: &mut Run<'_, R::Error>,
+    memory: &MemoryBudget,
+    run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
     let stop = AtomicBool::new(false);
@@ -32,46 +33,38 @@ pub(super) fn gather<R: StatementReader>(
     let worker_control = control.with_cancellation_probe(&interrupted);
     std::thread::scope(|scope| {
         let _stop = StopWorkers(&stop);
-        let (request, requests) = sync_channel::<NonZeroUsize>(1);
-        let (reply, replies) = sync_channel(1);
+        let (worker, stream) = streams::channel(memory, &Default::default());
+        let cache = column_cache(memory);
+        let output = cache.clone();
         std::thread::Builder::new()
             .name("sql-gather".into())
             .stack_size(4 << 20)
             .spawn_scoped(scope, move || {
-                let result = run_worker(
-                    input,
-                    parameters,
-                    None,
-                    open(),
-                    worker_control,
-                    &mut |pull| {
-                        while let Ok(n) = requests.recv() {
-                            let rows = pull(n)?;
-                            if rows.is_none() || reply.send(Ok(rows)).is_err() {
-                                break;
-                            }
-                        }
-                        Ok(())
-                    },
-                );
-                let _ = reply.send(result.map(|()| None));
+                worker.serve(&input.output, &output, |run| {
+                    run_worker(
+                        input,
+                        parameters,
+                        None,
+                        open(),
+                        worker_control,
+                        &output,
+                        run,
+                    )
+                });
             })
             .map_err(|_| R::worker_unavailable())?;
         if let Some(metrics) = control.metrics {
             metrics.record_workers(owner, 1);
         }
-        let mut done = false;
-        run(&mut |n| {
-            if done {
-                return Ok(None);
-            }
-            control.check()?;
-            // A failed open can already have queued an error before the
-            // first request. Read the response even if its receiver exited.
-            let _ = request.send(n);
-            let rows = replies.recv().map_err(|_| R::worker_unavailable())??;
-            done = rows.is_none();
-            Ok(rows)
-        })
+        streams::combine(
+            vec![stream],
+            &input.output,
+            None,
+            R::worker_unavailable,
+            memory,
+            &cache,
+            control,
+            run,
+        )
     })
 }

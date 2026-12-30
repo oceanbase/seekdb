@@ -15,6 +15,7 @@
 //! A LEFT B ON true LEFT LATERAL C ON strict(B,C) may buffer B LEFT C
 //! if C never reads A. A missing B cannot match through the strict key.
 //! Rebind C to B alone and leave the match test above C's local joins.
+use physical_plan::OperatorKind;
 use super::*;
 
 pub(super) fn simple(e: &PhysicalExpr) -> bool {
@@ -63,49 +64,49 @@ pub(super) fn unrestricted<T, I>(c: &JoinCondition<T, I>) -> bool {
 
 // Restrict reuse to a deterministic projection over an equijoin.
 fn reusable<T, I>(node: &Node<T, I>) -> bool {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return false;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         method: JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. },
         condition,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return false;
     };
     !condition.lateral
         && condition.on_probes.is_empty()
         && condition.predicates.iter().all(|p| simple(p))
-        && matches!(**outer, Node::Scan { .. })
+        && matches!(**outer, Node { kind: OperatorKind::Scan { .. }, .. })
         && items
             .iter()
-            .all(|item| matches!(item, Item::Forward(_) | Item::Constant(_)))
+            .all(|item| matches!(item, Item::Forward(_) | Item::Constant(..)))
 }
 
 fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> {
     let (node, build) = match root {
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(_),
             method,
             condition,
-        } if !condition.lateral
+        }, .. } if !condition.lateral
             && condition.output == JoinOutput::Matches
             && matches!(
                 method,
                 JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. }
             ) =>
         {
-            let Node::Projection {
+            let Node { kind: OperatorKind::Projection {
                 expressions: Projection::Expressions { items, .. },
                 ..
-            } = outer.as_ref()
+            }, .. } = outer.as_ref()
             else {
                 return None;
             };
@@ -118,20 +119,20 @@ fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> 
         }
         other => (other, None),
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
-    let Node::Filter { input, predicates } = input.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return None;
     };
-    if !matches!(**input, Node::Scan { .. }) || !predicates.iter().all(|p| simple(p)) {
+    if !matches!(**input, Node { kind: OperatorKind::Scan { .. }, .. }) || !predicates.iter().all(|p| simple(p)) {
         return None;
     }
     let local = predicates
@@ -142,7 +143,7 @@ fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> 
         .iter()
         .map(|item| match item {
             Item::Forward(i) => Some(Item::Forward(InputSlot(i.0.checked_sub(skip)?))),
-            Item::Constant(v) => Some(Item::Constant(v.clone())),
+            Item::Constant(v, column) => Some(Item::Constant(v.clone(), column.clone())),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -223,21 +224,21 @@ pub(super) fn regroup<T, I>(
     slots: &[Vec<u64>],
     repeated: bool,
 ) -> Option<()> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(probe),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Query(side),
         condition: prefix,
         method: JoinMethod::NestedLoop { probe: None },
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
@@ -247,7 +248,7 @@ pub(super) fn regroup<T, I>(
         || !condition.on_probes.is_empty()
         || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
         || !unrestricted(prefix)
-        || !matches!(**driver, Node::Scan { .. })
+        || !matches!(**driver, Node { kind: OperatorKind::Scan { .. }, .. })
         || !reusable(&side.root)
         || !matches!(condition.reuse, InnerReuse::Scan)
     {
@@ -270,7 +271,7 @@ pub(super) fn regroup<T, I>(
     }));
     let cache = repeated
         && (1..=2).contains(&width)
-        && matches!(probe.root, Node::Projection { .. })
+        && matches!(probe.root, Node { kind: OperatorKind::Projection { .. }, .. })
         && side
             .output
             .columns()
@@ -283,37 +284,37 @@ pub(super) fn regroup<T, I>(
             second: (width == 2).then_some(InputSlot(1)),
         };
     }
-    let original = std::mem::replace(&mut probe.root, Node::OneRow);
-    probe.root = Node::Projection {
-        input: Box::new(Node::Filter {
-            input: Box::new(Node::BindOuter {
+    let original = std::mem::replace(&mut probe.root, Node::draft(OperatorKind::OneRow));
+    probe.root = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::Filter {
+            input: Box::new(Node::draft(OperatorKind::BindOuter {
                 input: Box::new(original),
-            }),
+            })),
             predicates: physical_expr::ExpressionGroup::predicates(vec![check]),
-        }),
+        })),
         expressions: Projection::from_items(
             (width..width + n)
                 .map(|i| Item::Forward(InputSlot(i)))
                 .collect(),
             0,
         ),
-    };
+    });
     condition.predicates = Default::default();
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method,
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Query(side),
         condition: mut prefix,
         method: strategy,
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
@@ -321,13 +322,13 @@ pub(super) fn regroup<T, I>(
         null_width: columns.len(),
     };
     prefix.reuse = InnerReuse::Materialize;
-    let branch = Node::Join {
+    let branch = Node::draft(OperatorKind::Join {
         outer: Box::new(side.root),
         inner,
         condition,
         method,
-    };
-    *root = Node::Join {
+    });
+    *root = Node::draft(OperatorKind::Join {
         outer: driver,
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: branch,
@@ -335,7 +336,7 @@ pub(super) fn regroup<T, I>(
         })),
         condition: prefix,
         method: strategy,
-    };
+    });
     Some(())
 }
 
@@ -351,25 +352,25 @@ pub(in super::super) fn inject<T, I>(
     if b.len() != columns.len() || c.len() != 1 {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(probe),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &*root
+    }, .. } = &*root
     else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Table(_),
         condition: cross,
         method: JoinMethod::NestedLoop { probe: None },
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
-    if !matches!(**driver, Node::Scan { .. })
+    if !matches!(**driver, Node { kind: OperatorKind::Scan { .. }, .. })
         || cross.lateral
         || !cross.predicates.is_empty()
         || cross.left_nulls.is_some()
@@ -383,15 +384,15 @@ pub(in super::super) fn inject<T, I>(
     {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &probe.root
+    }, .. } = &probe.root
     else {
         return None;
     };
     if !matches!(items.as_slice(),[Item::Forward(f)] if f.0<a.len())
-        || !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+        || !matches!(&**input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::Scan{..}, .. }))
     {
         return None;
     }
@@ -403,27 +404,27 @@ pub(in super::super) fn inject<T, I>(
     let mut col = probe.output.columns().first()?.clone();
     col.nullable = true;
     columns.push(col);
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: probe,
         mut condition,
         method,
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: side,
         condition: mut cross,
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
     condition.lateral = false;
     condition.predicates = physical_expr::ExpressionGroup::predicates(vec![check]);
-    let branch = Node::Join {
+    let branch = Node::draft(OperatorKind::Join {
         outer: Box::new(super::super::outer_node(side)),
         inner: probe,
         method: JoinMethod::Hash {
@@ -431,10 +432,10 @@ pub(in super::super) fn inject<T, I>(
             inner,
         },
         condition,
-    };
+    });
     cross.lateral = true;
     cross.reuse = InnerReuse::Scan;
-    *root = Node::Join {
+    *root = Node::draft(OperatorKind::Join {
         outer: driver,
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: branch,
@@ -442,6 +443,6 @@ pub(in super::super) fn inject<T, I>(
         })),
         method,
         condition: cross,
-    };
+    });
     Some(())
 }

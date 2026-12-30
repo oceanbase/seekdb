@@ -30,7 +30,7 @@ pub use access::ScanBounds;
 
 mod reader;
 pub use reader::{
-    BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats,
+    BatchStats, BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats,
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };
@@ -61,18 +61,24 @@ impl<S: BatchSource + ?Sized> BatchSource for &mut S {
 /// The storage callback advances until it produces one qualifying output or reaches EOF.
 struct Scan<F>(F);
 
-impl<F, R, E> BatchSource for Scan<F>
+impl<F, E> BatchSource for Scan<F>
 where
-    F: FnMut() -> Result<Option<R>, E>,
+    F: FnMut() -> Result<Option<Vec<values::ScalarValue>>, E>,
 {
-    type Row = R;
+    type Row = Vec<values::ScalarValue>;
     type Error = E;
 
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<R>>, E> {
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
+        // Stop at the source so a saved join input remains owned by the
+        // join. Avoid cloning rows into a second, pending result.
         let mut rows = Vec::new();
-        while rows.len() < max_rows.get() {
+        let mut bytes = 0usize;
+        while rows.len() < max_rows.get() && bytes < query::columnar::SCAN_BYTES {
             match self.0()? {
-                Some(row) => rows.push(row),
+                Some(row) => {
+                    bytes = bytes.saturating_add(memory::row_bytes(&row));
+                    rows.push(row);
+                }
                 None => break,
             }
         }

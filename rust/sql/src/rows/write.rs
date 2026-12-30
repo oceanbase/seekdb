@@ -277,9 +277,7 @@ impl Writer<'_> {
                             Some(self.notice),
                             &|function, args| {
                                 Ok(context
-                                    .functions
-                                    .services
-                                    .call(function, args)
+                                    .functions.call_service(function, args)
                                     .map_err(physical_expr::Error::from)?)
                             },
                         )?;
@@ -498,7 +496,7 @@ impl StatementRows<'_, '_> {
             return leaf.check_row(row, self.writer.notice, None);
         };
         leaf.check_row(row, self.writer.notice, Some(&|function, args| {
-            Ok(context.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
+            Ok(context.functions.call_service(function, args).map_err(physical_expr::Error::from)?)
         }))
     }
 
@@ -707,8 +705,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
             let key = row_store::row_key(&leaf.codec, &values)?;
-            let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
-            let mut cursor = scan(storage, storage, &read, ScanBounds::Encoded(&key))?;
+            // The DELETE scan already checked USING on the full row. Look up
+            // only its writer at the same snapshot, without running a volatile
+            // policy again on a projected row.
+            let columns = [storage_row::Layout::WRITER_XID];
+            let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&columns))?;
+            let bound = std::ops::Bound::Included(key.as_slice());
+            let mut cursor = row_store::scan_bytes(&leaf.codec, &read, read.columns(), bound, bound)?;
             cursor.advance_with_writer()?.and_then(|(_, writer)| writer)
         } else {
             None

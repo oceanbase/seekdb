@@ -15,6 +15,7 @@
 //! Choose an index path for equality against a single projected row.
 //! When the scan must preserve unmatched keys it needs the entire index.
 //! Otherwise the constant key supplies an exact index bound.
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node,
@@ -119,12 +120,12 @@ impl Request {
         columns: Vec<sql_types::ColumnDesc>,
         filters: &mut Vec<Predicate>,
     ) -> Result<(), C::Error> {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(row),
             condition,
             method,
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -135,24 +136,24 @@ impl Request {
         {
             return Ok(());
         }
-        let Node::Scan {
+        let Node { kind: OperatorKind::Scan {
             table,
             access: path,
-        } = outer.as_mut()
+        }, .. } = outer.as_mut()
         else {
             return Ok(());
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = &row.root
+        }, .. } = &row.root
         else {
             return Ok(());
         };
-        if !matches!(**input, Node::OneRow) {
+        if !matches!(**input, Node { kind: OperatorKind::OneRow, .. }) {
             return Ok(());
         }
-        let Some(Item::Constant(v)) = items.get(self.field) else {
+        let Some(Item::Constant(v, _)) = items.get(self.field) else {
             return Ok(());
         };
         let Some(value) = v.as_i64().ok().flatten() else {
@@ -197,12 +198,12 @@ impl Request {
         };
         let count = items.len();
         let width = columns.len();
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(row),
             mut condition,
             ..
-        } = std::mem::replace(root, Node::OneRow)
+        }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
@@ -218,7 +219,7 @@ impl Request {
         // request() only accepts an empty WHERE or this same single
         // equality for an implicit inner join.
         filters.clear();
-        let join = Node::Join {
+        let join = Node::draft(OperatorKind::Join {
             outer: Box::new(row.root),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: *outer,
@@ -226,15 +227,15 @@ impl Request {
             })),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
-        };
+        });
         let items = (count..count + width)
             .chain(0..count)
             .map(|slot| Item::Forward(InputSlot(slot)))
             .collect();
-        *root = Node::Projection {
+        *root = Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         Ok(())
     }
 }
@@ -260,12 +261,12 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
     {
         return;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(branch),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return;
     };
@@ -288,7 +289,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
     {
         return;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -296,15 +297,15 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
                 memo_slots: 0,
                 ..
             },
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return;
     };
-    if !matches!(**input, Node::OneRow) || !constants.iter().all(|p| matches!(p, Item::Constant(_)))
+    if !matches!(**input, Node { kind: OperatorKind::OneRow, .. }) || !constants.iter().all(|p| matches!(p, Item::Constant(..)))
     {
         return;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         expressions:
             Projection::Expressions {
                 items,
@@ -312,16 +313,16 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
                 ..
             },
         ..
-    } = &mut branch.root
+    }, .. } = &mut branch.root
     else {
         return;
     };
     if !items
         .iter()
-        .all(|p| matches!(p, Item::Forward(_) | Item::Constant(_)))
+        .all(|p| matches!(p, Item::Forward(_) | Item::Constant(..)))
     {
         return;
     }
     items.splice(0..0, constants.drain(..));
-    *root = std::mem::replace(&mut branch.root, Node::OneRow);
+    *root = std::mem::replace(&mut branch.root, Node::draft(OperatorKind::OneRow));
 }

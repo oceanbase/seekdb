@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use physical_plan::OperatorKind;
 use std::sync::Arc;
 
 use physical_plan::{Operator, PhysicalPlan, Projection, SortKey};
@@ -54,7 +55,7 @@ pub(crate) fn build_set_values<T, I>(
             }
         }).collect::<Result<_, _>>().map(physical_expr::ExpressionGroup::values)
     }).collect::<Result<_, _>>()?;
-    finish_set(query, Operator::Values { rows }, output, limit, bindings.parameter_types())
+    finish_set(query, Operator::draft(OperatorKind::Values { rows }), output, limit, bindings.parameter_types())
 }
 
 // Place all right rows before left rows within each key. The grouping
@@ -82,10 +83,10 @@ pub(crate) fn set_groups<T, I>(
             .map(|(i, column)| PhysicalExpr::input(InputSlot(i), column.sql_type.clone()))
             .collect::<Vec<_>>();
         fields.push(PhysicalExpr::constant(ScalarValue::boolean((index == 0) != build_first), flag.clone()));
-        children.push(Operator::Projection {
+        children.push(Operator::draft(OperatorKind::Projection {
             input: Box::new(branch),
             expressions: Projection::bind(fields, &layout, 0)?,
-        });
+        }));
     }
     let keys: Vec<_> = (0..layout.len()).map(|i| SortKey {
         comparison: sql_types::query::SortComparison::Default,
@@ -97,16 +98,16 @@ pub(crate) fn set_groups<T, I>(
         if !build_first {
             children.reverse();
         }
-        Operator::Append { children }
+        Operator::draft(OperatorKind::Append { children })
     } else {
-        Operator::MergeAppend {
+        Operator::draft(OperatorKind::MergeAppend {
             children: Box::new(children.try_into().map_err(|_| PlanBuildError::Unsupported)?),
             input_layout: input_layout.clone(), keys,
-        }
+        })
     };
-    Ok(Operator::SetOp {
+    Ok(Operator::draft(OperatorKind::SetOp {
         input: Box::new(input), input_layout, keys: distinct, operator, hashed,
-    })
+    }))
 }
 
 pub(crate) fn project_set_output<T, I>(
@@ -116,7 +117,7 @@ pub(crate) fn project_set_output<T, I>(
     let expressions = spec.projection.iter().map(|item| bindings.expression(&item.expression))
         .collect::<Result<_, _>>()?;
     let expressions = super::share_projection(expressions, output)?;
-    Ok(Operator::Projection { input: Box::new(input), expressions })
+    Ok(Operator::draft(OperatorKind::Projection { input: Box::new(input), expressions }))
 }
 
 pub(crate) fn finish_set<T, I>(
@@ -149,25 +150,25 @@ pub(crate) fn finish_set<T, I>(
         let sets = if query.hash_record { Vec::new() } else {
             vec![physical_plan::GroupingSet { key_count: keys.len(), order: keys.clone() }]
         };
-        root = Operator::Aggregate { hashed: query.hash_record,
+        root = Operator::draft(OperatorKind::Aggregate { hashed: query.hash_record,
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
-        };
+        });
         if !order.is_empty() {
-            root = Operator::Sort {
+            root = Operator::draft(OperatorKind::Sort {
                 input: Box::new(root), input_layout: Arc::new(output.clone()), keys: order, presorted: 0, window_order: false,
-            };
+            });
         }
     } else if distinct && keys.is_empty() {
         // All zero-column tuples are peers, even without an input sort.
-        root = Operator::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys };
+        root = Operator::draft(OperatorKind::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys });
     } else if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        if !matches!(root, Operator::MergeAppend { .. }) {
-            root = Operator::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys };
+        if !matches!(root, Operator { kind: OperatorKind::MergeAppend { .. }, .. }) {
+            root = Operator::draft(OperatorKind::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys });
         }
         if let Some(keys) = distinct_keys {
-            root = Operator::Distinct { input: Box::new(root), input_layout, keys };
+            root = Operator::draft(OperatorKind::Distinct { input: Box::new(root), input_layout, keys });
         }
     }
     root = super::apply_limit(root, limit);

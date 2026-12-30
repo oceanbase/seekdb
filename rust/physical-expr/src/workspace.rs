@@ -63,6 +63,7 @@ impl<'a> Evaluation<'a> {
 impl WorkspaceLayout {
     pub fn workspace(&self, memo_slots: usize) -> ExpressionWorkspace {
         ExpressionWorkspace {
+            columns: crate::column::ColumnSlots::new(self, memo_slots),
             arguments: self
                 .arities()
                 .iter()
@@ -193,6 +194,7 @@ impl ExpressionGroup {
 
 #[derive(Default)]
 pub struct ExpressionWorkspace {
+    pub(super) columns: crate::column::ColumnSlots,
     // The initialized prefix belongs to one invocation, independent of nullability.
     arguments: Vec<RefCell<Box<[ScalarValue]>>>,
     memo: Option<ProjectionMemo>,

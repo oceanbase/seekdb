@@ -50,3 +50,24 @@ explain (analyze, costs off, timing off, summary off, buffers off) select * from
 explain (analyze,format json) select * from l a full join r b on a.k=b.k;
 select * from l a full join r b on a.k=b.k order by 1,2,3,4;
 rollback;
+
+-- Split a duplicate merge group and a full-join drain across FETCH calls.
+BEGIN;
+CREATE TEMP TABLE l(k int,v int);
+CREATE TEMP TABLE r(k int,v int);
+INSERT INTO l VALUES(2,5),(1,10),(2,20),(NULL,1);
+INSERT INTO r VALUES(1,3),(2,7),(3,20),(NULL,4);
+ANALYZE l;
+ANALYZE r;
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_nestloop=off;
+DECLARE c NO SCROLL CURSOR FOR SELECT * FROM l a FULL JOIN r b ON a.k=b.k AND a.v>b.v;
+FETCH NEXT FROM c;
+FETCH 2 FROM c;
+FETCH ALL FROM c;
+INSERT INTO r VALUES (2,8);
+DECLARE d NO SCROLL CURSOR FOR SELECT * FROM l a LEFT JOIN r b ON a.k=b.k;
+FETCH 2 FROM d;
+FETCH NEXT FROM d;
+FETCH ALL FROM d;
+ROLLBACK;

@@ -37,11 +37,12 @@ impl Expansion {
         targets: &[Arc<PhysicalExpr>],
         params: &[ScalarValue],
         eval: EvalContext<'_>,
+        memory: &super::MemoryBudget,
     ) -> Result<Self, Error> {
         let mut sets = Vec::new();
         for (slot, expr) in targets.iter().enumerate() {
             if expr.returns_set() {
-                let rows = expr.evaluate_set_with_values(&input, params, eval)?;
+                let rows = expr.evaluate_set_with_values(&input, params, eval, memory)?;
                 // A function scan exposes each column separately. In a
                 // target list each row occupies a single composite slot.
                 let ty = expr.result_type().base_type();

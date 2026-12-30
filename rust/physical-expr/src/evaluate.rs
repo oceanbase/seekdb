@@ -82,10 +82,9 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
 }
 
 impl PreparedComparison {
-    fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
+    pub(super) fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
         match self {
-            Self::UserComparison(oid) => Ok(context.functions.services
-                .call(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
+            Self::UserComparison(oid) => Ok(context.functions.call_service(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
             Self::Catalog(function) => Ok(function.invoke(&[left.clone(), right], &context.functions)?.truth()?),
             Self::Native(operation, collation) => {
                 if left.is_null() || right.is_null() {
@@ -125,7 +124,7 @@ impl PreparedComparison {
 }
 
 impl PreparedSubjectComparison {
-    fn test(
+    pub(super) fn test(
         &self,
         left: &ScalarValue,
         right: impl FnOnce() -> Result<ScalarValue, Error>,
@@ -281,7 +280,7 @@ fn convert_charset(
     }
 }
 
-fn text_result(
+pub(super) fn text_result(
     value: ScalarValue,
     source_type: &SqlType,
     target: Option<TextCollation>,
@@ -330,8 +329,7 @@ impl FunctionNotice {
                 }
                 NoticeArgument::Setting(key) => {
                     let name = ScalarValue::binary(key.as_bytes().to_vec().into());
-                    setting = functions.ok_or(Error::MissingInput)?.services
-                        .call(SessionFunction::CurrentSetting, &[name])?;
+                    setting = functions.ok_or(Error::MissingInput)?.call_service(SessionFunction::CurrentSetting, &[name])?;
                     (&setting, Oid::TEXT)
                 }
             };
@@ -492,21 +490,13 @@ impl PhysicalExpr {
         self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, Evaluation::Standalone)
     }
 
-    pub fn evaluate_set(
-        &self,
-        parameters: &[ScalarValue],
-        context: EvalContext<'_>,
-    ) -> Result<SetRows, Error> {
-        self.evaluate_set_reserved(parameters, context, &mut |_| true)
-    }
-
     pub fn evaluate_set_reserved(
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-        reserve: &mut dyn FnMut(usize) -> bool,
+        memory: &dyn column_batch::MemoryAccount,
     ) -> Result<SetRows, Error> {
-        self.set_rows(context.outer.unwrap_or_default(), parameters, context, reserve)
+        self.evaluate_set_with_values(context.outer.unwrap_or_default(), parameters, context, memory)
     }
 
     pub fn evaluate_set_with_values(
@@ -514,16 +504,7 @@ impl PhysicalExpr {
         inputs: &[ScalarValue],
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<SetRows, Error> {
-        self.set_rows(inputs, parameters, context, &mut |_| true)
-    }
-
-    fn set_rows(
-        &self,
-        inputs: &[ScalarValue],
-        parameters: &[ScalarValue],
-        context: EvalContext<'_>,
-        reserve: &mut dyn FnMut(usize) -> bool,
+        memory: &dyn column_batch::MemoryAccount,
     ) -> Result<SetRows, Error> {
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,
@@ -569,7 +550,7 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), fields, memory)?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
@@ -612,25 +593,29 @@ impl PhysicalExpr {
         evaluation: Evaluation<'_>,
     ) -> Result<ScalarValue, Error> {
         let Some((slot, memo)) = self.projection_slot().zip(evaluation.memo()) else {
-            return self.eval_kind(input, parameters, context, evaluation);
+            return self.eval_kind(input, parameters, context, evaluation, None);
         };
         if let Some(value) = memo.borrow().get(slot).ok_or(Error::InvalidRow)?.as_ref() {
             return Ok(value.clone());
         }
-        let value = self.eval_kind(input, parameters, context, evaluation)?;
+        let value = self.eval_kind(input, parameters, context, evaluation, None)?;
         memo.borrow_mut()[slot] = Some(value.clone());
         Ok(value)
     }
 
-    fn eval_kind<'a>(
+    pub(super) fn eval_kind<'a>(
         &'a self,
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         evaluation: Evaluation<'_>,
+        prepared: Option<&dyn Fn(&Self) -> Result<ScalarValue, Error>>,
     ) -> Result<ScalarValue, Error> {
         let child = |expr: &'a Arc<Self>| -> Result<ScalarValue, Error> {
-            let value = expr.eval(input, parameters, context, evaluation)?;
+            let value = match prepared {
+                Some(read) => read(expr)?,
+                None => expr.eval(input, parameters, context, evaluation)?,
+            };
             let ty = expr.result_type().base_type();
             if ty.is_composite() || ty.record_element().is_some() {
                 if let Some(bytes) = value.as_bytes()? {
@@ -639,7 +624,10 @@ impl PhysicalExpr {
             }
             Ok(value)
         };
-        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, evaluation);
+        let operand = |expr: &'a Arc<Self>| match prepared {
+            Some(read) => Ok(EvalValue::Owned(read(expr)?, expr.result_type())),
+            None => expr.operand(input, parameters, context, evaluation),
+        };
         let kind = self.kind();
         match kind {
             PhysicalExprKind::OuterInput(slot) => context.outer.and_then(|row| row.get(slot.0))
@@ -725,7 +713,10 @@ impl PhysicalExpr {
                     if function.strict() && values.iter().any(ScalarValue::is_null) {
                         return Ok(ScalarValue::NULL);
                     }
-                    Ok(context.functions.services.call_typed(*function, values, self.result_type())?)
+                    Ok(sql_function::execute_one(
+                        function, arguments.iter().map(|arg| arg.result_type()), values,
+                        self.result_type(), &context.functions, context.functions.batch_row,
+                    )?)
                 }),
             PhysicalExprKind::Subscript { array, bounds, spec } => {
                 let value = child(array)?;

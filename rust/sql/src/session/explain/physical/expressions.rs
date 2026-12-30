@@ -322,7 +322,7 @@ pub(super) fn terminal_projection(
                         input.get(slot.0)?;
                     }
                     ProjectionItem::Compute { .. } => computed = true,
-                    ProjectionItem::Constant(_) => (),
+                    ProjectionItem::Constant(..) => (),
                 }
             }
             items.len()
@@ -382,7 +382,7 @@ pub(super) fn project(
                             _ => Label::Plain(label),
                         }))
                     }
-                    ProjectionItem::Constant(v) => {
+                    ProjectionItem::Constant(v, _) => {
                         Some(Some(Label::Constant(std::rc::Rc::new(Folded {
                             value: v.clone(),
                             name: Default::default(),
@@ -1117,7 +1117,7 @@ pub(super) fn term(
         | Expr::SessionCall {
             function:
                 SessionFunction::Stored(sql_types::postgres::routines::RoutineCall { oid, .. })
-                | SessionFunction::Wasm(oid)
+                | SessionFunction::Wasm { oid, .. }
                 | SessionFunction::UserComparison {
                     procedure: oid,
                     operator: None,

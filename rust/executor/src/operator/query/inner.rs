@@ -15,6 +15,7 @@
 //! Rescan a table directly or reuse an uncorrelated inner query's result.
 //! Both the child and the retained rows charge the same statement budget.
 
+use physical_plan::OperatorKind;
 use super::*;
 use crate::operator::memory::Reservation;
 use physical_plan::{Inner, RecordKey};
@@ -25,13 +26,43 @@ fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physic
 
 type Entry = (i64, usize, Vec<ScalarValue>);
 
+/// A table continues from its scan position. An independent derived
+/// relation keeps the same reservation as the ordinary join build.
+pub(super) struct JoinInput<E> {
+    pub(super) rows: OwnedScan<E>,
+    _memory: Option<Reservation>,
+}
+
+pub(super) fn join_input<R: StatementReader>(
+    inner: &Inner<R::Table, R::Index>, ctx: &Context<'_, R>,
+    owner: &physical_plan::Operator<R::Table, R::Index>,
+) -> Result<JoinInput<R::Error>, R::Error> {
+    match inner {
+        Inner::Table(table) => Ok(JoinInput {
+            rows: ctx.reader.resume_scan(
+                ctx.memory, table, None, None, ScanBounds::Full,
+                ctx.control.metrics.map(|metrics| metrics.scan_owner(owner)),
+            )?,
+            _memory: None,
+        }),
+        Inner::Query(plan) => {
+            let Prepared::Rows { values, _memory, .. } =
+                materialize(plan, ctx.inputs, ctx.reader, ctx.control, ctx.eval, ctx.memory)?
+            else { return Err(R::invalid_row()) };
+            Ok(JoinInput { rows: Box::new(values.into_iter().map(Ok)), _memory: Some(_memory) })
+        }
+    }
+}
+
 /// A portal outlives the storage reader used for the build phase. Retain
 /// only owned build rows or reopen the same table after a budget fallback.
 pub(super) enum Suspended {
+    Function(Vec<Option<SavedFunction>>),
     Rescan,
     Buffer(std::sync::Arc<Vec<Row>>, Reservation),
     Lookup {
         entries: std::sync::Arc<Vec<Entry>>,
+        field: Option<RecordKey>,
         buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
         _memory: Reservation,
     },
@@ -39,19 +70,25 @@ pub(super) enum Suspended {
 
 impl Suspended {
     pub(super) fn probe<R: ResumableReader>(
-        &self, reader: &R, table: &R::Table, bounds: ScanBounds<'_>,
+        &self, reader: &R, table: Option<&R::Table>, bounds: ScanBounds<'_>,
         memory: &MemoryBudget, left: &[ScalarValue], slots: &[physical_expr::InputSlot],
+        owner: Option<crate::operator::ScanOwner>,
     ) -> Result<OwnedScan<R::Error>, R::Error> {
         match self {
-            Self::Rescan => reader.resume_scan(memory, table, None, bounds),
+            Self::Function(_) => Err(R::invalid_row()),
+            Self::Rescan => reader.resume_scan(memory, table.ok_or_else(R::invalid_row)?, None, None, bounds, owner),
             Self::Buffer(rows, _held) => {
                 let rows = rows.clone();
                 Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
             }
-            Self::Lookup { entries, buckets, .. } => {
+            Self::Lookup { entries, buckets, field, .. } => {
                 let mut matches = Vec::new();
                 for slot in slots {
-                    let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(physical_expr::Error::from)?;
+                    let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
+                    let key = match field {
+                        Some(field) => record_key(value, *field)?,
+                        None => value.as_i64().map_err(physical_expr::Error::from)?,
+                    };
                     if let Some(range) = key.and_then(|key| buckets.get(&key)) {
                         if !matches.contains(range) { matches.push(range.clone()); }
                     }
@@ -68,10 +105,55 @@ impl Suspended {
     }
 }
 
-type SavedFunction = std::cell::OnceCell<(std::sync::Arc<Vec<Row>>, Reservation)>;
+pub(super) type SavedFunction = std::cell::OnceCell<(std::sync::Arc<Vec<Row>>, Reservation)>;
+
+pub(super) fn generated(
+    functions: &[physical_plan::RangeFunction], ordinality: bool,
+    memory: &MemoryBudget, saved: &[Option<SavedFunction>],
+    left: &[ScalarValue], parameters: &[ScalarValue], eval: EvalContext<'_>,
+) -> Result<physical_expr::SetRows, physical_expr::Error> {
+    // Bound slots start with the enclosing query, then preceding
+    // local FROM entries. Only correlated scans need both.
+    let combined;
+    let left = if let Some(parent) = eval.outer {
+        combined = [parent, left].concat();
+        &combined[..]
+    } else {
+        left
+    };
+    let eval = EvalContext {
+        outer: Some(left),
+        ..eval
+    };
+    super::open_function_rows(functions, ordinality, |i, function| {
+        let open = || function.expression.evaluate_set_reserved(parameters, eval, memory);
+        let Some(cache) = &saved[i] else {
+            return open();
+        };
+        if cache.get().is_none() {
+            let mut retained = memory.reserve();
+            let mut values = Vec::new();
+            for row in open()? {
+                let row = row?;
+                retained
+                    .reserve_slot(&mut values)
+                    .map_err(|_| physical_expr::Error::SpillMemory)?;
+                retained
+                    .grow(row_bytes(&row))
+                    .map_err(|_| physical_expr::Error::SpillMemory)?;
+                values.push(row);
+            }
+            cache
+                .set((std::sync::Arc::new(values), retained))
+                .map_err(|_| physical_expr::Error::InvalidRow)?;
+        }
+        let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
+        Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+    })
+}
 
 pub(super) enum Prepared<'a, S> {
-    Table(S, Option<crate::operator::ScanOwner<'a>>),
+    Table(S, Option<crate::operator::ScanOwner>),
     Lookup {
         outer: &'a [physical_expr::InputSlot],
         field: Option<RecordKey>,
@@ -187,7 +269,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
     owner: &Operator<R::Table, R::Index>, outer: physical_expr::InputSlot, inner: physical_expr::InputSlot, control: ExecContext<'_>,
     reservation: &mut Reservation,
 ) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
-    let Operator::Scan { table, .. } = node else { return Err(R::invalid_row()) };
+    let Operator { kind: OperatorKind::Scan { table, .. }, .. } = node else { return Err(R::invalid_row()) };
     if !reader.cacheable(table) {
         return Ok((std::collections::VecDeque::new(), false));
     }
@@ -243,7 +325,7 @@ pub(super) fn exists<'a, R: StatementReader>(
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
-    let Operator::Scan { table, access } = node else { return Err(R::invalid_row()) };
+    let Operator { kind: OperatorKind::Scan { table, access }, .. } = node else { return Err(R::invalid_row()) };
     let key = match key.map(ScalarValue::as_i64).transpose().map_err(physical_expr::Error::from)? {
         Some(Some(n)) => n,
         Some(None) => return Ok(ScalarValue::bigint(0)),
@@ -320,7 +402,7 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
     }
     let mut entries: Vec<FirstEntry> = Vec::new();
     let mut reservation = memory.reserve();
-    let Operator::Scan { table, .. } = node else { return Err(R::invalid_row()) };
+    let Operator { kind: OperatorKind::Scan { table, .. }, .. } = node else { return Err(R::invalid_row()) };
     if !reader.cacheable(table) {
         let _ = cache.set(None);
     }
@@ -441,7 +523,7 @@ impl<'m, S> Prepared<'m, S> {
             let mut retained = layout.heap_bytes();
             let mut complete = true;
             let mut rows = match owner {
-                Some(owner) => reader.measured_scan(storage, ScanBounds::Full, *owner)?,
+                Some(owner) => reader.measured_scan(storage, ScanBounds::Full, owner.clone())?,
                 None => reader.scan(storage, ScanBounds::Full)?,
             };
             while let Some(row) = rows.advance()? {
@@ -652,7 +734,7 @@ impl<'m, S> Prepared<'m, S> {
     ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
-                Some(owner) => reader.measured_scan(storage, bounds, *owner)?,
+                Some(owner) => reader.measured_scan(storage, bounds, owner.clone())?,
                 None => reader.scan(storage, bounds)?,
             })),
             Self::Lookup {
@@ -688,53 +770,8 @@ impl<'m, S> Prepared<'m, S> {
             }
             Self::Function(layout, functions, ordinality, memory, saved) => {
                 let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
-                // Bound slots start with the enclosing query, then preceding
-                // local FROM entries. Only correlated scans need both.
-                let combined;
-                let left = if let Some(parent) = eval.outer {
-                    combined = [parent, left].concat();
-                    &combined[..]
-                } else {
-                    left
-                };
-                let mut reserved = memory.reserve();
-                let eval = EvalContext {
-                    outer: Some(left),
-                    ..eval
-                };
-                let rows = super::open_function_rows(functions, *ordinality, |i, function| {
-                    let open = |charge: &mut Reservation| {
-                        function
-                            .expression
-                            .evaluate_set_reserved(parameters, eval, &mut |bytes| {
-                                charge.grow(bytes).is_ok()
-                            })
-                    };
-                    let Some(cache) = &saved[i] else {
-                        return open(&mut reserved);
-                    };
-                    if cache.get().is_none() {
-                        let mut retained = memory.reserve();
-                        let mut values = Vec::new();
-                        let mut working = memory.reserve();
-                        for row in open(&mut working)? {
-                            let row = row?;
-                            retained
-                                .reserve_slot(&mut values)
-                                .map_err(|_| physical_expr::Error::SpillMemory)?;
-                            retained
-                                .grow(row_bytes(&row))
-                                .map_err(|_| physical_expr::Error::SpillMemory)?;
-                            values.push(row);
-                        }
-                        cache
-                            .set((std::sync::Arc::new(values), retained))
-                            .map_err(|_| physical_expr::Error::InvalidRow)?;
-                    }
-                    let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
-                    Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
-                })?;
-                Ok(Rows::Generated(layout, rows, None, reserved))
+                let rows = generated(functions, *ordinality, memory, saved, left, parameters, eval)?;
+                Ok(Rows::Generated(layout, rows, None))
             }
             Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
@@ -751,7 +788,7 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
+    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -773,7 +810,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
                 Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated(layout, rows, current, _reservation) => {
+            Self::Generated(layout, rows, current) => {
                 *current = rows.next().transpose()?;
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }

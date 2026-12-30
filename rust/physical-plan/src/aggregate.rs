@@ -20,6 +20,7 @@ use sql_types::postgres::routines::AggregateDefinition;
 
 #[derive(Clone, Debug)]
 pub struct AggregateCall {
+    result: sql_types::Oid,
     input: Option<InputSlot>,
     second: Option<InputSlot>,
     function: AggregateInfo,
@@ -32,6 +33,7 @@ impl AggregateCall {
 
     pub fn with_arguments(definition: AggregateDefinition, start: InputSlot, arity: usize) -> Option<Self> {
         Some(Self {
+            result: definition.result_type,
             input: (arity > 0).then_some(start),
             second: (arity == 2).then(|| InputSlot(start.0 + 1)),
             function: FunctionManager::prepare_aggregate_inputs(definition, arity)?,
@@ -60,9 +62,13 @@ impl AggregateCall {
 
     fn split(&self, state: InputSlot, (partial, combine): (AggregateInfo, AggregateInfo)) -> (Self, Self) {
         (
-            Self { input: self.input, second: self.second, function: partial },
-            Self { input: Some(state), second: None, function: combine },
+            Self { result: sql_types::Oid::BYTEA, input: self.input, second: self.second, function: partial },
+            Self { result: self.result, input: Some(state), second: None, function: combine },
         )
+    }
+
+    pub fn result_oid(&self) -> sql_types::Oid {
+        self.result
     }
 
     pub fn inputs(&self) -> impl Iterator<Item = InputSlot> {

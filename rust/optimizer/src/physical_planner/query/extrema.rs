@@ -14,6 +14,7 @@
 
 //! A scalar extremum over an ordered index needs only its first or last
 //! non-null entry. Require a complete proof of every range restriction.
+use physical_plan::OperatorKind;
 use super::{access, PlanCatalog, ProjectionSpec, ScanTable};
 use physical_plan::{IndexEndpoint, IndexSearch, ScanAccess};
 use query::{ColumnRef, Comparison, Expr, Predicate};
@@ -108,10 +109,10 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
                 prefix: vec![], lower: i64::MIN, upper: i64::MAX, parameter: None, reverse,
                 descending: path.descending, nulls_first: path.nulls_first,
             };
-            Node::Scan {
+            Node::draft(OperatorKind::Scan {
                 table: path.table,
                 access: ScanAccess::Secondary { index: path.index, key: IndexSearch::Endpoint(bounds) },
-            }
+            })
         }).collect();
         let key = SortKey {
             comparison: sql_types::query::SortComparison::Default, slot: physical_expr::InputSlot(0),
@@ -124,13 +125,13 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
             display_width: Default::default(), kind: query::SubqueryKind::Scalar,
         });
         probes.push(ScalarProbe {
-            input: Node::Limit { input: Box::new(merge), count: 1, offset: 0 },
+            input: Node::draft(OperatorKind::Limit { input: Box::new(merge), count: 1, offset: 0 }),
             kind: ProbeKind::Scalar(physical_plan::ScalarOutput::MinMax), scope: physical_plan::ProbeScope::Statement,
         });
     }
     let mut spec = std::mem::take(spec);
     let bindings = super::PhysicalExprBuilder::new(&[]).with_scalars(probes.len());
-    let root = Node::ScalarApply { outer: Box::new(Node::OneRow), probes };
+    let root = Node::draft(OperatorKind::ScalarApply { outer: Box::new(Node::draft(OperatorKind::OneRow)), probes });
     let mut originals = Vec::new();
     for (target, replacement) in spec.projection.iter_mut().zip(replacements) {
         for key in &mut spec.order {
@@ -189,7 +190,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
 ) -> Result<Option<super::PlannedBlock<'sql, C::Table, C::Index>>, C::Error> {
     use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let Some((id, reverse)) = extremum(spec) else { return Ok(None) };
-    let Node::BindOuter { input } = root else { return Ok(None) };
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = root else { return Ok(None) };
     let Some(table) = super::shape::full_scan(input) else { return Ok(None) };
     let [predicate @ Predicate::Compare { operator, left, right, .. }] = spec.filter.as_slice() else {
         return Ok(None);
@@ -212,21 +213,21 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         catalog.covering_index(table, &[id], &[id])?.filter(|p| !p.fetch_heap && p.positions.as_slice() == [0])
     } else { None };
     let scan = if let Some(path) = covering {
-        let Node::Scan { table, .. } = *std::mem::replace(input, Box::new(Node::OneRow)) else { unreachable!() };
+        let Node { kind: OperatorKind::Scan { table, .. }, .. } = *std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow))) else { unreachable!() };
         let bounds = IndexEndpoint {
             prefix: vec![], lower: i64::MIN, upper: i64::MAX, reverse, parameter: Some((slot, op)),
             descending: false, nulls_first: false,
         };
-        Node::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } }
+        Node::draft(OperatorKind::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } })
     } else if op == Comparison::Eq {
         let Some(output) = bindings.expression(left)?.input_slot() else { return Ok(None) };
         let nonnull = Predicate::NullTest { row_width: None, operand: left.clone(), negated: true };
         let predicates = vec![bindings.predicate(&nonnull)?, bindings.predicate(predicate)?];
-        let input = Box::new(std::mem::replace(root, Node::OneRow));
-        Node::Projection {
-            input: Box::new(Node::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)}),
+        let input = Box::new(std::mem::replace(root, Node::draft(OperatorKind::OneRow)));
+        Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)})),
             expressions: Projection::from_items(vec![ProjectionItem::Forward(output)], 0),
-        }
+        })
     } else {
         return Ok(None);
     };
@@ -295,18 +296,18 @@ pub(super) fn project<'a, T, I>(
     spec.filter.clear();
     let hashed = hash && spec.distinct && spec.requested_order == 0 && spec.projection.len() == 1;
     spec.hash_distinct = hashed;
-    let root = Node::ScalarSubquery {
+    let root = Node::draft(OperatorKind::ScalarSubquery {
         replaces_minmax: true,
         result_type,
-        input: Box::new(Node::Limit {
+        input: Box::new(Node::draft(OperatorKind::Limit {
             input: Box::new(scan),
             offset: 0,
             count: 1,
-        }),
-    };
+        })),
+    });
     let mut plan = builder::project_query(spec, PhysicalExprBuilder::new(&[id]), root, Default::default())?;
     if hashed {
-        if let Node::Aggregate { hashed, sets, .. } = &mut plan.plan.root {
+        if let Node { kind: OperatorKind::Aggregate { hashed, sets, .. }, .. } = &mut plan.plan.root {
             *hashed = true;
             sets.clear();
         }
@@ -373,33 +374,33 @@ pub(super) fn first_row<'a, T, I>(
         ProjectionItem,
     };
     let column = super::builder::output_column(&spec.projection[0].expression)?;
-    let mut input = Node::Scan {
+    let mut input = Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    };
+    });
     if value.is_null() {
         let guard = physical_expr::PhysicalExpr::constant(
             values::ScalarValue::boolean(false),
             sql_types::Oid::BOOL.sql_type(),
         );
-        input = Node::Filter {
+        input = Node::draft(OperatorKind::Filter {
             input: Box::new(input),
             predicates: physical_expr::ExpressionGroup::predicates(vec![guard]),
-        };
+        });
     }
-    let project = Node::Projection {
+    let project = Node::draft(OperatorKind::Projection {
         input: Box::new(input),
-        expressions: Projection::from_items(vec![ProjectionItem::Constant(value)], 0),
-    };
-    let root = Node::ScalarSubquery {
+        expressions: Projection::from_items(vec![ProjectionItem::Constant(value, column.clone())], 0),
+    });
+    let root = Node::draft(OperatorKind::ScalarSubquery {
         replaces_minmax: true,
         result_type: column.sql_type.clone(),
-        input: Box::new(Node::Limit {
+        input: Box::new(Node::draft(OperatorKind::Limit {
             input: Box::new(project),
             offset: 0,
             count: 1,
-        }),
-    };
+        })),
+    });
     Ok(super::PlannedBlock {
         hidden_order: None,
         plan: PhysicalPlan {

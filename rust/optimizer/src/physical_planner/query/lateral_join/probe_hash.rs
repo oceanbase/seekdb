@@ -15,6 +15,7 @@
 //! A scalar index endpoint parameterized only by the hash build side
 //! is constant across all matches of that row. Compute it once and
 //! store it as an extra key, keeping both ON tests as rechecks.
+use physical_plan::OperatorKind;
 use super::super::{PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ProbeKind, ScanAccess, TupleSearch};
@@ -22,7 +23,7 @@ use query::{Comparison, Predicate};
 use values::ScalarValue;
 
 fn endpoint<T, I>(n: &mut Node<T, I>) -> Option<(&mut InputSlot, sql_types::SqlType)> {
-    let Node::Projection { input, expressions } = n else {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = n else {
         return None;
     };
     match expressions {
@@ -34,25 +35,25 @@ fn endpoint<T, I>(n: &mut Node<T, I>) -> Option<(&mut InputSlot, sql_types::SqlT
         } if matches!(items.as_slice(), [Item::Forward(InputSlot(0))]) => (),
         _ => return None,
     }
-    let Node::ScalarSubquery { input, result_type, .. } = input.as_mut() else {
+    let Node { kind: OperatorKind::ScalarSubquery { input, result_type, .. }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::Limit {
+    let Node { kind: OperatorKind::Limit {
         input,
         offset: 0,
         count: 1,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         access:
             ScanAccess::Secondary {
                 key: IndexSearch::Endpoint(bounds),
                 ..
             },
         ..
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -115,12 +116,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     filters: &mut Vec<Predicate>,
 ) -> Result<(), C::Error> {
     let [a, b] = slots else { return Ok(()) };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
@@ -145,13 +146,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if !(a.len()..a.len() + b.len()).contains(&parameter.0) {
         return Ok(());
     }
-    let Node::Filter { input, predicates } = outer.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = outer.as_mut() else {
         return Ok(());
     };
     if shape::full_scan(input).is_none() {
         return Ok(());
     }
-    let ([test], Node::Scan { table: lhs, access }) = (predicates.as_slice(), input.as_mut())
+    let ([test], Node { kind: OperatorKind::Scan { table: lhs, access }, .. }) = (predicates.as_slice(), input.as_mut())
     else {
         return Ok(());
     };
@@ -198,34 +199,34 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Inner::Table(table) = std::mem::replace(
         inner,
         Inner::Query(Box::new(PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output: RowLayout::new(output),
         })),
     ) else {
         unreachable!()
     };
-    let scan = Node::Scan {
+    let scan = Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary {
             index: ri,
             key: IndexSearch::Tuple(rk),
         },
-    };
-    let build = Node::Filter {
+    });
+    let build = Node::draft(OperatorKind::Filter {
         input: Box::new(scan),
         predicates: physical_expr::ExpressionGroup::predicates(vec![local]),
-    };
-    let applied = Node::ScalarApply {
+    });
+    let applied = Node::draft(OperatorKind::ScalarApply {
         outer: Box::new(build),
         probes: std::mem::take(&mut condition.on_probes),
-    };
+    });
     let Inner::Query(plan) = inner else {
         unreachable!()
     };
-    plan.root = Node::Projection {
+    plan.root = Node::draft(OperatorKind::Projection {
         input: Box::new(applied),
         expressions: Projection::from_items((0..=b.len()).map(|i| Item::Forward(InputSlot(i))).collect(), 0),
-    };
+    });
     *method = JoinMethod::HashPairs {
         keys,
         build_left: false,

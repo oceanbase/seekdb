@@ -15,6 +15,7 @@
 //! Borrow operator shapes without traversing filters, samples or bindings.
 //! Only the calling rewrite knows which wrappers it can preserve.
 
+use physical_plan::OperatorKind;
 use crate::LogicalPlan;
 use physical_plan::{
     Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem as Item,
@@ -55,10 +56,10 @@ pub(super) fn scan_at(node: &LogicalPlan<'_>, index: usize) -> bool {
 /// A serial scan of the entire table, with no range or point selection.
 pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     match node {
-        Node::Scan {
+        Node { kind: OperatorKind::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } => Some(table),
+        }, .. } => Some(table),
         _ => None,
     }
 }
@@ -76,7 +77,7 @@ pub(super) fn unmemoized_items(expressions: &Projection) -> Option<&[Item]> {
 }
 
 pub(super) fn projection<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
-    let Node::Projection { input, expressions } = node else {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = node else {
         return None;
     };
     Some((input, unmemoized_items(expressions)?))

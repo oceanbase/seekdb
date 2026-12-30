@@ -14,6 +14,7 @@
 
 //! Parameterize each UNION ALL arm with the other input of an inner join.
 //! Keep the original column order at the output of the reversed loop.
+use physical_plan::OperatorKind;
 use super::{Input, LogicalPlan, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
@@ -165,8 +166,8 @@ impl Request {
             return Ok(false);
         };
         let children = match root {
-            Node::Append { children } => &mut children[..],
-            Node::Scan { .. } => std::slice::from_mut(root),
+            Node { kind: OperatorKind::Append { children }, .. } => &mut children[..],
+            Node { kind: OperatorKind::Scan { .. }, .. } => std::slice::from_mut(root),
             _ => return Ok(false),
         };
         if children.len() != self.keys.len() {
@@ -175,10 +176,10 @@ impl Request {
         let mut paths = Vec::new();
         for (node, expr) in children.iter_mut().zip(&self.keys) {
             let scan = match node {
-                Node::Projection { input, .. } => &mut **input,
+                Node { kind: OperatorKind::Projection { input, .. }, .. } => &mut **input,
                 other => other,
             };
-            let Node::Scan { table, access } = scan else {
+            let Node { kind: OperatorKind::Scan { table, access }, .. } = scan else {
                 return Ok(false);
             };
             if !matches!(
@@ -228,12 +229,12 @@ pub(super) fn reverse<T, I>(
     let width = outer_width + output.len();
     let mut outer = super::outer_node(source);
     if !predicates.is_empty() {
-        outer = Node::Filter {
+        outer = Node::draft(OperatorKind::Filter {
             input: Box::new(outer),
             predicates: physical_expr::ExpressionGroup::predicates(predicates),
-        };
+        });
     }
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: input,
@@ -249,15 +250,15 @@ pub(super) fn reverse<T, I>(
             lateral: true,
             parent_width: 0,
         },
-    };
+    });
     let items = (outer_width..width)
         .chain(0..outer_width)
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 /// A correlated arm can seek its own index before BindOuter prefixes
@@ -321,7 +322,7 @@ pub(super) fn bind_lateral<C: PlanCatalog>(
     slots: &[Vec<u64>],
     filters: &[Predicate],
 ) -> Result<(), C::Error> {
-    let Node::Scan { table, access } = root else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = root else {
         return Ok(());
     };
     let width = parents

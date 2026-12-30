@@ -15,6 +15,7 @@
 //! Put a base scan outside a small VALUES driver when a lateral membership
 //! test needs both. The dependent subtree must still see its parameters in
 //! the original order, including hidden columns of the base relation.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::ProbeKind;
@@ -33,7 +34,7 @@ pub(in super::super) fn request<C: PlanCatalog>(
     let Inner::Query(plan) = outer else {
         return None;
     };
-    let Node::Values { rows } = &plan.root else {
+    let Node { kind: OperatorKind::Values { rows }, .. } = &plan.root else {
         return None;
     };
     if rows.len() < 2
@@ -94,10 +95,10 @@ pub(in super::super) fn request<C: PlanCatalog>(
 fn membership<T, I>(mut input: &Node<T, I>) -> bool {
     loop {
         input = match input {
-            Node::Projection { input, .. }
-            | Node::BindOuter { input }
-            | Node::Filter { input, .. } => input,
-            Node::ScalarApply { probes, .. } => {
+            Node { kind: OperatorKind::Projection { input, .. }, .. }
+            | Node { kind: OperatorKind::BindOuter { input }, .. }
+            | Node { kind: OperatorKind::Filter { input, .. }, .. } => input,
+            Node { kind: OperatorKind::ScalarApply { probes, .. }, .. } => {
                 return matches!(probes.as_slice(),[p] if matches!(p.kind,ProbeKind::RowTest{..}))
             }
             _ => return false,
@@ -123,40 +124,40 @@ impl Request {
     pub(in super::super) fn apply<T, I>(self, root: &mut Node<T, I>) -> Option<()> {
         let count = self.values.len();
         let width = self.width;
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(sub),
             method: JoinMethod::NestedLoop { probe: None },
             condition,
-        } = root
+        }, .. } = root
         else {
             return None;
         };
-        if !cross(condition, 0) || !matches!(**outer, Node::Values { .. }) {
+        if !cross(condition, 0) || !matches!(**outer, Node { kind: OperatorKind::Values { .. }, .. }) {
             return None;
         }
         let (input, items) = shape::projection(&sub.root)?;
-        let Node::Filter { input, predicates } = input else {
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input else {
             return None;
         };
         if predicates.is_empty() || !predicates.iter().all(|p| product::operands(p).is_some()) {
             return None;
         }
-        let Node::BindOuter { input } = input.as_ref() else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
             return None;
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer: scan,
             inner: Inner::Query(probe),
             condition: c,
             method: JoinMethod::NestedLoop { probe: None },
-        } = input.as_ref()
+        }, .. } = input.as_ref()
         else {
             return None;
         };
         if !cross(c, count)
             || !membership(&probe.root)
-            || !matches!(**scan, Node::Scan { .. })
+            || !matches!(**scan, Node { kind: OperatorKind::Scan { .. }, .. })
             || items.len() != sub.output.len()
         {
             return None;
@@ -164,7 +165,7 @@ impl Request {
         // Move the qualification to the forwarding subquery boundary.
         // Leave the paginated membership input intact below this point.
         let (input, fields) = shape::projection(&probe.root)?;
-        if !matches!(input, Node::BindOuter { .. })
+        if !matches!(input, Node { kind: OperatorKind::BindOuter { .. }, .. })
             || !fields.iter().all(|i| matches!(i, Item::Forward(_)))
         {
             return None;
@@ -191,70 +192,70 @@ impl Request {
                 nested.push(Item::Forward(*slot));
             }
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer: values,
             inner: Inner::Query(sub),
             method,
             condition,
-        } = std::mem::replace(root, Node::OneRow)
+        }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
-        let Node::Projection { input, .. } = sub.root else {
+        let Node { kind: OperatorKind::Projection { input, .. }, .. } = sub.root else {
             unreachable!()
         };
-        let Node::Filter { input, .. } = *input else {
+        let Node { kind: OperatorKind::Filter { input, .. }, .. } = *input else {
             unreachable!()
         };
-        let Node::BindOuter { input } = *input else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = *input else {
             unreachable!()
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             mut inner,
             condition: mut local,
             method: strategy,
-        } = *input
+        }, .. } = *input
         else {
             unreachable!()
         };
         let Inner::Query(probe) = &mut inner else {
             unreachable!()
         };
-        let Node::Projection { input, .. } = &mut probe.root else {
+        let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut probe.root else {
             unreachable!()
         };
-        let child = std::mem::replace(input, Box::new(Node::OneRow));
-        **input = Node::Filter {
+        let child = std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
+        **input = Node::draft(OperatorKind::Filter {
             input: child,
             predicates: physical_expr::ExpressionGroup::predicates(checks),
-        };
+        });
         local.parent_width = 0;
         let bound = project(
-            Node::BindOuter { input: values },
+            Node::draft(OperatorKind::BindOuter { input: values }),
             (width..width + count)
                 .chain(0..width)
                 .map(forward)
                 .collect(),
         );
-        let join = Node::Join {
+        let join = Node::draft(OperatorKind::Join {
             outer: Box::new(bound),
             inner,
             condition: local,
             method: strategy,
-        };
+        });
         let branch = project(join, nested);
         let plan = PhysicalPlan {
             root: branch,
             output: RowLayout::new(columns),
         };
         *root = project(
-            Node::Join {
+            Node::draft(OperatorKind::Join {
                 outer,
                 inner: Inner::Query(Box::new(plan)),
                 condition,
                 method,
-            },
+            }),
             result,
         );
         Some(())

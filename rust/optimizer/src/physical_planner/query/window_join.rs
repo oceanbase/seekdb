@@ -14,6 +14,7 @@
 
 //! Choose a covering equijoin for a bounded window. Only use an ordered
 //! input when the window's complete key is the outer equality column.
+use physical_plan::OperatorKind;
 use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
@@ -229,10 +230,10 @@ impl Request {
         inner: &mut Input<C::Table, C::Index>,
         filters: &mut Vec<Predicate>,
     ) -> Result<Option<(JoinMethod, bool)>, C::Error> {
-        let Node::Scan {
+        let Node { kind: OperatorKind::Scan {
             table: outer,
             access,
-        } = root
+        }, .. } = root
         else {
             return Ok(None);
         };
@@ -311,21 +312,21 @@ impl Request {
         filters.clear();
         *access = full(path.storage);
         let plan = PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output: sql_types::RowLayout::new(columns),
         };
         let mut input = super::outer_node(std::mem::replace(
             &mut inner.source,
             Inner::Query(Box::new(plan)),
         ));
-        if let (Some(scan), Node::Scan { access, .. }) = (scan, &mut input) {
+        if let (Some(scan), Node { kind: OperatorKind::Scan { access, .. }, .. }) = (scan, &mut input) {
             *access = scan;
         }
         if !predicates.is_empty() {
-            input = Node::Filter {
+            input = Node::draft(OperatorKind::Filter {
                 input: Box::new(input),
                 predicates: physical_expr::ExpressionGroup::predicates(predicates),
-            };
+            });
         }
         let Inner::Query(plan) = &mut inner.source else {
             unreachable!()

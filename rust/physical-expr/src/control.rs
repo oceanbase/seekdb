@@ -18,6 +18,8 @@ use std::time::Instant;
 use sql_function::{ExecutionControl, ExecutionInterruption, FunctionError};
 
 impl ExecutionControl for ExecControl<'_> {
+    fn deadline(&self) -> Option<Instant> { (*self).deadline() }
+
     fn memory_budget_bytes(&self) -> usize {
         self.memory_budget_bytes.unwrap_or(sql_function::DEFAULT_MEMORY_BUDGET_BYTES)
     }

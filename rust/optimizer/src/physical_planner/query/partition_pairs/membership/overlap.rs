@@ -15,6 +15,7 @@
 //! For EXISTS, only the candidate side can require unmatched rows. A
 //! multi-column join can use any subset of its equalities for routing,
 //! but hashes and checks the whole key.
+use physical_plan::OperatorKind;
 use super::*;
 use sql_types::Oid;
 
@@ -113,12 +114,12 @@ pub(super) fn build<C: PlanCatalog>(
         if children.len() == 1 {
             children.pop().unwrap()
         } else {
-            Node::Append { children }
+            Node::draft(OperatorKind::Append { children })
         }
     };
     let mut children: Vec<_> = groups
         .into_iter()
-        .map(|[a, b]| Node::Join {
+        .map(|[a, b]| Node::draft(OperatorKind::Join {
             outer: Box::new(branch(a, &predicates)),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: branch(b, &[]),
@@ -142,11 +143,11 @@ pub(super) fn build<C: PlanCatalog>(
                 parent_width: 0,
                 predicates: Default::default(),
             },
-        })
+        }))
         .collect();
     Ok(if children.len() == 1 {
         children.pop()
     } else {
-        Some(Node::Append { children })
+        Some(Node::draft(OperatorKind::Append { children }))
     })
 }

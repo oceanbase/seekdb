@@ -45,7 +45,7 @@ pub struct PlanMetrics {
     nodes: std::sync::Mutex<std::collections::HashMap<usize, NodeStats>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
-    scan_inputs: std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>,
+    scan_inputs: ScanInputs,
     recursive: std::sync::Mutex<std::collections::HashMap<usize, RecursiveStats>>,
     // Only executions with implicit merge inputs allocate entries here.
     merge: std::sync::Mutex<std::collections::HashMap<usize, [MergeInputStats; 2]>>,
@@ -69,8 +69,21 @@ pub struct MergeInputStats {
     pub sorts: u64,
 }
 
+/// Per-operator delivery totals. Unlike rows these retain the distinction
+/// between a sparse physical input and its selected logical output.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct BatchStats {
+    pub pulls: u64,
+    pub requested: u64,
+    pub delivered: u64,
+    pub physical_rows: u64,
+    pub logical_rows: u64,
+    pub copied_bytes: u64,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct NodeStats {
+    pub batches: BatchStats,
     timed_loops: u64,
     startup: Duration,
     total: Duration,
@@ -131,17 +144,29 @@ pub struct SortStats {
     pub spilled: bool,
 }
 
+type ScanInputs = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>>;
+
 /// Identifies an explicit scan or the implicit table input of an operator.
 /// Each cursor accumulates locally until it closes, including early stops.
-#[derive(Clone, Copy)]
-pub struct ScanOwner<'a> {
-    metrics: &'a PlanMetrics,
+#[derive(Clone)]
+pub struct ScanOwner {
+    inputs: ScanInputs,
     key: usize,
 }
 
-impl ScanOwner<'_> {
-    pub fn record(self, sample: Vec<ProbeStats>) {
-        self.metrics.record_inputs(self.key, sample);
+impl ScanOwner {
+    pub fn record(&self, sample: Vec<ProbeStats>) {
+        use std::collections::hash_map::Entry;
+        let mut map = self.inputs.lock().unwrap();
+        match map.entry(self.key) {
+            Entry::Vacant(v) => { v.insert(sample); }
+            Entry::Occupied(mut v) => {
+                for (sum, part) in v.get_mut().iter_mut().zip(sample) {
+                    sum.rows += part.rows;
+                    sum.loops += part.loops;
+                }
+            }
+        }
     }
 }
 
@@ -166,6 +191,18 @@ pub(crate) struct Invocation<'a, T, I> {
 impl<'a, T, I> Invocation<'a, T, I> {
     pub fn new(metrics: &'a PlanMetrics, node: &'a physical_plan::Operator<T, I>) -> Self {
         Self { metrics, node, rows: 0, end: None, startup: None, total: Duration::ZERO }
+    }
+
+    /// A scoped invocation may open children before handing its pull
+    /// function to the consumer. End setup timing at that handoff.
+    pub fn start_open(&self) -> Option<Instant> {
+        self.metrics.timing.then(Instant::now)
+    }
+
+    pub fn finish_open(&mut self, start: Option<Instant>) {
+        if let Some(start) = start {
+            self.total += start.elapsed();
+        }
     }
 
     // Only time the producer. Work performed by the consumer between
@@ -223,6 +260,32 @@ impl PlanMetrics {
     fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
         let mut nodes = self.nodes.lock().unwrap();
         f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
+    }
+
+    pub(crate) fn record_batch<T, I>(&self, node: &physical_plan::Operator<T, I>,
+        requested: std::num::NonZeroUsize, batch: Option<&mut column_batch::DataChunk>) {
+        self.record_delivery(node, requested, batch.map(|batch| {
+            (batch.physical_len(), batch.logical_len(), batch.take_copied_bytes())
+        }));
+    }
+
+    pub(crate) fn record_delivery<T, I>(&self, node: &physical_plan::Operator<T, I>,
+        requested: std::num::NonZeroUsize, delivery: Option<(usize, usize, usize)>) {
+        self.update(node, |stats| {
+            let totals = &mut stats.batches;
+            totals.pulls += 1;
+            totals.requested += requested.get() as u64;
+            if let Some((physical, logical, copied)) = delivery {
+                totals.delivered += 1;
+                totals.physical_rows += physical as u64;
+                totals.logical_rows += logical as u64;
+                totals.copied_bytes += copied as u64;
+            }
+        });
+    }
+
+    pub(crate) fn record_copy<T, I>(&self, node: &physical_plan::Operator<T, I>, bytes: usize) {
+        self.update(node, |stats| stats.batches.copied_bytes += bytes as u64);
     }
 
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
@@ -305,22 +368,8 @@ impl PlanMetrics {
     pub fn get<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<NodeStats> {
         self.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
-    pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner<'_> {
-        ScanOwner { metrics: self, key: std::ptr::from_ref(node).addr() }
-    }
-
-    fn record_inputs(&self, key: usize, sample: Vec<ProbeStats>) {
-        use std::collections::hash_map::Entry;
-        let mut map = self.scan_inputs.lock().unwrap();
-        match map.entry(key) {
-            Entry::Vacant(v) => { v.insert(sample); }
-            Entry::Occupied(mut v) => {
-                for (sum, part) in v.get_mut().iter_mut().zip(sample) {
-                    sum.rows += part.rows;
-                    sum.loops += part.loops;
-                }
-            }
-        }
+    pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner {
+        ScanOwner { inputs: self.scan_inputs.clone(), key: std::ptr::from_ref(node).addr() }
     }
 
     pub fn scan_input<T, I>(&self, node: &physical_plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
@@ -470,7 +519,8 @@ pub trait ScanReader: ReadTypes {
     /// Lock exactly the requested FOR UPDATE rows, or acquire none and
     /// return false to use the ordinary per-row wait path.
     fn try_lock_group(
-        &self, _table: &Self::Table, _rows: &[Vec<ScalarValue>], _slots: std::ops::Range<usize>,
+        &self, _table: &Self::Table, _rows: &column_batch::DataChunk,
+        _layout: &RowLayout, _slots: std::ops::Range<usize>,
     ) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -494,7 +544,7 @@ pub trait ScanReader: ReadTypes {
     /// Readers that concatenate storage cursors can expose their individual
     /// reads. Only an instrumented scan requests this cursor.
     fn measured_scan<'a>(
-        &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner<'a>,
+        &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner,
     ) -> Result<Self::Cursor<'a>, Self::Error> {
         self.scan(table, bounds)
     }
@@ -539,18 +589,18 @@ pub trait IndexReader: ScanReader {
 }
 
 pub trait AnnReader: ReadTypes {
-    fn ann<'a>(
-        &'a self, table: &'a Self::Table, search: &'a AnnSearch,
-    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = Self::Error> + 'a), Self::Error>;
+    fn ann(
+        &self, table: &Self::Table, search: &AnnSearch,
+    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = Self::Error> + Send + 'static), Self::Error>;
 }
 
 pub trait FulltextReader: ReadTypes {
     /// The executor evaluates MATCH against the analyzed posting streams
     /// from this source. The optimizer removes only a fully represented
     /// natural-language MATCH predicate when choosing this access path.
-    fn fulltext<'a>(
-        &'a self, table: &'a Self::Table, search: &'a FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;
+    fn fulltext(
+        &self, table: &Self::Table, search: &FulltextSearch,
+    ) -> Result<impl FulltextSource<Error = Self::Error> + Send + 'static, Self::Error>;
 }
 
 /// A worker opens, uses and drops its own cursor on the captured snapshot.

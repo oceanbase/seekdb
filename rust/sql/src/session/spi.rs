@@ -52,11 +52,15 @@ impl<'a> Spi<'a> {
         &self,
         consume: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        self.calls().evaluate(consume)
+    }
+
+    pub(super) fn calls(&self) -> Calls<'_> {
         let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
         if let Some(checks) = &self.checks {
             calls = calls.with_checks(checks);
         }
-        calls.evaluate(consume)
+        calls
     }
 
     pub fn query(
@@ -215,7 +219,7 @@ pub(super) fn assignment(
     Ok(result)
 }
 
-use super::output_batch_size;
+use super::OUTPUT_BATCH_ROWS;
 use std::num::NonZeroUsize;
 
 pub(super) use sql_spi::{add_context, locate_body, Demand};
@@ -239,7 +243,7 @@ pub(in crate::session) fn read(
     let limit = match demand {
         Demand::First => NonZeroUsize::MIN,
         Demand::CheckMany => NonZeroUsize::new(2).unwrap(),
-        Demand::All | Demand::Discard => output_batch_size(plan, access)?,
+        Demand::All | Demand::Discard => OUTPUT_BATCH_ROWS,
     };
     spi.query(plan, parameters, |mut batches| {
         let mut request = limit;

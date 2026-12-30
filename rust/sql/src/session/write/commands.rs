@@ -15,6 +15,7 @@
 //! Nonrecursive data-modifying WITH. Bind the complete command before
 //! firing any trigger. A consumer starts before pulling its inputs and
 //! unreferenced writes run to completion after the main command.
+use physical_plan::OperatorKind;
 use super::{
     Access, AfterQueue, ExecContext, ModifyTarget, MutationInput, ScalarValue, Session, WritePlan,
     WriteResult, Writer,
@@ -137,7 +138,9 @@ impl Command {
             let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
             let (mut planned, origins) = crate::session::explain::Origins::optimize_nested(resolver, bound, observation.is_some())?;
             if let Some((query, definitions)) = membership {
-                membership::optimize(scope, query, definitions, &mut planned.optimized);
+                if membership::optimize(scope, query, definitions, &mut planned.optimized).is_some() {
+                    planned.rebind(scope)?;
+                }
             }
             if let Some(observer) = observation {
                 observer.read(origins.ok_or_else(sql_error::invalid_row)?);
@@ -198,10 +201,10 @@ impl Command {
         let mut node = source.root();
         loop {
             match node {
-                Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
+                Operator { kind: OperatorKind::Projection { input, .. }, .. } | Operator { kind: OperatorKind::Filter { input, .. }, .. } => {
                     node = input
                 }
-                Operator::Scan { table, .. } => return table.common_slot() == Some(producer),
+                Operator { kind: OperatorKind::Scan { table, .. }, .. } => return table.common_slot() == Some(producer),
                 _ => return false,
             }
         }

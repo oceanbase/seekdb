@@ -14,6 +14,7 @@
 
 //! Positive membership against a single materialized key. Plan both sides
 //! before opening either scan. Only a declared order survives the CTE fence.
+use physical_plan::OperatorKind;
 use super::super::shape;
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
@@ -64,15 +65,15 @@ impl Path {
 
 fn projection<T>(node: &Node<T>) -> Option<(&Node<T>, InputSlot, bool)> {
     let (node, ordered) = match node {
-        Node::Sort { input, keys, .. } if matches!(keys.as_slice(),[key] if !key.descending && !key.nulls_first && key.slot.0==0) => {
+        Node { kind: OperatorKind::Sort { input, keys, .. }, .. } if matches!(keys.as_slice(),[key] if !key.descending && !key.nulls_first && key.slot.0==0) => {
             (input.as_ref(), true)
         }
         _ => (node, false),
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -83,19 +84,19 @@ fn projection<T>(node: &Node<T>) -> Option<(&Node<T>, InputSlot, bool)> {
 }
 
 fn filter<T>(root: &mut Node<T>) -> Option<&mut Node<T>> {
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         keys, input, sets, ..
-    } = root
+    }, .. } = root
     else {
         return None;
     };
     if !keys.is_empty() || !sets.is_empty() {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(0),
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -116,7 +117,7 @@ pub fn plan<T: Copy>(
     main: &mut crate::OptimizedPlan<'_, T, Oid>,
 ) -> Option<()> {
     let node = filter(&mut main.root)?;
-    let Node::SubqueryFilter {
+    let Node { kind: OperatorKind::SubqueryFilter {
         outer,
         inner: Inner::Table(table),
         predicates,
@@ -127,7 +128,7 @@ pub fn plan<T: Copy>(
                 membership: Some((left, right)),
                 ..
             },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -153,15 +154,15 @@ pub fn plan<T: Copy>(
                 return None;
             };
             if ordered {
-                let Node::Sort { input, .. } = mem::replace(root, Node::OneRow) else {
+                let Node { kind: OperatorKind::Sort { input, .. }, .. } = mem::replace(root, Node::draft(OperatorKind::OneRow)) else {
                     unreachable!()
                 };
                 *root = *input;
             }
-            let Node::Projection { input: child, .. } = root else {
+            let Node { kind: OperatorKind::Projection { input: child, .. }, .. } = root else {
                 unreachable!()
             };
-            let Node::Scan { access, .. } = child.as_mut() else {
+            let Node { kind: OperatorKind::Scan { access, .. }, .. } = child.as_mut() else {
                 unreachable!()
             };
             *access = input.full_scan();
@@ -187,12 +188,12 @@ pub fn plan<T: Copy>(
             // Index hits preserve all duplicates from the original outer.
             condition.output = JoinOutput::Matches;
             condition.predicates = Default::default();
-            let distinct = Node::Aggregate {
+            let distinct = Node::draft(OperatorKind::Aggregate {
                 hashed: true,
-                input: Box::new(Node::Scan {
+                input: Box::new(Node::draft(OperatorKind::Scan {
                     table: *table,
                     access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-                }),
+                })),
                 input_layout: sql_types::RowLayout::new(vec![column.clone()]).into(),
                 keys: vec![SortKey {
                     slot: *right,
@@ -202,9 +203,9 @@ pub fn plan<T: Copy>(
                 }],
                 sets: Vec::new(),
                 expressions: vec![AggregateExpr::GroupKey(*right)],
-            };
+            });
             condition.lateral = true;
-            let probe = Node::Scan {
+            let probe = Node::draft(OperatorKind::Scan {
                 table: *base,
                 access: ScanAccess::Secondary {
                     index: path.index,
@@ -214,8 +215,8 @@ pub fn plan<T: Copy>(
                         covered: true,
                     },
                 },
-            };
-            Node::Join {
+            });
+            Node::draft(OperatorKind::Join {
                 condition,
                 outer: Box::new(distinct),
                 inner: Inner::Query(Box::new(PhysicalPlan {
@@ -223,7 +224,7 @@ pub fn plan<T: Copy>(
                     output: layout,
                 })),
                 method: JoinMethod::NestedLoop { probe: None },
-            }
+            })
         }
         _ => {
             let method = match strategy {
@@ -235,15 +236,15 @@ pub fn plan<T: Copy>(
                     keys: vec![(*left, *right)],
                 },
             };
-            Node::Join {
-                outer: Box::new(Node::Scan {
+            Node::draft(OperatorKind::Join {
+                outer: Box::new(Node::draft(OperatorKind::Scan {
                     table: *base,
                     access: path.full_scan(),
-                }),
+                })),
                 inner: Inner::Table(*table),
                 method,
                 condition,
-            }
+            })
         }
     };
     Some(())

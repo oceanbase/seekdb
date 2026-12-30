@@ -1,0 +1,13 @@
+[package]
+name = "column-batch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+values = { workspace = true }
+sql-types = { workspace = true }
+arrow-array = { version = "=58.4.2", default-features = false }
+arrow-buffer = { version = "=58.4.2", default-features = false }
+arrow-schema = { version = "=58.4.2", default-features = false }
+bytes = "1"

@@ -14,29 +14,30 @@
 
 //! Distribute grouping over aligned joins. A key from the nullable
 //! side can acquire NULL in every leaf and needs a final combine step.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::AggregateExpr as Agg;
 use sql_types::Oid;
 
 fn sort<T, I>(node: Node<T, I>, layout: &Arc<RowLayout>, key: SortKey) -> Node<T, I> {
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(node),
         input_layout: layout.clone(),
         keys: vec![key],
         presorted: 0,
         window_order: false,
-    }
+    })
 }
 
 /// Only a single equijoin of physical leaf scans proves that the hash
 /// key also routes the pair. Composite paths may route on another key.
 fn disjoint<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<bool> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         condition,
         method: JoinMethod::HashPairs { keys, widths, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -82,15 +83,15 @@ fn calls(
 }
 
 pub(in super::super::super) fn apply<T, I>(root: &mut Node<T, I>, hash: bool) {
-    let Node::Sort { input, keys, .. } = root else {
+    let Node { kind: OperatorKind::Sort { input, keys, .. }, .. } = root else {
         return;
     };
     let mut child = input.as_mut();
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(_),
-    }
-    | Node::Filter { input, .. } = child
+    }, .. }
+    | Node { kind: OperatorKind::Filter { input, .. }, .. } = child
     {
         child = input.as_mut()
     }
@@ -100,21 +101,21 @@ pub(in super::super::super) fn apply<T, I>(root: &mut Node<T, I>, hash: bool) {
     if matches!(keys.as_slice(),[k] if k.slot==final_key.slot && k.comparison==final_key.comparison &&
         k.descending==final_key.descending && k.nulls_first==final_key.nulls_first)
     {
-        *root = std::mem::replace(input.as_mut(), Node::OneRow);
+        *root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
     }
 }
 
 // Return the ordering delivered by a final grouped pass. A complete
 // per-leaf hash aggregate has no global ordering.
 fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         input_layout,
         keys,
         sets,
         expressions,
         hashed,
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -128,13 +129,13 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
         return None;
     }
     let local_input = match input.as_mut() {
-        Node::Sort { input, keys, .. } if keys.len() == 1 => input.as_mut(),
+        Node { kind: OperatorKind::Sort { input, keys, .. }, .. } if keys.len() == 1 => input.as_mut(),
         n => n,
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: source,
         expressions: projection,
-    } = local_input
+    }, .. } = local_input
     else {
         return None;
     };
@@ -142,8 +143,8 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     let ProjectionItem::Forward(slot) = items.get(key.slot.0)? else {
         return None;
     };
-    if matches!(source.as_ref(),Node::Join{outer,inner:Inner::Query(inner),..}
-        if matches!(**outer,Node::Append{..}) && matches!(inner.root,Node::Append{..}))
+    if matches!(source.as_ref(),Node { kind: OperatorKind::Join{outer,inner:Inner::Query(inner),..}, .. }
+        if matches!(**outer,Node { kind: OperatorKind::Append{..}, .. }) && matches!(inner.root,Node { kind: OperatorKind::Append{..}, .. }))
     {
         // Whole rows must be formed at the parent descriptor.
         if hash
@@ -152,8 +153,8 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
                 .iter()
                 .all(|e| matches!(e, Agg::Call(_) | Agg::GroupKey(_)))
         {
-            if let Node::Sort { input: sorted, .. } = input.as_mut() {
-                **input = std::mem::replace(sorted.as_mut(), Node::OneRow);
+            if let Node { kind: OperatorKind::Sort { input: sorted, .. }, .. } = input.as_mut() {
+                **input = std::mem::replace(sorted.as_mut(), Node::draft(OperatorKind::OneRow));
                 *hashed = true;
             }
         }
@@ -165,7 +166,7 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     {
         return None;
     }
-    let Node::Append { children } = source.as_mut() else {
+    let Node { kind: OperatorKind::Append { children }, .. } = source.as_mut() else {
         return None;
     };
     if children.len() < 2 {
@@ -180,26 +181,26 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     let (local, combine, layout, group) = calls(expressions, input_layout, partial)?;
     let mut branches = Vec::with_capacity(children.len());
     for join in std::mem::take(children) {
-        let projected = Node::Projection {
+        let projected = Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: projection.clone(),
-        };
+        });
         let source = if hash {
             projected
         } else {
             sort(projected, input_layout, key)
         };
-        branches.push(Node::Aggregate {
+        branches.push(Node::draft(OperatorKind::Aggregate {
             input: Box::new(source),
             input_layout: input_layout.clone(),
             keys: vec![key],
             sets: vec![],
             expressions: local.clone(),
             hashed: hash,
-        });
+        }));
     }
     if !partial {
-        *node = Node::Append { children: branches };
+        *node = Node::draft(OperatorKind::Append { children: branches });
         return None;
     }
     let final_key = SortKey {
@@ -207,18 +208,18 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
         ..key
     };
     let source = if hash {
-        sort(Node::Append { children: branches }, &layout, final_key)
+        sort(Node::draft(OperatorKind::Append { children: branches }), &layout, final_key)
     } else {
         merge(branches, final_key, &layout)
     };
-    *node = Node::Aggregate {
+    *node = Node::draft(OperatorKind::Aggregate {
         input: Box::new(source),
         input_layout: layout,
         keys: vec![final_key],
         sets: vec![],
         expressions: combine,
         hashed: false,
-    };
+    });
     Some(final_key)
 }
 

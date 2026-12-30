@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use physical_plan::OperatorKind;
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -107,8 +108,9 @@ pub(crate) trait ReadCatalog {
     fn input_settings(&self) -> Option<&variables::SessionSettings> { None }
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
-    type Table;
+    type Table: Clone + Eq;
     type Index;
+    fn scan_declaration(&self, table: &Self::Table, slots: Option<&[usize]>) -> Option<sql_types::RowLayout>;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut ColumnChecks)
         -> error::Result<Option<ReadSource<Self::Metadata>>>;
@@ -262,14 +264,14 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub(crate) fn supports_backward_scan(&self) -> bool {
         let mut node = &self.plan.root;
-        while let Operator::Projection { input, .. }
-            | Operator::Filter { input, .. }
-            | Operator::Limit { input, .. } = node
+        while let Operator { kind: OperatorKind::Projection { input, .. }, .. }
+            | Operator { kind: OperatorKind::Filter { input, .. }, .. }
+            | Operator { kind: OperatorKind::Limit { input, .. }, .. } = node
         {
             node = input;
         }
-        matches!(node, Operator::Scan { .. } | Operator::FunctionScan { .. }
-            | Operator::Values { .. } | Operator::Sort { .. })
+        matches!(node, Operator { kind: OperatorKind::Scan { .. }, .. } | Operator { kind: OperatorKind::FunctionScan { .. }, .. }
+            | Operator { kind: OperatorKind::Values { .. }, .. } | Operator { kind: OperatorKind::Sort { .. }, .. })
     }
 
     pub(crate) fn materialized(columns: Vec<SelectColumn>, values: Vec<Vec<ScalarValue>>) -> error::Result<Self> {
@@ -284,7 +286,10 @@ impl<T, I> CompiledQuery<T, I> {
         }
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
-            plan: PhysicalPlan { root: Operator::Values { rows }, output },
+            plan: PhysicalPlan {
+                root: Operator { output: std::sync::Arc::new(output.clone()), kind: OperatorKind::Values { rows } },
+                output,
+            },
             columns, records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
             parameter_types: BTreeMap::new(), timeout_hint_us: None,
         })
@@ -292,6 +297,29 @@ impl<T, I> CompiledQuery<T, I> {
 
 }
 impl<T, I> CompiledQuery<T, I> {
+    /// Retain lock keys for WHERE CURRENT OF and snapshot rechecks. The
+    /// protocol still describes only the original SELECT list in columns.
+    pub(crate) fn retain_cursor_keys(&mut self, layout: sql_types::RowLayout) -> error::Result<()> {
+        let output = std::sync::Arc::new(layout.clone());
+        let mut node = &mut self.plan.root;
+        loop {
+            node.output = output.clone();
+            match &mut node.kind {
+                OperatorKind::Limit { input, .. } => node = input,
+                OperatorKind::Page { input, ties, .. } => {
+                    if let Some((bound, _)) = ties { *bound = output.clone(); }
+                    node = input;
+                }
+                OperatorKind::Projection { expressions: physical_plan::Projection::Prefix(width), .. } => {
+                    *width = layout.len();
+                    self.plan.output = layout;
+                    return Ok(());
+                }
+                _ => return Err(sql_error::invalid_row()),
+            }
+        }
+    }
+
     pub(crate) fn root_mut(&mut self) -> &mut Operator<T, I> {
         &mut self.plan.root
     }
@@ -320,19 +348,15 @@ impl<T, I> CompiledQuery<T, I> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
-    pub(crate) fn streaming_scan(&self) -> Option<&T> {
-        self.plan.streaming_scan()
-    }
-
     /// Specialize a fresh plan only. A NULL key must retain the executor's
     /// empty-scan semantics, and the residual filter still sees the parameter.
     pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
         use physical_plan::PrimaryKeyOperand;
         let mut node = &mut self.plan.root;
-        while let Operator::Projection { input, .. } | Operator::Filter { input, .. } = node {
+        while let Operator { kind: OperatorKind::Projection { input, .. }, .. } | Operator { kind: OperatorKind::Filter { input, .. }, .. } = node {
             node = input;
         }
-        let Operator::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
+        let Operator { kind: OperatorKind::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. }, .. } = node else { return };
         let specialize = |operand: &mut PrimaryKeyOperand| {
             if let PrimaryKeyOperand::Parameter(index) = *operand {
                 if let Some(value) = values.get(index).and_then(|v| v.as_i64().ok().flatten()) {
@@ -366,12 +390,12 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     fn plain_scan(mut node: &Operator<T, I>) -> Option<&T> {
-        while matches!(node, Operator::Projection { .. } | Operator::Filter { .. }) {
+        while matches!(node, Operator { kind: OperatorKind::Projection { .. }, .. } | Operator { kind: OperatorKind::Filter { .. }, .. }) {
             node = node.unary_input()?;
         }
         match node {
-            Operator::Scan { table, access: ScanAccess::Table(
-                PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            Operator { kind: OperatorKind::Scan { table, access: ScanAccess::Table(
+                PrimaryScan::Serial(PrimaryKeySelection::Full)) }, .. } => Some(table),
             _ => None,
         }
     }
@@ -381,33 +405,33 @@ impl<T, I> CompiledQuery<T, I> {
         while let Some(input) = node.unary_input() {
             node = input;
         }
-        let Operator::Scan { table, access } = node else { return None };
+        let Operator { kind: OperatorKind::Scan { table, access }, .. } = node else { return None };
         Some((table, access))
     }
 
     /// Only the main scan is supplied by the writer. Nested reads, including
     /// reads of the same relation, retain the original statement snapshot.
     pub(crate) fn returning_input(&mut self, joined_ranges: usize) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
-        let Operator::Projection { input, .. } = &mut self.plan.root else {
+        let Operator { kind: OperatorKind::Projection { input, .. }, .. } = &mut self.plan.root else {
             return Err(sql_error::unsupported());
         };
-        let Operator::ScalarApply { outer, .. } = input.as_mut() else {
+        let Operator { kind: OperatorKind::ScalarApply { outer, .. }, .. } = input.as_mut() else {
             return Err(sql_error::unsupported());
         };
-        if !matches!(outer.as_ref(), Operator::Images { .. }) {
+        if !matches!(outer.as_ref(), Operator { kind: OperatorKind::Images { .. }, .. }) {
             // The writer supplies the target, captured source fields, then
             // OLD/NEW aliases. Only replace this exact input shape.
             let mut input = outer.as_ref();
             for _ in 0..joined_ranges {
-                let Operator::Join { outer, inner: physical_plan::Inner::Table(_), .. } = input else {
+                let Operator { kind: OperatorKind::Join { outer, inner: physical_plan::Inner::Table(_), .. }, .. } = input else {
                     return Err(sql_error::unsupported());
                 };
                 input = outer;
             }
-            if !matches!(input, Operator::Scan { .. }) { return Err(sql_error::unsupported()); }
-            **outer = Operator::Images { rows: Vec::new() };
+            if !matches!(input, Operator { kind: OperatorKind::Scan { .. }, .. }) { return Err(sql_error::unsupported()); }
+            outer.kind = OperatorKind::Images { rows: Vec::new() };
         }
-        let Operator::Images { rows } = outer.as_mut() else {
+        let Operator { kind: OperatorKind::Images { rows }, .. } = outer.as_mut() else {
             return Err(sql_error::unsupported());
         };
         Ok(rows)
@@ -432,6 +456,7 @@ pub(crate) enum SelectPurpose<'a> {
     JoinedWrite(binding::state::Parameters<'a>),
     WriteSource(binding::state::Parameters<'a>),
     Execute(binding::state::Parameters<'a>),
+    RecursiveCursor,
     Explain(binding::state::Parameters<'a>),
     View,
 }
@@ -590,6 +615,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         SelectPurpose::Returning { parameters, .. } | SelectPurpose::Execute(parameters)
         | SelectPurpose::Explain(parameters) | SelectPurpose::WriteSource(parameters)
         | SelectPurpose::JoinedWrite(parameters) => parameters,
+        SelectPurpose::RecursiveCursor => binding::state::Parameters::Simple,
         SelectPurpose::View => {
             context.view_definition = true;
             binding::state::Parameters::Simple
@@ -625,6 +651,8 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     };
     let bound = if matches!(purpose, SelectPurpose::WriteSource(_) | SelectPurpose::JoinedWrite(_)) {
         binding::bind_write_source(node, sql, context, &statement)
+    } else if matches!(purpose, SelectPurpose::RecursiveCursor) {
+        binding::bind_recursive_cursor(node, sql, context, &statement)
     } else {
         binding::bind_native_read(node, sql, context, &statement)
     };
@@ -648,7 +676,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     }
     checks.enforce(&bound)?;
-    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
+    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_) | SelectPurpose::RecursiveCursor) {
         query_optimizer::fold_sources(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
@@ -832,6 +860,17 @@ pub(crate) struct PlannedRead<'sql, T, I> {
 }
 
 impl<T, I> PlannedRead<'_, T, I> {
+    /// Membership and partition pruning can replace whole physical
+    /// subtrees after optimization. Their fresh scans need declarations
+    /// from the same statement bindings as the original plan.
+    pub(crate) fn rebind(&mut self, catalog: impl ReadCatalog<Table = T, Index = I>) -> error::Result<()> {
+        plan_builder::bind_output(&mut self.optimized.root, &self.optimized.output, |table, slots, _| {
+            catalog.scan_declaration(table, slots)
+                .ok_or(plan_builder::PlanBuildError::Evaluation(physical_expr::Error::InvalidProgram))
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
         let mut plan = make_plan(plan_builder::build_query(self.optimized)?);
         plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
@@ -935,7 +974,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let search = (!has_write_target).then_some(join::Search {
         collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
     });
-    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { returning: Vec::new(), search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -965,12 +1004,26 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         &mut optimized, &mut storage, reject,
         !locks_rows && !requires_transaction && init_plans.is_none(),
     )?;
+    let describe = |table: &C::Table, slots: Option<&[usize]>, images: bool| {
+        if let Some((_, layout)) = storage.returning.iter().find(|(source, _)| images && source == table) {
+            return Ok(layout.clone());
+        }
+        storage.catalog.scan_declaration(table, slots)
+            .ok_or(plan_builder::PlanBuildError::Evaluation(physical_expr::Error::InvalidProgram))
+    };
+    plan_builder::bind_output(&mut optimized.root, &optimized.output, describe)?;
+    if let Some(plans) = &mut init_plans {
+        for (_, plan) in plans {
+            plan_builder::bind_output(&mut plan.root, &plan.output, describe)?;
+        }
+    }
     Ok(PlannedRead {
         optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
     })
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    returning: Vec<(C::Table, sql_types::RowLayout)>,
     search: Option<join::Search>,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
@@ -991,6 +1044,11 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
 }
 
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
+    fn array_subquery_type(&self, element: &SqlType) -> error::Result<SqlType> {
+        use binding::catalog::Builtins;
+        Binder::new(self.resolver, binding::state::Parameters::Simple).array_subquery_type(element)
+    }
+
     fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
     type Table = C::Table;
     type Index = C::Index;
@@ -1489,6 +1547,16 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         // take_handle consumes one entry per range. The remaining count
         // identifies this instance even for two references to the same CTE.
         let handle = self.catalog.prepare_scan(table.handle, self.tables.len(), source.only, filters, table.virtuals, self.scans)?;
+        // RETURNING binds an extra xmax slot to each range, including
+        // materialized CTEs. The writer supplies these image slots. They
+        // cannot be recovered from the underlying storage reader.
+        if table.slots.last() == Some(&catalog::XMAX_COLUMN) {
+            let fields = table.slots.iter().map(|id| {
+                table.columns.columns.iter().find(|column| column.id == *id)
+                    .map(|column| column.column_type.clone()).ok_or_else(sql_error::invalid_row)
+            }).collect::<error::Result<_>>()?;
+            self.returning.push((handle.clone(), sql_types::RowLayout::new(fields)));
+        }
         let partition_key = if self.locks_rows { self.catalog.partition_lock_columns(&handle)? } else { None };
         let row_key = partition_key.unwrap_or(table.row_key).into_iter().map(|id| {
             let column = table.columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::invalid_row)?;

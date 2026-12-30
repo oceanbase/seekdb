@@ -15,6 +15,7 @@
 //! Avoid forming a complete product when a lateral VALUES list uses only
 //! the first scan and is joined to the second on a single integer key.
 //! A zero-width aggregate input observes multiplicities only.
+use physical_plan::OperatorKind;
 use super::super::{merge_group, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
@@ -27,12 +28,12 @@ struct Keys {
 
 fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
     let [a, b, v] = slots else { return None };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(values),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -44,12 +45,12 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
     {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition: cross,
         method: JoinMethod::NestedLoop { probe: None },
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
@@ -72,19 +73,19 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
         return None;
     }
     let (arms, single) = match &values.root {
-        Node::ValueRows { children } => (children.as_slice(), false),
+        Node { kind: OperatorKind::ValueRows { children }, .. } => (children.as_slice(), false),
         n => (std::slice::from_ref(n), true),
     };
     let mut driver = None;
     for arm in arms {
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = arm
+        }, .. } = arm
         else {
             return None;
         };
-        if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+        if !matches!(&**input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. })) {
             return None;
         }
         match items.as_slice() {
@@ -93,7 +94,7 @@ fn inspect<T, I>(node: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Keys> {
                     return None;
                 }
             }
-            [Item::Constant(_)] => {}
+            [Item::Constant(..)] => {}
             _ => return None,
         }
     }
@@ -112,13 +113,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if !catalog.index_scans_enabled() {
         return Ok(());
     }
-    let Node::Aggregate { input, .. } = root else {
+    let Node { kind: OperatorKind::Aggregate { input, .. }, .. } = root else {
         return Ok(());
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(0),
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return Ok(());
     };
@@ -129,18 +130,18 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if keys.single && !methods.merge || !keys.single && !methods.nested_loop {
         return Ok(());
     }
-    let Node::Join { outer, .. } = input.as_ref() else {
+    let Node { kind: OperatorKind::Join { outer, .. }, .. } = input.as_ref() else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         ..
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return Ok(());
     };
-    let Node::Scan { table: left, .. } = outer.as_ref() else {
+    let Node { kind: OperatorKind::Scan { table: left, .. }, .. } = outer.as_ref() else {
         return Ok(());
     };
     let l = slots[0][keys.driver.0];
@@ -157,25 +158,25 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(values),
         mut condition,
         ..
-    } = std::mem::replace(input.as_mut(), Node::OneRow)
+    }, .. } = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         mut outer,
         inner: Inner::Table(table),
         condition: mut cross,
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
-    let Node::Scan { access, .. } = outer.as_mut() else {
+    let Node { kind: OperatorKind::Scan { access, .. }, .. } = outer.as_mut() else {
         unreachable!()
     };
     *access = merge_group::scan(lhs);
@@ -193,12 +194,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         )
     } else {
         let slot = InputSlot(slots[0].len());
-        let outer = Box::new(Node::Join {
+        let outer = Box::new(Node::draft(OperatorKind::Join {
             outer,
             inner: Inner::Query(values),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
-        });
+        }));
         let path = ScanAccess::Secondary {
             index: rhs.storage,
             key: IndexSearch::Outer {
@@ -213,20 +214,20 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         }
         (outer, path, JoinMethod::NestedLoop { probe: None }, cross)
     };
-    let scan = Node::Scan { table, access };
-    let source = Node::Projection {
+    let scan = Node::draft(OperatorKind::Scan { table, access });
+    let source = Node::draft(OperatorKind::Projection {
         input: Box::new(scan),
         expressions: Projection::from_items(vec![Item::Forward(keys.lookup)], 0),
-    };
+    });
     let inner = Inner::Query(Box::new(PhysicalPlan {
         root: source,
         output: layout,
     }));
-    **input = Node::Join {
+    **input = Node::draft(OperatorKind::Join {
         outer,
         inner,
         method,
         condition,
-    };
+    });
     Ok(())
 }

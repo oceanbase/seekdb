@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Prove which grouping columns are determined by retained keys.
+use physical_plan::OperatorKind;
 use super::{LogicalPlan, PlanCatalog, ProjectionSpec};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, Var};
 
@@ -399,12 +400,12 @@ pub(super) fn lift_optional<T, I>(
         ProjectionItem as Item,
     };
     use physical_expr::{InputSlot, PhysicalExprKind as Kind};
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner,
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -419,7 +420,7 @@ pub(super) fn lift_optional<T, I>(
     let Inner::Query(plan) = inner else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -427,7 +428,7 @@ pub(super) fn lift_optional<T, I>(
                 memo_slots: 0,
                 ..
             },
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return None;
     };
@@ -445,16 +446,16 @@ pub(super) fn lift_optional<T, I>(
             _=>return None,
         });
     }
-    let Node::Scan { table, .. } = std::mem::replace(&mut **input, Node::OneRow) else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = std::mem::replace(&mut **input, Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
     *inner = Inner::Table(table);
     c.predicates = Default::default();
     c.reuse = InnerReuse::Scan;
     c.output = JoinOutput::PreserveLeft { null_width: right };
-    *root = Node::Projection {
-        input: Box::new(std::mem::replace(root, Node::OneRow)),
+    *root = Node::draft(OperatorKind::Projection {
+        input: Box::new(std::mem::replace(root, Node::draft(OperatorKind::OneRow))),
         expressions: Projection::from_items(output, 0),
-    };
+    });
     Some(())
 }

@@ -17,6 +17,7 @@
 //! its own context and workspace.
 
 mod assignment;
+mod column;
 mod context;
 mod control;
 mod diagnostic;
@@ -34,6 +35,7 @@ pub mod traversal;
 mod workspace;
 
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
+pub use column::ColumnEvaluation;
 pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;

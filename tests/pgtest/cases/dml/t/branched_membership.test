@@ -33,3 +33,13 @@ select a.k from big_keys a where a.k in
   left join (big_keys d left join big_keys e on d.k=e.k) on c.k=d.k
   where e.n>0)
  order by a.k;
+begin;
+declare members no scroll cursor for
+ select 1 as hit from js a where a.k in
+ (select b.k from js b left join js c on b.k=c.k
+  left join (js d left join js e on d.k=e.k) on c.k=d.k
+  where coalesce(e.n,0)=b.n);
+fetch next from members;
+fetch all from members;
+close members;
+rollback;

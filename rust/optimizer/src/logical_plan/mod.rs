@@ -158,7 +158,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     | [RangeTableEntry::WorkingTable { .. }, RangeTableEntry::Table(_)] => {
                         if let Some(Source::Join { kind: query::JoinKind::Inner, keys, conditions, .. }) = step.sources.single_root() {
                             if !keys.is_empty() { return Err(Unsupported); }
-                            step.filter.extend(conditions.iter().cloned());
+                            // Only joined candidates reach the recursive WHERE clause.
+                            step.filter.splice(..0, conditions.iter().cloned());
                         } else if step.sources.roots.len() != 2 { return Err(Unsupported); }
                         let position = usize::from(matches!(step.relations[0], RangeTableEntry::WorkingTable { .. }));
                         let RangeTableEntry::Table(table) = step.relations.remove(position) else { return Err(Unsupported) };

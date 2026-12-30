@@ -14,6 +14,7 @@
 
 //! Join keys, logical output columns and physical input order have
 //! distinct layouts. Resolve keys before exchanging the displayed ports.
+use physical_plan::OperatorKind;
 use super::*;
 
 // HashPairs describes logical left/right rows. EXPLAIN presents the
@@ -258,8 +259,8 @@ impl<'a> Description<'a> {
         consumer: Option<OutputTypes<'_>>,
     ) -> Option<Input> {
         let condition = match node {
-            Node::Join { condition, .. } => condition,
-            Node::IndexNestedLoopJoin(join) => &join.condition,
+            Node { kind: OperatorKind::Join { condition, .. }, .. } => condition,
+            Node { kind: OperatorKind::IndexNestedLoopJoin(join), .. } => &join.condition,
             _ => return None,
         };
         let attached = inputs.split_off(inputs.len().checked_sub(condition.on_probes.len())?);
@@ -271,19 +272,19 @@ impl<'a> Description<'a> {
             }
         }
         let (condition, pairs, build_left, materialize) = match node {
-            PhysicalOperator::Join {
+            PhysicalOperator { kind: OperatorKind::Join {
                 inner,
                 method,
                 condition,
                 ..
-            } => {
+            }, .. } => {
                 // An eliminated inner subtree can leave only its layout
                 // and a false gate. Hash keys still address that layout.
                 if let (Inner::Query(plan), JoinOutput::PreserveLeft { null_width }) =
                     (inner, condition.output)
                 {
                     let origin = match &plan.root {
-                        Node::Filter { predicates, .. } if predicates.len() == 1 => {
+                        Node { kind: OperatorKind::Filter { predicates, .. }, .. } if predicates.len() == 1 => {
                             origins.empty_joins.iter().find(|origin| {
                                 origin.gate.as_ptr() == std::sync::Arc::as_ptr(&predicates[0])
                             })
@@ -393,7 +394,7 @@ impl<'a> Description<'a> {
                 };
                 (condition, pairs, build_left, materialize)
             }
-            PhysicalOperator::IndexNestedLoopJoin(join) => {
+            PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(join), .. } => {
                 let binding = access.binding(&join.inner.table).ok()?;
                 let mut leaves = binding.leaves();
                 let (_, table) = leaves.next()?;
@@ -505,17 +506,17 @@ impl<'a> Description<'a> {
         let alternatives = pairs.len() > 1
             && matches!(
                 node,
-                Node::Join {
+                Node { kind: OperatorKind::Join {
                     method: JoinMethod::Hash { .. },
                     ..
-                }
+                }, .. }
             );
         let returns_right = matches!(
             node,
-            PhysicalOperator::Join {
+            PhysicalOperator { kind: OperatorKind::Join {
                 method: JoinMethod::HashRightSemi { .. } | JoinMethod::MergeRightAnti { .. },
                 ..
-            }
+            }, .. }
         );
         // The retained left row is the leading output prefix, even
         // when the build and probe ports are exchanged for display.
@@ -538,18 +539,18 @@ impl<'a> Description<'a> {
             keys = vec![format!("({})", keys.join(" OR "))];
         }
         let mut algorithm = match node {
-            PhysicalOperator::IndexNestedLoopJoin(_)
-            | PhysicalOperator::Join {
+            PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(_), .. }
+            | PhysicalOperator { kind: OperatorKind::Join {
                 method: JoinMethod::NestedLoop { .. },
                 ..
-            } => Algorithm::NestedLoop {
+            }, .. } => Algorithm::NestedLoop {
                 ordered_lookup: None,
             },
-            PhysicalOperator::Join { method, .. } if is_merge(method) => {
+            PhysicalOperator { kind: OperatorKind::Join { method, .. }, .. } if is_merge(method) => {
                 self.merge_inputs(node, method, &mut left, &mut right, &pairs, &mut keys)?;
                 Algorithm::Merge(keys)
             }
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
+            PhysicalOperator { kind: OperatorKind::Join { method: JoinMethod::RecordHash { .. }, .. }, .. } => Algorithm::Hash(Vec::new()),
             _ if !keys.is_empty() => Algorithm::Hash(keys),
             _ => return None,
         };
@@ -607,7 +608,7 @@ impl<'a> Description<'a> {
         };
         let mut prefilter = None;
         let residual = match node {
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => {
+            PhysicalOperator { kind: OperatorKind::Join { method: JoinMethod::RecordHash { .. }, .. }, .. } => {
                 // record_keys selects the first ON expression, including the
                 // field access on each side. Other predicates remain filters.
                 let (key, rest) = condition.predicates.split_first()?;
@@ -615,14 +616,14 @@ impl<'a> Description<'a> {
                 keys.push(expressions::term(access, key, slots, outer, 0)?);
                 expressions::predicates(access, rest, slots, outer)?
             }
-            PhysicalOperator::Join {
+            PhysicalOperator { kind: OperatorKind::Join {
                 condition:
                     physical_plan::JoinCondition {
                         reuse: InnerReuse::Filtered { outer_width },
                         ..
                     },
                 ..
-            } => {
+            }, .. } => {
                 // Prepared::reuse receives just the inner row. Its input
                 // indices still include the outer offset from lowering.
                 let mut bound = vec![None; *outer_width];
@@ -632,10 +633,10 @@ impl<'a> Description<'a> {
                 prefilter = Some(right.id);
                 Vec::new()
             }
-            PhysicalOperator::Join {
+            PhysicalOperator { kind: OperatorKind::Join {
                 method: JoinMethod::ConstantFull { matches },
                 ..
-            } => {
+            }, .. } => {
                 if *matches {
                     vec![]
                 } else {
@@ -653,10 +654,10 @@ impl<'a> Description<'a> {
                     pairs: &pairs,
                     alternatives,
                     using: match node {
-                        PhysicalOperator::Join {
+                        PhysicalOperator { kind: OperatorKind::Join {
                             method: JoinMethod::MergeUsing { left, right },
                             ..
-                        } => Some((left, right)),
+                        }, .. } => Some((left, right)),
                         _ => None,
                     },
                 },
@@ -758,13 +759,13 @@ impl Origins {
         let mut pending = vec![Branch::Plan(root)];
         while let Some(item) = pending.pop() {
             let table = match item {
-                Branch::Table(table) | Branch::Plan(Node::Scan { table, .. }) => table,
-                Branch::Plan(Node::Join {
+                Branch::Table(table) | Branch::Plan(Node { kind: OperatorKind::Scan { table, .. }, .. }) => table,
+                Branch::Plan(Node { kind: OperatorKind::Join {
                     outer,
                     inner,
                     condition,
                     ..
-                }) => {
+                }, .. }) => {
                     contiguous &= !matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti);
                     pending.push(match inner {
                         Inner::Table(table) => Branch::Table(table),
@@ -773,13 +774,13 @@ impl Origins {
                     pending.push(Branch::Plan(outer.as_ref()));
                     continue;
                 }
-                Branch::Plan(Node::IndexNestedLoopJoin(join)) => {
+                Branch::Plan(Node { kind: OperatorKind::IndexNestedLoopJoin(join), .. }) => {
                     pending.push(Branch::Table(&join.inner.table));
                     pending.push(Branch::Plan(&join.outer));
                     continue;
                 }
-                Branch::Plan(Node::OneRow) => continue,
-                Branch::Plan(Node::Projection { input, expressions }) => {
+                Branch::Plan(Node { kind: OperatorKind::OneRow, .. }) => continue,
+                Branch::Plan(Node { kind: OperatorKind::Projection { input, expressions }, .. }) => {
                     pending.push(Branch::Project(slots.len(), expressions));
                     pending.push(Branch::Plan(input));
                     continue;
@@ -793,7 +794,7 @@ impl Origins {
                                 for item in items {
                                     slots.push(match item {
                                         ProjectionItem::Forward(slot) => input.get(slot.0)?.clone(),
-                                        ProjectionItem::Constant(_)
+                                        ProjectionItem::Constant(..)
                                         | ProjectionItem::Compute { .. } => None,
                                     });
                                 }
@@ -805,7 +806,7 @@ impl Origins {
                 Branch::Plan(node) => {
                     contiguous &= matches!(
                         node,
-                        Node::Filter { .. } | Node::Sort { .. } | Node::Limit { .. }
+                        Node { kind: OperatorKind::Filter { .. }, .. } | Node { kind: OperatorKind::Sort { .. }, .. } | Node { kind: OperatorKind::Limit { .. }, .. }
                     );
                     pending.push(Branch::Plan(node.unary_input()?));
                     continue;

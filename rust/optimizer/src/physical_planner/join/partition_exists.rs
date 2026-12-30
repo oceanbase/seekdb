@@ -15,6 +15,7 @@
 //! Separate an outer-only NULL restriction from an EXISTS source.
 //! Only the surviving target leaves need row locators. An inner lateral
 //! reference is still local to the probe, not a dependency on the target.
+use physical_plan::OperatorKind;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ProbeKind, Projection, ProjectionItem, ScanAccess,
@@ -33,33 +34,33 @@ pub struct Request {
 
 fn scan<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<T> {
     match node {
-        Node::Scan {
+        Node { kind: OperatorKind::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } if stored(table) => Some(*table),
+        }, .. } if stored(table) => Some(*table),
         _ => None,
     }
 }
 
 fn read<T>(table: T) -> Node<T> {
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    }
+    })
 }
 
 fn zero_columns<T>(input: Node<T>) -> PhysicalPlan<T, sql_types::Oid> {
     PhysicalPlan {
-        root: Node::Projection {
+        root: Node::draft(OperatorKind::Projection {
             input: Box::new(input),
             expressions: Projection::Prefix(0),
-        },
+        }),
         output: RowLayout::new(vec![]),
     }
 }
 
 fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bool) -> Node<T> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
         method: JoinMethod::NestedLoop { probe: None },
@@ -80,7 +81,7 @@ fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bo
                 JoinOutput::Semi
             },
         },
-    }
+    })
 }
 
 // EXISTS does not consume the child targets. Drop only simple forwards,
@@ -89,12 +90,12 @@ fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T
     if let Some(table) = scan(node, stored) {
         return Some(read(table));
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         method: JoinMethod::NestedLoop { probe: None },
         condition: c,
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -107,14 +108,14 @@ fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T
         return None;
     }
     let (input, limit) = match &inner.root {
-        Node::Limit {
+        Node { kind: OperatorKind::Limit {
             input,
             count,
             offset,
-        } => (input.as_ref(), Some((*count, *offset))),
+        }, .. } => (input.as_ref(), Some((*count, *offset))),
         n => (n, None),
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -122,28 +123,28 @@ fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T
                 memo_slots: 0,
                 ..
             },
-    } = input
+    }, .. } = input
     else {
         return None;
     };
     if items
         .iter()
-        .any(|v| !matches!(v, ProjectionItem::Forward(_) | ProjectionItem::Constant(_)))
+        .any(|v| !matches!(v, ProjectionItem::Forward(_) | ProjectionItem::Constant(..)))
     {
         return None;
     }
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return None;
     };
-    let mut child = zero_columns(Node::BindOuter {
+    let mut child = zero_columns(Node::draft(OperatorKind::BindOuter {
         input: Box::new(read(scan(input, stored)?)),
-    });
+    }));
     if let Some((count, offset)) = limit {
-        child.root = Node::Limit {
+        child.root = Node::draft(OperatorKind::Limit {
             input: Box::new(child.root),
             count,
             offset,
-        };
+        });
     }
     Some(nested(read(scan(outer, stored)?), child, true))
 }
@@ -199,7 +200,7 @@ impl Request {
         node: &Node<T>,
         stored: fn(&T) -> bool,
     ) -> Option<(T, Node<T>, std::sync::Arc<physical_expr::PhysicalExpr>)> {
-        let Node::Filter { input, predicates } = node else {
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = node else {
             return None;
         };
         let [flag] = predicates.as_slice() else {
@@ -208,7 +209,7 @@ impl Request {
         if flag.input_slot()?.0 != self.width {
             return None;
         }
-        let Node::ScalarApply { outer, probes } = input.as_ref() else {
+        let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = input.as_ref() else {
             return None;
         };
         let [probe] = probes.as_slice() else {
@@ -217,22 +218,22 @@ impl Request {
         if !matches!(probe.kind, ProbeKind::Exists(_)) {
             return None;
         }
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = &probe.input
+        }, .. } = &probe.input
         else {
             return None;
         };
         if !items.iter().all(|item| {
             matches!(
                 item,
-                ProjectionItem::Constant(_) | ProjectionItem::Forward(_)
+                ProjectionItem::Constant(..) | ProjectionItem::Forward(_)
             )
         }) {
             return None;
         }
-        let Node::Filter { input, predicates } = input.as_ref() else {
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_ref() else {
             return None;
         };
         let [test] = predicates.as_slice() else {
@@ -244,7 +245,7 @@ impl Request {
         if arg.input_slot()?.0 != self.slot {
             return None;
         }
-        let Node::BindOuter { input } = input.as_ref() else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
             return None;
         };
         Some((
@@ -261,10 +262,10 @@ impl Request {
         null_scans: impl FnOnce(T, &Expr) -> Result<Vec<T>, E>,
     ) -> Result<(), E> {
         let node = &mut plan.root;
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = node
+        }, .. } = node
         else {
             return Ok(());
         };
@@ -283,12 +284,12 @@ impl Request {
         }
         let children = scans
             .into_iter()
-            .map(|t| Node::Filter {
+            .map(|t| Node::draft(OperatorKind::Filter {
                 input: Box::new(read(t)),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
-            })
+            }))
             .collect();
-        **input = nested(Node::Append { children }, zero_columns(probe), false);
+        **input = nested(Node::draft(OperatorKind::Append { children }), zero_columns(probe), false);
         Ok(())
     }
 }

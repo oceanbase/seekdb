@@ -14,7 +14,7 @@
 
 //! Convert JSON object members using the target row's catalog declaration.
 //! An absent key inherits a base field. An explicit null replaces it.
-use super::{system_view::text, text_arg, Calls, Diagnostic, ScalarValue, SqlState};
+use super::{system_view::text, text_arg, TypeInput, Diagnostic, ScalarValue, SqlState};
 use ::json::postgres::{array_elements, object_entries, ObjectOutput};
 use sql_types::{
     postgres::{
@@ -75,7 +75,7 @@ fn expected_array(key: &str, path: &[usize]) -> error::Error {
     error.into()
 }
 
-impl Calls<'_> {
+impl TypeInput<'_, '_> {
     fn populate_type(
         &self,
         oid: Oid,
@@ -109,7 +109,7 @@ impl Calls<'_> {
             error.hint = Some("Provide a non-null record argument, or call the function in the FROM clause using a column definition list.".into());
             return Err(error.into());
         }
-        let ty = self
+        let ty = self.calls
             .access
             .resolver()?
             .resolve_type(oid, -1, Oid::INVALID)?;
@@ -120,7 +120,7 @@ impl Calls<'_> {
             )
             .into());
         }
-        let fields = self
+        let fields = self.calls
             .access
             .resolver()?
             .composite_fields(ty.base_type().oid())?;
@@ -301,7 +301,7 @@ impl Calls<'_> {
         let value = if raw == "null" {
             ScalarValue::NULL
         } else if !raw.starts_with('"') && base.is_composite() {
-            let fields = self.access.resolver()?.composite_fields(base.oid())?;
+            let fields = self.calls.access.resolver()?.composite_fields(base.oid())?;
             let row = self.populate_object(base, &fields, old, raw)?;
             record(&row, &fields)?
         } else if !raw.starts_with('"')

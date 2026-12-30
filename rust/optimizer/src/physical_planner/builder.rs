@@ -14,6 +14,7 @@
 
 //! Bind input slots and build physical projections, aggregates and set operations.
 
+use physical_plan::OperatorKind;
 mod expression;
 mod grouped_window;
 pub use expression::PhysicalExprBuilder;
@@ -209,11 +210,11 @@ fn apply_limit<T, I>(node: Operator<T, I>, limit: crate::RowLimit) -> Operator<T
     if limit.count.is_none() && limit.offset == 0 {
         return node;
     }
-    Operator::Limit {
+    Operator::draft(OperatorKind::Limit {
         input: Box::new(node),
         count: limit.count.unwrap_or(u64::MAX),
         offset: limit.offset,
-    }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,18 +276,18 @@ pub(super) fn build_scalar_subquery<'sql, T, I>(
         return Err(PlanBuildError::Unsupported);
     };
     if !matches!(spec.projection.as_slice(), [TargetEntry { expression: Expr::Subquery { .. }, .. }]) {
-        let input = Operator::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
+        let input = Operator::draft(OperatorKind::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root),result_type:value.sql_type.clone() });
         let mut plan = project_query(spec, PhysicalExprBuilder::new(&[]).with_scalars(1), input, limit)?;
         plan.parameter_types.extend(child.parameter_types);
         return Ok(plan);
     }
     let projection = spec.projection;
     let mut source = &child.plan.root;
-    while let Operator::Projection { input, .. } = source {
+    while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = source {
         source = input;
     }
-    let nullable = value.nullable || !matches!(source, Operator::OneRow);
-    let mut plan = Operator::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
+    let nullable = value.nullable || !matches!(source, Operator { kind: OperatorKind::OneRow, .. });
+    let mut plan = Operator::draft(OperatorKind::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root), result_type:value.sql_type.clone() });
     if limit.count == Some(0) || limit.offset != 0 {
         plan = apply_limit(plan, limit);
     }
@@ -1358,7 +1359,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }).count();
     let mut root = input;
     if !filter.is_empty() {
-        root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(filter)};
+        root = Operator::draft(OperatorKind::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(filter)});
     }
     // Preserve physical identity through ORDER BY, even for a hidden row key.
     let lock = query.lock.map(|(inputs, policy)| {
@@ -1408,7 +1409,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         } else {
             Projection::bind(slots, &columns, filter_count)?
         };
-        Operator::Projection { input: Box::new(root), expressions }
+        Operator::draft(OperatorKind::Projection { input: Box::new(root), expressions })
     };
     let mut output = RowLayout::new(output);
     let mut hidden_order = None;
@@ -1468,26 +1469,26 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
-                root = Operator::Sort {
+                root = Operator::draft(OperatorKind::Sort {
                     presorted, window_order: false,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_order,
-                };
+                });
             }
-            root = Operator::Aggregate {
+            root = Operator::draft(OperatorKind::Aggregate {
                 hashed,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 keys: group_keys,
                 sets,
                 expressions: aggregates,
-            };
+            });
             if !group_probes.is_empty() {
-                root = Operator::ScalarApply {
+                root = Operator::draft(OperatorKind::ScalarApply {
                     outer: Box::new(root),
                     probes: group_probes.into_iter().map(|(_, probe)| probe).collect(),
-                };
+                });
             }
         }
         let window_order = !window_plans.is_empty();
@@ -1511,33 +1512,33 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let presorted = matching_order(&sorted_by, &keys);
             if presorted < keys.len() {
                 sorted_by.clone_from(&keys);
-                root = Operator::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::draft(OperatorKind::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys });
             }
             if !expressions.is_empty() {
-                root = Operator::WindowAggregates {
+                root = Operator::draft(OperatorKind::WindowAggregates {
                     conditions: Default::default(),
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition: partition.clone(), peers: peers.clone(),
                     expressions, outputs,
-                };
+                });
             }
             if !rows.is_empty() || frame.is_some() {
-                root = Operator::WindowRows {
+                root = Operator::draft(OperatorKind::WindowRows {
                     conditions: Default::default(),
                     frame,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition, peers,
                     outputs: rows,
-                };
+                });
             }
         }
         if let Some((_, expressions, predicates)) = post_group {
             // This projection may renumber or replace the ordering slots.
             sorted_by.clear();
             if !predicates.is_empty() {
-                root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+                root = Operator::draft(OperatorKind::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)});
             }
             // HAVING consumes one row per group. Expand any SRFs in the
             // final expressions only after it has accepted the group.
@@ -1568,14 +1569,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     if !groups.iter().any(|k: &PhysicalSortKey| k.slot == key.slot) { groups.push(key); }
                     AggregateExpr::GroupKey(key.slot)
                 }).collect();
-                root = Operator::Aggregate {
+                root = Operator::draft(OperatorKind::Aggregate {
                     hashed: query.hash_record || query.fixed_distinct.is_some(),
                     input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
                     sets: if query.hash_record || query.fixed_distinct.is_some() { Vec::new() } else {
                         vec![physical_plan::GroupingSet { key_count: groups.len(), order: groups }]
                     },
                     expressions,
-                };
+                });
             }
             // The scan order can only survive window processing if it
             // also satisfies each intervening window sort.
@@ -1593,27 +1594,27 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else { Vec::new() };
             if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
-                root = Operator::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::draft(OperatorKind::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys });
             } else if has_hidden_columns && !restore && !query.order.is_empty() {
                 hidden_order = Some((input_layout.clone(), keys));
             }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
-                root = Operator::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::draft(OperatorKind::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys });
             }
             if restore {
-                root = Operator::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested };
+                root = Operator::draft(OperatorKind::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested });
             }
         }
     }
     if let Some((marks, policy)) = lock {
-        root = Operator::LockRows { input: Box::new(root), marks, policy };
+        root = Operator::draft(OperatorKind::LockRows { input: Box::new(root), marks, policy });
     }
     if let Some((targets, layout)) = deferred {
         root = if late_set {
             projection::expand_sets(root, targets, &layout)?
         } else {
             let expressions = share_projection(targets, &layout)?;
-            Operator::Projection { input: Box::new(root), expressions }
+            Operator::draft(OperatorKind::Projection { input: Box::new(root), expressions })
         };
     }
     root = apply_limit(root, limit);
@@ -1621,10 +1622,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         if output.columns().len() > visible_width {
             output = RowLayout::new(output.columns()[..visible_width].to_vec());
         }
-        root = Operator::Projection {
+        root = Operator::draft(OperatorKind::Projection {
             input: Box::new(root),
             expressions: Projection::Prefix(visible_width),
-        };
+        });
     }
     let output = if hidden_keys.is_empty() {
         output

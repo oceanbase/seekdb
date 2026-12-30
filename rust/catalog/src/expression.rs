@@ -140,6 +140,13 @@ pub struct Check {
 }
 
 impl Check {
+    pub fn independent(&self) -> bool {
+        match &self.program {
+            CheckProgram::DomainNotNull => true,
+            CheckProgram::Expression(program) => program.independent(),
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

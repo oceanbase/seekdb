@@ -543,6 +543,10 @@ pub struct PhysicalExpr {
     result_type: SqlType,
     projection_slot: Option<usize>,
     target: ResultTarget,
+    // A fixed-width consumer can finish one position at a time without
+    // retaining a column of potentially large intermediate values.
+    pub(super) expanding_operand: bool,
+    pub(super) guest: bool,
     depth: usize,
     size: usize,
 }
@@ -579,7 +583,11 @@ impl PhysicalExpr {
     ) -> Result<Arc<Self>, Error> {
         let mut depth = 1;
         let mut size = 1usize;
+        let mut guest = matches!(&kind, PhysicalExprKind::SessionCall { function: SessionFunction::Wasm { .. }, .. });
+        let mut expanding_operand = false;
         kind.visit_children(|child| {
+            guest |= child.guest;
+            expanding_operand |= child.expanding_operand || child.produces_payload();
             depth = depth.max(child.depth + 1);
             size = size.saturating_add(child.size);
         });
@@ -590,15 +598,33 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
+        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, expanding_operand, guest, depth, size }))
     }
 
     pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, expanding_operand: false, guest: false, depth: 1, size: 1 })
     }
 
     pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, expanding_operand: false, guest: false, depth: 1, size: 1 })
+    }
+
+    pub fn calls_wasm(&self) -> bool {
+        self.guest
+    }
+
+    pub fn has_expanding_operand(&self) -> bool {
+        self.expanding_operand
+    }
+
+    pub fn produces_payload(&self) -> bool {
+        use PhysicalExprKind::*;
+        if matches!(self.kind(), Input(_) | OuterInput(_) | Parameter { .. } | Constant(_)) {
+            return false;
+        }
+        let base = self.result_type.base_type();
+        !base.is_integer() && !base.is_floating() && !base.is_named_enum()
+            && !base.is_null() && base.oid() != Oid::BOOL
     }
 
     pub fn result_type(&self) -> &SqlType {
@@ -648,6 +674,15 @@ impl PhysicalExpr {
     pub fn visit_input_types(&self, visit: &mut impl FnMut(InputSlot, &SqlType)) {
         if let Some(slot) = self.input_slot() { visit(slot, self.result_type()); }
         self.kind.visit_children(|child| child.visit_input_types(visit));
+    }
+
+    /// A repeated output alone can share its final vector. Only a nested
+    /// consumer requires the root to participate in expression memoization.
+    pub fn visit_nested_projection_slots(&self, visit: &mut impl FnMut(usize)) {
+        self.kind.visit_children(|child| {
+            if let Some(slot) = child.projection_slot() { visit(slot); }
+            child.visit_nested_projection_slots(visit);
+        });
     }
 
     /// Position in the per-row projection memo, if shared by several expressions.

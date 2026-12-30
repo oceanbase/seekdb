@@ -14,6 +14,7 @@
 
 //! Merge on a partition key and a text representation of a whole row.
 //! Compute the record above the append, retaining the parent row type.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item, SortKey};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
@@ -76,10 +77,10 @@ fn side<T, I>(
         expr,
         result_type: ty.clone(),
     });
-    let input = Node::Projection {
-        input: Box::new(Node::Append { children }),
+    let input = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::Append { children })),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     let keys = [key, InputSlot(columns.len())]
         .map(|slot| SortKey {
             slot,
@@ -92,13 +93,13 @@ fn side<T, I>(
     fields.push(ColumnDesc::new(ty, true));
     let layout = RowLayout::new(fields);
     (
-        Node::Sort {
+        Node::draft(OperatorKind::Sort {
             input: Box::new(input),
             input_layout: Arc::new(layout.clone()),
             keys,
             presorted: 0,
             window_order: false,
-        },
+        }),
         layout,
     )
 }
@@ -114,13 +115,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if columns.len() != x + y {
         return Ok(());
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys,
         presorted: 0,
         window_order: false,
         ..
-    } = &*root
+    }, .. } = &*root
     else {
         return Ok(());
     };
@@ -130,15 +131,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((input, items)) = shape::projection(input) else {
         return Ok(());
     };
-    let Node::Filter { input, predicates } = input else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         method: JoinMethod::Merge { keys },
         condition: c,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -208,7 +209,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         .unzip();
     let (outer, _) = side(a, &columns[..x], *i, ls);
     let (inner, output) = side(b, &columns[x..], *j, rs);
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: inner,
@@ -226,10 +227,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             on_probes: vec![],
             predicates: Default::default(),
         },
-    };
-    *root = Node::Projection {
+    });
+    *root = Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     Ok(())
 }

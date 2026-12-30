@@ -10,3 +10,5 @@ select v from string_to_table('月λb',null) t(v);
 select v from string_to_table('abc','') t(v);
 select v from string_to_table(null,',') t(v);
 select v from string_to_table('',',') t(v);
+-- Stopping at the first field does not allocate the complete split.
+SELECT length(v) AS width FROM string_to_table(repeat(',',3000000),',') t(v) LIMIT 1;

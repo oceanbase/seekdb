@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+column-batch = { workspace = true }
 physical-expr = { workspace = true }
 physical-plan = { workspace = true }
 sql-types = { workspace = true }

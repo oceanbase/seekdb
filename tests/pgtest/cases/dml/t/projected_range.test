@@ -31,3 +31,10 @@ select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds
  left join bounds c on false left join keyed t on t.v>p.lim;
 select a.k,p.lim,p.k,c.k,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
  left join bounds c on false left join keyed t on t.v>p.lim order by 1,5;
+begin;
+declare probe no scroll cursor for select a.k,p.lim,t.v from driver a left join (select 0 lim,k from bounds b) p on a.k=p.k
+ left join targets t on t.v>p.lim;
+fetch next from probe;
+fetch next from probe;
+close probe;
+rollback;

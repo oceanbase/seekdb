@@ -1881,3 +1881,35 @@ fn point_batches_follow_visible_history_across_frozen_generations() {
         [None, Some(expected), Some(b"middle".to_vec())]
     );
 }
+
+#[test]
+fn restarting_a_scan_preserves_disjoint_serializable_ranges() {
+    use std::ops::Bound::{Excluded, Included};
+
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(1);
+    let scan = |prefixes: [u8; 2]| {
+        let tx = engine.begin(Isolation::Serializable, false).unwrap();
+        let snapshot = engine.snapshot(Some(&tx)).unwrap();
+        let lease = snapshot.pin_physical(tablet, None).unwrap();
+        // Interleave two cursors on the same tablet. The next page is
+        // covered by an earlier range, but never by the most recent one.
+        for position in 0..=512 {
+            for prefix in prefixes {
+                let lower = format!("{}{:04}", prefix as char, position);
+                let upper = format!("{}9999", prefix as char);
+                assert!(lease.begin_scan(&transaction::ScanRange {
+                    lower: if position == 0 { Included(lower.as_bytes()) } else { Excluded(lower.as_bytes()) },
+                    upper: Included(upper.as_bytes()), reverse: false, limit: 1,
+                }).unwrap());
+            }
+        }
+        tx
+    };
+    let a = scan([b'a', b'c']);
+    let b = scan([b'b', b'd']);
+    write(&engine, &a, tablet, &[Mutation::put(b"a8000", b"1")]).unwrap();
+    write(&engine, &b, tablet, &[Mutation::put(b"b8000", b"2")]).unwrap();
+    engine.commit(&a).unwrap();
+    engine.commit(&b).unwrap();
+}

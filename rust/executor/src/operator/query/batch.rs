@@ -15,9 +15,22 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{ExecContext, Pull, ReadInterruption, Row};
+use super::{columnar, ExecContext, ReadInterruption, Row};
+use column_batch::DataChunk;
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::operator) enum PullResult {
+    Data,
+    End,
+}
+
+pub(in crate::operator) type ColumnPull<'a, E> =
+    dyn FnMut(NonZeroUsize, &mut DataChunk) -> Result<PullResult, E> + 'a;
+
+pub(in crate::operator) type ColumnRun<'a, E> =
+    dyn FnMut(&mut ColumnPull<'_, E>) -> Result<(), E> + 'a;
 
 pub struct RowBatch {
     rows: Vec<Row>,
@@ -58,7 +71,7 @@ impl RowBatch {
         self.rows.clear();
     }
 
-    fn append(&mut self, mut rows: Vec<Row>) {
+    pub(super) fn append(&mut self, mut rows: Vec<Row>) {
         debug_assert!(self.len() + rows.len() <= self.required_rows.get());
         if self.rows.capacity() < rows.len() && self.is_empty() {
             self.rows = rows;
@@ -68,26 +81,64 @@ impl RowBatch {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Order {
+    pub(super) operators: bool,
+    consumer: bool,
+    callback: bool,
+    labels: bool,
+}
+
+impl Order {
+    pub(super) fn bind<T, I>(root: &physical_plan::Operator<T, I>) -> Self {
+        let operators = crate::operator::projection::needs_row_order(root);
+        let consumer = operators || crate::operator::projection::ordered_consumer(root);
+        // Text encoding resolves symbolic OIDs against the current session.
+        // Deliver the row before later effects can change its search path.
+        use sql_types::Oid;
+        let labels = consumer && root.output.columns().iter().any(|column| matches!(
+            column.sql_type.base_type().oid(),
+            Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGTYPE | Oid::REGOPERATOR
+                | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY
+                | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGCONFIG | Oid::REGDICTIONARY
+        ));
+        let callback = consumer || crate::operator::projection::ordered_callback(root);
+        Self { operators: operators || labels, consumer, callback, labels }
+    }
+}
+
 pub struct QueryBatches<'a, E> {
-    ordered: bool,
+    order: Order,
     layout: &'a RowLayout,
-    root: Option<&'a mut Pull<'a, E>>,
+    root: Option<&'a mut ColumnPull<'a, E>>,
+    chunk: DataChunk,
     control: ExecContext<'a>,
 }
 
-impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
+impl<'a, E: From<ReadInterruption> + From<physical_expr::Error>> QueryBatches<'a, E> {
     pub(super) fn new(
         layout: &'a RowLayout,
-        root: &'a mut Pull<'a, E>,
+        root: &'a mut ColumnPull<'a, E>,
         control: ExecContext<'a>,
-        ordered: bool,
+        order: Order,
     ) -> Self {
         Self {
             layout,
             root: Some(root),
+            chunk: DataChunk::default(),
             control,
-            ordered,
+            order,
         }
+    }
+
+    /// A consumer that performs effects between rows must finish the current
+    /// row before advancing an ordered source.
+    pub fn requires_row_order(&self) -> bool {
+        self.order.consumer
+    }
+
+    pub fn requires_ordered_callback(&self) -> bool {
+        self.order.callback
     }
 
     pub fn layout(&self) -> &RowLayout {
@@ -101,7 +152,7 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         let Some(root) = &mut self.root else {
             return Ok(());
         };
-        let request = if self.ordered {
+        let request = if self.order.operators {
             NonZeroUsize::MIN
         } else {
             output.required_rows()
@@ -110,14 +161,23 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         // stages before starting the next. Keep the consumer's batch size.
         let result = (|| {
             self.control.check()?;
+            let mut bytes = 0usize;
             loop {
-                let rows = root(request)?;
+                let rows = columnar::read_rows(root, request, self.layout, &mut self.chunk)?;
                 self.control.check()?;
                 let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
                     return Ok(true);
                 };
+                if self.order.operators {
+                    for row in &rows {
+                        bytes = bytes.saturating_add(super::row_bytes(row));
+                    }
+                }
                 output.append(rows);
-                if !self.ordered || output.len() == output.required_rows().get() {
+                if !self.order.operators || self.order.labels
+                    || bytes >= columnar::SCAN_BYTES
+                    || output.len() == output.required_rows().get()
+                {
                     return Ok(false);
                 }
             }

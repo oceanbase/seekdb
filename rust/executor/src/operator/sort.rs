@@ -41,16 +41,41 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
     check: Check<'_, E>,
     run: &mut crate::operator::query::Run<'_, E>,
 ) -> Result<(), E> {
-    let mut lookahead: [Option<Vec<ScalarValue>>; 2] = [None, None];
-    let mut done = [false; 2];
-    let mut reservations = [memory.reserve(), memory.reserve()];
-    run(&mut |max| {
+    let mut merge = Merge::new(memory);
+    run(&mut |max| merge.next(keys, max, check, |side| {
+        if side == 0 { left(NonZeroUsize::MIN) } else { right(NonZeroUsize::MIN) }
+    }))
+}
+
+pub(super) struct Merge {
+    lookahead: [Option<Vec<ScalarValue>>; 2],
+    done: [bool; 2],
+    reservations: [Reservation; 2],
+}
+
+impl Merge {
+    pub(super) fn new(memory: &MemoryBudget) -> Self {
+        Self {
+            lookahead: [None, None],
+            done: [false; 2],
+            reservations: [memory.reserve(), memory.reserve()],
+        }
+    }
+
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        keys: &[BoundSortKey<'_>],
+        max: NonZeroUsize,
+        check: Check<'_, E>,
+        mut pull: impl FnMut(usize) -> crate::operator::query::Batch<E>,
+    ) -> crate::operator::query::Batch<E> {
+        let Self { lookahead, done, reservations } = self;
         let mut rows = Vec::new();
         while rows.len() < max.get() {
             check()?;
             for side in 0..2 {
                 if lookahead[side].is_none() && !done[side] {
-                    let next = if side == 0 { left(NonZeroUsize::MIN)? } else { right(NonZeroUsize::MIN)? };
+                    let next = pull(side)?;
                     if let Some(mut row) = next {
                         if row.len() != 1 { return Err(Error::InvalidRow.into()); }
                         reservations[side].resize(crate::operator::memory::row_bytes(&row[0]))?;
@@ -60,7 +85,7 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
                     }
                 }
             }
-            let side = match &lookahead {
+            let side = match &*lookahead {
                 [None, None] => break,
                 [Some(_), None] => 0,
                 [None, Some(_)] => 1,
@@ -70,7 +95,7 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
             reservations[side].resize(0)?;
         }
         Ok((!rows.is_empty()).then_some(rows))
-    })
+    }
 }
 
 /// All streams must use the operator family that sorted their inputs.
@@ -198,55 +223,83 @@ pub(super) fn sort<E: From<Error>>(
 
 mod peer_sort;
 
-pub(super) struct Sort<'a, E> {
-    pub(super) window_order: bool,
-    pub(super) bound: Option<usize>,
+/// A sort may be paused between any two output rows. Keep the merge
+/// position and spill file with the operator, never with a reader borrow.
+pub(super) struct Sort {
     pub(super) stats: crate::operator::SortStats,
+    window_order: bool,
+    bound: Option<usize>,
+    input_rows: NonZeroUsize,
     loaded: bool,
     prefix: usize,
     pending: Option<SortRow>,
+    sorted: IntoIter<SortRow>,
+    memory: Reservation,
+    spill: Option<Spill>,
+}
+
+pub(super) struct SortContext<'a, E> {
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
     check: Check<'a, E>,
-    sorted: IntoIter<SortRow>,
-    memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
-    spill: Option<Spill>,
 }
 
-impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
-    pub(super) fn new(
+impl<'a, E> SortContext<'a, E> {
+    pub(super) fn bind(
         keys: &[SortKey],
         layout: &'a RowLayout,
         check: Check<'a, E>,
         memory: &'a MemoryBudget,
     ) -> Result<Self, Error> {
         Ok(Self {
-            loaded: false,
-            prefix: 0,
-            window_order: false,
-            bound: None,
-            stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
-            pending: None,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
             signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
             check,
-            sorted: Vec::new().into_iter(),
-            memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
-            spill: None,
         })
     }
+}
 
-    pub(super) fn with_prefix(mut self, prefix: usize) -> Result<Self, Error> {
-        if prefix > self.keys.len() { return Err(Error::InvalidRow); }
-        self.prefix = prefix;
-        Ok(self)
+impl Sort {
+    pub(super) fn new(
+        memory: &MemoryBudget,
+        prefix: usize,
+        window_order: bool,
+        bound: Option<usize>,
+        ordered_input: bool,
+    ) -> Self {
+        // A blocking sort consumes all input even for FETCH 1. Prefix
+        // sorts and ordered pipelines keep the exact stopping boundary.
+        let input_rows = if prefix > 0 || ordered_input {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::new(column_batch::MAX_ROWS).unwrap()
+        };
+        let mut sort = Self {
+            loaded: false,
+            prefix,
+            window_order,
+            input_rows,
+            bound: None,
+            stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
+            pending: None,
+            sorted: Vec::new().into_iter(),
+            memory: memory.reserve(),
+            spill: None,
+        };
+        sort.set_bound(bound);
+        sort
     }
 
-    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
+    pub(super) fn set_bound(&mut self, bound: Option<usize>) {
+        debug_assert!(!self.loaded);
+        self.bound = bound.filter(|&n| n > 0 && self.prefix == 0 && !self.window_order);
+    }
+
+    fn retain<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
         let capacity = rows.capacity();
         let target = if rows.len() == capacity {
             capacity.saturating_mul(2).max(4)
@@ -255,24 +308,24 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         };
         let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
         if let Some(spill) = &mut self.spill {
-            row.spill(spill, &self.keys)?;
+            row.spill(spill, &context.keys)?;
         }
         let additional = added_slots.saturating_add(row.retained_bytes());
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && row.can_spill(&self.keys);
+            && row.can_spill(&context.keys);
         if start_spill || self.memory.grow(additional).is_err() {
-            let budget = self
+            let budget = context
                 .spill_budget
                 .filter(|_| self.spill.is_none())
                 .ok_or(MemoryLimit)?;
-            if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
+            if !row.can_spill(&context.keys) && !rows.iter().any(|row| row.can_spill(&context.keys)) {
                 return Err(MemoryLimit.into());
             }
             let mut file = Spill::create(budget)?;
             for buffered in rows.iter_mut() {
-                (self.check)()?;
+                (context.check)()?;
                 let before = buffered.retained_bytes();
-                buffered.spill(&mut file, &self.keys)?;
+                buffered.spill(&mut file, &context.keys)?;
                 let after = buffered.retained_bytes();
                 if after < before {
                     self.memory.release(before - after);
@@ -280,7 +333,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.memory.grow(after - before)?;
                 }
             }
-            row.spill(&mut file, &self.keys)?;
+            row.spill(&mut file, &context.keys)?;
             self.memory
                 .grow(added_slots.saturating_add(row.retained_bytes()))?;
             self.spill = Some(file);
@@ -297,15 +350,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
 
     // Keep a max heap of the best N rows. Input ordinals break ties in
     // exactly the same way as the unbounded sort across batch boundaries.
-    fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize) -> Result<(), E> {
+    fn retain_best<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>, row: SortRow, n: usize) -> Result<(), E> {
         let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
-            (self.check)()?;
-            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+            (context.check)()?;
+            Ok(compare(a,b,&context.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
         };
         if !self.stats.bounded {
             if rows.len() < n || (rows.len() < n.saturating_mul(2)
                 && !self.memory.exceeds_sort_target(row.retained_bytes())) {
-                return self.retain(rows,row);
+                return self.retain(context, rows,row);
             }
             self.stats.bounded = true;
             for root in (0..rows.len()/2).rev() {
@@ -320,44 +373,46 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if !greater(&rows[0], &row)? {return Ok(());}
         self.memory.release(rows[0].retained_bytes());
         rows.swap_remove(0);
-        self.retain(rows,row)?;
+        self.retain(context, rows,row)?;
         rows.swap(0,n-1);
         sift(rows,0,&mut |a,b| -> Result<bool,E> {
-            (self.check)()?;
-            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+            (context.check)()?;
+            Ok(compare(a,b,&context.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
         })
     }
 
-    pub(super) fn next_batch(
+    pub(super) fn next_batch<E: From<Error> + From<MemoryLimit>>(
         &mut self,
+        context: &SortContext<'_, E>,
         input: &mut Pull<'_, E>,
         max_rows: NonZeroUsize,
     ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
         if !self.loaded {
+            if self.prefix > context.keys.len() { return Err(Error::InvalidRow.into()); }
             self.loaded = true;
             let mut rows = Vec::new();
             if let Some(first) = self.pending.take() {
                 self.memory.release(first.retained_bytes());
-                self.retain(&mut rows, first)?;
+                self.retain(context, &mut rows, first)?;
             }
             // Batch small window groups as in PG incremental sort. Sort
             // on all keys when a batch spans multiple prefixes: sorting
             // each prefix separately would also change peer permutations.
             // Non-window scans stay demand driven for an enclosing LIMIT.
             let minimum = if self.window_order { 32 } else { 1 };
-            let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
+            let demand = self.input_rows;
             let mut ordinal = rows.len();
             'group: while let Some(batch) = input(demand)? {
                 if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
                 for row in batch {
-                    (self.check)()?;
-                    if row.len() != self.layout.len() {
+                    (context.check)()?;
+                    if row.len() != context.layout.len() {
                         return Err(Error::InvalidRow.into());
                     }
-                    let mut next = SortRow::new(row, ordinal, self.signed)?;
+                    let mut next = SortRow::new(row, ordinal, context.signed)?;
                     ordinal += 1;
                     if self.prefix > 0 && rows.len() >= minimum
-                        && compare(&rows[minimum - 1], &next, &self.keys[..self.prefix])? != Ordering::Equal
+                        && compare(&rows[minimum - 1], &next, &context.keys[..self.prefix])? != Ordering::Equal
                     {
                         next.ordinal = 0;
                         self.memory.grow(next.retained_bytes())?;
@@ -365,9 +420,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                         break 'group;
                     }
                     if let Some(n) = self.bound {
-                        self.retain_best(&mut rows, next, n)?;
+                        self.retain_best(context, &mut rows, next, n)?;
                     } else {
-                        self.retain(&mut rows, next)?;
+                        self.retain(context, &mut rows, next)?;
                     }
                 }
             }
@@ -375,23 +430,27 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.stats.spilled |= self.spill.is_some();
             // Equal records may have different images. DISTINCT observes
             // which peer represents the group, just as a window can.
-            if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
-                peer_sort::sort(&mut rows, &self.keys, self.check)?;
+            if self.window_order || context.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+                peer_sort::sort(&mut rows, &context.keys, context.check)?;
             } else {
-                sort(&mut rows, &self.keys[self.prefix..], self.check)?;
+                sort(&mut rows, &context.keys[self.prefix..], context.check)?;
             }
             self.sorted = rows.into_iter();
         }
-        (self.check)()?;
+        (context.check)()?;
         let count = self.sorted.len().min(max_rows.get());
         if count == 0 {
             return Ok(None);
         }
         let mut out = Vec::with_capacity(count);
+        let mut bytes = 0usize;
         for row in self.sorted.by_ref().take(count) {
-            (self.check)()?;
+            (context.check)()?;
             self.memory.release(row.retained_bytes());
-            out.push(row.into_values(self.spill.as_mut(), self.layout)?);
+            let values = row.into_values(self.spill.as_mut(), context.layout)?;
+            bytes = bytes.saturating_add(super::memory::row_bytes(&values));
+            out.push(values);
+            if bytes >= super::query::columnar::SCAN_BYTES { break; }
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();

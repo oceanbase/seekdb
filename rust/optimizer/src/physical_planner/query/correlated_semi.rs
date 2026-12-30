@@ -15,6 +15,7 @@
 //! Positive IN used as a filter only needs TRUE matches. Grouping the
 //! correlation columns with the selected key removes multiplicity before
 //! joining, without changing NULL semantics of projected or negated IN.
+use physical_plan::OperatorKind;
 use super::{access, outer_node, Input, InputSlot, PlanCatalog, Unsupported};
 use physical_plan::{
     AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
@@ -162,10 +163,10 @@ impl Keys {
             .map(|(i, (a, _))| Ok((slot(slots, *a)?, InputSlot(i))))
             .collect::<Result<Vec<_>, Unsupported>>()?;
         let join = hash(outer, inner, keys, (slots.len(), self.0.len()), false)?;
-        Ok(Node::Projection {
+        Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::Prefix(slots.len()),
-        })
+        }))
     }
 }
 
@@ -195,14 +196,14 @@ fn distinct<T, I>(
         });
         expressions.push(AggregateExpr::GroupKey(i));
     }
-    let root = Node::Aggregate {
+    let root = Node::draft(OperatorKind::Aggregate {
         hashed: true,
         input: Box::new(outer_node(inner.source)),
         input_layout: RowLayout::new(layout).into(),
         keys: group,
         sets: Vec::new(),
         expressions,
-    };
+    });
     Ok(Inner::Query(Box::new(PhysicalPlan {
         root,
         output: RowLayout::new(output),
@@ -234,7 +235,7 @@ fn hash<T, I>(
             .map_err(|_| Unsupported)
         })
         .collect::<Result<_, _>>()?;
-    Ok(Node::Join {
+    Ok(Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner,
         method: JoinMethod::HashPairs {
@@ -251,7 +252,7 @@ fn hash<T, I>(
             output: JoinOutput::Matches,
             left_nulls: None,
         },
-    })
+    }))
 }
 
 fn on_keys(
@@ -415,10 +416,10 @@ pub(super) fn restrict_right<C: PlanCatalog>(
                 .iter()
                 .map(|p| bindings.predicate(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            outer = Node::Filter {
+            outer = Node::draft(OperatorKind::Filter {
                 input: Box::new(outer),
                 predicates: physical_expr::ExpressionGroup::predicates(gates),
-            };
+            });
         }
         let (predicates, test) = bindings.subquery(
             &inner.slots,
@@ -427,12 +428,12 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         )?;
         parameters.extend(bindings.parameter_types());
         input.source = Inner::Query(Box::new(PhysicalPlan {
-            root: Node::SubqueryFilter {
+            root: Node::draft(OperatorKind::SubqueryFilter {
                 outer: Box::new(outer),
                 inner: inner.source,
                 predicates: physical_expr::ExpressionGroup::predicates(predicates),
                 test,
-            },
+            }),
             output: RowLayout::new(columns),
         }));
         conditions.remove(index);
@@ -550,10 +551,10 @@ impl Split {
             .chain(width..width + b.len())
             .map(|i| physical_plan::ProjectionItem::Forward(InputSlot(i)))
             .collect();
-        Ok(Node::Projection {
+        Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(joined),
             expressions: Projection::from_items(items, 0),
-        })
+        }))
     }
 }
 
@@ -603,7 +604,7 @@ fn minimum_join<C: PlanCatalog>(
         None
     };
     let result = if let Some(index) = index {
-        let scan = Node::Scan {
+        let scan = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Secondary {
                 index,
@@ -612,24 +613,24 @@ fn minimum_join<C: PlanCatalog>(
                     upper: i32::MAX.into(),
                 },
             },
-        };
-        let matched = Node::Filter {
+        });
+        let matched = Node::draft(OperatorKind::Filter {
             input: Box::new(scan),
             predicates: physical_expr::ExpressionGroup::predicates(vec![eq(foreign, group)?]),
-        };
-        let project = Node::Projection {
+        });
+        let project = Node::draft(OperatorKind::Projection {
             input: Box::new(matched),
             expressions: Projection::from_items(vec![ProjectionItem::Forward(field)], 0),
-        };
-        Node::ScalarSubquery {
+        });
+        Node::draft(OperatorKind::ScalarSubquery {
             replaces_minmax: true,
-            input: Box::new(Node::Limit {
+            input: Box::new(Node::draft(OperatorKind::Limit {
                 input: Box::new(project),
                 count: 1,
                 offset: 0,
-            }),
+            })),
             result_type: ty.clone(),
-        }
+        })
     } else {
         let mut scope = vec![Vec::new(); relation.0];
         scope.push(slots.to_vec());
@@ -640,17 +641,17 @@ fn minimum_join<C: PlanCatalog>(
         };
         spec.resolve_aggregates(catalog)?;
         let bindings = PhysicalExprBuilder::correlated(&[&scope], std::slice::from_ref(&inner.slots));
-        let scan = Node::BindOuter {
+        let scan = Node::draft(OperatorKind::BindOuter {
             input: Box::new(outer_node(Inner::Table(table))),
-        };
+        });
         builder::project_query(spec, bindings, scan, Default::default())?
             .plan
             .root
     };
-    let root = Node::Filter {
+    let root = Node::draft(OperatorKind::Filter {
         input: Box::new(result),
         predicates: physical_expr::ExpressionGroup::predicates(vec![eq(InputSlot(0), subject)?]),
-    };
+    });
     let output = RowLayout::new(vec![sql_types::ColumnDesc::new(ty, true)]);
     let reuse = if catalog.memoize_enabled() {
         InnerReuse::MemoizePair {
@@ -659,7 +660,7 @@ fn minimum_join<C: PlanCatalog>(
     } else {
         InnerReuse::Scan
     };
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan { root, output })),
         method: JoinMethod::NestedLoop { probe: None },
@@ -672,13 +673,13 @@ fn minimum_join<C: PlanCatalog>(
             output: JoinOutput::Matches,
             left_nulls: None,
         },
-    };
+    });
     // A scalar aggregate returns at most one match. Drop its result
     // column before this input participates in outer null extension.
-    Ok(Node::Projection {
+    Ok(Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::Prefix(slots.len()),
-    })
+    }))
 }
 
 /// With a loop semi join the inner side needs just the comparison key.
@@ -791,12 +792,12 @@ impl FilteredKey {
         width: usize,
     ) -> Result<Node<T, I>, Unsupported> {
         let output = RowLayout::new(vec![layout.get(self.column.0).ok_or(Unsupported)?.clone()]);
-        let filtered = Node::Filter {
+        let filtered = Node::draft(OperatorKind::Filter {
             input: Box::new(outer_node(source)),
             predicates: physical_expr::ExpressionGroup::predicates(self.tests),
-        };
+        });
         let root = if group {
-            Node::Aggregate {
+            Node::draft(OperatorKind::Aggregate {
                 hashed: true,
                 input: Box::new(filtered),
                 input_layout: RowLayout::new(layout).into(),
@@ -808,14 +809,14 @@ impl FilteredKey {
                 }],
                 sets: Vec::new(),
                 expressions: vec![AggregateExpr::GroupKey(self.column)],
-            }
+            })
         } else {
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(filtered),
                 expressions: Projection::from_items(vec![physical_plan::ProjectionItem::Forward(self.column)], 0),
-            }
+            })
         };
-        let join = Node::Join {
+        let join = Node::draft(OperatorKind::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan { root, output })),
             method: JoinMethod::NestedLoop { probe: None },
@@ -832,12 +833,12 @@ impl FilteredKey {
                 lateral: false,
                 parent_width: 0,
             },
-        };
+        });
         Ok(if group {
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(join),
                 expressions: Projection::Prefix(width),
-            }
+            })
         } else {
             join
         })

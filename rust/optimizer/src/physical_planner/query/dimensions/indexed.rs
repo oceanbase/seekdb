@@ -15,6 +15,7 @@
 //! Drive a selective fact-table index with two independent inputs.
 //! The compound case binds the first input as an ancestor of the
 //! second scan. A disjunction uses the union of the matching locators.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use sql_types::ColumnDesc;
@@ -177,15 +178,15 @@ impl<I> Lookup<I> {
         let a = order[0];
         let b = order[1];
         let fact = plan(
-            Node::Scan {
+            Node::draft(OperatorKind::Scan {
                 table,
                 access: ScanAccess::Secondary { index, key },
-            },
+            }),
             layouts[0].clone(),
         );
         let driver = outer_node(take(a)?);
         if order.len() == 3 {
-            let lookup = Node::Join {
+            let lookup = Node::draft(OperatorKind::Join {
                 outer: Box::new(outer_node(take(b)?)),
                 inner: fact,
                 method: JoinMethod::NestedLoop { probe: None },
@@ -194,7 +195,7 @@ impl<I> Lookup<I> {
                     parent_width: layouts[a].len(),
                     ..condition(vec![])
                 },
-            };
+            });
             let fields = layouts[b].iter().chain(&layouts[0]).cloned().collect();
             return Ok((propagate::lateral(driver, plan(lookup, fields)), order));
         }
@@ -224,8 +225,8 @@ fn forward(slots: std::ops::Range<usize>) -> impl Iterator<Item = ProjectionItem
     slots.map(|i| ProjectionItem::Forward(InputSlot(i)))
 }
 fn project<T, I>(child: Node<T, I>, items: Vec<ProjectionItem>) -> Node<T, I> {
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(child),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }

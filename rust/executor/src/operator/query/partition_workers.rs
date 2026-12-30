@@ -15,8 +15,9 @@
 //! Run partition branches on worker-local readers of the statement snapshot.
 //! Bounded channels let the leader stop before draining all worker results.
 use super::*;
+use crate::operator::streams;
+use physical_plan::OperatorKind;
 use physical_plan::SortKey;
-use std::sync::mpsc::sync_channel;
 
 pub(super) fn gather<R: StatementReader>(
     owner: &Operator<R::Table, R::Index>,
@@ -28,13 +29,16 @@ pub(super) fn gather<R: StatementReader>(
     reader: &R,
     control: ExecContext<'_>,
     memory: &MemoryBudget,
-    run: &mut Run<'_, R::Error>,
+    run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<(), R::Error> {
     if workers == 0 {
         return Err(Error::InvalidProgram.into());
     }
     let bound = match input {
-        Operator::Sort { input_layout, .. } => SortKey::bind_all(keys, input_layout)?,
+        Operator {
+            kind: OperatorKind::Sort { input_layout, .. },
+            ..
+        } => SortKey::bind_all(keys, input_layout)?,
         _ if keys.is_empty() => vec![],
         _ => return Err(Error::InvalidProgram.into()),
     };
@@ -47,22 +51,27 @@ pub(super) fn gather<R: StatementReader>(
     std::thread::scope(|scope| {
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
+        let failure = Default::default();
+        let cache = column_cache(memory);
         for id in 0..workers {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
-            let (tx, rx) = sync_channel(1);
+            let (tx, rx) = streams::channel(memory, &failure);
+            let output = cache.clone();
             std::thread::Builder::new()
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let result = run_worker(
-                        input,
-                        parameters,
-                        Some((id, owners)),
-                        open(),
-                        worker_control,
-                        &mut |pull| crate::operator::streams::publish(pull, &tx),
-                    );
-                    let _ = tx.send(result.map(|()| None));
+                    tx.serve(&input.output, &output, |run| {
+                        run_worker(
+                            input,
+                            parameters,
+                            Some((id, owners)),
+                            open(),
+                            worker_control,
+                            &output,
+                            run,
+                        )
+                    });
                 })
                 .map_err(|_| R::worker_unavailable())?;
             streams.push(rx);
@@ -75,6 +84,7 @@ pub(super) fn gather<R: StatementReader>(
         };
         crate::operator::streams::combine(
             streams,
+            &input.output,
             if bound.is_empty() {
                 None
             } else {
@@ -82,6 +92,7 @@ pub(super) fn gather<R: StatementReader>(
             },
             R::worker_unavailable,
             memory,
+            &cache,
             control,
             run,
         )

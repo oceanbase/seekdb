@@ -14,6 +14,7 @@
 
 //! Reuse an integer membership input for one LATERAL invocation when
 //! it reads only the enclosing row or literals.
+use physical_plan::OperatorKind;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     ProbeKind, Projection, ProjectionItem, ScalarProbe, SubqueryTest,
@@ -23,20 +24,20 @@ use physical_expr::{InputSlot, PhysicalExprKind};
 use sql_types::{postgres::builtins::procedure, ColumnDesc, RowLayout};
 
 fn fixed<T, I>(node: &Node<T, I>, prefix: usize) -> bool {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return false;
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return false;
     };
-    matches!(input.as_ref(), Node::OneRow)
+    matches!(input.as_ref(), Node { kind: OperatorKind::OneRow, .. })
         && match items.as_slice() {
             [ProjectionItem::Forward(slot)] => slot.0 < prefix,
-            [ProjectionItem::Constant(_)] => true,
+            [ProjectionItem::Constant(..)] => true,
             _ => false,
         }
 }
@@ -50,18 +51,18 @@ impl<T, I> Membership<T, I> {
     pub(super) fn apply(self, outer: Node<T, I>) -> Node<T, I> {
         let outer = Box::new(outer);
         match self {
-            Self::Values(inner, test) => Node::SubqueryFilter {
+            Self::Values(inner, test) => Node::draft(OperatorKind::SubqueryFilter {
                 outer,
                 inner,
                 test,
                 predicates: Default::default(),
-            },
-            Self::Indexed(inner, condition) => Node::Join {
+            }),
+            Self::Indexed(inner, condition) => Node::draft(OperatorKind::Join {
                 outer,
                 inner,
                 condition,
                 method: JoinMethod::NestedLoop { probe: None },
-            },
+            }),
         }
     }
 }
@@ -125,7 +126,7 @@ pub(super) fn take<T, I>(
             condition,
         ));
     }
-    let Node::ValueRows { children } = &probe.input else {
+    let Node { kind: OperatorKind::ValueRows { children }, .. } = &probe.input else {
         return None;
     };
     if !methods.hash || !children.iter().all(|node| fixed(node, prefix)) {
@@ -151,7 +152,7 @@ pub(super) fn take<T, I>(
 /// directly, without building a second copy of the subplan.
 pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[ScalarProbe<T, I>]) {
     let [ScalarProbe {
-        kind: ProbeKind::Array(_),
+        kind: ProbeKind::Array { .. },
         scope: physical_plan::ProbeScope::Statement | physical_plan::ProbeScope::Scan,
         ..
     }] = probes
@@ -334,10 +335,10 @@ pub(super) fn build_right<C: super::PlanCatalog>(
         .map(|p| bindings.predicate(&p))
         .collect::<Result<_, _>>()?;
     parameters.extend(bindings.parameter_types());
-    let root = Node::Filter {
+    let root = Node::draft(OperatorKind::Filter {
         input: Box::new(outer_node(candidates.source)),
         predicates: physical_expr::ExpressionGroup::predicates(predicates),
-    };
+    });
     let probe_slots = [probe.slots];
     let mut bindings = PhysicalExprBuilder::correlated(parents, &probe_slots);
     let computed = bindings.expression(&key)?;
@@ -349,14 +350,14 @@ pub(super) fn build_right<C: super::PlanCatalog>(
         }],
         0,
     );
-    let bound = Node::BindOuter {
+    let bound = Node::draft(OperatorKind::BindOuter {
         input: Box::new(outer_node(probe.source)),
-    };
-    let projected = Node::Projection {
+    });
+    let projected = Node::draft(OperatorKind::Projection {
         input: Box::new(bound),
         expressions,
-    };
-    let result = Node::Join {
+    });
+    let result = Node::draft(OperatorKind::Join {
         outer: Box::new(projected),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root,
@@ -375,7 +376,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
             output: JoinOutput::Semi,
             left_nulls: None,
         },
-    };
+    });
     Ok((result, slots, vec![candidates.origin]))
 }
 
@@ -385,7 +386,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
 fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<()> {
     use physical_plan::{IndexSearch, ScanAccess};
     let base = prefix + width;
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -393,7 +394,7 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
                 memo_slots: 0,
                 ..
             },
-    } = input
+    }, .. } = input
     else {
         return None;
     };
@@ -403,20 +404,20 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
     if result.0 < base {
         return None;
     }
-    let Node::Filter { input, predicates } = input.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return None;
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         access:
             ScanAccess::Secondary {
                 key: IndexSearch::Outer { slot, .. },
                 ..
             },
         ..
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return None;
     };

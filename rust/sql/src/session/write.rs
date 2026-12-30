@@ -1069,6 +1069,7 @@ impl WritePlan {
                 }
                 Ok(scans)
             })?;
+            planned.rebind(access)?;
         }
         let source = planned.generate()?;
         if let (Some(options), Some(origins)) = (describe, origins) {
@@ -1185,6 +1186,49 @@ impl WritePlan {
         )?)
     }
 
+    // An assignment can evaluate a default before the next source row.
+    // Even an immutable source can fail, so a source-only purity check
+    // cannot justify deferring an effectful destination.
+    fn ordered_destination(&self, access: &Access<'_>, target: Target<'_>) -> bool {
+        use physical_expr::PhysicalExprKind::*;
+        use physical_plan::write::{WriteOperation, WriteValue};
+        // RETURNING reads captured images only after all writes. BEFORE
+        // triggers, including those on a routed leaf, run inside apply().
+        let insert = catalog::TriggerEvent::Insert;
+        let effects = |table: &catalog::Relation| {
+            table.has_row_security() || table.row_triggers(insert).next().is_some()
+                || !table.independent_writes()
+                || table.record_fields().iter().any(|(_, fields)| fields.iter().any(|field| {
+                    // Keep lookup failures lazy. An empty source or a NULL record
+                    // need never invoke the constraint.
+                    field.is_domain() && !access.resolver().ok()
+                        .and_then(|resolver| resolver.domain_input_checks(field.oid()).ok())
+                        .is_some_and(|checks| checks.iter().all(catalog::Check::independent))
+                }))
+        };
+        let check_effects = self.target.checks.iter()
+            .flat_map(|check| &check.conditions).any(|condition| !condition.independent());
+        if self.conflict.is_some() || check_effects || match target {
+            Target::View(_) => true,
+            Target::Table(table) => effects(table)
+                || table.is_partitioned() && table.leaves().iter().any(effects),
+        } {
+            return true;
+        }
+        let WriteOperation::Insert { rows, .. } = &self.target.operation else { return true };
+        rows.iter().flatten().any(|assignment| {
+            let WriteValue::Expression(value) = &assignment.value else { return true };
+            let source = match value.kind() {
+                AssignFloating { input, .. } | AssignCharacter { input, .. }
+                | AssignText { input, .. } | AssignBinary { input, .. }
+                | AssignSqlValue { input, .. } | AssignDecimal { input, .. }
+                | CastInteger { input, .. } => input.as_ref(),
+                _ => value.as_ref(),
+            };
+            !matches!(source.kind(), Parameter { .. } | Input(_) | Constant(_))
+        })
+    }
+
     /// Keep source iteration and duplicate-target handling in one place.
     fn for_inputs(
         &self,
@@ -1225,7 +1269,16 @@ impl WritePlan {
             }
         };
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
-            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            // Streaming inserts can evaluate defaults or fail before the
+            // following source row. Snapshot-based updates still drain first.
+            let demand = if self.key_width == 0
+                && (batches.requires_row_order() || self.ordered_destination(access, target))
+            {
+                std::num::NonZeroUsize::MIN
+            } else {
+                std::num::NonZeroUsize::new(64).unwrap()
+            };
+            let mut batch = executor::RowBatch::new(demand);
             loop {
                 batches.read_into(&mut batch)?;
                 if batch.is_empty() { break; }

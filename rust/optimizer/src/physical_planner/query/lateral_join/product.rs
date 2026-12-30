@@ -15,6 +15,7 @@
 //! A strict equality on a null-extended projection rejects every unmatched
 //! right row. Its inputs can therefore be rebound below the right join.
 //! Factor the independent, locally filtered table out of the lateral loop.
+use physical_plan::OperatorKind;
 use super::*;
 
 struct Rewrite {
@@ -59,12 +60,12 @@ impl Rewrite {
     fn inspect<T, I>(root: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Self> {
         let [first, output] = slots else { return None };
         let prefix = first.len();
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             condition: top,
             inner: Inner::Query(q),
             method: JoinMethod::NestedLoop { probe: None },
             ..
-        } = root
+        }, .. } = root
         else {
             return None;
         };
@@ -72,24 +73,24 @@ impl Rewrite {
             return None;
         }
         let (input, items) = shape::projection(&q.root)?;
-        if output.len() != items.len() || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
+        if output.len() != items.len() || !items.iter().all(|i| matches!(i, Item::Constant(..))) {
             return None;
         }
-        let Node::Filter { input, predicates } = input else {
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input else {
             return None;
         };
         let [test] = predicates.as_slice() else {
             return None;
         };
-        let Node::BindOuter { input } = &**input else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = &**input else {
             return None;
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(_),
             condition: c,
             method: JoinMethod::NestedLoop { probe: None },
-        } = &**input
+        }, .. } = &**input
         else {
             return None;
         };
@@ -102,21 +103,21 @@ impl Rewrite {
         {
             return None;
         }
-        let Node::BindOuter { input } = input else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = input else {
             return None;
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(_),
             condition: product,
             method: JoinMethod::NestedLoop { probe: None },
-        } = &**input
+        }, .. } = &**input
         else {
             return None;
         };
         if !plain(product)
             || product.lateral
-            || !matches!(&**outer, Node::Scan { .. })
+            || !matches!(&**outer, Node { kind: OperatorKind::Scan { .. }, .. })
             || !matches!(product.reuse, InnerReuse::Scan | InnerReuse::Materialize)
         {
             return None;
@@ -162,41 +163,41 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<
     let Some(rewrite) = Rewrite::inspect(root, slots) else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(q),
         ..
-    } = root
+    }, .. } = root
     else {
         return Err(Unsupported);
     };
-    let Node::Projection { input, .. } = &mut q.root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut q.root else {
         return Err(Unsupported);
     };
-    let Node::Filter { input: bound, .. } = &mut **input else {
+    let Node { kind: OperatorKind::Filter { input: bound, .. }, .. } = &mut **input else {
         return Err(Unsupported);
     };
-    let Node::BindOuter { input: right } = &mut **bound else {
+    let Node { kind: OperatorKind::BindOuter { input: right }, .. } = &mut **bound else {
         return Err(Unsupported);
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         mut condition,
         method,
-    } = std::mem::replace(&mut **right, Node::OneRow)
+    }, .. } = std::mem::replace(&mut **right, Node::draft(OperatorKind::OneRow))
     else {
         return Err(Unsupported);
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: projected, ..
-    } = *outer
+    }, .. } = *outer
     else {
         return Err(Unsupported);
     };
-    let Node::BindOuter { input: mut product } = *projected else {
+    let Node { kind: OperatorKind::BindOuter { input: mut product }, .. } = *projected else {
         return Err(Unsupported);
     };
-    let Node::Join { condition: c, .. } = &mut *product else {
+    let Node { kind: OperatorKind::Join { condition: c, .. }, .. } = &mut *product else {
         return Err(Unsupported);
     };
     c.parent_width = rewrite.prefix;
@@ -208,15 +209,15 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<
     condition.left_nulls = None;
     condition.parent_width = 0;
     condition.predicates = physical_expr::ExpressionGroup::predicates(vec![rewrite.local]);
-    let outer = Box::new(std::mem::replace(root, Node::OneRow));
-    *root = Node::Projection {
-        input: Box::new(Node::Join {
+    let outer = Box::new(std::mem::replace(root, Node::draft(OperatorKind::OneRow)));
+    *root = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::Join {
             outer,
             inner,
             condition,
             method,
-        }),
+        })),
         expressions: Projection::Prefix(width),
-    };
+    });
     Ok(())
 }

@@ -14,6 +14,7 @@
 
 //! Prove when a join feeding a membership test cannot emit NULL for
 //! the projected key. Only reason about direct, strict equalities.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{InnerReuse, JoinMethod, JoinOutput, Operator as Node};
 use query::{Expr, JoinKind, Predicate};
@@ -85,12 +86,12 @@ pub(super) struct Proof {
 /// is local to its own input. Recover the global right-hand slot from
 /// the validated equality, including any hidden system columns.
 fn merge_keys<T, I>(node: &mut Node<T, I>) -> Option<(InputSlot, InputSlot)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         method,
         condition,
         inner: Inner::Table(_),
         ..
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -134,13 +135,13 @@ pub(super) fn required<C: PlanCatalog>(
 ) -> Result<Proof, C::Error> {
     let mut node = input;
     let mut expanded = false;
-    if matches!(&**node,Node::Join{outer,condition,method:JoinMethod::NestedLoop{probe:None},inner:Inner::Table(_)}
-        if matches!(&**outer,Node::Join{..}) && !condition.lateral && matches!(condition.output,JoinOutput::PreserveLeft{..})
+    if matches!(&**node,Node { kind: OperatorKind::Join{outer,condition,method:JoinMethod::NestedLoop{probe:None},inner:Inner::Table(_)}, .. }
+        if matches!(&**outer,Node { kind: OperatorKind::Join{..}, .. }) && !condition.lateral && matches!(condition.output,JoinOutput::PreserveLeft{..})
             && condition.on_probes.is_empty() && condition.left_nulls.is_none())
     {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer, condition, ..
-        } = &mut **node
+        }, .. } = &mut **node
         else {
             unreachable!()
         };
@@ -150,7 +151,7 @@ pub(super) fn required<C: PlanCatalog>(
     }
     let mut rejected = false;
     let join = match &mut **node {
-        Node::Filter { input, predicates } => {
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => {
             let [predicate] = predicates.as_slice() else {
                 return Ok(Proof::default());
             };
@@ -171,9 +172,9 @@ pub(super) fn required<C: PlanCatalog>(
     if selected != lhs && selected != rhs {
         return Ok(Proof::default());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer, condition, ..
-    } = &mut **join
+    }, .. } = &mut **join
     else {
         unreachable!()
     };
@@ -181,14 +182,14 @@ pub(super) fn required<C: PlanCatalog>(
     // below the join. It proves only that side's selected slot non-null,
     // never the opposite key, which may still be null-extended.
     let (scan, filtered) = match &**outer {
-        Node::Filter { input, predicates } => {
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => {
             let filtered = predicates.iter().any(|test| matches!(test.kind(),
                 physical_expr::PhysicalExprKind::IsNotNull(value) if value.input_slot() == Some(lhs)));
             (&**input, filtered)
         }
         other => (other, false),
     };
-    let Node::Scan { table, .. } = scan else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = scan else {
         return Ok(Proof::default());
     };
     let required = if rejected {
@@ -203,20 +204,20 @@ pub(super) fn required<C: PlanCatalog>(
             || (selected == lhs && (filtered || catalog.required_input(table, lhs.0)?))
     };
     if rejected {
-        let Node::Filter { input, predicates } = std::mem::replace(&mut **node, Node::OneRow)
+        let Node { kind: OperatorKind::Filter { input, predicates }, .. } = std::mem::replace(&mut **node, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
         **node = *input;
         if selected == lhs {
-            let Node::Join { outer, .. } = &mut **node else {
+            let Node { kind: OperatorKind::Join { outer, .. }, .. } = &mut **node else {
                 unreachable!()
             };
-            let scan = std::mem::replace(outer, Box::new(Node::OneRow));
-            *outer = Box::new(Node::Filter {
+            let scan = std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow)));
+            *outer = Box::new(Node::draft(OperatorKind::Filter {
                 input: scan,
                 predicates,
-            });
+            }));
         }
     }
     Ok(Proof {
@@ -237,7 +238,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     use physical_plan::{JoinCondition, SubqueryTest};
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     let [first, _] = slots else { return Ok(root) };
-    let Node::SubqueryFilter {
+    let Node { kind: OperatorKind::SubqueryFilter {
         outer,
         inner: Inner::Table(table),
         test:
@@ -247,22 +248,22 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
                 ..
             },
         ..
-    } = &mut root
+    }, .. } = &mut root
     else {
         return Ok(root);
     };
     if merge_keys(outer).is_none() || !catalog.join_methods().hash || left.0 >= first.len() {
         return Ok(root);
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: scan,
         condition,
         ..
-    } = &**outer
+    }, .. } = &**outer
     else {
         unreachable!()
     };
-    let Node::Scan { table: base, .. } = &**scan else {
+    let Node { kind: OperatorKind::Scan { table: base, .. }, .. } = &**scan else {
         return Ok(root);
     };
     if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
@@ -294,17 +295,17 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
         outer: vec![*left],
         inner: *right,
     };
-    let Node::SubqueryFilter {
+    let Node { kind: OperatorKind::SubqueryFilter {
         mut outer, inner, ..
-    } = root
+    }, .. } = root
     else {
         unreachable!()
     };
-    let Node::Join { outer: scan, .. } = &mut *outer else {
+    let Node { kind: OperatorKind::Join { outer: scan, .. }, .. } = &mut *outer else {
         unreachable!()
     };
-    let source = std::mem::replace(scan, Box::new(Node::OneRow));
-    **scan = Node::Join {
+    let source = std::mem::replace(scan, Box::new(Node::draft(OperatorKind::OneRow)));
+    **scan = Node::draft(OperatorKind::Join {
         outer: source,
         inner,
         method,
@@ -317,7 +318,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
             output: JoinOutput::Anti,
             left_nulls: None,
         },
-    };
+    });
     Ok(*outer)
 }
 
@@ -428,11 +429,11 @@ pub(super) fn repeated_key<T, I>(
         sql_types::Oid::BOOL.sql_type(),
     )
     .map_err(|_| Unsupported)?;
-    let input = Box::new(std::mem::replace(&mut plan.root, Node::OneRow));
-    plan.root = Node::Filter {
+    let input = Box::new(std::mem::replace(&mut plan.root, Node::draft(OperatorKind::OneRow)));
+    plan.root = Node::draft(OperatorKind::Filter {
         input,
         predicates: physical_expr::ExpressionGroup::predicates(vec![equality]),
-    };
+    });
     if hash {
         *test = SubqueryTest::Quantified {
             comparison: join.clone(),

@@ -31,7 +31,7 @@ pub struct CallDescription {
     pub null_behavior: NullBehavior,
 }
 
-pub(crate) type ScalarFunction =
+pub(crate) type RowFunction =
     for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
 
 /// The implementation address is process-local and has no SQL identity.
@@ -39,7 +39,7 @@ pub(crate) type ScalarFunction =
 #[derive(Clone)]
 pub struct FunctionInfo {
     pub(crate) description: CallDescription,
-    pub(crate) entry: ScalarFunction,
+    pub(crate) entry: RowFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) stored_input: bool,
     pub(crate) pattern: OnceLock<Arc<crate::builtins::regexp::Pattern>>,

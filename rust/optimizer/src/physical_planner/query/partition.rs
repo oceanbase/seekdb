@@ -14,6 +14,7 @@
 
 //! Split a global aggregate over selected partitions into leaf-local states
 //! and a single aggregate over the concatenated transition tuples.
+use physical_plan::OperatorKind;
 use super::PlanCatalog;
 pub(super) mod grouping;
 use physical_plan::{
@@ -38,24 +39,24 @@ pub(super) fn rewrite<C: PlanCatalog>(
     node: &mut Node<C::Table, C::Index>,
     catalog: &C,
 ) -> Result<(), C::Error> {
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         input_layout,
         expressions,
         keys,
         sets,
         ..
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
     if !keys.is_empty() || !sets.is_empty() || expressions.is_empty() {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: scan,
         expressions: project,
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return Ok(());
     };
@@ -76,16 +77,16 @@ pub(super) fn rewrite<C: PlanCatalog>(
     let tuple_cost = 0.01;
     let append_cost = 0.5 * tuple_cost;
     let combine_cost = 0.0025 * expressions.len() as f64;
-    let full_scan = |table| Node::Scan {
+    let full_scan = |table| Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    };
+    });
     if rows * append_cost <= leaves.len() as f64 * (tuple_cost + append_cost + combine_cost) {
         let children = leaves
             .into_iter()
             .map(|(table, _)| full_scan(table))
             .collect();
-        **scan = Node::Append { children };
+        **scan = Node::draft(OperatorKind::Append { children });
         return Ok(());
     }
     let mut children = Vec::with_capacity(leaves.len());
@@ -94,22 +95,22 @@ pub(super) fn rewrite<C: PlanCatalog>(
             return Ok(());
         };
         let scan = full_scan(leaf);
-        let local = Node::Projection {
+        let local = Node::draft(OperatorKind::Projection {
             input: Box::new(scan),
             expressions: project.clone(),
-        };
-        children.push(Node::Aggregate {
+        });
+        children.push(Node::draft(OperatorKind::Aggregate {
             input: Box::new(local),
             input_layout: input_layout.clone(),
             keys: vec![],
             hashed: false,
             sets: vec![],
             expressions: partial,
-        });
+        }));
     }
     let columns = vec![ColumnDesc::new(Oid::FLOAT8_ARRAY.sql_type(), false); combine.len()];
     *input_layout = RowLayout::new(columns).into();
-    **input = Node::Append { children };
+    **input = Node::draft(OperatorKind::Append { children });
     *expressions = combine;
     Ok(())
 }

@@ -15,6 +15,7 @@
 //! A join to a caller can run after a local parameterized lookup. Keep
 //! its equality outside the lookup, and evaluate the local search key once
 //! per driving tuple instead of repeating the product for each caller.
+use physical_plan::OperatorKind;
 use super::super::{access, input, outer_node, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use physical_plan::{IndexNestedLoopJoin, IndexProbe};
@@ -227,7 +228,7 @@ fn condition<T, I>() -> JoinCondition<T, I> {
 pub(super) fn dependent<T, I>(outer: Node<T, I>, root: Node<T, I>, columns: Vec<ColumnDesc>) -> Node<T, I> {
     let mut bind = condition();
     bind.lateral = true;
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root,
@@ -235,7 +236,7 @@ pub(super) fn dependent<T, I>(outer: Node<T, I>, root: Node<T, I>, columns: Vec<
         })),
         condition: bind,
         method: JoinMethod::NestedLoop { probe: None },
-    }
+    })
 }
 
 impl Request {
@@ -304,10 +305,10 @@ impl Request {
             ColumnDesc::new(forward.result_type().clone(), true),
             ColumnDesc::new(ty.clone(), true),
         ];
-        let one = Node::Projection {
-            input: Box::new(Node::BindOuter {
-                input: Box::new(Node::OneRow),
-            }),
+        let one = Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::BindOuter {
+                input: Box::new(Node::draft(OperatorKind::OneRow)),
+            })),
             expressions: Projection::from_items(
                 vec![
                     Item::Forward(forward.input_slot().ok_or(Unsupported)?),
@@ -318,7 +319,7 @@ impl Request {
                 ],
                 0,
             ),
-        };
+        });
         let driver = outer_node(scan.source);
         let mut match_key = condition();
         let offset = if index.is_some() { 0 } else { scan.slots.len() };
@@ -338,7 +339,7 @@ impl Request {
         );
         let branch = if let Some(index) = index {
             layout.extend(probe_columns);
-            let lookup = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            let lookup = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(one),
                 inner: IndexProbe {
                     table,
@@ -347,10 +348,10 @@ impl Request {
                 outer_slot: key,
                 condition: match_key,
                 suffix: None,
-            });
+            }));
             dependent(driver, lookup, layout)
         } else {
-            Node::Join {
+            Node::draft(OperatorKind::Join {
                 outer: Box::new(dependent(driver, one, layout)),
                 inner: Inner::Table(table),
                 condition: match_key,
@@ -362,18 +363,18 @@ impl Request {
                 } else {
                     JoinMethod::NestedLoop { probe: None }
                 },
-            }
+            })
         };
         let mut bindings = PhysicalExprBuilder::join(vec![&scan.slots, &[1, 2], &target.slots, &caller.slots]);
         let mut on = condition();
         on.predicates.push_predicate(bindings.predicate(&self.check)?);
         on.reuse = InnerReuse::Materialize;
-        let root = Node::Join {
+        let root = Node::draft(OperatorKind::Join {
             outer: Box::new(branch),
             inner: caller.source,
             condition: on,
             method: JoinMethod::NestedLoop { probe: None },
-        };
+        });
         let start = scan.slots.len() + 2 + target.slots.len();
         let mut items = (start..start + caller.slots.len())
             .map(|i| Item::Forward(InputSlot(i)))
@@ -394,10 +395,10 @@ impl Request {
             ..Default::default()
         };
         Ok((
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(root),
                 expressions: Projection::from_items(items, 0),
-            },
+            }),
             slots,
             vec![caller.origin, origin],
         ))

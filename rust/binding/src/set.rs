@@ -83,7 +83,7 @@ pub(crate) fn bind_set<'sql>(
             frame.parent,
             ctes,
             frame.view,
-            QueryUse::SetBranch,
+            QueryUse::SetBranch { values: query.values_list() },
         )?
         else {
             return Ok(None);

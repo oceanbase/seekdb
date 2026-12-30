@@ -348,6 +348,20 @@ impl Access<'_> {
         }
     }
 
+    /// Name lookup and visibility must use the same path, including a
+    /// change made by an earlier row of a running FETCH.
+    pub(crate) fn runtime_resolver<'a>(
+        &'a self, pending: Option<&'a variables::SessionSettings>,
+    ) -> error::Result<catalog::Resolver<'a, 'a>> {
+        let resolver = self.resolver()?;
+        Ok(match pending {
+            Some(settings) => resolver.with_search_path(
+                self.path.with_settings(settings.search_path(), settings.current_user()),
+            ),
+            None => resolver,
+        })
+    }
+
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
         let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
@@ -744,6 +758,22 @@ impl ReadCatalog for &Access<'_> {
 
     type Metadata = Source;
     type Table = BindingId;
+
+    fn scan_declaration(&self, table: &BindingId, slots: Option<&[usize]>) -> Option<sql_types::RowLayout> {
+        match table.source {
+            ScanSource::Common { slot, .. } => {
+                let entry = self.common.iter().chain(self.transition_tables).nth(slot)?;
+                Some(sql_types::RowLayout::new(entry.columns.iter().map(|c| c.descriptor.clone()).collect()))
+            }
+            ScanSource::Virtual(source) => Some(crate::system_view::layout(source.fields())),
+            ScanSource::Stored(_) => {
+                let binding = self.binding(table).ok()?;
+                let layout = binding.table.codec().layout();
+                Some(scan::extended_layout(layout, slots).unwrap_or_else(|| layout.clone()))
+            }
+        }
+    }
+
     type Index = Oid;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {

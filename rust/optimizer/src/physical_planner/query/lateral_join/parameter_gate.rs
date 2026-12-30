@@ -15,6 +15,7 @@
 //! A strict restriction on the nullable side of a right join discards
 //! its synthetic row. Carry a projected scalar to both its output and
 //! its lateral consumer, keeping their evaluation in the supplying loop.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{ProbeKind, ScalarProbe};
 use sql_types::ColumnDesc;
@@ -22,12 +23,12 @@ use sql_types::ColumnDesc;
 fn nested<T, I>(
     node: &Node<T, I>,
 ) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -41,11 +42,11 @@ fn nested<T, I>(
     Some((outer, plan, c))
 }
 fn limited<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &Item)> {
-    let Node::Limit {
+    let Node { kind: OperatorKind::Limit {
         input,
         count: 1,
         offset: 0,
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -55,7 +56,7 @@ fn limited<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &Item)> {
     Some((input, field))
 }
 fn filter<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &Arc<PhysicalExpr>)> {
-    let Node::Filter { input, predicates } = node else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = node else {
         return None;
     };
     let [p] = predicates.as_slice() else {
@@ -73,7 +74,7 @@ fn local(test: &PhysicalExpr, width: usize) -> Option<()> {
     (v.input_slot()?.0 < width && matches!(k.kind(), Kind::Constant(_))).then_some(())
 }
 fn one<T, I>(node: &Node<T, I>) -> bool {
-    matches!(node,Node::BindOuter{input} if matches!(**input,Node::OneRow))
+    matches!(node,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. }))
 }
 struct Binding {
     columns: Vec<ColumnDesc>,
@@ -111,7 +112,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     {
         return None;
     }
-    let (Node::OneRow, [Item::Constant(unit)]) = shape::projection(&unit.root)? else {
+    let (Node { kind: OperatorKind::OneRow, .. }, [Item::Constant(unit, declaration)]) = shape::projection(&unit.root)? else {
         return None;
     };
     let (scan, source, c) = nested(pair)?;
@@ -119,7 +120,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     if c.lateral || c.output != JoinOutput::Matches || c.left_nulls.is_some() {
         return None;
     }
-    let (Node::ScalarApply { outer, probes }, [Item::Forward(scalar)]) = shape::projection(&source.root)?
+    let (Node { kind: OperatorKind::ScalarApply { outer, probes }, .. }, [Item::Forward(scalar)]) = shape::projection(&source.root)?
     else {
         return None;
     };
@@ -142,7 +143,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     // A dead reference still constrains where the lateral row is produced.
     let dependent = match expression {
         Item::Forward(slot) if slot.0 < source_width => true,
-        Item::Constant(_) => false,
+        Item::Constant(..) => false,
         _ => return None,
     };
     let prefix = usize::from(dependent);
@@ -169,7 +170,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
             } else if slot.0 == width {
                 Item::Forward(InputSlot(prefix))
             } else if slot.0 == width + 1 {
-                Item::Constant(unit.clone())
+                Item::Constant(unit.clone(), declaration.clone())
             } else if slot.0 == width + 2 {
                 Item::Forward(InputSlot(carried + width))
             } else {
@@ -198,7 +199,7 @@ fn join<T, I>(
     lateral: bool,
     parent_width: usize,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(left),
         inner: Inner::Query(Box::new(right)),
         method: JoinMethod::NestedLoop { probe: None },
@@ -211,14 +212,14 @@ fn join<T, I>(
             lateral,
             parent_width,
         },
-    }
+    })
 }
 fn split<T, I>(node: Node<T, I>) -> (Node<T, I>, PhysicalPlan<T, I>) {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         ..
-    } = node
+    }, .. } = node
     else {
         unreachable!()
     };
@@ -235,30 +236,32 @@ pub(in super::super) fn apply<T, I>(
         return None;
     }
     let path = inspect(node, width, columns)?;
-    let Node::Projection { input, .. } = std::mem::replace(node, Node::OneRow) else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = std::mem::replace(node, Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
-    let Node::Filter { input, predicates } = *input else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = *input else {
         unreachable!()
     };
     let (right, mut consumer) = split(*input);
     let (pair, _) = split(right);
     let (scan, source) = split(pair);
-    let Node::Projection { input, .. } = source.root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = source.root else {
         unreachable!()
     };
-    let Node::ScalarApply { outer, mut probes } = *input else {
+    let Node { kind: OperatorKind::ScalarApply { outer, mut probes }, .. } = *input else {
         unreachable!()
     };
-    let (driver, _) = split(*outer);
-    let dead = Node::Limit {
+    let (driver, limited) = split(*outer);
+    let mut dead_column = limited.output.columns()[0].clone();
+    dead_column.nullable = true;
+    let dead = Node::draft(OperatorKind::Limit {
         input: Box::new(project(
-            Node::OneRow,
-            vec![Item::Constant(values::ScalarValue::NULL)],
+            Node::draft(OperatorKind::OneRow),
+            vec![Item::Constant(values::ScalarValue::NULL, dead_column)],
         )),
         count: 1,
         offset: 0,
-    };
+    });
     let (outer, carrier, base) = if path.dependent {
         (driver, dead, 1)
     } else {
@@ -267,10 +270,10 @@ pub(in super::super) fn apply<T, I>(
     // Pulling the scalar into the lateral guard creates a second
     // independently addressable parameter. The executor resolves equal
     // literal parameters to the same lazy slot.
-    let value = probes[0].literal().unwrap().clone();
+    let (value, column) = probes[0].literal().unwrap();
     let ProbeKind::Scalar(layout) = &probes[0].kind else { return None };
     probes.push(ScalarProbe {
-        input: project(Node::OneRow, vec![Item::Constant(value)]),
+        input: project(Node::draft(OperatorKind::OneRow), vec![Item::Constant(value.clone(), column.clone())]),
         kind: ProbeKind::Scalar(layout.clone()),
         scope: physical_plan::ProbeScope::Statement,
     });
@@ -284,34 +287,34 @@ pub(in super::super) fn apply<T, I>(
     ]);
     let prefix = refs.len();
     let carrier = project(
-        Node::ScalarApply {
+        Node::draft(OperatorKind::ScalarApply {
             outer: Box::new(carrier),
             probes,
-        },
+        }),
         refs,
     );
-    let Node::Limit { input, .. } = &mut consumer.root else {
+    let Node { kind: OperatorKind::Limit { input, .. }, .. } = &mut consumer.root else {
         unreachable!()
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         unreachable!()
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         predicates: gate, ..
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         unreachable!()
     };
     *gate = physical_expr::ExpressionGroup::predicates(vec![path.gate]);
     items[0] = Item::Forward(path.forwarded);
-    let scan = Node::Filter {
+    let scan = Node::draft(OperatorKind::Filter {
         input: Box::new(scan),
         predicates,
-    };
+    });
     let body = join(scan, consumer, true, prefix);
     let inner = join(
         carrier,
@@ -322,10 +325,10 @@ pub(in super::super) fn apply<T, I>(
         true,
         0,
     );
-    let driver = Node::Projection {
+    let driver = Node::draft(OperatorKind::Projection {
         input: Box::new(outer),
         expressions: Projection::Prefix(0),
-    };
+    });
     *node = project(
         join(
             driver,

@@ -13,13 +13,15 @@
 // limitations under the License.
 
 //! Stream unary plans from pinned worker cursors into Gather or Gather Merge.
+use physical_plan::OperatorKind;
 use crate::operator::query::{measure, send_rows, unary, Run};
 use crate::operator::memory::MemoryBudget;
 use physical_plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
 use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, Scan, StatementReader};
 use physical_expr::{Error, EvalContext};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
+use super::query::{columnar, ColumnRun, PullResult};
+use super::streams;
 use values::{RowAccess, ScalarValue};
 
 type Row = Vec<ScalarValue>;
@@ -27,7 +29,7 @@ type Row = Vec<ScalarValue>;
 use crate::operator::reader::Invocation;
 
 // Range plans only admit ascending signed keys with NULLS LAST.
-fn compare_ranges(left: &[ScalarValue], right: &[ScalarValue], keys: &[SortKey]) -> Result<std::cmp::Ordering, Error> {
+pub(super) fn compare_ranges(left: &[ScalarValue], right: &[ScalarValue], keys: &[SortKey]) -> Result<std::cmp::Ordering, Error> {
     for key in keys {
         let value = |row: &[ScalarValue]| -> Result<_, Error> {
             let v = row.get(key.slot.0).ok_or(Error::MissingInput)?.as_i64()?;
@@ -75,7 +77,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
         });
     }
     let open = |run: &mut Run<'_, E>| {
-        if matches!(node, Node::Scan { .. } | Node::Append { .. }) {
+        if matches!(node, Node { kind: OperatorKind::Scan { .. }, .. } | Node { kind: OperatorKind::Append { .. }, .. }) {
             return send_rows(Scan(source), run);
         }
         let input = node.unary_input().ok_or(Error::MissingInput)?;
@@ -106,11 +108,11 @@ pub(super) fn gather<R: StatementReader>(
     reader: &R,
     control: ExecContext<'_>,
     memory: &MemoryBudget,
-    run: &mut Run<'_, R::Error>,
+    run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let mut budget = memory.reserve();
     let (input, semi) = match input {
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             outer,
             inner: physical_plan::Inner::Table(table),
             method:
@@ -119,7 +121,7 @@ pub(super) fn gather<R: StatementReader>(
                     inner: key,
                 },
             condition,
-        } if condition.output == physical_plan::JoinOutput::Semi
+        }, .. } if condition.output == physical_plan::JoinOutput::Semi
             && condition.predicates.is_empty()
             && !condition.lateral
             && condition.on_probes.is_empty()
@@ -140,7 +142,7 @@ pub(super) fn gather<R: StatementReader>(
     let mut stores = Vec::new();
     let mut probe = None;
     match scan {
-        Node::Scan { table, access } => {
+        Node { kind: OperatorKind::Scan { table, access }, .. } => {
             let storage = reader.prepare_selected(table, &slots)?;
             match access {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (),
@@ -151,7 +153,7 @@ pub(super) fn gather<R: StatementReader>(
             }
             stores.push((storage, None));
         }
-        Node::Append { children } if keys.is_empty() => {
+        Node { kind: OperatorKind::Append { children }, .. } if keys.is_empty() => {
             for child in children {
                 let (table, mapping) = child.forwarded_scan().ok_or(Error::MissingInput)?;
                 let selected = slots.iter().map(|&i| mapping.get(i).copied().ok_or(Error::MissingInput))
@@ -231,41 +233,55 @@ pub(super) fn gather<R: StatementReader>(
     std::thread::scope(|scope| {
         let _stop = crate::operator::query::StopWorkers(&stop);
         let mut streams = Vec::new();
+        let failure = Default::default();
+        let cache = column_batch::VectorCache::with_account(column_batch::DEFAULT_IDLE_BYTES, std::sync::Arc::new(memory.clone()));
         for range in ranges {
-            let (send, channel) = sync_channel(0);
+            let (worker, channel) = streams::channel(memory, &failure);
             streams.push(channel);
             let open = &open;
+            let output = cache.clone();
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let result = super::streams::with_context(participant, |eval, memory| {
-                        let mut source = open(range)?;
-                        partial(input, &mut source, params, eval, memory, participant, semi,
-                            &mut |pull| super::streams::publish(pull, &send))
+                    worker.serve(&input.output, &output, |run| {
+                        streams::with_context(participant, |eval, memory| {
+                            let mut source = open(range)?;
+                            partial(input, &mut source, params, eval, memory, participant, semi, &mut |rows| {
+                                columnar::from_rows(&input.output, &output, memory, &Default::default(), rows, run)
+                            })
+                        })
                     });
-                    let _ = send.send(result.map(|()| None));
-                }).map_err(|_| R::worker_unavailable())?;
+                })
+                .map_err(|_| R::worker_unavailable())?;
         }
-
         if let Some(metrics) = control.metrics {
             metrics.record_workers(owner, streams.len());
         }
         let compare = |a: &[ScalarValue], b: &[ScalarValue]| compare_ranges(a, b, keys);
         let order: Option<&super::streams::Compare<'_>> = if keys.is_empty() { None } else { Some(&compare) };
         let Some(end) = leader_end else {
-            return super::streams::combine(streams, order, R::worker_unavailable, memory, control, run);
+            return streams::combine(streams, &input.output, order, R::worker_unavailable, memory, &cache, control, run);
         };
         let mut source = open(i64::MIN..=end)?;
-        super::streams::combine(streams, order, R::worker_unavailable, memory, control, &mut |workers| {
-            super::streams::with_context(participant, |eval, memory| {
-                partial(input, &mut source, params, eval, memory, participant, semi, &mut |local| {
-                    let mut done = false;
-                    run(&mut |max| {
-                        if !done {
-                            if let Some(batch) = local(max)? { return Ok(Some(batch)); }
-                            done = true;
-                        }
-                        workers(max)
-                    })
+        let leader_memory = memory;
+        super::streams::with_context(participant, |eval, memory| {
+            partial(input, &mut source, params, eval, memory, participant, semi, &mut |local| {
+                columnar::from_rows(&input.output, &cache, memory, &Default::default(), local, &mut |pull| {
+                    if order.is_none() {
+                        return streams::unordered(std::mem::take(&mut streams), Some(pull),
+                            &input.output, R::worker_unavailable, leader_memory, control, run);
+                    }
+                    // The ordered leader range precedes every worker range.
+                    streams::combine(std::mem::take(&mut streams), &input.output, order,
+                        R::worker_unavailable, leader_memory, &cache, control, &mut |workers| {
+                            let mut done = false;
+                            run(&mut |max, output| {
+                                if !done {
+                                    if pull(max, output)? == PullResult::Data { return Ok(PullResult::Data); }
+                                    done = true;
+                                }
+                                workers(max, output)
+                            })
+                        })
                 })
             })
         })

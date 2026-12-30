@@ -23,12 +23,20 @@ use std::{
 use wasmtime::component::{Component, Func, Linker, Type, Val};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
+mod core;
+pub use core::{
+    BatchExecution, BatchInput, BatchOutput, BatchStats, ColumnType, FixedValue, InputValue, Interrupt,
+    OutputBuffer,
+};
+pub type HostResult<T> = anyhow::Result<T>;
+
 type DigestKey = [u8; 32];
 
 #[derive(Default)]
 pub struct Runtime {
     engine: OnceLock<Engine>,
     cache: Mutex<VecDeque<(DigestKey, Component)>>,
+    modules: Mutex<VecDeque<(DigestKey, core::Compiled)>>,
 }
 
 pub enum Output {
@@ -43,6 +51,15 @@ pub struct Execution {
 }
 
 impl Runtime {
+    fn engine(&self) -> Result<&Engine> {
+        if self.engine.get().is_none() {
+            let mut config = Config::new();
+            config.wasm_component_model(true).consume_fuel(true);
+            self.engine.set(Engine::new(&config)?).ok();
+        }
+        self.engine.get().context("engine unavailable")
+    }
+
     pub fn digest(bytes: &[u8]) -> DigestKey {
         Sha256::digest(bytes).into()
     }
@@ -57,12 +74,7 @@ impl Runtime {
             return Ok(compiled.clone());
         }
         drop(cache);
-        if self.engine.get().is_none() {
-            let mut config = Config::new();
-            config.wasm_component_model(true).consume_fuel(true);
-            self.engine.set(Engine::new(&config)?).ok();
-        }
-        let engine = self.engine.get().context("engine unavailable")?;
+        let engine = self.engine()?;
         let component = Component::from_binary(engine, bytes)?;
         cache = self
             .cache

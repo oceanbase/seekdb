@@ -34,3 +34,22 @@ SELECT id FROM rowmarks FOR UPDATE;
 RESET ROLE;
 DROP TABLE rowmarks;
 DROP ROLE mark_reader;
+
+CREATE TABLE lock_effects(id int PRIMARY KEY);
+INSERT INTO lock_effects VALUES(1),(2);
+CREATE SEQUENCE lock_steps;
+--connect holder
+BEGIN;
+--disable_result_log
+SELECT id FROM lock_effects FOR UPDATE;
+--enable_result_log
+--switch default
+--error 55P03
+SELECT id,nextval('lock_steps') FROM lock_effects FOR UPDATE NOWAIT;
+SELECT nextval('lock_steps') AS after_conflict;
+--switch holder
+ROLLBACK;
+--switch default
+--disconnect holder
+DROP TABLE lock_effects;
+DROP SEQUENCE lock_steps;

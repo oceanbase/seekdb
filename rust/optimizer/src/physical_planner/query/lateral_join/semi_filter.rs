@@ -15,6 +15,7 @@
 //! A correlated EXISTS consisting of strict comparisons can use a hash
 //! bucket for candidate selection. Keep all tests on the join so a failed
 //! residual never hides a later witness in the same bucket.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::ProbeKind;
@@ -75,7 +76,7 @@ pub(in super::super) fn apply<T, I>(
 ) -> Option<()> {
     let [a, b] = slots else { return None };
     let width = a.len() + b.len();
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -83,7 +84,7 @@ pub(in super::super) fn apply<T, I>(
                 memo_slots: 0,
                 ..
             },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -93,10 +94,10 @@ pub(in super::super) fn apply<T, I>(
     {
         return None;
     }
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: apply,
         predicates,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -119,7 +120,7 @@ pub(in super::super) fn apply<T, I>(
             return None;
         }
     }
-    let Node::ScalarApply { outer, probes } = apply.as_mut() else {
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = apply.as_mut() else {
         return None;
     };
     let [probe] = probes.as_mut_slice() else {
@@ -128,7 +129,7 @@ pub(in super::super) fn apply<T, I>(
     if probe.fixed_for_scan() || !matches!(probe.kind, ProbeKind::Exists(_)) {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: filter,
         expressions:
             Projection::Expressions {
@@ -136,31 +137,31 @@ pub(in super::super) fn apply<T, I>(
                 memo_slots: 0,
                 ..
             },
-    } = &mut probe.input
+    }, .. } = &mut probe.input
     else {
         return None;
     };
-    if !targets.iter().all(|t| matches!(t, Item::Constant(_))) {
+    if !targets.iter().all(|t| matches!(t, Item::Constant(..))) {
         return None;
     }
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: bind,
         predicates,
-    } = filter.as_mut()
+    }, .. } = filter.as_mut()
     else {
         return None;
     };
-    let Node::BindOuter { input: scan } = bind.as_mut() else {
+    let Node { kind: OperatorKind::BindOuter { input: scan }, .. } = bind.as_mut() else {
         return None;
     };
     shape::full_scan(scan)?;
     let (probe_key, hash_key) = key(predicates, width)?;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: first,
         inner: Inner::Table(_),
         condition,
         method,
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return None;
     };
@@ -177,7 +178,7 @@ pub(in super::super) fn apply<T, I>(
     // the underlying equijoin on that side before probing the semi join.
     if build_left
         && matches!(method, JoinMethod::Hash { .. })
-        && matches!(first.as_ref(), Node::Filter { .. })
+        && matches!(first.as_ref(), Node { kind: OperatorKind::Filter { .. }, .. })
     {
         if let Some(pair) = equality(condition, a.len()) {
             *method = JoinMethod::HashPairs {
@@ -187,11 +188,11 @@ pub(in super::super) fn apply<T, I>(
             };
         }
     }
-    let Node::Scan { table, .. } = std::mem::replace(scan.as_mut(), Node::OneRow) else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = std::mem::replace(scan.as_mut(), Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
-    **input = Node::Join {
-        outer: std::mem::replace(outer, Box::new(Node::OneRow)),
+    **input = Node::draft(OperatorKind::Join {
+        outer: std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow))),
         inner: Inner::Table(table),
         method: JoinMethod::Hash {
             outer: vec![probe_key],
@@ -206,6 +207,6 @@ pub(in super::super) fn apply<T, I>(
             lateral: false,
             reuse: InnerReuse::Scan,
         },
-    };
+    });
     Some(())
 }

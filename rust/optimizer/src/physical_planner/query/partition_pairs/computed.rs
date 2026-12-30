@@ -14,6 +14,7 @@
 
 //! Match each equality operand to its own partition expression. Temporary
 //! key columns are internal to the hash join, including for SELECT *.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item};
 use physical_expr::PhysicalExpr;
@@ -53,10 +54,10 @@ fn keyed<T, I>(
 ) -> Node<T, I> {
     let mut node = outer_node(Inner::Table(table));
     if !filters.is_empty() {
-        node = Node::Filter {
+        node = Node::draft(OperatorKind::Filter {
             input: Box::new(node),
             predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
-        };
+        });
     }
     with_key(node, width, expr)
 }
@@ -69,10 +70,10 @@ fn with_key<T, I>(node: Node<T, I>, width: usize, expr: &Arc<PhysicalExpr>) -> N
         expr: expr.clone(),
         result_type: expr.result_type().clone(),
     });
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(node),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 impl Request {
@@ -141,12 +142,12 @@ impl Request {
         if self.columns.len() != x + y {
             return Ok(());
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             condition,
             ..
-        } = &*root
+        }, .. } = &*root
         else {
             return Ok(());
         };
@@ -158,7 +159,7 @@ impl Request {
             return Ok(());
         }
         let mut scan = outer.as_ref();
-        while let Node::Filter { input, .. } = scan {
+        while let Node { kind: OperatorKind::Filter { input, .. }, .. } = scan {
             scan = input
         }
         let Some(left) = shape::full_scan(scan) else {
@@ -210,10 +211,10 @@ impl Request {
                 build_left,
                 JoinKind::Inner,
             );
-            *root = Node::Projection {
+            *root = Node::draft(OperatorKind::Projection {
                 input: Box::new(join),
                 expressions: Projection::from_items(visible, 0),
-            };
+            });
             spec.filter.clear();
             return Ok(());
         }
@@ -250,7 +251,7 @@ impl Request {
                     result_type: expr.result_type().clone(),
                     expr,
                 });
-                let lookup = Node::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
+                let lookup = Node::draft(OperatorKind::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                     outer,
                     inner: physical_plan::IndexProbe {
                         table: right,
@@ -267,13 +268,13 @@ impl Request {
                         output: JoinOutput::Matches,
                         left_nulls: None,
                     },
-                });
-                Node::Projection {
+                }));
+                Node::draft(OperatorKind::Projection {
                     input: Box::new(lookup),
                     expressions: Projection::from_items(items, 0),
-                }
+                })
             } else {
-                Node::Join {
+                Node::draft(OperatorKind::Join {
                     outer,
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: keyed(right, y, &right_key, &filters[1]),
@@ -293,15 +294,15 @@ impl Request {
                         output: JoinOutput::Matches,
                         left_nulls: None,
                     },
-                }
+                })
             };
-            children.push(Node::Projection {
+            children.push(Node::draft(OperatorKind::Projection {
                 input: Box::new(join),
                 expressions: Projection::from_items(visible.clone(), 0),
-            });
+            }));
         }
         spec.filter.clear();
-        *root = Node::Append { children };
+        *root = Node::draft(OperatorKind::Append { children });
         Ok(())
     }
 }

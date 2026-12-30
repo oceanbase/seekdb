@@ -16,6 +16,7 @@
 //! Both nullable inputs must be present for the comparison to succeed.
 //! A constant driver can be evaluated on the independent product so the
 //! parent still sees exactly the same columns, including function inputs.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PlanCatalog, PrimaryKeySelection, PrimaryScan};
 use super::*;
 use physical_plan::ScanAccess;
@@ -128,19 +129,19 @@ fn plain<T, I>(c: &JoinCondition<T, I>) -> bool {
         && qualify::unconditional(c)
 }
 fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = n
+    }, .. } = n
     else {
         return None;
     };
     plain(condition).then_some((outer, plan, condition))
 }
 fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr>> {
-    let Node::Filter { input, predicates } = node else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = node else {
         return None;
     };
     let [predicate] = predicates.as_slice() else {
@@ -160,30 +161,30 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     let offset = driver.len();
     let (scan, items) = shape::projection(&product.root)?;
     if !items.iter().all(|item| match item {
-        Item::Constant(_) => true,
+        Item::Constant(..) => true,
         Item::Forward(slot) => slot.0 < width,
         _ => false,
     }) {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = scan
+    }, .. } = scan
     else {
         return None;
     };
     if condition.lateral || !plain(condition) {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &**outer
+    }, .. } = &**outer
     else {
         return None;
     };
@@ -197,7 +198,7 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     let (bound, [Item::Forward(parameter)]) = shape::projection(&lateral.root)? else {
         return None;
     };
-    let Node::BindOuter { input } = bound else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = bound else {
         return None;
     };
     let end = offset + items.len();
@@ -216,16 +217,16 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
 }
 
 pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option<()> {
-    let Node::Projection { input, .. } = root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = root else {
         return None;
     };
     let (node, function) = match input.as_mut() {
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(q),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
-        } if matches!(q.root, Node::FunctionScan { .. })
+        }, .. } if matches!(q.root, Node { kind: OperatorKind::FunctionScan { .. }, .. })
             && condition.output == JoinOutput::Matches
             && !matches!(
                 condition.reuse,
@@ -242,57 +243,57 @@ pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option
     if let Some(function) = function {
         function.reuse = InnerReuse::Scan;
     }
-    let Node::Filter { input, .. } = std::mem::replace(node, Node::OneRow) else {
+    let Node { kind: OperatorKind::Filter { input, .. }, .. } = std::mem::replace(node, Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(mut lateral),
         mut condition,
         method,
-    } = *input
+    }, .. } = *input
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: unit,
         inner: Inner::Query(mut product),
         condition: mut cross,
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         expressions: driver,
         ..
-    } = *unit
+    }, .. } = *unit
     else {
         unreachable!()
     };
     let Projection::Expressions { items: ref d, .. } = driver else {
         unreachable!()
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: mut side,
         expressions,
-    } = product.root
+    }, .. } = product.root
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         condition: independent,
         ..
-    } = side.as_mut()
+    }, .. } = side.as_mut()
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: first,
         inner: Inner::Table(second),
         ..
-    } = std::mem::replace(outer.as_mut(), Node::OneRow)
+    }, .. } = std::mem::replace(outer.as_mut(), Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
@@ -301,14 +302,14 @@ pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option
     if path.single_driver {
         independent.reuse = InnerReuse::Scan;
     }
-    **outer = Node::Scan {
+    **outer = Node::draft(OperatorKind::Scan {
         table: second,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    };
-    let Node::Projection {
+    });
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &mut lateral.root
+    }, .. } = &mut lateral.root
     else {
         unreachable!()
     };
@@ -320,25 +321,25 @@ pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option
     condition.output = JoinOutput::Matches;
     condition.reuse = InnerReuse::Scan;
     product.output = RowLayout::new([product.output.columns(), lateral.output.columns()].concat());
-    product.root = Node::Join {
-        outer: Box::new(Node::Projection {
+    product.root = Node::draft(OperatorKind::Join {
+        outer: Box::new(Node::draft(OperatorKind::Projection {
             input: first,
             expressions,
-        }),
+        })),
         inner: Inner::Query(lateral),
         condition,
         method,
-    };
+    });
     cross.output = JoinOutput::Matches;
     cross.reuse = InnerReuse::Scan;
-    *node = Node::Join {
-        outer: Box::new(Node::Projection {
+    *node = Node::draft(OperatorKind::Join {
+        outer: Box::new(Node::draft(OperatorKind::Projection {
             input: side,
             expressions: driver,
-        }),
+        })),
         inner: Inner::Query(product),
         condition: cross,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     Some(())
 }

@@ -19,7 +19,7 @@ use crate::builtins::{
     self,
     aggregate::{self, Finalize, Transition, Window},
 };
-use crate::{PrepareError, ScalarFunction};
+use crate::{PrepareError, RowFunction};
 use sql_types::{
     postgres::{builtins::procedure, routines::Routine},
     Oid,
@@ -28,13 +28,13 @@ use sql_types::{
 #[derive(Clone, Copy)]
 pub(crate) struct ScalarEntry {
     pub(crate) signature: Routine,
-    pub(crate) function: ScalarFunction,
+    pub(crate) function: RowFunction,
 }
 
 // Only the calling convention is tagged, not the individual function.
 #[derive(Clone, Copy)]
 enum Entry {
-    Scalar(ScalarFunction),
+    Scalar(RowFunction),
     Transition(Transition),
     IntegerTransition(Transition),
     Finalize(Finalize),
@@ -79,7 +79,7 @@ impl FunctionRegistry {
         let i = procedure::index(oid).ok_or(PrepareError::NoScalarEntry(oid))?;
         // The two arrays share declaration order. Build the bound descriptor
         // once per call site, keeping only the typed handler in the table.
-        let function: ScalarFunction = match ENTRIES[i] {
+        let function: RowFunction = match ENTRIES[i] {
             Some(Entry::Scalar(function)) => function,
             Some(Entry::IntegerTransition(_)) => builtins::integer_step,
             _ => return Err(PrepareError::NoScalarEntry(oid)),

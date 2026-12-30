@@ -15,6 +15,7 @@
 //! Resolve signatures against a catalog snapshot, then prepare OID-selected
 //! implementations for execution. Resolution never builds expressions.
 
+mod batch;
 mod builtins;
 mod call;
 mod context;
@@ -24,9 +25,10 @@ mod manager;
 mod registry;
 
 use call::FunctionCall;
-use info::ScalarFunction;
+use info::RowFunction;
 use registry::FunctionRegistry;
 
+pub use batch::{execute_one, FunctionInput, ScalarFunction};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::cast::literal_output;
 pub use builtins::Moments;

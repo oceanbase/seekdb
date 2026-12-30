@@ -14,6 +14,7 @@
 
 //! A sorted set of matching keys can drive parameterized leaf scans.
 //! Deduplicate before looking up the outer rows, never afterwards.
+use physical_plan::OperatorKind;
 use super::super::super::{lateral_join, ordered_union};
 use super::*;
 use physical_plan::{
@@ -22,7 +23,7 @@ use physical_plan::{
 
 fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
     let base = match node {
-        Node::Filter { input, .. } => input.as_ref(),
+        Node { kind: OperatorKind::Filter { input, .. }, .. } => input.as_ref(),
         n => n,
     };
     shape::full_scan(base)
@@ -37,14 +38,14 @@ struct Driver<'a, T> {
 // Verify that the projected membership value is the partition key of
 // the driving relation. A join can additionally expose its equal RHS.
 fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
-    if let Node::Join {
+    if let Node { kind: OperatorKind::Join {
         outer,
         method: JoinMethod::Merge { keys },
         condition,
         ..
-    } = node
+    }, .. } = node
     {
-        let Node::Sort { input, .. } = outer.as_ref() else {
+        let Node { kind: OperatorKind::Sort { input, .. }, .. } = outer.as_ref() else {
             return None;
         };
         if condition.output != JoinOutput::Semi || !matches!(keys.as_slice(),[(l,_)] if *l==slot) {
@@ -56,12 +57,12 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
             equivalent: None,
         });
     }
-    if let Node::Join {
+    if let Node { kind: OperatorKind::Join {
         outer,
         method: JoinMethod::Hash { outer: keys, .. },
         condition,
         ..
-    } = node
+    }, .. } = node
     {
         if condition.output != JoinOutput::Semi || keys.as_slice() != [slot] {
             return None;
@@ -74,19 +75,19 @@ fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
     }
     let (join, items) = shape::projection(node)?;
     let (outer, x, equivalent, condition) = match join {
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             outer,
             method: JoinMethod::HashPairs { keys, widths, .. },
             condition,
             ..
-        } => {
+        }, .. } => {
             let [(x, y)] = keys.as_slice() else {
                 return None;
             };
             (outer, *x, InputSlot(widths.0 + y.0), condition)
         }
         _ => {
-            let (Node::IndexNestedLoopJoin(j), fields) = shape::projection(join)? else {
+            let (Node { kind: OperatorKind::IndexNestedLoopJoin(j), .. }, fields) = shape::projection(join)? else {
                 return None;
             };
             let (Item::Compute { .. }, keep) = fields.split_last()? else {
@@ -138,10 +139,10 @@ fn key(slot: InputSlot) -> SortKey {
 }
 
 fn project<T, I>(node: Node<T, I>, slots: impl IntoIterator<Item = InputSlot>) -> Node<T, I> {
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(node),
         expressions: Projection::from_items(slots.into_iter().map(Item::Forward).collect(), 0),
-    }
+    })
 }
 
 pub(in super::super::super) fn build<C: PlanCatalog>(
@@ -203,7 +204,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -211,14 +212,14 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
                 memo_slots: 0,
                 ..
             },
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return Ok(None);
     };
     let [Item::Forward(slot)] = items.as_slice() else {
         return Ok(None);
     };
-    let Node::Append { children } = input.as_mut() else {
+    let Node { kind: OperatorKind::Append { children }, .. } = input.as_mut() else {
         return Ok(None);
     };
     let mut bindings = PhysicalExprBuilder::join(vec![slots]);
@@ -277,10 +278,10 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
             || !children.iter().all(|n| {
                 matches!(
                     n,
-                    Node::Join {
+                    Node { kind: OperatorKind::Join {
                         method: JoinMethod::Merge { .. },
                         ..
-                    }
+                    }, .. }
                 )
             })
         {
@@ -336,23 +337,23 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     let mut branches = vec![];
     for (source, probe) in children.drain(..).zip(probes) {
         let source = match source {
-            Node::Projection { input, .. } => *input,
+            Node { kind: OperatorKind::Projection { input, .. }, .. } => *input,
             n => n,
         };
         let values = project(source, std::iter::once(column).chain(other));
-        let sorted = Node::Sort {
+        let sorted = Node::draft(OperatorKind::Sort {
             input: Box::new(values),
             input_layout: layout.clone(),
             keys: vec![key(InputSlot(0))],
             presorted: 0,
             window_order: false,
-        };
-        let unique = Node::Distinct {
+        });
+        let unique = Node::draft(OperatorKind::Distinct {
             input: Box::new(sorted),
             input_layout: layout.clone(),
             keys: vec![key(InputSlot(0))],
-        };
-        let lookup = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        });
+        let lookup = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer: Box::new(unique),
             inner: probe,
             outer_slot: InputSlot(count - 1),
@@ -366,7 +367,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
                 parent_width: 0,
                 output: JoinOutput::Matches,
             },
-        });
+        }));
         branches.push(project(lookup, (count..count + slots.len()).map(InputSlot)));
     }
     Ok(Some(ordered_union::merge_keys(

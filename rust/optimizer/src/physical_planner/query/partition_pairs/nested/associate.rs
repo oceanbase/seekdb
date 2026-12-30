@@ -14,6 +14,7 @@
 
 //! A = B and B = C allow the selective C scan to build a hash for A.
 //! Keep B's lookup and evaluate the derived expressions with both B and C.
+use physical_plan::OperatorKind;
 use super::*;
 
 pub(super) struct Path<'a, T, I> {
@@ -37,12 +38,12 @@ struct Branch<'a, T> {
 }
 
 fn branch<T, I>(child: &Node<T, I>, sizes: (usize, usize)) -> Option<Branch<'_, T>> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         method: JoinMethod::HashPairs { keys, widths, .. },
         condition,
-    } = child
+    }, .. } = child
     else {
         return None;
     };
@@ -57,7 +58,7 @@ fn branch<T, I>(child: &Node<T, I>, sizes: (usize, usize)) -> Option<Branch<'_, 
     {
         return None;
     }
-    let Node::Filter { input, predicates } = &inner.root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = &inner.root else {
         return None;
     };
     Some(Branch {
@@ -88,7 +89,7 @@ impl<T, I> Path<'_, T, I> {
         for item in self.items {
             items.push(match item {
                 Item::Forward(k) => Item::Forward(InputSlot(swap(k.0)?)),
-                Item::Constant(c) => Item::Constant(c.clone()),
+                Item::Constant(c, column) => Item::Constant(c.clone(), column.clone()),
                 Item::Compute { expr, result_type } => Item::Compute {
                     expr: remap(expr, &swap)?,
                     result_type: result_type.clone(),
@@ -166,11 +167,11 @@ impl<T, I> Path<'_, T, I> {
             if point.positions != [0] {
                 return Ok(None);
             }
-            let filtered = Node::Filter {
+            let filtered = Node::draft(OperatorKind::Filter {
                 input: Box::new(outer_node(Inner::Table(driver))),
                 predicates: physical_expr::ExpressionGroup::predicates(branch.filters.to_vec()),
-            };
-            let hash = Node::Join {
+            });
+            let hash = Node::draft(OperatorKind::Join {
                 outer: Box::new(outer_node(Inner::Table(target))),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: filtered,
@@ -182,8 +183,8 @@ impl<T, I> Path<'_, T, I> {
                     build_left: false,
                 },
                 condition: matches_only(vec![], false),
-            };
-            let lookup = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            });
+            let lookup = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(hash),
                 inner: IndexProbe {
                     table: base,
@@ -192,16 +193,16 @@ impl<T, I> Path<'_, T, I> {
                 outer_slot: self.key,
                 suffix: None,
                 condition: matches_only(vec![link.clone(), guard.clone()], false),
-            });
-            let projected = Node::Projection {
+            }));
+            let projected = Node::draft(OperatorKind::Projection {
                 input: Box::new(lookup),
                 expressions: expressions.clone(),
-            };
-            parts.push(Node::Filter {
+            });
+            parts.push(Node::draft(OperatorKind::Filter {
                 input: Box::new(projected),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![self.condition.predicates[0].clone(), self.eq.clone()]),
-            });
+            }));
         }
-        Ok(Some(Node::Append { children: parts }))
+        Ok(Some(Node::draft(OperatorKind::Append { children: parts })))
     }
 }

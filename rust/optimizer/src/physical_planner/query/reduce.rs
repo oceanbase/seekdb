@@ -15,6 +15,7 @@
 //! Strict equalities on both sides of a binary join reject the NULL
 //! extension. Move them to the join before choosing an access path.
 
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PlanCatalog, RelationIndex};
 use query::{Expr, JoinKind, Predicate};
 
@@ -57,11 +58,11 @@ pub(super) fn install_scan<C: PlanCatalog>(
     let columns = slots.iter().map(|id| {
         columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
     }).collect::<Result<_, _>>()?;
-    let plan = PhysicalPlan { root: Operator::OneRow, output: sql_types::RowLayout::new(columns) };
+    let plan = PhysicalPlan { root: Operator::draft(OperatorKind::OneRow), output: sql_types::RowLayout::new(columns) };
     let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
         else { unreachable!() };
     let Inner::Query(plan) = source else { unreachable!() };
-    plan.root = Operator::Scan { table, access };
+    plan.root = Operator::draft(OperatorKind::Scan { table, access });
     Ok(true)
 }
 
@@ -121,11 +122,11 @@ pub(super) fn unmatched_key<C: PlanCatalog>(
         Inner::Table(table) => table,
         Inner::Query(plan) => {
             let mut node = &plan.root;
-            while let Node::Join { outer, condition, .. } = node {
+            while let Node { kind: OperatorKind::Join { outer, condition, .. }, .. } = node {
                 if condition.left_nulls.is_some() { return Ok(None); }
                 node = outer;
             }
-            let Node::Scan {table,..} = node else { return Ok(None) };
+            let Node { kind: OperatorKind::Scan {table,..}, .. } = node else { return Ok(None) };
             table
         }
     };
@@ -159,10 +160,10 @@ pub(super) fn build_preserved<C: PlanCatalog>(
     Ok(rows*fanout > n || (duplicates > 4. && catalog.estimated_groups(l,id.0)?.is_some_and(|d| d>=n)))
 }
 
-pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
+pub(super) fn null_extend(left: usize, right: Vec<sql_types::ColumnDesc>) -> physical_plan::Projection {
     use physical_plan::{Projection, ProjectionItem};
     let items = (0..left).map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
-        .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
+        .chain(right.into_iter().map(|column| ProjectionItem::Constant(values::ScalarValue::NULL, column)))
         .collect();
     Projection::from_items(items, 0)
 }
@@ -334,17 +335,17 @@ pub(super) fn append_constants<T, I>(
     let Inner::Query(plan) = source else {
         return None;
     };
-    let Operator::Projection {
+    let Operator { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(), Operator::OneRow)
+    if !matches!(input.as_ref(), Operator { kind: OperatorKind::OneRow, .. })
         || !items
             .iter()
-            .all(|i| matches!(i, ProjectionItem::Constant(_)))
+            .all(|i| matches!(i, ProjectionItem::Constant(..)))
     {
         return None;
     }
@@ -722,13 +723,13 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
 /// constants. Build from projected rows so null extension covers them too.
 pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
     use physical_plan::{Operator as Node, Projection, ProjectionItem};
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node else { return false };
-    matches!(**input, Node::Scan { .. })
-        && items.iter().all(|item| matches!(item, ProjectionItem::Constant(_) | ProjectionItem::Forward(_)))
-        && items.iter().any(|item| matches!(item, ProjectionItem::Constant(_)))
+    }, .. } = node else { return false };
+    matches!(**input, Node { kind: OperatorKind::Scan { .. }, .. })
+        && items.iter().all(|item| matches!(item, ProjectionItem::Constant(..) | ProjectionItem::Forward(_)))
+        && items.iter().any(|item| matches!(item, ProjectionItem::Constant(..)))
 }
 
 /// Projection preserves zero rows, even across a second SELECT with a
@@ -736,16 +737,16 @@ pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> 
 pub(super) fn empty_result<T, I>(mut node: &physical_plan::Operator<T, I>) -> bool {
     use physical_plan::Operator as Node;
     use physical_expr::PhysicalExprKind as Kind;
-    while let Node::Projection { input, .. } = node {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = node {
         node = input;
     }
-    let Node::Filter { input, predicates } = node else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = node else {
         return false;
     };
     let [test] = predicates.as_slice() else {
         return false;
     };
-    if !matches!(&**input, Node::OneRow) {
+    if !matches!(&**input, Node { kind: OperatorKind::OneRow, .. }) {
         return false;
     }
     let test = match test.kind() {
@@ -766,14 +767,14 @@ pub(super) fn singleton_prefix<T, I>(
     let Inner::Query(plan) = inner else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: right, .. },
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return None;
     };
-    if !matches!(&**input, Node::OneRow) || !right.iter().all(|i| matches!(i, Item::Constant(_))) {
+    if !matches!(&**input, Node { kind: OperatorKind::OneRow, .. }) || !right.iter().all(|i| matches!(i, Item::Constant(..))) {
         return None;
     }
     prepend_constants(outer,right.len())
@@ -785,11 +786,11 @@ pub(super) fn prepend_constants<T,I>(
     outer:&physical_plan::Operator<T,I>,width:usize,
 )->Option<physical_plan::Projection>{
     use physical_plan::{Operator as Node, Projection, ProjectionItem as Item};
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = outer else {return None};
-    if !matches!(&**input, Node::OneRow) || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
+    }, .. } = outer else {return None};
+    if !matches!(&**input, Node { kind: OperatorKind::OneRow, .. }) || !items.iter().all(|i| matches!(i, Item::Constant(..))) {
         return None;
     }
     let items = items
@@ -906,10 +907,10 @@ pub(super) fn discard_empty_join<T, I>(
         match node {
             // A constant false qualification rejects every row, even
             // when the child still contains scans or preserving joins.
-            Node::Filter { input, predicates } => predicates.iter().find(|test| rejects(test))
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => predicates.iter().find(|test| rejects(test))
                 .or_else(|| proof(input)),
-            Node::Projection { input, .. } => proof(input),
-            Node::Join { outer, inner, condition, .. }
+            Node { kind: OperatorKind::Projection { input, .. }, .. } => proof(input),
+            Node { kind: OperatorKind::Join { outer, inner, condition, .. }, .. }
                 if condition.left_nulls.is_none() && matches!(condition.output, JoinOutput::Matches) => {
                 condition.predicates.iter().find(|test| rejects(test)).or_else(|| proof(outer)).or_else(|| match inner {
                     Inner::Table(_) => None,
@@ -920,12 +921,12 @@ pub(super) fn discard_empty_join<T, I>(
         }
     }
 
-    if matches!(root, Node::Join { .. }) {
+    if matches!(root, Node { kind: OperatorKind::Join { .. }, .. }) {
         if let Some(test) = proof(root) {
             let predicates = physical_expr::ExpressionGroup::predicates(vec![test.clone()]);
             observe(&predicates[0], root);
-            *root = Node::Filter {
-                input: Box::new(Node::OneRow),
+            root.kind = OperatorKind::Filter {
+                input: Box::new(Node::draft(OperatorKind::OneRow)),
                 predicates,
             };
         }

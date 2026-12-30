@@ -25,7 +25,7 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = plan_builder::build_row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
+    Ok(row_store::RowExpression::new(program.retained_bytes(), program.independent(), move |row, notice, relation, calls, owner| {
         let failure = std::cell::RefCell::new(None);
         let dispatch = |function, args: &[values::ScalarValue]| {
             let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;

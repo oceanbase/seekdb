@@ -14,6 +14,7 @@
 
 //! A filter referencing a relation outside an equality chain can be
 //! applied before looking up the middle relation if only its key is used.
+use physical_plan::OperatorKind;
 use super::super::lateral_join::remap;
 use super::*;
 use physical_plan::{IndexSearch, Projection, ProjectionItem as Item, ScanAccess};
@@ -65,12 +66,12 @@ pub(in super::super) fn request(
 }
 
 fn split<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         condition,
         ..
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -118,39 +119,39 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let node = match root {
-        Node::Sort { input, .. } => input.as_mut(),
+        Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_mut(),
         n => n,
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: join,
         predicates: post,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
     let Some((abc, _)) = split(join) else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         condition: cross, ..
-    } = join.as_ref()
+    }, .. } = join.as_ref()
     else {
         return Ok(());
     };
     if !cross.predicates.is_empty() || post.is_empty() {
         return Ok(());
     }
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: abc,
         predicates: local,
-    } = abc
+    }, .. } = abc
     else {
         return Ok(());
     };
@@ -219,11 +220,11 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         if idx.fetch_heap || idx.positions != [0] {
             return Ok(());
         }
-        let filtered = Node::Filter {
+        let filtered = Node::draft(OperatorKind::Filter {
             input: Box::new(outer_node(Inner::Table(right))),
             predicates: physical_expr::ExpressionGroup::predicates(local.clone()),
-        };
-        prefix.push(Node::Join {
+        });
+        prefix.push(Node::draft(OperatorKind::Join {
             outer: Box::new(outer_node(Inner::Table(left))),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered,
@@ -235,8 +236,8 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 build_left: false,
             },
             condition: condition(false),
-        });
-        probes.push(Node::Scan {
+        }));
+        probes.push(Node::draft(OperatorKind::Scan {
             table: middle,
             access: ScanAccess::Secondary {
                 index: idx.storage,
@@ -246,34 +247,34 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                     covered: true,
                 },
             },
-        });
+        }));
     }
     // Both original equalities hold by construction. Keep the external
     // predicate at the one join where all of its arguments are present.
-    let Node::Filter { input: join, .. } = input.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input: join, .. }, .. } = input.as_mut() else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         condition: cross,
         ..
-    } = join.as_mut()
+    }, .. } = join.as_mut()
     else {
         unreachable!()
     };
-    **outer = Node::Append { children: prefix };
+    **outer = Node::draft(OperatorKind::Append { children: prefix });
     cross.predicates = physical_expr::ExpressionGroup::predicates(external);
     cross.reuse = InnerReuse::Materialize;
-    let joined = std::mem::replace(join, Box::new(Node::OneRow));
-    **input = Node::Join {
+    let joined = std::mem::replace(join, Box::new(Node::draft(OperatorKind::OneRow)));
+    **input = Node::draft(OperatorKind::Join {
         outer: joined,
         inner: Inner::Query(Box::new(PhysicalPlan {
-            root: Node::Append { children: probes },
+            root: Node::draft(OperatorKind::Append { children: probes }),
             output: RowLayout::new(columns[x..x + y].to_vec()),
         })),
         method: JoinMethod::NestedLoop { probe: None },
         condition: condition(true),
-    };
+    });
     *items = targets;
     Ok(())
 }
