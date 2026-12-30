@@ -287,7 +287,6 @@ impl Resolver<'_, '_> {
                 assertions,
                 mut notices,
                 atomic,
-                cost,
             },
             refs,
         ) = query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
@@ -416,7 +415,7 @@ impl Resolver<'_, '_> {
                 notices,
                 defaults,
                 atomic,
-                cost: cost.unwrap_or(100.0),
+                cost: p.procost.value(),
                 leakproof: p.proleakproof != 0,
                 strict: p.proisstrict != 0,
                 volatility: p.provolatile,

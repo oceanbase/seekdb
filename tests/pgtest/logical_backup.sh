@@ -34,6 +34,7 @@ COMMENT ON SCHEMA biz IS 'application data';
 CREATE DOMAIN biz.positive AS integer CHECK (VALUE > 0);
 CREATE TYPE biz.state AS ENUM ('pending', 'done');
 CREATE FUNCTION biz.bump(x integer) RETURNS integer LANGUAGE SQL RETURN x + 1;
+ALTER FUNCTION biz.bump(integer) COST 9;
 CREATE FUNCTION biz.bump_value() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     NEW.v := NEW.v + 1;
@@ -74,6 +75,7 @@ SELECT pg_get_userbyid(nspowner),
 FROM pg_namespace WHERE nspname = 'public';
 SELECT obj_description('biz'::regnamespace, 'pg_namespace');
 SELECT id, state FROM biz.names ORDER BY id;
+SELECT procost FROM pg_proc WHERE oid = 'biz.bump(integer)'::regprocedure;
 SELECT biz.bump(qty), "select" = E'tab\there' FROM biz.task WHERE id = 1;
 SELECT qty IS NULL, "select" IS NULL FROM biz.task WHERE id = 2;
 SELECT pg_get_serial_sequence('biz.account','id');
@@ -92,6 +94,7 @@ pg_database_owner|f|t
 application data
 1|pending
 2|pending
+9
 4|t
 t|t
 biz.account_ids

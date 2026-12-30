@@ -1,6 +1,8 @@
 --disable_query_log
 CREATE ROLE total_reader;
 CREATE AGGREGATE total_i4(integer) (SFUNC = int4pl, STYPE = int4);
+--error 42809
+ALTER ROUTINE total_i4(integer) COST 7;
 REVOKE ALL ON FUNCTION total_i4(integer) FROM PUBLIC;
 SET ROLE total_reader;
 --disable_result_log

@@ -1,3 +1,12 @@
+proname	procost
+forbidden	100
+note_value	7
+k	v
+1	shown
+Warnings:
+NOTICE	00000	read shown
+procost
+0.01
 k	v
 1	shown
 Warnings:

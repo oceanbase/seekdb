@@ -15,7 +15,7 @@
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::ObjectLockMode;
-use sql_types::{postgres::routines::Volatility, SqlType};
+use sql_types::{postgres::routines::{RoutineTarget, Volatility}, SqlType};
 
 pub enum FunctionChange<'a> {
     RenameFunction(&'a str),
@@ -190,7 +190,7 @@ impl CatalogEdit<'_> {
             }
         }
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { assertions: def.assertions, cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
+            query::codec::RoutineBody { assertions: def.assertions, result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()
@@ -243,7 +243,7 @@ impl CatalogEdit<'_> {
                 .any(|s| !s.is_empty())
                 .then(|| sql_types::postgres::encode_text_array(names)),
             proisstrict: def.strict.into(),
-            procost: (if language == Oid(12) { 1.0f32 } else { 100.0 }).into(),
+            procost: def.cost.into(),
             prorows: (if def.returns_set { 1000.0f32 } else { 0.0 }).into(),
             protrftypes: None,
             proretset: def.returns_set.into(),
@@ -448,25 +448,11 @@ impl CatalogEdit<'_> {
                 w.change_owned(Some(&old), Some(&next))?;
             }
             FunctionChange::Cost(cost) => {
-                let resolver = self.resolver();
-                let declaration = resolver.load_function(old.clone())?;
-                let bytes = old
-                    .prosqlbody
-                    .as_deref()
-                    .map(str::as_bytes)
-                    .unwrap_or(&old._body);
-                let (mut program, _) =
-                    query::codec::decode_body(bytes, &declaration.args, &resolver)
-                        .map_err(|_| Error::InvalidCatalog)?;
-                program.cost = Some(cost);
-                let (body, _) = query::codec::encode_body(program, &declaration.args, &resolver)
-                    .map_err(|_| Error::InvalidCatalog)?;
-                if old.prosqlbody.is_some() {
-                    next.prosqlbody =
-                        Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?);
-                } else {
-                    next._body = body;
+                if !RoutineTarget::Function.accepts(old.prokind) {
+                    return Err(Error::WrongObjectType);
                 }
+                next.procost = cost.into();
+                if old.procost == next.procost { return Ok(()); }
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Leakproof(leakproof) => {

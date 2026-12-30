@@ -3,7 +3,7 @@ create table gates(k int, v text);
 insert into gates values(1,'shown'),(2,'hidden');
 create view gate as select * from gates where k=1;
 --delimiter //
-create function note_value(anyelement) returns boolean language plpgsql cost 0.01 as $$
+create function note_value(anyelement) returns boolean language plpgsql cost 7 as $$
 begin
   raise notice 'read %', $1;
   return true;
@@ -15,8 +15,12 @@ begin
 end
 $$//
 --delimiter ;
+select proname, procost from pg_proc where proname in ('note_value', 'forbidden') order by proname;
+select * from gate where note_value(v);
+alter function note_value(anyelement) cost 0.01;
 --kill
 --start
+select procost from pg_proc where proname = 'note_value';
 select * from gate where note_value(v);
 alter view gate set (security_barrier=true);
 select * from gate where note_value(v);
