@@ -18,6 +18,10 @@
 use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
 
+/// Maximum view nesting depth enforced consistently across catalog metadata,
+/// query expansion, and writable view resolution.
+pub const MAX_VIEW_DEPTH: usize = 128;
+
 /// Position in a query scope. Each side of a self-join has its own slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RelationIndex(pub usize);

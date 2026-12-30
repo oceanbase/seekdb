@@ -42,10 +42,30 @@ impl Access<'_> {
         kind: &WriteKind,
         rights: Privileges,
         command: ViewCommand,
-        depth: usize,
+        visiting: &mut std::collections::BTreeSet<catalog::Oid>,
     ) -> error::Result<ViewWrite> {
-        if depth >= 64 {
-            return Err(sql_error::unsupported());
+        if !visiting.insert(view.oid()) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_OBJECT_DEFINITION,
+                format!(r#"infinite recursion detected in rules for relation "{}""#, view.name().table),
+            )
+            .into());
+        }
+        struct VisitGuard<'a>(&'a mut std::collections::BTreeSet<catalog::Oid>, catalog::Oid);
+        impl Drop for VisitGuard<'_> {
+            fn drop(&mut self) {
+                self.0.remove(&self.1);
+            }
+        }
+        let oid = view.oid();
+        let _guard = VisitGuard(visiting, oid);
+        let visiting = &mut *_guard.0;
+        if visiting.len() > rewrite::MAX_VIEW_DEPTH {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "view nesting limit exceeded",
+            )
+            .into());
         }
         let denied = |why| WriteView::denied(view.name().table, kind, why, command);
         let event = match kind {
@@ -130,7 +150,9 @@ impl Access<'_> {
                     }
                 }
                 let route = if relation.is_view() {
-                    self.writable_view(relation, kind, rights, command, depth + 1)?
+                    stacker::maybe_grow(256 * 1024, 1024 * 1024, || {
+                        self.writable_view(relation, kind, rights, command, visiting)
+                    })?
                 } else {
                     // ONLY on the named view does not alter its stored FROM.
                     // INSERT and conflict checks always target the parent.

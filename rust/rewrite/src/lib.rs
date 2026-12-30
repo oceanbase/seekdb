@@ -23,8 +23,10 @@ mod write;
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 pub use write::{ViewChecks, ViewFilter, ViewProjection, WriteViewError};
 
+pub use query::MAX_VIEW_DEPTH;
+
 pub enum ViewError {
-    Recursion,
+    Recursion(String),
     Limit,
 }
 
@@ -43,13 +45,19 @@ pub fn expand_views<E>(
         }
         // Only ancestors imply recursion. Siblings may reuse the same view.
         if path.contains(&table.id) {
-            return Err(fail(ViewError::Recursion));
+            return Err(fail(ViewError::Recursion(
+                String::from_utf8_lossy(&table.name).into_owned(),
+            )));
         }
         visited += 1;
-        if path.len() >= 32 || visited > 4096 {
+        if visited > 4096 {
             return Err(fail(ViewError::Limit));
         }
-        resolve(table, path.last().copied())
+        let expanded = resolve(table, path.last().copied())?;
+        if expanded.is_some() && path.len() >= MAX_VIEW_DEPTH {
+            return Err(fail(ViewError::Limit));
+        }
+        Ok(expanded)
     })
 }
 

@@ -557,10 +557,7 @@ impl Session {
                 body.source,
                 crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql,
-                parser::StackBounds {
-                    low: 0,
-                    high: usize::MAX,
-                },
+                crate::statement::stack_bounds(),
             )
             .ok()
             .is_some_and(|p| {
@@ -941,12 +938,16 @@ impl Session {
                     source,
                     crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                     parser::ParseMode::Sql,
-                    parser::StackBounds {
-                        low: 0,
-                        high: usize::MAX,
-                    },
+                    crate::statement::stack_bounds(),
                 )
                 .map_err(|failure| {
+                    if failure.kind == parser::ParseErrorKind::StackLimit {
+                        return Diagnostic::error(
+                            SqlState::PROGRAM_LIMIT_EXCEEDED,
+                            "parser stack limit exceeded",
+                        )
+                        .at_offset(offset + failure.diagnostic.span.start);
+                    }
                     let span = failure.diagnostic.span;
                     let token = source.get(span.start..span.end).unwrap_or_default();
                     let message = if token.is_empty() {

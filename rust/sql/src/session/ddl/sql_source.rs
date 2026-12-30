@@ -424,6 +424,14 @@ impl Session {
         }
         let _restore = Depth(counter, depth);
         counter.set(depth + 1);
-        stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, run)
+        #[cfg(debug_assertions)]
+        const ROUTINE_RED_ZONE: usize = 4 * 1024 * 1024;
+        #[cfg(not(debug_assertions))]
+        const ROUTINE_RED_ZONE: usize = 1024 * 1024;
+        #[cfg(debug_assertions)]
+        const ROUTINE_STACK_SIZE: usize = 12 * 1024 * 1024;
+        #[cfg(not(debug_assertions))]
+        const ROUTINE_STACK_SIZE: usize = 4 * 1024 * 1024;
+        stacker::maybe_grow(ROUTINE_RED_ZONE, ROUTINE_STACK_SIZE, run)
     }
 }

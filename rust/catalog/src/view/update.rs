@@ -301,11 +301,16 @@ fn instead_triggers(reader: Reader<'_>, class: &Class) -> Result<Events> {
     Ok(events)
 }
 
+struct ResolvedWrites {
+    writes: RelationWrites,
+    depth: usize,
+}
+
 /// Memoize shared view chains within a single metadata scan and snapshot.
 #[derive(Default)]
 pub(crate) struct WriteCapabilities {
     include_triggers: bool,
-    relations: BTreeMap<Oid, RelationWrites>,
+    relations: BTreeMap<Oid, ResolvedWrites>,
 }
 
 impl WriteCapabilities {
@@ -317,46 +322,94 @@ impl WriteCapabilities {
     }
 
     pub fn get(&mut self, reader: Reader<'_>, class: &Class) -> Result<&RelationWrites> {
-        self.resolve(reader, class, 0)?;
-        Ok(&self.relations[&class.oid])
+        self.resolve(reader, class)?;
+        Ok(&self.relations[&class.oid].writes)
     }
 
-    fn resolve(&mut self, reader: Reader<'_>, class: &Class, depth: usize) -> Result<()> {
-        if self.relations.contains_key(&class.oid) {
-            return Ok(());
+    fn resolve(&mut self, reader: Reader<'_>, class: &Class) -> Result<()> {
+        struct PendingView {
+            oid: Oid,
+            writes: RelationWrites,
+            columns: Vec<Events>,
+            targets: Vec<Option<u64>>,
+            base_oid: Oid,
         }
-        if depth >= 64 {
-            return Err(Error::UnsupportedView);
-        }
-        let mut writes = RelationWrites::default();
-        if matches!(class.relkind.as_str(), "r" | "p") {
-            writes.events = Events::ALL;
-        } else if class.relkind == "v" && SystemView::from_oid(class.oid).is_none() {
-            writes.triggers = instead_triggers(reader, class)?;
+
+        let mut visiting = std::collections::BTreeSet::new();
+        let mut chain = Vec::new();
+        let mut current = class.clone();
+        loop {
+            if self.relations.contains_key(&current.oid) {
+                break;
+            }
+            let mut writes = RelationWrites::default();
+            if matches!(current.relkind.as_str(), "r" | "p") {
+                writes.events = Events::ALL;
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: 0 });
+                break;
+            }
+            if current.relkind != "v" || SystemView::from_oid(current.oid).is_some() {
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
+                break;
+            }
+            writes.triggers = instead_triggers(reader, &current)?;
             if self.include_triggers {
                 writes.events = writes.triggers;
             }
-            let (query, _) = reader.view_definition(class)?;
-            let mut columns = vec![writes.events; query.projection.len()];
+            let (query, _) = reader.view_definition(&current)?;
+            let columns = vec![writes.events; query.projection.len()];
             let rowid = ViewMapping::rowid_source(reader, &query)?;
-            if let Ok(mapping) = ViewMapping::analyze(query, rowid) {
-                let base = reader.require::<Class>(mapping.source.id)?;
-                self.resolve(reader, &base, depth + 1)?;
-                let source = &self.relations[&base.oid];
-                // DELETE only needs a writable source, even if every
-                // projected column is an expression.
-                writes.events.0 |= source.events.0 & Events::DELETE;
-                for (column, field) in columns.iter_mut().zip(mapping.columns) {
-                    if let Ok(id) = field.target {
-                        column.0 |= source.column(id).0;
-                    }
-                    column.0 |= source.events.0 & Events::DELETE;
-                    writes.events.0 |= column.0;
-                }
+            let Ok(mapping) = ViewMapping::analyze(query, rowid) else {
+                writes.columns = Some(columns);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
+                break;
+            };
+            let base_oid = mapping.source.id;
+            // A cyclic view chain (e.g. lock_view2 <-> lock_view3) is not
+            // automatically updatable and must not fail metadata scans.
+            if base_oid == current.oid || visiting.contains(&base_oid) {
+                writes.columns = Some(columns);
+                self.relations.insert(current.oid, ResolvedWrites { writes, depth: usize::MAX });
+                break;
             }
-            writes.columns = Some(columns);
+            let targets = mapping.columns.into_iter().map(|field| field.target.ok()).collect();
+            let base = reader.require::<Class>(base_oid)?;
+            visiting.insert(current.oid);
+            chain.push(PendingView {
+                oid: current.oid,
+                writes,
+                columns,
+                targets,
+                base_oid,
+            });
+            current = base;
         }
-        self.relations.insert(class.oid, writes);
+
+        while let Some(mut frame) = chain.pop() {
+            let depth = match self.relations.get(&frame.base_oid) {
+                Some(source) => {
+                    let depth = source.depth.saturating_add(1);
+                    // Match rewrite::expand_views and writable_view so metadata
+                    // stays consistent regardless of cache warm-up or OID order.
+                    if depth <= query::MAX_VIEW_DEPTH {
+                        // DELETE only needs a writable source, even if every
+                        // projected column is an expression.
+                        frame.writes.events.0 |= source.writes.events.0 & Events::DELETE;
+                        for (column, target) in frame.columns.iter_mut().zip(frame.targets) {
+                            if let Some(id) = target {
+                                column.0 |= source.writes.column(id).0;
+                            }
+                            column.0 |= source.writes.events.0 & Events::DELETE;
+                            frame.writes.events.0 |= column.0;
+                        }
+                    }
+                    depth
+                }
+                None => usize::MAX,
+            };
+            frame.writes.columns = Some(frame.columns);
+            self.relations.insert(frame.oid, ResolvedWrites { writes: frame.writes, depth });
+        }
         Ok(())
     }
 }

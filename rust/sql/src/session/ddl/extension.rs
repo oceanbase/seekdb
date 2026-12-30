@@ -69,16 +69,20 @@ impl ::ddl::host::Package for Package<'_> {
     ) -> error::Result<()> {
         let script = self.control.script(self.name)?;
         let settings = self.settings;
-        let bounds = || parser::StackBounds {
-            low: 0,
-            high: usize::MAX,
-        };
+        let bounds = crate::statement::stack_bounds;
         let splits = parser::split_sql(
             &script,
             crate::statement::postgres_mode(settings),
             false,
             bounds(),
         );
+        if splits.error_kind == parser::ParseErrorKind::StackLimit {
+            return Err(Diagnostic::error(
+                SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "parser stack limit exceeded",
+            )
+            .into());
+        }
         if splits.failed {
             return Err(sql_error::syntax());
         }

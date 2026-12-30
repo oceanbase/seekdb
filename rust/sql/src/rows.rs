@@ -637,7 +637,8 @@ impl Access<'_> {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
             if let Some(kind) = kind.filter(|_| relation.is_view()) {
-                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0)?;
+                let mut visiting = std::collections::BTreeSet::new();
+                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, &mut visiting)?;
                 if let Some(children) = descendants {
                     children.extend(route.children);
                 } else if !route.children.is_empty() {
