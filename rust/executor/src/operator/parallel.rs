@@ -25,7 +25,7 @@ use values::{RowAccess, ScalarValue};
 
 type Row = Vec<ScalarValue>;
 
-use crate::operator::reader::{Invocation, WorkerIo};
+use crate::operator::reader::Invocation;
 
 /// Combine adjacent planned ranges when fewer workers are available.
 /// Keep both unbounded tails and use exactly the same split for every scan.
@@ -315,9 +315,7 @@ pub(super) fn gather<R: StatementReader>(
             }
         })
     };
-    let io = R::worker_io();
     std::thread::scope(|scope| {
-        let io = &io;
         let _stop = crate::operator::query::StopWorkers(&stop);
         let mut streams = Vec::new();
         for (number, range) in ranges().enumerate() {
@@ -326,7 +324,6 @@ pub(super) fn gather<R: StatementReader>(
             let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let _io = io.enter();
                     let participant = worker_context(number);
                     let result = super::streams::with_context(participant, None, |eval, memory| {
                         let mut source = open(range, Some(number))?;
@@ -430,9 +427,7 @@ fn build_keys<R: StatementReader, V: Default + Send>(
         }
         Ok(())
     };
-    let io = R::worker_io();
     std::thread::scope(|scope| -> Result<(), R::Error> {
-        let io = &io;
         let mut workers = Vec::new();
         let build = &build;
         for (number, range) in ranges.enumerate() {
@@ -441,7 +436,6 @@ fn build_keys<R: StatementReader, V: Default + Send>(
                     .name("sql-parallel-hash".into())
                     .stack_size(4 << 20)
                     .spawn_scoped(scope, move || {
-                        let _io = io.enter();
                         let metrics = control.worker_metrics(number);
                         build(range, metrics.as_ref().map_or(control, |m| control.with_metrics(m)))
                     })

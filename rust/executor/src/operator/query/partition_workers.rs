@@ -47,9 +47,7 @@ pub(super) fn gather<R: StatementReader>(
     let stop = AtomicBool::new(false);
     let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let worker_control = control.participant(workers + 1).without_workers().with_cancellation_probe(&interrupted);
-    let io = R::worker_io();
     let result = std::thread::scope(|scope| {
-        let io = &io;
         let retry = &retry;
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
@@ -60,7 +58,6 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let _io = io.enter();
                     let (budget, exhausted) = if private_count {
                         let (budget, exhausted) = memory.private_count_worker(workers + 1, worker_control);
                         (Some(budget), Some(exhausted))

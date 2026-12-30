@@ -216,16 +216,17 @@ impl<'a> Analysis<'a> {
             }
             Ok(())
         });
-        let worker_launched = functions.run_read(plan, self.values, control, mode, deliver)?;
+        let worker_reads = functions.run_read(plan, self.values, control, mode, deliver)?;
         if let (Some(summary), Some(receiver)) = (&mut self.summary, receiver) {
             summary.serialization = receiver.metrics;
         }
         Summary::executed(&mut self.summary, execution);
         self.reads += start.elapsed();
+        self.reads += BufferReads(worker_reads.unwrap_or_default());
         self.pending.append(checks.into_inner());
         Ok((
             rows,
-            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_launched), delivered)),
+            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_reads.is_some()), delivered)),
         ))
     }
 }

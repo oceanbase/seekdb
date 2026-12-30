@@ -1402,19 +1402,7 @@ struct WorkerRead<'a> {
     locator_offset: i64,
 }
 
-struct WorkerIo(engine::WorkerIo);
-
-impl executor::WorkerIo for WorkerIo {
-    fn enter(&self) -> impl Sized + '_ {
-        self.0.enter()
-    }
-}
-
 impl PartitionedReader for Access<'_> {
-    fn worker_io() -> impl executor::WorkerIo {
-        WorkerIo(engine::WorkerIo::new())
-    }
-
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> {
         let instance = self.instance;
         let path = self.path;

@@ -16,7 +16,7 @@
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::session) struct BufferReads(u64);
+pub(in crate::session) struct BufferReads(pub(super) u64);
 
 impl BufferReads {
     pub(in crate::session) fn snapshot() -> Self {

@@ -34,7 +34,7 @@ pub mod statistics;
 pub mod tmp_file;
 
 pub use block_file::{
-    merge_worker_reads, thread_block_reads,
+    thread_block_reads,
     BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, CacheUsage, SpaceBudget, UnmarkedBlockFile,
 };

@@ -294,7 +294,7 @@ impl<'a> Calls<'a> {
     }
 
     /// Deliver batches through the same execution path for SELECT and ANALYZE.
-    /// Return whether a single-copy worker ran the plan.
+    /// Return the block count only when a single-copy worker ran the plan.
     pub(super) fn run_read(
         &self,
         plan: &super::ReadPlan,
@@ -302,16 +302,16 @@ impl<'a> Calls<'a> {
         control: ExecContext<'_>,
         mode: super::parallel::Mode,
         mut deliver: Option<impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>>,
-    ) -> error::Result<bool> {
+    ) -> error::Result<Option<u64>> {
         use super::parallel::Mode;
 
         let limit = super::output_batch_size(plan, self.access)?;
         if let Mode::SingleCopy = mode {
-            if let Some(batch) =
+            if let Some((batch, reads)) =
                 self.session.gather(self.access, plan, parameters, control)?
             {
                 if let Some(deliver) = &mut deliver { deliver(batch)?; }
-                return Ok(true);
+                return Ok(Some(reads));
             }
         }
         let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
@@ -329,7 +329,7 @@ impl<'a> Calls<'a> {
                 Ok(())
             })
         })?;
-        Ok(false)
+        Ok(None)
     }
 
     pub(super) fn evaluate<T>(

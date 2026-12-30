@@ -32,7 +32,7 @@ mod reader;
 pub use reader::{
     BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats, WindowStats,
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
-    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader, WorkerIo, WorkerReservation,
+    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader, WorkerReservation,
 };
 
 mod gather;

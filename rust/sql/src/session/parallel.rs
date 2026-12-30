@@ -139,7 +139,7 @@ impl Session {
         plan: &ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
-    ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
+    ) -> error::Result<Option<(Vec<Vec<ScalarValue>>, u64)>> {
         control.check()?;
         // Single-copy debug plans also fall back to the leader if no worker
         // can launch. Preserve the planned Gather for EXPLAIN.
@@ -161,11 +161,9 @@ impl Session {
         let state = self.state.worker_snapshot();
         let timestamp = self.transaction_timestamp;
         let disconnected = self.disconnected.clone();
-        let io = engine::WorkerIo::new();
         // Only the leader owns the transaction, temporary namespace and connection
         // registration. The worker borrows the owner until its one result is joined.
         std::thread::scope(|scope| {
-            let io = &io;
             let worker = std::thread::Builder::new()
                 .name("sql-single-copy".into())
                 .stack_size(4 * 1024 * 1024)
@@ -177,10 +175,12 @@ impl Session {
                     session.settings = settings;
                     session.transaction_timestamp = timestamp;
                     session.worker = Some(context);
-                    let _timing = io.enter();
                     let metrics = control.worker_metrics(0);
                     let control = metrics.as_ref().map_or(control, |m| control.with_metrics(m));
-                    let result = session.run_copy(owner, plan, parameters, control.without_workers());
+                    let start = engine::thread_block_reads();
+                    let result = session
+                        .run_copy(owner, plan, parameters, control.without_workers())
+                        .map(|batch| (batch, engine::thread_block_reads().wrapping_sub(start)));
                     (result, session.notices.take())
                 });
             // As in nodeGather, only failure to launch permits leader execution.

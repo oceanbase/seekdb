@@ -28,10 +28,7 @@ pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
-mod block_reads;
-pub use block_reads::WorkerIo;
-
-/// Number of blocks read by the calling thread and its joined workers.
+/// Number of physical block reads completed by the calling thread.
 pub fn thread_block_reads() -> u64 {
     storage::io::thread_block_reads()
 }

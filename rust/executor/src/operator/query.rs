@@ -181,7 +181,7 @@ use crate::operator::projection::filter;
 use crate::operator::retrieval::{AnnScan, FulltextScan};
 use crate::operator::{
     with_partitions, BatchSource, Cursor, ExecContext, IndexReader, PartitionReader, ReadInterruption, Scan,
-    ScanBounds, StatementReader, WorkerIo,
+    ScanBounds, StatementReader,
 };
 
 pub(super) type Pull<'a, E> = dyn FnMut(NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> + 'a;
@@ -1664,7 +1664,6 @@ fn scan<R: StatementReader>(
             }
             with_partitions(
                 crate::operator::parallel::worker_ranges(partitions, workers.count()),
-                R::worker_io(),
                 open,
                 R::worker_unavailable,
                 |rows| send_rows(rows, run),

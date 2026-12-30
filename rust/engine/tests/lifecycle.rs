@@ -97,43 +97,6 @@ fn flush(db: &DatabaseStore, id: TabletId) {
     test_support::flush(db, id, Some(NonZeroUsize::MAX));
 }
 
-#[test]
-fn buffer_reads_include_worker_pages_only_after_join() {
-    use storage::io::{BlockConfig, FileSize, GrowthPolicy, UnmarkedBlockFile};
-    let dir = tempdir().unwrap();
-    let config = BlockConfig {
-        block_size: 16384,
-        initial_size: FileSize::Bytes(32768),
-        direct_io: false,
-        punch_holes: false,
-    };
-    let file = UnmarkedBlockFile::open(
-        &dir.path().join("blocks"), config, Default::default(),
-        file_io::DirectoryDurability::Required, &mut Default::default(),
-    ).unwrap().finish_marking().unwrap();
-    let policy = GrowthPolicy { max_bytes: 32768, next_bytes: 0 };
-    let (id, _hold) = file.allocate_owned(policy, Default::default()).unwrap();
-    let region = file.region(id, 0..config.block_size).unwrap();
-    let offset = 8191 - id.offset() % 8192;
-    let blocks = engine::thread_block_reads();
-    region.write_at(b"ab", offset).result.unwrap();
-    assert!(region.read_at(&mut [0], config.block_size).result.is_err());
-    region.read_at(&mut [], offset).result.unwrap();
-    assert_eq!(engine::thread_block_reads(), blocks);
-    let workers = engine::WorkerIo::new();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let _reads = workers.enter();
-            let mut bytes = [0; 2];
-            region.read_at(&mut bytes, offset).result.unwrap();
-            assert_eq!(&bytes, b"ab");
-        });
-    });
-    assert_eq!(engine::thread_block_reads(), blocks);
-    drop(workers);
-    assert_eq!(engine::thread_block_reads() - blocks, 2);
-}
-
 // Use the same create-if-empty policy as startup. A strict reopen alone
 // would not catch a damaged instance being mistaken for a new one.
 fn reject_missing(root: &Path, relative: &str) {

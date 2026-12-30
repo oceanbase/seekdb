@@ -6,3 +6,7 @@ compact_default	disabled
 t	t
 planning	no_timings
 t	t
+launched	reads
+1	t
+launched	reads
+0	t

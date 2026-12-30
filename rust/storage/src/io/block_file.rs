@@ -1412,15 +1412,10 @@ thread_local! {
 }
 
 /// Cumulative 8 KiB page accesses through block regions on the calling
-/// thread and its joined workers. Subtract statement snapshots to exclude
+/// thread. Subtract snapshots around synchronous execution to exclude
 /// concurrent requests, writes, and maintenance work.
 pub fn thread_block_reads() -> u64 {
     BLOCK_READS.with(std::cell::Cell::get)
-}
-
-/// Include completed worker scans in the statement's block count.
-pub fn merge_worker_reads(blocks: u64) {
-    BLOCK_READS.with(|n| n.set(n.get().wrapping_add(blocks)));
 }
 
 impl Drop for RegionLease {

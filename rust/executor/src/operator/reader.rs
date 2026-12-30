@@ -693,19 +693,8 @@ pub trait PartitionReader: Sync {
     fn open(&self, keys: RangeInclusive<i64>) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;
 }
 
-/// The reader owns the thread-local counters. Keep the collector on the
-/// leader and hold one guard for the lifetime of each worker.
-pub trait WorkerIo: Sync {
-    fn enter(&self) -> impl Sized + '_;
-}
-
-impl WorkerIo for () {
-    fn enter(&self) -> impl Sized + '_ {}
-}
-
 pub trait PartitionedReader: IndexReader {
     fn worker_unavailable() -> Self::Error;
-    fn worker_io() -> impl WorkerIo {}
 
     /// Construct a worker-local reader on the calling statement's snapshot.
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
