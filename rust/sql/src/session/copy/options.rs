@@ -14,7 +14,7 @@
 
 use parser::{Node, NodeKind};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::Encoding;
+use sql_types::postgres::{DateStyle, Encoding};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -86,6 +86,7 @@ pub(super) struct Options {
     pub force_not_null: Columns,
     pub encoding: Encoding,
     pub bytea_escape: bool,
+    pub date_style: DateStyle,
 }
 
 fn invalid(message: impl Into<String>) -> error::Error {
@@ -243,6 +244,7 @@ impl Options {
             // Binary send/receive functions use the client encoding for text fields.
             encoding: session.copy_encoding(if binary { None } else { raw("encoding") })?,
             bytea_escape: session.bytea_output() == "escape",
+            date_style: DateStyle::parse(session.date_style()),
         })
     }
 }

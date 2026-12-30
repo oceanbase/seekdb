@@ -13,3 +13,45 @@ INSERT INTO pending_item VALUES(1,'b',NULL,9) ON CONFLICT (k) WHERE done IS NULL
 INSERT INTO pending_item VALUES(2,'a',NULL,9) ON CONFLICT (id) DO UPDATE SET n=excluded.n WHERE false;
 SELECT id,k,done,n FROM pending_item ORDER BY id;
 DROP TABLE pending_item;
+
+-- A prepared target retains its time zone. Fresh SQL must match the same instants.
+SET TIME ZONE 'Asia/Shanghai';
+CREATE TABLE booking_upsert(id int, starts_at timestamptz, n int);
+CREATE UNIQUE INDEX booking_window ON booking_upsert(id)
+  WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange;
+INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:10+08',1);
+INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:20+08',2)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO NOTHING RETURNING n;
+PREPARE update_booking AS INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',3)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO UPDATE SET n=excluded.n RETURNING n;
+SET TIME ZONE 'UTC';
+EXECUTE update_booking;
+DEALLOCATE update_booking;
+--error 42P10
+INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',4)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO NOTHING;
+INSERT INTO booking_upsert VALUES (1,'2024-01-01 01:00+00',5)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 00:00,2024-01-01 01:00)'::tstzrange
+  DO NOTHING;
+SELECT id,n FROM booking_upsert ORDER BY n;
+-- The guard and assignment keep the same literal settings as the arbiter.
+SET TIME ZONE 'Asia/Shanghai';
+PREPARE guard_booking(int) AS INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',$1)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO UPDATE SET n=excluded.n WHERE EXISTS
+    (SELECT 1 WHERE '2024-01-01 00:15+00'::timestamptz <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange)
+  RETURNING n;
+PREPARE project_booking AS INSERT INTO booking_upsert VALUES (1,'2024-01-01 08:30+08',7)
+  ON CONFLICT (id) WHERE starts_at <@ '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange
+  DO UPDATE SET n=(SELECT CASE WHEN '2024-01-01 00:15+00'::timestamptz <@
+    '[2024-01-01 08:00,2024-01-01 09:00)'::tstzrange THEN 7 ELSE 8 END) RETURNING n;
+SET TIME ZONE 'UTC';
+EXECUTE guard_booking(6);
+EXECUTE project_booking;
+DEALLOCATE guard_booking;
+DEALLOCATE project_booking;
+DROP TABLE booking_upsert;
+RESET TIME ZONE;

@@ -103,7 +103,7 @@ pub fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Ordering> {
 pub fn calendar_text(
     text: &str, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
 ) -> Option<String> {
-    if oid != Oid::TIMESTAMPTZ_ARRAY && matches!(style, DateStyle::Iso) {
+    if matches!(oid, Oid::DATE_ARRAY | Oid::TIMESTAMP_ARRAY) && matches!(style, DateStyle::Iso) {
         return Some(text.to_owned());
     }
     let mut array = Array::parse(text, oid)?;
@@ -114,13 +114,12 @@ pub fn calendar_text(
 pub fn format_calendar_elements(
     array: &mut Array, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
 ) -> Option<()> {
+    let element = oid.array_element()?;
     for item in array.elements.iter_mut().flatten() {
-        *item = match oid {
-            Oid::DATE_ARRAY => date_value(item)?.text(style),
-            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => crate::text_output::timestamp_output(
-                timestamp_micros(item)?, oid == Oid::TIMESTAMPTZ_ARRAY, style, &zone_at,
-            )?,
-            _ => return None,
+        *item = if element.is_calendar_range() {
+            crate::text_output::calendar_range(item, element, style, &zone_at)?
+        } else {
+            crate::text_output::calendar_item(item, element, style, &zone_at)?
         };
     }
     Some(())

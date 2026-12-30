@@ -289,7 +289,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             members.render_array(&mut array).ok_or(Error::InvalidText)?;
         }
         let ty = declaration.domain_array_storage().unwrap_or(ty);
-        if ty.is_calendar_array() {
+        if ty.is_calendar_array() || ty.is_calendar_range_or_array() {
             let services = call.context().services;
             values::array::format_calendar_elements(&mut array, ty, services.date_style(),
                 |s| values::text_output::zone_at(services.time_zone()?, s)).ok_or(Error::InvalidTemporal)?;

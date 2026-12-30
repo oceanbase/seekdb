@@ -1,0 +1,129 @@
+--disable_query_log
+CREATE TABLE range_scan (id int, r int4range, m int4multirange);
+INSERT INTO range_scan VALUES
+  (1, '[1,4)', '{[1,4),[9,11)}'), (2, '[4,8)', '{[4,8)}'),
+  (3, 'empty', '{}'), (4, NULL, NULL);
+CREATE INDEX range_scan_r ON range_scan USING gist (r);
+CREATE INDEX range_scan_m ON range_scan USING gist (m);
+--error 0A000
+CREATE INDEX range_bad ON range_scan USING spgist (m);
+--kill
+--start
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT r FROM range_scan WHERE r && '[2,3)'::int4range;
+EXPLAIN (COSTS OFF) SELECT r FROM range_scan WHERE r && int4range(1,2);
+SELECT r FROM range_scan WHERE r && int4range(1,2);
+EXPLAIN (COSTS OFF) SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id, r FROM range_scan WHERE r -|- '[4,8)'::int4range FOR KEY SHARE;
+SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id FROM range_scan WHERE m @> '{[1,2),[9,10)}'::int4multirange;
+SELECT id FROM range_scan WHERE m = '{}'::int4multirange;
+UPDATE range_scan SET r = '[12,14)', m = '{[12,14)}' WHERE id = 2;
+SELECT id FROM range_scan WHERE m && '{[5,6)}'::int4multirange;
+SELECT id FROM range_scan WHERE r && '[13,14)'::int4range;
+-- Index-only range scans must restore the original bound scales.
+CREATE TABLE range_prices (r numrange, m nummultirange);
+INSERT INTO range_prices VALUES ('[1.00,2.000)', '{[1.00,2.000),[3.000,4.000)}');
+CREATE INDEX prices_r ON range_prices USING gist (r);
+CREATE INDEX prices_m ON range_prices USING gist (m);
+SELECT r AS range_scale FROM range_prices WHERE r && '[1,2)'::numrange;
+SELECT m AS multi_scale FROM range_prices WHERE m && '{[3,4)}'::nummultirange;
+DROP TABLE range_prices;
+RESET enable_seqscan;
+DROP TABLE range_scan;
+
+-- Key equality ignores scale but retains array bounds and the original display.
+create table range_keys (r numrange[] unique, m nummultirange[] unique);
+insert into range_keys values (array[numrange(1.00,2.000),null], array['{[1.00,2.0),[4.00,5)}'::nummultirange]);
+--error 23505
+insert into range_keys (r) values (array[numrange(1,2),null]);
+--error 23505
+insert into range_keys (m) values (array['{[1,2),[4,5)}'::nummultirange]);
+insert into range_keys (r) values ('[0:1]={"[1,2)",NULL}');
+set enable_seqscan = off;
+select r as range_array_scale from range_keys where r = array[numrange(1,2),null];
+select m as multi_array_scale from range_keys where m = array['{[1,2),[4,5)}'::nummultirange];
+reset enable_seqscan;
+select count(*) as distinct_shapes from range_keys;
+drop table range_keys;
+create table range_dupes (r numrange[]);
+insert into range_dupes values (array[numrange(1,2)]), (array[numrange(1.0,2.00)]);
+--error 23505
+create unique index concurrently range_dupes_idx on range_dupes(r);
+select indisvalid from pg_index where indexrelid = 'range_dupes_idx'::regclass;
+drop table range_dupes;
+
+-- Fold text bounds in the same session as ordinary input and row updates.
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, DMY';
+create table calendar_slots(id int, at_time timestamptz, during tstzrange, day_value date);
+insert into calendar_slots values
+  (1, '2024-01-20 01:00+08', '[2024-01-20 01:00+08,2024-01-20 01:15+08)', '2024-02-02'),
+  (2, '2024-01-20 09:00+08', '[2024-01-20 09:00+08,2024-01-20 09:15+08)', '2024-01-03');
+select id as selected from calendar_slots
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+select id as ordered_date from calendar_slots
+where '[01/02/2024,03/02/2024)'::daterange @> day_value order by id;
+select id as multi_match from calendar_slots
+where '{[2024-01-20 00:00,2024-01-20 02:00)}'::tstzmultirange @> at_time;
+select id as overlap from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+create index calendar_during on calendar_slots using gist (during);
+set enable_seqscan = off;
+explain (costs off) select id from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+select id as indexed from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+reset enable_seqscan;
+update calendar_slots set day_value = date '2024-03-01'
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange returning id as updated;
+set time zone 'UTC';
+select id as utc_match from calendar_slots
+where at_time <@ '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+-- Literals keep the settings at PREPARE. Text parameters use EXECUTE's settings.
+prepare match_slot as select id as prepared_match from calendar_slots
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange;
+prepare mark_slot as update calendar_slots set day_value = date '2024-04-01'
+where during && '[2024-01-20 00:00,2024-01-20 02:00)'::tstzrange returning id as prepared_update;
+prepare slot_date as select lower('[01/02/2024,03/04/2024)'::daterange) as prepared_date;
+prepare slot_param(text) as select id as runtime_match from calendar_slots where during && $1::tstzrange;
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, MDY';
+set enable_seqscan = off;
+execute match_slot;
+execute mark_slot;
+execute slot_date;
+execute slot_param('[2024-01-20 00:00,2024-01-20 02:00)');
+reset enable_seqscan;
+deallocate match_slot;
+deallocate mark_slot;
+deallocate slot_date;
+deallocate slot_param;
+drop table calendar_slots;
+reset datestyle;
+reset timezone;
+
+-- DDL range bounds use the time zone and date order at definition time.
+set time zone 'Asia/Shanghai';
+set datestyle = 'ISO, DMY';
+create table range_bookings (
+  id int, starts_at timestamptz,
+  early boolean generated always as
+    (starts_at <@ '[01/02/2024 00:00,01/02/2024 01:00)'::tstzrange) stored
+);
+alter table range_bookings add constraint booking_day
+  check (starts_at <@ '[01/02/2024 00:00,02/02/2024 00:00)'::tstzrange);
+create unique index one_early_booking on range_bookings(id)
+  where starts_at <@ '[01/02/2024 00:00,01/02/2024 01:00)'::tstzrange;
+set time zone 'UTC';
+set datestyle = 'ISO, MDY';
+insert into range_bookings values (1, '2024-01-31 16:30+00');
+--error 23514
+insert into range_bookings values (2, '2024-01-02 00:30+00');
+--error 23505
+insert into range_bookings values (1, '2024-01-31 16:45+00');
+insert into range_bookings values (1, '2024-01-31 17:00+00');
+select id, starts_at, early from range_bookings order by starts_at;
+drop table range_bookings;
+reset datestyle;
+reset timezone;

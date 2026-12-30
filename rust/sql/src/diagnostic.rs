@@ -211,6 +211,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.hint = Some(format!("Set the privileges of the {owner} type instead."));
                 return Ok(report);
             }
+            Catalog::MultirangeNameExists(_, range) => {
+                let mut report = Diagnostic::error(SqlState::DUPLICATE_OBJECT, catalog.to_string());
+                report.detail = Some(format!(r#"Failed while creating a multirange type for type "{range}"."#));
+                report.hint = Some(r#"You can manually specify a multirange type name using the "multirange_type_name" attribute."#.into());
+                return Ok(report);
+            }
             Catalog::ConflictingTypeName(name, ns) => {
                 let mut report = catalog_report(catalog, SqlState::UNIQUE_VIOLATION);
                 report.detail = Some(format!("Key (typname, typnamespace)=({name}, {}) already exists.", ns.0));
@@ -871,8 +877,20 @@ pub(crate) fn write_failure(
                 if visible || matches!(details, RowDetails::All) {
                     if let Some(index) = table.index_for_tablet(tablet) {
                         let columns = index.exclusion_fields.join(", ");
+                        let key = |fields: &[String]| {
+                            let Some(slots) = &slots else { return exclusion_key(&columns, fields) };
+                            let mut fields = fields.to_vec();
+                            for (field, &slot) in fields.iter_mut().zip(slots) {
+                                let oid = table.codec().columns()[slot].column_type.sql_type.oid();
+                                if oid != sql_types::Oid::TS_RANGE { continue; }
+                                if let Some(text) = values::text_output::calendar_text(field, oid, style, None) {
+                                    *field = text;
+                                }
+                            }
+                            exclusion_key(&columns, &fields)
+                        };
                         report.detail = Some(format!("Key {} conflicts with existing key {}.",
-                            exclusion_key(&columns, attempted), exclusion_key(&columns, existing)));
+                            key(attempted),key(existing)));
                     }
                 }
             } else if let Some(slots) = slots.filter(|_| visible) {

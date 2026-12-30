@@ -214,6 +214,7 @@ pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: physi
 
 pub(super) fn input_value(
     field: &super::Field, resolver: catalog::Resolver<'_, '_>, data: Option<Vec<u8>>,
+    context: Option<&sql_function::FunctionContext<'_>>,
 ) -> error::Result<ScalarValue> {
     let Some(data) = data else { return Ok(ScalarValue::NULL) };
     let text = String::from_utf8(data).ok().filter(|s| !s.contains('\0'))
@@ -224,7 +225,13 @@ pub(super) fn input_value(
         return Ok(ScalarValue::named_enum(base, member).map_err(physical_expr::Error::from)?);
     }
     let ty = field.ty.display_name();
-    physical_expr::postgres_input(text.clone(), field.ty, base.typmod()).map_err(|error| match error {
+    let converted = if field.ty.is_calendar_range_or_array() {
+        sql_function::conversion::input_value(context, text.clone(), base)
+            .map_err(physical_expr::Error::from)
+    } else {
+        physical_expr::postgres_input(text.clone(), field.ty, base.typmod())
+    };
+    converted.map_err(|error| match error {
         physical_expr::Error::Function(report) => error::Error::from(*report),
         _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
             format!(r#"invalid input syntax for type {ty}: "{text}""#)).into(),
@@ -286,7 +293,7 @@ fn parse(
             diagnostic.context = Some(format!(", column {}: {}", name(), input_description(raw)));
             diagnostic
         };
-        let converted = input_value(field, resolver, data).and_then(|value| {
+        let converted = input_value(field, resolver, data, Some(&eval.functions)).and_then(|value| {
             check_input(field, &value, eval)?;
             Ok(value)
         });
@@ -391,7 +398,8 @@ pub(super) fn write_header<'a>(
 }
 
 pub(super) fn write_row(
-    fields: &[super::Field], options: &Options, row: &[ScalarValue], output: &mut impl Write,
+    fields: &[super::Field], options: &Options, clock: &crate::StatementClock,
+    row: &[ScalarValue], output: &mut impl Write,
 ) -> error::Result<()> {
     for (i, field) in fields.iter().enumerate() {
         if i != 0 { output.write_all(&[options.delimiter])?; }
@@ -406,6 +414,10 @@ pub(super) fn write_row(
         } else if field.logical.base_type().is_named_enum() {
             value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())
                 .map_err(physical_expr::Error::from)?.to_owned()
+        } else if field.ty.is_calendar_range_or_array() {
+            let bytes = value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            values::text_output::calendar_text(std::str::from_utf8(bytes)?, field.ty,
+                options.date_style, Some(clock)).ok_or_else(sql_error::invalid_row)?
         } else {
             physical_expr::type_output(value, field.ty)?
         };

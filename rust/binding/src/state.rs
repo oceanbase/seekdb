@@ -25,15 +25,24 @@ use sql_types::{SqlType, Oid};
 pub enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
-    /// Rebind under fresh catalog locks while keeping the input context of Parse.
-    Bound(&'a [Option<SqlType>], &'a dyn crate::TemporalConverter),
+    /// Keep literal input across rewrites and rebinds. None still forbids placeholders.
+    Bound(Option<&'a [Option<SqlType>]>, &'a dyn crate::TemporalConverter),
 }
 
 impl<'a> Parameters<'a> {
+    /// A rewritten statement has new parameter slots but keeps the input settings of Parse.
+    pub fn with_types(self, types: &'a [Option<SqlType>]) -> Self {
+        match self {
+            Self::Bound(_, input) => Self::Bound(Some(types), input),
+            _ => Self::Prepared(types),
+        }
+    }
+
     pub fn types(self) -> Option<&'a [Option<SqlType>]> {
         match self {
             Self::Simple => None,
-            Self::Prepared(types) | Self::Bound(types, _) => Some(types),
+            Self::Prepared(types) => Some(types),
+            Self::Bound(types, _) => types,
         }
     }
 }
@@ -244,6 +253,14 @@ impl crate::catalog::Builtins for Binder<'_> {
 impl FunctionCatalog for Binder<'_> {
     fn range_subtype(&self, oid: Oid) -> error::Result<Option<Oid>> {
         Ok(self.resolver.range_subtype(oid)?)
+    }
+
+    fn multirange_type(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.multirange_type(oid)?)
+    }
+
+    fn multirange_owner(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.multirange_owner(oid)?)
     }
 
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>> {

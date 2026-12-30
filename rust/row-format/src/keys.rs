@@ -144,6 +144,27 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 }
 
 impl IndexTarget {
+    /// Restore a single ascending range key, including expression keys with
+    /// no matching column in the heap tuple.
+    pub fn range_key(
+        &self, codec: &RowCodec, key: &[u8], payload: &[u8], ty: &sql_types::SqlType,
+    ) -> Result<ScalarValue, Error> {
+        if ty.oid().range_family().is_none() || self.encoding != super::IndexEncoding::Tuple ||
+            self.parts.len() != 1 || self.key_format(0).order != KeyOrder::default() {
+            return Err(Error::InvalidRow);
+        }
+        let mut field = ScalarValue::NULL;
+        let mut encoded = key;
+        component::restore(&mut encoded, ty, &mut field)?;
+        // Like CoveringKey, restore display information from the payload.
+        // Expression keys are used only for probing and have no column image.
+        if matches!(&self.parts[0], KeyPart::Column(_, format) if format.needs_image()) {
+            let (_, mut image) = split_locator(codec.compact_primary(), key, payload)?;
+            component::complete(ty, &mut field, &mut image)?;
+        }
+        Ok(field)
+    }
+
     /// Use the bound key's collation for both expression and column indexes.
     pub fn key_collation(&self, position: usize) -> Option<sql_types::Oid> {
         match self.parts.get(position)? {
@@ -451,7 +472,7 @@ fn encode_equality_key(values: &[ScalarValue], source: Option<(&RowCodec, &[usiz
         if let Some((codec, slots)) = source {
             let column = codec.columns().get(slots[index]).ok_or(Error::InvalidRow)?;
             let ty = column.column_type.sql_type.base_type();
-            if values::array::supports_order(ty) {
+            if component::supports_array_key(ty) {
                 KeyFormat::new(ty, KeyOrder::default()).append(&mut bytes, value)?;
                 continue;
             }

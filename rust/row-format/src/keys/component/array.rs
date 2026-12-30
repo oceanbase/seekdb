@@ -81,6 +81,9 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
                 out.extend_from_slice(&float_key(s.parse().map_err(|_| Error::InvalidRow)?));
             }
             Oid::BPCHAR_ARRAY => append_bytes(out, s.trim_end_matches(' ').as_bytes()),
+            Oid::NUM_RANGE_ARRAY | Oid::NUM_MULTIRANGE_ARRAY => {
+                super::numeric_range::write(out, s, ty == Oid::NUM_MULTIRANGE_ARRAY)?;
+            }
             Oid::NUMERIC_ARRAY => super::decimal_key(
                 out,
                 &Decimal::postgres_input(s).map_err(|_| Error::InvalidRow)?,
@@ -226,6 +229,9 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
             },
             Oid::FLOAT4_ARRAY => FloatText(restore_float(key)? as f32).to_string(),
             Oid::FLOAT8_ARRAY => FloatText(restore_float(key)?).to_string(),
+            Oid::NUM_RANGE_ARRAY | Oid::NUM_MULTIRANGE_ARRAY => {
+                super::numeric_range::read(key, ty.oid() == Oid::NUM_MULTIRANGE_ARRAY)?
+            }
             Oid::NUMERIC_ARRAY => super::restore_numeric(key)?
                 .as_decimal()
                 .ok()
@@ -287,6 +293,8 @@ pub(super) fn needs_image(ty: Oid) -> bool {
         Oid::FLOAT4_ARRAY
             | Oid::FLOAT8_ARRAY
             | Oid::NUMERIC_ARRAY
+            | Oid::NUM_RANGE_ARRAY
+            | Oid::NUM_MULTIRANGE_ARRAY
             | Oid::BPCHAR_ARRAY
             | Oid::JSONB_ARRAY
             | Oid::INTERVAL_ARRAY
@@ -308,7 +316,7 @@ pub(super) fn save(field: &ScalarValue, ty: Oid, mut put: impl FnMut(&[u8])) -> 
                     .map_err(|_| Error::RowTooLarge)?;
                 put(&spaces.to_le_bytes());
             }
-            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY => super::jsonb::save_scales(&s, &mut put)?,
+            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY | Oid::NUM_RANGE_ARRAY | Oid::NUM_MULTIRANGE_ARRAY => super::jsonb::save_scales(&s, &mut put)?,
             Oid::INTERVAL_ARRAY => {
                 let span = Interval::from_storage(&s).ok_or(Error::InvalidRow)?;
                 put(&span.months.to_le_bytes());
@@ -365,7 +373,7 @@ pub(super) fn complete(
                 }
                 s.extend(std::iter::repeat_n(' ', spaces));
             }
-            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY => {
+            Oid::NUMERIC_ARRAY | Oid::JSONB_ARRAY | Oid::NUM_RANGE_ARRAY | Oid::NUM_MULTIRANGE_ARRAY => {
                 let Some(original) = super::jsonb::restore_scales(s, image)? else {
                     continue;
                 };

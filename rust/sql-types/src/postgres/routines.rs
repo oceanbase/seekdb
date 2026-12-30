@@ -248,6 +248,7 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    RangeRows,
     /// FROM unnest(a, b, ...) yields one column per array, even if some arrays are NULL.
     UnnestArrays,
     ExpandArray(Oid),
@@ -446,6 +447,7 @@ impl SessionFunction {
                 returns_set: true,
                 ..
             }) | Self::AclExplode
+                | Self::RangeRows
                 | Self::TimeZoneNames
                 | Self::ShowAllSettings
                 | Self::OptionsToTable

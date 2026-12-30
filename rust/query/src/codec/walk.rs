@@ -850,6 +850,13 @@ impl<C: Catalog> Context<'_, C> {
                         .ok_or(Error::InvalidDefinition)?;
                     let array = array.base_type();
                     array.array_element_oid().ok_or(Error::InvalidDefinition)?
+                } else if routine.result == Oid::ANYELEMENT
+                    && matches!(routine.args, [Oid::ANY_RANGE] | [Oid::ANY_MULTIRANGE])
+                {
+                    let arg = operands.first().and_then(Expr::sql_type).ok_or(Error::InvalidDefinition)?;
+                    let arg = arg.base_type();
+                    arg.oid().range_family().map(|f| f.subtype).or_else(|| arg.range_subtype())
+                        .ok_or(Error::InvalidDefinition)?
                 } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
                     result.array_element_oid().ok_or(Error::InvalidDefinition)?;
                     result.oid()
@@ -876,6 +883,17 @@ impl<C: Catalog> Context<'_, C> {
                         if *ty == Oid::ANY {
                             return false;
                         }
+                        if matches!(*ty, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
+                            return v.sql_type().is_none_or(|arg| {
+                                let arg = arg.base_type();
+                                if arg.oid().is_builtin() {
+                                    if *ty == Oid::ANY_RANGE { !arg.oid().is_range() }
+                                    else { !arg.oid().is_multirange() }
+                                } else {
+                                    arg.range_subtype().is_none()
+                                }
+                            });
+                        }
                         if *ty == Oid::ANYCOMPATIBLEARRAY {
                             return v.sql_type().is_none_or(|t| t.base_type().oid() != compatible.oid());
                         }
@@ -893,9 +911,6 @@ impl<C: Catalog> Context<'_, C> {
                         }
                         if *ty == sql_types::postgres::Oid::ANYELEMENT {
                             return v.try_return_type().is_none();
-                        }
-                        if *ty == Oid::ANY_RANGE && routine.comparison.is_some() {
-                            return actual() != Some(Oid::INT4_RANGE);
                         }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
                             // The unary array-to-element signature was checked above,

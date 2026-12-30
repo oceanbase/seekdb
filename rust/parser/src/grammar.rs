@@ -1933,7 +1933,7 @@ peg::parser! {
                     _ => Err("FLOAT precision between 1 and 53"),
                 }
             }
-        rule pg_type_alias() -> String
+        rule pg_type_keyword() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
@@ -1942,7 +1942,9 @@ peg::parser! {
                 / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char") / kw("nchar") / kw("national") (kw("char") / kw("character"))) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
-                / (kw("char") / kw("character") / kw("nchar") / kw("national") (kw("char") / kw("character"))) { "char".into() }
+                / (kw("char") / kw("character") / kw("nchar") / kw("national") (kw("char") / kw("character"))) { "char".into() })
+        rule pg_type_alias() -> String
+            = (pg_type_keyword()
                 / value:word_text() _ { value.to_ascii_lowercase() }
                 / value:ident() { value.text })
         rule serial_type() -> Node
@@ -2047,6 +2049,11 @@ peg::parser! {
         rule range_option() -> Node
             = start:position!() kw("subtype") "=" _ ty:data_type() end:position!() {
                 Node::new(Kind::RangeSubtype, vec![ty]).at(start, end)
+            }
+            / start:position!() kw("multirange_type_name") "=" _ at:position!() !"\"" ty:pg_type_keyword() !"." end:position!() {?
+                let schema = Name { text: "pg_catalog".to_owned(), quoted: false, start: at, end };
+                let name = Name { text: ty, quoted: false, start: at, end };
+                Ok(Node::new(Kind::MultirangeName, vec![Node::relation(vec![schema, name])?]).at(start, end))
             }
             / start:position!() kind:(kw("subtype_opclass") { Kind::RangeOperatorClass }
                 / kw("subtype_diff") { Kind::RangeSubtypeDiff }

@@ -107,11 +107,19 @@ impl Signature {
                     };
                     element
                 }
-                Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE => {
-                    let Some(subtype) = catalog.range_subtype(actual)? else {
-                        return Ok(false);
+                Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE | Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE => {
+                    let range = if matches!(declared, Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE) {
+                        let Some(owner) = catalog.multirange_owner(actual)? else { return Ok(false) };
+                        if !agree(&mut slot.multirange, actual) { return Ok(false); }
+                        owner
+                    } else {
+                        actual
                     };
-                    if !agree(&mut slot.range, actual) {
+                    let Some(subtype) = catalog.range_subtype(range)? else { return Ok(false) };
+                    if let Some(multi) = catalog.multirange_type(range)? {
+                        slot.multirange = multi;
+                    }
+                    if !agree(&mut slot.range, range) {
                         return Ok(false);
                     }
                     if family == Family::Compatible {
@@ -191,7 +199,7 @@ pub(super) fn specialize(
             )
             .into());
         }
-        if matches!(oid, Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE) {
+        if matches!(oid, Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE | Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE) {
             return Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
                 format!(

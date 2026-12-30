@@ -139,7 +139,9 @@ impl SqlType {
     }
     /// Variable character semantics include catalog types such as NAME.
     pub fn is_varchar(&self) -> bool {
-        (self.oid().is_true_array() && self.oid().supports_value() || matches!(
+        (self.oid().range_family().is_some()
+            || (self.oid().is_true_array() && self.oid().supports_value())
+            || matches!(
             self.oid(),
             Oid::TEXT
                 | Oid::NAME
@@ -153,7 +155,7 @@ impl SqlType {
                 | Oid::OID_VECTOR
                 | Oid::REFCURSOR | Oid::ACLITEM
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-                | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
+                | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
                 | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
         )) && !self.is_lob()
     }

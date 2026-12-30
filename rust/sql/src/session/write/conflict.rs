@@ -14,6 +14,7 @@
 
 use super::{Access, ExecContext};
 use crate::rows::BindingId;
+use binding::state::Parameters;
 use catalog::Relation;
 use parser::query::ConflictSelect;
 use sql_error::{Diagnostic, SqlState};
@@ -262,10 +263,14 @@ impl Conflict {
                     return Err(report.at_offset(write.node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
                 }
                 let resolver = access.resolver()?;
-                let lookup = binding::state::Binder::simple(resolver);
+                // Infer both keys and predicates with the literal settings used at Parse.
+                let mut context = write.settings.binding(table.schema_name.as_bytes(), false);
+                if let Parameters::Bound(_, input) = types {
+                    context.temporal_converter = Some(input);
+                }
+                let lookup = binding::state::Binder::simple(resolver).with_temporal_input(context.temporal_converter);
                 let bind = |node: &parser::Node| binding::bind_table_expression(
-                    node, table.metadata(), table.name.as_bytes(),
-                    write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
+                    node, table.metadata(), table.name.as_bytes(), context, &lookup,
                 );
                 let mut required = Vec::new();
                 for node in names {
@@ -327,8 +332,7 @@ impl Conflict {
                 let inference = write.node.conflict_predicate().map(|node| {
                     binding::bind_row_expression(
                         node, table.metadata(), write.node.insert_target_alias().unwrap_or(table.name.as_bytes()),
-                        write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
-                        query::RowExpressionKind::Filter,
+                        context, &lookup, query::RowExpressionKind::Filter,
                     )
                 }).transpose()?;
                 if table.is_partitioned() {
@@ -462,7 +466,7 @@ impl Conflict {
                 {
                     exists = Some(Box::new(super::exists::Exists::compile(access,
                         crate::QuerySource { node: inner, source: write.source, settings: write.settings },
-                        binding::state::Parameters::Prepared(&params))?));
+                        types.with_types(&params))?));
                     condition = None;
                 }
                 let guard_probe = condition.as_ref().and_then(|action|
@@ -485,7 +489,7 @@ impl Conflict {
                     let bind = |node: &parser::Node, slots| -> error::Result<_> {
                         let resolver = access.resolver()?;
                         let query = crate::QuerySource { node, source: write.source, settings: write.settings };
-                        let types = binding::state::Parameters::Prepared(&hints);
+                        let types = types.with_types(&hints);
                         let analyzed = crate::select::analyze_select(resolver, b"", query,
                             crate::select::SelectPurpose::Execute(types), || Ok(access))?;
                         let (read, origins) = crate::session::explain::Origins::nested(
@@ -519,7 +523,7 @@ impl Conflict {
                     }
                 }
                 let compile = |source| crate::write::prepare_action(
-                    access.resolver()?, source, binding::state::Parameters::Prepared(&params),
+                    access.resolver()?, source, types.with_types(&params),
                     |name, kind| match select_lock {
                         Some(lock) => access.conflict_read(name, lock != ConflictSelect::Unlocked),
                         None => access.action_target(name, kind, crate::write::ViewCommand::Conflict),

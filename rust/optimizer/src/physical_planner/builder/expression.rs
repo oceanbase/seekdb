@@ -550,8 +550,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .map_err(physical_expr::Error::from)?)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal
-                && (literal.return_type.oid().is_true_array()
-                    || matches!(literal.return_type.oid(), Oid::TIME | Oid::TIME_WITH_TIME_ZONE)) => {
+                && !literal.return_type.oid().is_calendar_scalar() => {
                 PhysicalExprKind::Constant(ScalarValue::from_bytes(&literal.return_type, &literal.bytes)
                     .map_err(physical_expr::Error::from)?)
             }

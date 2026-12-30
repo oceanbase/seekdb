@@ -76,6 +76,8 @@ struct StoredType<Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     range_subtype: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    multirange_owner: Option<Oid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     record_element: Option<(Oid, Option<Oid>)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     domain_base: Option<DomainBase<Members>>,
@@ -107,6 +109,7 @@ impl SqlType {
             composite: self.is_composite().then_some(true),
             fields: self.record_fields().map(<[_]>::to_vec),
             range_subtype: self.range_subtype().filter(|_| self.builtin().is_none()),
+            multirange_owner: self.multirange_owner().filter(|_| self.builtin().is_none()),
             record_element: self.record_element().map(|element| (element, self.domain_array_storage())),
             domain_base: self.is_domain().then(|| {
                 let base = self.base_type();
@@ -154,10 +157,12 @@ impl StoredType<EnumMembers> {
             composite,
             record_element,
             range_subtype,
+            multirange_owner,
             fields,
             domain_base,
             enum_element,
         } = self;
+        if multirange_owner.is_some() && range_subtype.is_none() { return None; }
         if let Some(element) = enum_element {
             if typmod != -1 || collation != Oid::INVALID || fields.is_some()
                 || width.is_some() || lob_size.is_some() || members.is_some() || opaque.is_some()
@@ -191,7 +196,7 @@ impl StoredType<EnumMembers> {
                 return None;
             }
             if let Some(subtype) = range_subtype {
-                return SqlType::range(oid, subtype);
+                return SqlType::resolved_range(oid, subtype, subtype.into(), multirange_owner);
             }
             return match record_element {
                 Some((element, array)) => SqlType::named_array(oid, element, array),

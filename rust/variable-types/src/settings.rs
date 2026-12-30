@@ -702,9 +702,9 @@ enum Kind {
 
 fn parse_bool(text: &str) -> Option<bool> {
     let is = |name: &str| text.eq_ignore_ascii_case(name);
-    if ["true", "yes", "on", "1"].into_iter().any(is) {
+    if ["t", "tr", "tru", "true", "y", "ye", "yes", "on", "1"].into_iter().any(is) {
         Some(true)
-    } else if ["false", "no", "off", "0"].into_iter().any(is) {
+    } else if ["f", "fa", "fal", "fals", "false", "n", "no", "of", "off", "0"].into_iter().any(is) {
         Some(false)
     } else {
         None

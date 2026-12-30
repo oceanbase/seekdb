@@ -1061,9 +1061,31 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(physical_expr::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
             }
             (RangeConstructor(oid), args) => {
-                let subtype =
-                    self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
-                range::construct(oid, subtype, args)
+                let resolver = self.access.resolver()?;
+                let ty = resolver.function_type(oid)?;
+                let order = ty.range_order().ok_or_else(sql_error::invalid_row)?;
+                let owner = ty.multirange_owner();
+                // The single-range overload is strict. Variadic NULL members are errors.
+                if owner.is_some() && matches!(args, [arg] if arg.is_null()) {
+                    return Ok(ScalarValue::NULL);
+                }
+                // Only an external literal needs session input. A multirange constructor
+                // receives already stored ranges, even when there is just one member.
+                if let [arg] = args {
+                    if !arg.is_null() {
+                        let raw = text_arg(arg)?;
+                        if owner.is_none() || raw.trim_start().starts_with('{') {
+                            let value = sql_function::range_input(Some(&self.context().functions),
+                                owner.unwrap_or(oid), order, owner.is_some(), raw);
+                            return Ok(system_view::text(value.map_err(physical_expr::Error::from)?));
+                        }
+                    }
+                }
+                let result = match owner {
+                    Some(range) => sql_function::construct_multirange(range, order, args),
+                    None => sql_function::construct_range(oid, order, args),
+                };
+                Ok(result.map_err(physical_expr::Error::from)?)
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
@@ -1105,7 +1127,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 let fields = std::sync::Arc::clone(fields);
                 drop(cache);
-                physical_expr::record::normalize(value, &fields, |oid, field| {
+                physical_expr::record::normalize(value, &fields, Some(&self.context().functions), |oid, field| {
                     self.invoke(DomainInput(oid, None), std::slice::from_ref(field)).map(|_| ())
                 })
             }
@@ -1669,25 +1691,13 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::RangeRows = function {
+            return sql_function::range_rows(result,args);
+        }
         if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
             if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
-                let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
-                let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
-                    .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;
-                let fields = result
-                    .record_fields()
-                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
-                let mut rows = Vec::with_capacity(array.elements.len());
-                for item in array.elements {
-                    let value = item.map_or(ScalarValue::NULL, system_view::text);
-                    let row = match &fields {
-                        Some(types) => physical_expr::record::expand(&value, types.clone())
-                            .map_err(|e| self.service_failure(e.into()))?,
-                        None => vec![value],
-                    };
-                    rows.push(Ok(row));
-                }
-                return Ok(Box::new(rows.into_iter()));
+                let rows = self.unnest_named(raw, result).map_err(|e| self.service_failure(e))?;
+                return Ok(Box::new(rows.into_iter().map(Ok)));
             }
         }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
@@ -1698,19 +1708,7 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
-        let fields = self
-            .access
-            .resolver()
-            .and_then(|resolver| {
-                let base = match resolver.domain_type(oid)? {
-                    Some(domain) if domain.base_type().is_composite() => domain.base_type().oid(),
-                    Some(_) => return Ok(Vec::new()),
-                    None => oid,
-                };
-                Ok(resolver.composite_fields(base)?)
-            })
-            .map_err(|err| self.service_failure(err))?;
-        Ok(fields.into_iter().map(|(_, ty)| ty).collect())
+        super::record_field_types(self.access, oid).map_err(|err| self.service_failure(err))
     }
 
     fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])

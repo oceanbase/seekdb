@@ -348,7 +348,7 @@ impl Writer<'_> {
                 check_record_domains(value, ty, &layouts, &mut check)?;
                 row.to_mut()[*slot] = change.store(bytes);
             } else if ty.base_type().is_composite() {
-                let value = physical_expr::record::normalize(value, types, check)?;
+                let value = physical_expr::record::normalize(value, types, None, check)?;
                 row.to_mut()[*slot] = value;
             }
         }

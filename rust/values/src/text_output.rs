@@ -67,6 +67,70 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, OutputErr
     )
 }
 
+/// Stored calendar values use ISO dates and UTC instants. Apply the
+/// session settings only at the boundary, including nested range bounds.
+pub fn calendar_text(
+    raw: &str,
+    oid: Oid,
+    style: DateStyle,
+    zone: Option<&dyn TimestampTimeZone>,
+) -> Option<String> {
+    let at = |seconds| zone_at(zone?, seconds);
+    if oid.is_true_array() {
+        crate::array::calendar_text(raw, oid, style, at)
+    } else if oid.is_calendar_range() {
+        calendar_range(raw, oid, style, at)
+    } else {
+        calendar_item(raw, oid, style, &at)
+    }
+}
+
+pub(crate) fn calendar_item(
+    raw: &str,
+    oid: Oid,
+    style: DateStyle,
+    zone: &impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<String> {
+    match oid {
+        Oid::DATE => Some(crate::array::date_value(raw)?.text(style)),
+        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => timestamp_output(
+            crate::array::timestamp_micros(raw)?,
+            oid == Oid::TIMESTAMPTZ,
+            style,
+            zone,
+        ),
+        _ => None,
+    }
+}
+
+pub fn calendar_range(
+    raw: &str,
+    oid: Oid,
+    style: DateStyle,
+    zone: impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<String> {
+    use sql_types::postgres::range::{parse_multirange, parse_range, Range};
+    use std::ops::Bound;
+
+    let family = oid.range_family()?;
+    let format = |mut span: Range<String>| {
+        if let Range::Span { lower, upper } = &mut span {
+            for bound in [lower, upper] {
+                if let Bound::Included(v) | Bound::Excluded(v) = bound {
+                    *v = calendar_item(v, family.subtype, style, &zone)?;
+                }
+            }
+        }
+        Some(span.to_string())
+    };
+    if oid == family.multi {
+        let spans = parse_multirange(raw).ok()?.into_iter().map(format).collect::<Option<Vec<_>>>()?;
+        Some(format!("{{{}}}", spans.join(",")))
+    } else {
+        format(parse_range(raw).ok()?)
+    }
+}
+
 pub fn zone_at(zone: &dyn TimestampTimeZone, seconds: i64) -> Option<(i32, String)> {
     Some((zone.offset_at_utc(seconds).ok()?, zone.abbreviation_at_utc(seconds).unwrap_or_default()))
 }

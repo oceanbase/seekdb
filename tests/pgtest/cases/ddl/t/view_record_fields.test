@@ -8,3 +8,8 @@ create view words as with all_words as materialized (select pg_get_keywords() k)
 select * from field_join order by a,b;
 select word from words order by word limit 2;
 drop view field_join,words;
+create view materialized_row_v as
+with src(c) as materialized (select row(1,2)), copied(c) as (select * from src)
+select (c).f1 as a from copied;
+select pg_get_viewdef('materialized_row_v', true) like '%src(c) AS MATERIALIZED (%copied(c) AS (%' as keeps_materialized;
+drop view materialized_row_v;

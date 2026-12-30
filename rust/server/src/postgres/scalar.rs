@@ -93,7 +93,13 @@ impl Scalar {
                 SqlState::UNDEFINED_FUNCTION,
                 "no binary input function available for type aclitem",
             )),
-            Oid::JSONPATH | Oid::ACLITEM | Oid::NUM_RANGE => Err(self.unsupported()),
+            Oid::JSONPATH | Oid::ACLITEM => Err(self.unsupported()),
+            oid if format == FieldFormat::Binary
+                && oid.range_family().is_some()
+                && oid != Oid::INT4_RANGE =>
+            {
+                Err(self.unsupported())
+            }
             Oid::INT2_VECTOR | Oid::OID_VECTOR if format == FieldFormat::Binary => {
                 Err(self.unsupported())
             }
@@ -132,6 +138,7 @@ impl Scalar {
             | Oid::TIMESTAMPTZ
             | Oid::TIME
             | Oid::TIME_WITH_TIME_ZONE => temporal(raw, &self.ty),
+            oid if oid.is_calendar_range() => temporal(raw, &self.ty),
             oid if oid.is_reg_type() => Ok(match raw.trim().parse::<u32>() {
                 Ok(id) => ScalarValue::bigint(id.into()),
                 Err(_) => ScalarValue::binary(raw.as_bytes().into()),
@@ -329,8 +336,10 @@ impl Scalar {
                 | Oid::JSONPATH
                 | Oid::TSVECTOR
                 | Oid::TSQUERY
-                | Oid::CIRCLE
-                | Oid::NUM_RANGE => return Err(sql_error::unsupported()),
+                | Oid::CIRCLE => return Err(sql_error::unsupported()),
+                oid if oid.range_family().is_some() && oid != Oid::INT4_RANGE => {
+                    return Err(sql_error::unsupported());
+                }
                 _ => {}
             }
         }
@@ -375,6 +384,7 @@ impl Scalar {
         out: &mut BytesMut,
     ) -> error::Result<()> {
         if self.ty.base_type().is_named_enum()
+            || self.ty.base_type().oid().range_family().is_some()
             || matches!(
                 self.ty.oid(),
                 Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB
@@ -546,6 +556,13 @@ impl Scalar {
             }
 
             Oid::INT4_RANGE if format == FieldFormat::Binary => range::send(text, cx, out),
+            oid if oid.is_calendar_range() => {
+                let style = sql_types::postgres::DateStyle::parse(&cx.options.date_style);
+                let formatted = values::text_output::calendar_text(text, oid, style, Some(cx.zone))
+                    .ok_or_else(sql_error::invalid_row)?;
+                out.extend_from_slice(formatted.as_bytes());
+                Ok(())
+            }
             Oid::INT2_VECTOR | Oid::OID_VECTOR if format == FieldFormat::Binary => {
                 let element = oid.array_element().ok_or_else(sql_error::invalid_row)?;
                 let scalar = Self::new(element.sql_type(), super::types::wire_type(element)?);

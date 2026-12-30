@@ -334,7 +334,11 @@ pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, Functio
     render(None, value.view(&source.sql_type())?, source)
 }
 
-fn render(
+fn needs_calendar_output(oid: Oid) -> bool {
+    oid.is_calendar_array() || oid.is_calendar_range_or_array()
+}
+
+pub(super) fn render(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValueView<'_>,
     source: Oid,
@@ -365,6 +369,13 @@ fn render(
         return Ok(ctx.services.procedure_label(Oid(n as u32))?.into_owned());
     }
     if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
+        let output = declaration.text_output_oid();
+        if needs_calendar_output(output) {
+            let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return values::text_output::calendar_text(
+                raw, output, ctx.services.date_style(), ctx.services.time_zone(),
+            ).ok_or(FunctionError::InvalidTemporal);
+        }
         let ty = declaration.base_type();
         if ty.enum_element().is_some() {
             let raw = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
@@ -372,10 +383,10 @@ fn render(
         }
         if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
             let fields = if let Some(fields) = ty.record_fields() {
-                fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
+                fields.iter().map(|(_, ty)| ty.text_output_oid()).collect::<Vec<_>>()
             } else {
                 ctx.services.composite_types(ty.record_element().unwrap_or(ty.oid()))?
-                    .iter().map(|ty| ty.base_type().oid()).collect()
+                    .iter().map(SqlType::text_output_oid).collect()
             };
             if !fields.is_empty() {
                 let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
@@ -404,10 +415,6 @@ fn render(
         array.write_with(delim, &mut out).map_err(|_| FunctionError::InvalidProgram)?;
         return Ok(out);
     }
-    if let Some(ctx) = context.filter(|_| source.is_calendar_array()) {
-        return values::array::calendar_text(&result, source, ctx.services.date_style(),
-            |s| values::text_output::zone_at(ctx.services.time_zone()?, s)).ok_or(FunctionError::InvalidTemporal);
-    }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
         return Ok(super::extended::interval::format(span, ctx.services.interval_style()));
@@ -428,7 +435,7 @@ pub(super) fn append_output(
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
             result.push_str(sql_types::postgres::boolean_output(value != 0));
         }
-        ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
+        ScalarValueView::Text { declaration, .. } if needs_calendar_output(source)
             || source.typdelim() != ','
             || declaration.record_fields().is_some() || declaration.is_composite()
             || declaration.record_element().is_some() || declaration.base_type().enum_element().is_some() => {
@@ -769,10 +776,11 @@ fn convert_representation(
             .ok_or(FunctionError::InvalidText)?;
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
-        Oid::INT4_RANGE => {
-            let range = sql_types::postgres::Int4Range::try_parse(&render(context, view, source)?)
-                .map_err(int4_range_error)?;
-            Ok(text(range.to_string()))
+        oid if oid.range_family().is_some() => {
+            let family = oid.range_family().ok_or(FunctionError::TypeMismatch)?;
+            let raw = render(context, view, source)?;
+            super::ranges::range_input(context, family.range, family.subtype, oid == family.multi, &raw)
+                .map(text)
         }
         Oid::INET | Oid::CIDR => {
             let network = sql_types::postgres::Network::parse(
@@ -912,12 +920,12 @@ fn convert_representation(
             };
             let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
             let delim = source.array_element().unwrap_or(element).typdelim();
-            let mut array = if (matches!(element,
-                Oid::BIT | Oid::VARBIT | Oid::INT4_RANGE | Oid::TIME_WITH_TIME_ZONE
+            let mut array = if ty.is_true_array() && (delim != ',' || element.range_family().is_some() || matches!(element,
+                Oid::BIT | Oid::VARBIT | Oid::TIME_WITH_TIME_ZONE
                 | Oid::BYTEA | Oid::JSON | Oid::JSONPATH | Oid::JSONB | Oid::INTERVAL
                 | Oid::TIMESTAMPTZ | Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::XID
                 | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BOX
-            ) || delim != ',') && ty.is_true_array() {
+            )) {
                 let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
                     .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();

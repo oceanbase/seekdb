@@ -147,6 +147,7 @@ impl Session {
                     row[index] = physical_expr::record::normalize(
                         &row[index],
                         &fields,
+                        None,
                         |oid, value| -> error::Result<()> {
                             for check in resolver.domain_input_checks(oid)? {
                                 check.verify("", std::slice::from_ref(value), None)?;

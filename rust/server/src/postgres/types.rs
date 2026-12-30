@@ -168,7 +168,14 @@ struct ColumnEncoding {
 
 impl ColumnEncoding {
     fn new(column: &SelectColumn, field: FieldInfo) -> error::Result<Self> {
-        let base = column.descriptor.sql_type.base_type().clone();
+        let declared = &column.descriptor.sql_type;
+        let base = declared.base_type();
+        let output = declared.text_output_oid();
+        let base = if field.format() == FieldFormat::Text && output != base.oid() {
+            output.sql_type()
+        } else {
+            base.clone()
+        };
         let scalar = if let Some(element) = base.enum_element() {
             Scalar::new(element.clone(), output_type(element)?.0)
         } else if let Some(element) = base.array_storage_element().filter(|el| {

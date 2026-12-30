@@ -172,12 +172,26 @@ impl TemporalConverter for Input {
     {
         use sql_types::Oid;
         let oid = target.oid();
+        if !oid.is_builtin() {
+            // Keep the declared range OID: a custom date range need not canonicalize its bounds.
+            let Some(sql_types::postgres::range::RangeOrder::Scalar(base)) = target.range_order() else {
+                return Ok(None);
+            };
+            if !base.is_calendar_scalar() { return Ok(None); }
+            let multirange_owner = target.multirange_owner();
+            let value = sql_function::with_input_context(self.order, &self.clock, Some(self.transaction), |ctx|
+                sql_function::range_input(Some(&ctx), multirange_owner.unwrap_or(oid), base,
+                    multirange_owner.is_some(), text)).map_err(physical_expr::Error::from)?;
+            return Ok(Some(value.into_bytes().into_boxed_slice()));
+        }
         let element = oid.array_element().unwrap_or(oid);
-        if !matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        if !element.is_calendar_scalar() && !element.is_calendar_range()
+            && !matches!(element, Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
+        {
             return Ok(None);
         }
         let value = self.parse(text, target).map_err(physical_expr::Error::from)?;
-        let bytes = if oid.is_true_array() || matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        let bytes = if !oid.is_calendar_scalar() {
             value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.into()
         } else {
             value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.to_le_bytes().into()

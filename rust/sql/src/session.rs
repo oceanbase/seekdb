@@ -97,17 +97,20 @@ enum Labels<'a> {
     Saved(&'a SavedLabels),
 }
 
-// Array metadata preserves a domain's OID. Its fields, if any, belong
-// to the underlying composite, while the cached key stays the declared OID.
-fn record_output_types(access: &Access<'_>, oid: Oid) -> error::Result<Vec<Oid>> {
+// Named arrays can contain ranges or domains as well as composites.
+// Resolve the element before asking the catalog for a tuple descriptor.
+fn record_field_types(access: &Access<'_>, oid: Oid) -> error::Result<Vec<SqlType>> {
     let resolver = access.resolver()?;
-    let base = if let Some(domain) = resolver.domain_type(oid)? {
-        if !domain.base_type().is_composite() { return Ok(Vec::new()); }
-        domain.base_type().oid()
-    } else {
-        oid
-    };
-    Ok(resolver.composite_fields(base)?.iter().map(|(_, ty)| ty.base_type().oid()).collect())
+    let ty = resolver.function_type(oid)?;
+    let base = ty.base_type();
+    if !base.is_composite() {
+        return Ok(Vec::new());
+    }
+    Ok(resolver.composite_fields(base.oid())?.into_iter().map(|(_, ty)| ty).collect())
+}
+
+fn record_output_types(access: &Access<'_>, oid: Oid) -> error::Result<Vec<Oid>> {
+    Ok(record_field_types(access, oid)?.iter().map(SqlType::text_output_oid).collect())
 }
 
 impl ObjectNames<'_> {
@@ -115,7 +118,7 @@ impl ObjectNames<'_> {
     /// snapshot closes. Use the same tuple descriptor as the execution.
     pub fn record_types(self, ty: &SqlType) -> error::Result<Vec<Oid>> {
         if let Some(fields) = ty.record_fields() {
-            return Ok(fields.iter().map(|(_, ty)| ty.base_type().oid()).collect());
+            return Ok(fields.iter().map(|(_, ty)| ty.text_output_oid()).collect());
         }
         if !ty.is_composite() { return Ok(Vec::new()); }
         match self.labels {
@@ -218,7 +221,7 @@ pub struct PreparedMetadata {
 impl PreparedMetadata {
     fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
-            Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
+            Some(input) => Parameters::Bound(Some(&self.parameters), input.as_ref()),
             None => Parameters::Prepared(&self.parameters),
         }
     }

@@ -1,0 +1,62 @@
+QUERY PLAN
+Index Only Scan using range_scan_r on range_scan
+  Index Cond: (r && '[2,3)'::int4range)
+QUERY PLAN
+Index Only Scan using range_scan_r on range_scan
+  Index Cond: (r && '[1,2)'::int4range)
+r
+[1,4)
+QUERY PLAN
+Index Scan using range_scan_m on range_scan
+  Index Cond: (m && '{[5,6)}'::int4multirange)
+id	r
+1	[1,4)
+id
+2
+id
+1
+id
+3
+id
+id
+2
+range_scale
+[1.00,2.000)
+multi_scale
+{[1.00,2.000),[3.000,4.000)}
+range_array_scale
+{"[1.00,2.000)",NULL}
+multi_array_scale
+{"{[1.00,2.0),[4.00,5)}"}
+distinct_shapes
+2
+indisvalid
+f
+selected
+1
+ordered_date
+1
+multi_match
+1
+overlap
+1
+QUERY PLAN
+Index Scan using calendar_during on calendar_slots
+  Index Cond: (during && '["2024-01-20 00:00:00+08","2024-01-20 02:00:00+08")'::tstzrange)
+indexed
+1
+updated
+1
+utc_match
+2
+prepared_match
+2
+prepared_update
+2
+prepared_date
+2024-02-01
+runtime_match
+1
+id	starts_at	early
+1	2024-01-31 16:30:00+00	t
+1	2024-01-31 17:00:00+00	f

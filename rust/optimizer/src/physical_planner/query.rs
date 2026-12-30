@@ -4300,9 +4300,18 @@ fn scan<C: PlanCatalog>(
         {
             covering::scan_columns(spec)
         } else { None };
-        if let Some((storage, key)) = catalog.tuple_index(
+        if let Some((storage, mut key)) = catalog.tuple_index(
             &input.handle, &mut spec.filter, output.as_deref(), &[], false,
         )? {
+            if let Some(physical_plan::HeapFetch::Range { covered_slot, .. }) = &mut key.heap {
+                use query::{Expr, Predicate};
+                // A row lock, a system column or a second expression needs the heap.
+                let covered = output.is_some()
+                    && matches!(&spec.filter[..], [Predicate::Truth(Expr::Call{operands,..})]
+                        if operands.first().is_some_and(|k| spec.projection.iter().all(|p| p.expression == *k)
+                            && spec.order.iter().all(|s| s.expression == *k || matches!(s.expression, Expr::OutputRef {..}))));
+                if !covered { *covered_slot = None; }
+            }
             return Ok(AccessStrategy::Index { storage, value: physical_plan::IndexSearch::Tuple(key) });
         }
         if !parallel && spec.lock.is_none() && source.sampling.is_none() && source.snapshot.is_none() {

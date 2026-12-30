@@ -1,0 +1,17 @@
+-- Adapted from PostgreSQL 19 src/test/regress/sql/bit.sql (154617c64f).
+-- PostgreSQL License and copyright notices in tests/pg_regress/upstream/COPYRIGHT.
+--disable_query_log
+CREATE TABLE bit_defaults(
+  b1 bit(4) DEFAULT '1001',
+  b2 bit(4) DEFAULT B'0101',
+  b3 bit varying(5) DEFAULT '1001',
+  b4 bit varying(5) DEFAULT B'0101'
+);
+SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull,
+       pg_get_expr(d.adbin, d.adrelid) AS default_expr
+FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+WHERE a.attrelid='bit_defaults'::regclass AND a.attnum>0 AND NOT a.attisdropped
+ORDER BY a.attnum;
+INSERT INTO bit_defaults DEFAULT VALUES;
+TABLE bit_defaults;
+DROP TABLE bit_defaults;

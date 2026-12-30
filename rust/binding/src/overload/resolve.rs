@@ -252,6 +252,36 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
             }
         }
+        // Resolve the exact range family before ranking. Both sides of a
+        // mixed operator must belong to the same pg_range row.
+        let mut family = None;
+        if routine.builtin().is_some_and(|p| {
+            p.args.iter().any(|t| matches!(*t, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE))
+        }) {
+            for (i, &ty) in inputs.iter().enumerate() {
+                let Some(ty) = ty else { continue };
+                let range = match routine.input_type(i) {
+                    Oid::ANY_RANGE => ty,
+                    Oid::ANY_MULTIRANGE => {
+                        let Some(range) = catalog.multirange_owner(ty)? else { continue 'candidate };
+                        range
+                    }
+                    _ => continue,
+                };
+                let Some(subtype) = catalog.range_subtype(range)? else { continue 'candidate };
+                if family.replace((range, subtype)).is_some_and(|f| f != (range, subtype)) {
+                    continue 'candidate;
+                }
+            }
+            if family.is_none() {
+                if candidates.len() == 1 && inputs.iter().all(Option::is_none)
+                    && routine.builtin().is_some_and(|p| p.comparison.is_some())
+                {
+                    return Err(ResolutionError::UnknownPolymorphicType);
+                }
+                continue 'candidate;
+            }
+        }
         let mut array = None;
         let mut range = None;
         let mut score = (0, 0);
@@ -260,6 +290,28 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
             let target = routine.input_type(index);
             conversions.push(match source {
                 _ if routine.checked_polymorphic() && target.family().is_some() => ArgumentConversion::Any,
+                _ if family.is_some() && matches!(target, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE | Oid::ANYELEMENT) => {
+                    let (range, subtype) = family.unwrap();
+                    let actual = match target {
+                        Oid::ANY_RANGE => range,
+                        Oid::ANYELEMENT => subtype,
+                        _ => match source.or_else(|| inputs.iter().flatten().copied().find(|t| t.is_multirange())) {
+                            Some(t) => t,
+                            None => continue 'candidate,
+                        },
+                    };
+                    if let Some(ty) = source {
+                        if ty != actual {
+                            continue 'candidate;
+                        }
+                        ArgumentConversion::Any
+                    } else {
+                        if inputs.contains(&Some(actual)) {
+                            score.1 += 1;
+                        }
+                        ArgumentConversion::Unknown(actual)
+                    }
+                }
                 Some(ty) if target == Oid::ANY_RANGE => {
                     if catalog.range_subtype(ty)?.is_none()
                         || range.replace(ty).is_some_and(|previous| previous != ty)
@@ -377,12 +429,6 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     let Some(routine) = selected.routine.builtin() else {
         return Ok(selected);
     };
-    if routine.comparison.is_some() && routine.args == [Oid::ANY_RANGE, Oid::ANY_RANGE] {
-        let range = inputs.iter().flatten().next().ok_or(ResolutionError::UnknownPolymorphicType)?;
-        if *range != Oid::INT4_RANGE {
-            return Err(ResolutionError::Unsupported);
-        }
-    }
     // A unary RECORD aggregate retains its argument's field descriptor.
     // The binder checks that the caller really supplies such a layout.
     let record_aggregate = routine.result == Oid::RECORD && routine.args == [Oid::RECORD]

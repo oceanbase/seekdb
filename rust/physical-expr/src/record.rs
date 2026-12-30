@@ -345,6 +345,7 @@ pub fn assign<E>(
 pub fn normalize<E: From<Error>>(
     value: &ScalarValue,
     types: &[SqlType],
+    input: Option<&sql_function::FunctionContext<'_>>,
     mut check: impl FnMut(Oid, &ScalarValue) -> Result<(), E>,
 ) -> Result<ScalarValue, E> {
     if value.is_null() {
@@ -360,7 +361,16 @@ pub fn normalize<E: From<Error>>(
     }
     let mut values = Vec::with_capacity(types.len());
     for (field, ty) in fields.into_iter().zip(types) {
-        let value = decode(field, ty.clone())?;
+        // Only record_in receives external text. Writes and routine results
+        // already contain UTC bounds. Use the same base codec as record_out.
+        let value = match (input, field) {
+            (Some(ctx), Some(bytes)) if ty.text_output_oid().is_calendar_range_or_array() => {
+                let raw = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                sql_function::conversion::input_value(Some(ctx), raw, &ty.text_output_oid().sql_type())
+                    .map_err(Error::from)?
+            }
+            (_, field) => decode(field, ty.clone())?,
+        };
         if ty.is_domain() {
             check(ty.oid(), &value)?;
         }

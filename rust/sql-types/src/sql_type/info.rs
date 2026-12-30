@@ -16,7 +16,7 @@
 //! The catalog owns database isolation and invalidation, not the type.
 
 use super::{SqlType, Repr};
-use crate::Oid;
+use crate::{postgres::range::RangeOrder, Oid};
 
 /// Entries are in pg_enum.enumsortorder order. Persist the immutable
 /// creation sequence too, so altering the type can never change existing
@@ -193,7 +193,7 @@ impl EnumMembers {
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub enum TypeInfo {
     AnonymousRecord(Vec<(String, SqlType)>),
-    Range { oid: Oid, subtype: Oid },
+    Range { oid: Oid, subtype: Oid, order: RangeOrder, owner: Option<Oid> },
     Composite {
         oid: Oid,
     },
@@ -233,16 +233,31 @@ impl SqlType {
         self.0.definition()
     }
 
-    pub fn range(oid: Oid, subtype: Oid) -> Option<Self> {
-        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype)
-            .then(|| Self::shared(TypeInfo::Range { oid, subtype }))
+    pub fn resolved_range(oid: Oid, subtype: Oid, order: RangeOrder, owner: Option<Oid>) -> Option<Self> {
+        (user_defined(oid) && subtype != Oid::INVALID && oid != subtype
+            && owner.is_none_or(|range| user_defined(range) && range != oid))
+            .then(|| Self::shared(TypeInfo::Range { oid, subtype, order, owner }))
+    }
+
+    /// The range type of a multirange, as resolved from pg_range.
+    pub fn multirange_owner(&self) -> Option<Oid> {
+        match self.type_info() {
+            Some(TypeInfo::Range { owner, .. }) => *owner,
+            _ => self.oid().range_family().filter(|f| f.multi == self.oid()).map(|f| f.range),
+        }
+    }
+
+    pub fn range_order(&self) -> Option<RangeOrder> {
+        match self.type_info() {
+            Some(TypeInfo::Range { order, .. }) => Some(order.clone()),
+            _ => self.oid().range_family().map(|family| family.subtype.into()),
+        }
     }
 
     pub fn range_subtype(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::Range { subtype, .. }) => Some(*subtype),
-            _ if self.builtin() == Some(Oid::NUM_RANGE) => Some(Oid::NUMERIC),
-            _ if self.builtin() == Some(Oid::INT4_RANGE) => Some(Oid::INT4),
+            _ if self.oid().is_range() => self.oid().range_family().map(|f| f.subtype),
             _ => None,
         }
     }
@@ -341,6 +356,20 @@ impl SqlType {
         }
     }
 
+    /// Select the calendar formatter without changing the declared type or its input rules.
+    pub fn text_output_oid(&self) -> Oid {
+        let base = self.base_type();
+        if let Some(TypeInfo::Range { order: RangeOrder::Scalar(subtype), owner, .. }) = base.type_info() {
+            if !subtype.is_calendar_scalar() { return base.oid(); }
+            if let Some(family) = crate::postgres::range::BUILTINS.iter().find(|f| f.subtype == *subtype) {
+                return if owner.is_some() { family.multi } else { family.range };
+            }
+        }
+        base.domain_array_storage()
+            .filter(|oid| oid.is_calendar_range_or_array())
+            .unwrap_or(base.oid())
+    }
+
     /// Builtin element type used by scalar comparisons, including arrays of domains.
     pub fn array_storage_element(&self) -> Option<Oid> {
         let base = self.base_type();
@@ -367,7 +396,7 @@ impl SqlType {
         // its base identity for catalog lookup and dependency tracking.
         let valid_base = base.builtin().is_some() || base.is_named_enum()
             || matches!(base.type_info(), Some(
-                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. }
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. } | TypeInfo::Range { .. }
             ));
         (user_defined(oid) && oid != base.oid() && valid_base)
             .then(|| Self::shared(TypeInfo::Domain { oid, base }))
