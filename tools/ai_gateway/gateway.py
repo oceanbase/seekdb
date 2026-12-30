@@ -17,6 +17,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -664,11 +665,15 @@ def create_handler(state):
                     )
                     return
 
-                status, response_body, response_headers = self._call_upstream(raw, request_id)
-                event["upstream_called"] = 1
-                event["upstream_status"] = status
+                with self._open_upstream(raw, request_id) as response:
+                    # The status is known even if reading the body fails.
+                    status = response.status
+                    event["upstream_called"] = 1
+                    event["upstream_status"] = status
+                    response_body = response.read()
+                    response_headers = dict(response.headers.items())
                 event.update(extract_usage(response_body, request_model, state.config))
-                if state.choose_disconnect_after(faults) and 200 <= status <= 299:
+                if 200 <= status <= 299 and state.choose_disconnect_after(faults):
                     event["fault_type"] = "disconnect_after"
                     event["outcome"] = "injected_response_loss"
                     event["error_type"] = "injected_disconnect_after_upstream"
@@ -676,26 +681,14 @@ def create_handler(state):
                     self._disconnect()
                     return
                 event["client_status"] = status
-                event["outcome"] = "forwarded"
+                if 200 <= status <= 299:
+                    event["outcome"] = "forwarded"
+                else:
+                    event["outcome"] = "forwarded_upstream_error"
+                    event["error_type"] = "upstream_http_%d" % status
                 record_event()
                 self._send_bytes(status, response_body, response_headers, request_id)
-            except HTTPError as error:
-                response_body = error.read()
-                error.close()
-                event["upstream_called"] = 1
-                event["upstream_status"] = error.code
-                event["client_status"] = error.code
-                event["outcome"] = "forwarded_upstream_error"
-                event["error_type"] = "upstream_http_%d" % error.code
-                event.update(extract_usage(response_body, request_model, state.config))
-                record_event()
-                self._send_bytes(
-                    error.code,
-                    response_body,
-                    dict(error.headers.items()),
-                    request_id,
-                )
-            except (URLError, TimeoutError, socket.timeout, OSError) as error:
+            except (URLError, TimeoutError, socket.timeout, OSError, HTTPException) as error:
                 event["upstream_called"] = 1
                 event["client_status"] = 502
                 event["outcome"] = "upstream_transport_error"
@@ -709,7 +702,7 @@ def create_handler(state):
             finally:
                 record_event()
 
-        def _call_upstream(self, raw, request_id):
+        def _open_upstream(self, raw, request_id):
             headers = {
                 "Content-Type": self.headers.get("Content-Type", "application/json"),
                 "Accept": "application/json",
@@ -725,12 +718,14 @@ def create_handler(state):
                 headers=headers,
                 method="POST",
             )
-            response = urlopen(
-                request,
-                timeout=state.config["upstream"]["timeout_seconds"],
-            )
-            with response:
-                return response.status, response.read(), dict(response.headers.items())
+            try:
+                return urlopen(
+                    request,
+                    timeout=state.config["upstream"]["timeout_seconds"],
+                )
+            except HTTPError as error:
+                # An error response can also be truncated while reading its body.
+                return error
 
         def _read_json_body(self):
             content_length = self.headers.get("Content-Length")
