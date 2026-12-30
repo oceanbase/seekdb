@@ -76,19 +76,7 @@ pub trait ResumableReader: IndexReader {
         memory: &MemoryBudget,
         table: &Self::Table,
         slots: Option<&[usize]>,
-        bounds: ScanBounds<'_>,
-    ) -> Result<OwnedScan<Self::Error>, Self::Error> {
-        self.resume_scan_batched(memory, table, slots, bounds, NonZeroUsize::MAX)
-    }
-
-    /// Cap each read, not the total number of rows returned by the cursor.
-    fn resume_scan_batched(
-        &self,
-        memory: &MemoryBudget,
-        table: &Self::Table,
-        slots: Option<&[usize]>,
-        bounds: ScanBounds<'_>,
-        max_batch: NonZeroUsize,
+        bounds: ScanBounds,
     ) -> Result<OwnedScan<Self::Error>, Self::Error>;
 }
 

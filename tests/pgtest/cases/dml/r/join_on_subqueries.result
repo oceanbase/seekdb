@@ -126,8 +126,6 @@ Hash Right Join
                     ->  Seq Scan on pairs c
   ->  Hash
         ->  Seq Scan on owners a
-count	count
-11	8
 QUERY PLAN
 Hash Right Join
   Hash Cond: (c.k = a.k)
@@ -140,44 +138,6 @@ Hash Right Join
                     ->  Seq Scan on pairs c
   ->  Hash
         ->  Seq Scan on owners a
-count	count
-12	10
-QUERY PLAN
-Hash Right Join
-  Hash Cond: (c.k = a.k)
-  ->  Hash Join
-        Hash Cond: (b.v = c.v)
-        ->  Seq Scan on offers b
-        ->  Hash
-              ->  HashAggregate
-                    Group Key: c.k, c.v
-                    ->  Seq Scan on pairs c
-  ->  Hash
-        ->  Seq Scan on wide_owners a
-QUERY PLAN
-Hash Right Join (actual rows=12.00 loops=1)
-  Hash Cond: (c.k = a.k)
-  ->  Hash Join (actual rows=2057.00 loops=1)
-        Hash Cond: (b.v = c.v)
-        ->  Seq Scan on offers b (actual rows=4.00 loops=1)
-        ->  Hash (actual rows=1032.00 loops=1)
-              ->  HashAggregate (actual rows=1032.00 loops=1)
-                    Group Key: c.k, c.v
-                    ->  Seq Scan on pairs c (actual rows=1033.00 loops=1)
-  ->  Hash (actual rows=6.00 loops=1)
-        ->  Seq Scan on owners a (actual rows=6.00 loops=1)
-count	count
-12	10
-QUERY PLAN
-Hash Build Fallbacks: 1 (rescan)
-count	count	count	sum
-12012	11	10	12
-QUERY PLAN
-Hash Build Fallbacks: 1 (rescan)
-count	count	count	sum
-12	11	10	12
-count	sum
-6	16777216
 label	title
 nil	NULL
 x	NULL

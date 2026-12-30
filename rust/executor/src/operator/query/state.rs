@@ -37,15 +37,6 @@ impl<'a, T, I> Measurements<'a, T, I> {
         }
     }
 
-    pub(super) fn take(&mut self, node: &'a Operator<T, I>) -> Invocation<'a, T, I> {
-        self.active.remove(&std::ptr::from_ref(node).addr())
-            .unwrap_or_else(|| Invocation::new(self.metrics, node))
-    }
-
-    pub(super) fn put(&mut self, node: &'a Operator<T, I>, sample: Invocation<'a, T, I>) {
-        self.active.insert(std::ptr::from_ref(node).addr(), sample);
-    }
-
     pub(super) fn restart(&mut self) {
         self.active.clear();
         self.nested.clear();
@@ -218,7 +209,6 @@ impl FilterState {
 
 pub(super) enum OperatorState<E> {
     Hash(Box<Self>, Box<HashProbe<E>>),
-    LeftMembership(Option<left_membership::State<E>>),
     Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
     Exists(Box<Self>, Option<Box<inner::Suspended>>, Option<bool>),
     Join(Box<Self>, Box<Join<E>>),
@@ -365,15 +355,6 @@ impl<
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Scalar(child(input, ctx)?, true)
             }
-            N::Join { outer, condition, .. } if condition.reuse == physical_plan::InnerReuse::LeftMembership => {
-                // Normal execution can borrow the candidate scan for the
-                // whole statement. Only suspended portals need an owned scan.
-                let N::Join { outer: candidates, .. } = outer.as_ref() else {
-                    return Err(Error::InvalidProgram.into());
-                };
-                *tail = Some(candidates);
-                Self::LeftMembership(None)
-            }
             N::Join {
                 outer, condition, ..
             } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => {
@@ -393,9 +374,6 @@ impl<
             return Box::new(Self::Apply(child(application.outer), None));
         }
         Box::new(match node {
-            N::Join { condition, .. } if condition.reuse == physical_plan::InnerReuse::LeftMembership => {
-                Self::LeftMembership(None)
-            }
             N::Join {
                 outer, condition, ..
             } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => Self::Lateral(child(outer), None),
@@ -560,9 +538,14 @@ impl<
         let result = if measurements.is_none() || matches!(self, Self::Scoped(_)) {
             self.pull(node, ctx, measurements, stream, max)
         } else {
-            let mut sample = measurements.as_mut().unwrap().take(node);
+            let key = std::ptr::from_ref(node).addr();
+            let samples = measurements.as_mut().unwrap();
+            let mut sample = samples
+                .active
+                .remove(&key)
+                .unwrap_or_else(|| Invocation::new(samples.metrics, node));
             let result = sample.pull(|| self.pull(node, ctx, measurements, stream, max), Vec::len);
-            measurements.as_mut().unwrap().put(node, sample);
+            measurements.as_mut().unwrap().active.insert(key, sample);
             result
         };
         // A parent may continue consuming another input after this one ends.
@@ -570,7 +553,7 @@ impl<
         if !matches!(result, Ok(Some(_)))
             && matches!(
                 self,
-                Self::Apply(..) | Self::Join(..) | Self::Hash(..) | Self::Lateral(..) | Self::LeftMembership(..)
+                Self::Apply(..) | Self::Join(..) | Self::Hash(..) | Self::Lateral(..)
             )
         {
             *self = Self::Empty;
@@ -599,9 +582,6 @@ impl<
             };
         }
         match (self, node) {
-            (Self::LeftMembership(state), _) => {
-                left_membership::pull(state, node, ctx, measurements, stream, max)
-            }
             (
                 Self::Lateral(child, join),
                 N::Join {

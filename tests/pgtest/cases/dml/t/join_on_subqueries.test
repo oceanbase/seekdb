@@ -46,82 +46,15 @@ SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHE
 EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, SUMMARY OFF, TIMING OFF)
 SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
 SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k) ORDER BY a.label,b.v;
--- DML after ANALYZE does not change the cost estimates. The join must still
--- see the new owner and then both matching offers for its first witness.
 INSERT INTO owners VALUES ('new',10);
 EXPLAIN (COSTS OFF)
 SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
-SELECT count(*), count(b.v) FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
 ANALYZE owners;
 INSERT INTO pairs VALUES (10,1);
 EXPLAIN (COSTS OFF)
 SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
-SELECT count(*), count(b.v) FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
--- The analyzed wide rows fit comfortably before the table grows.
-CREATE TEMP TABLE wide_owners(k int, n1 name, n2 name, n3 name, n4 name,
-    n5 name, n6 name, n7 name, n8 name, n9 name, n10 name, n11 name, n12 name);
-INSERT INTO wide_owners(k) SELECT k FROM owners;
-ANALYZE wide_owners;
-EXPLAIN (COSTS OFF)
-SELECT * FROM wide_owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
-COMMIT;
--- A small bucket directory must not force rescans for freshly analyzed groups.
-INSERT INTO pairs SELECT i,1 FROM generate_series(100,1123) i;
-ANALYZE pairs;
-BEGIN;
-SET LOCAL work_mem = '64kB';
-SET LOCAL hash_mem_multiplier = 1;
-EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k);
-SELECT count(*), count(b.v) FROM owners a
-    LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k);
-COMMIT;
--- Grow each input past the shared build budget without refreshing statistics.
--- Split writes so no single INSERT needs a large transaction.
-INSERT INTO wide_owners SELECT NULL::int, v,v,v,v,v,v,v,v,v,v,v,v
-    FROM (SELECT repeat('x',62)::name AS v) names CROSS JOIN generate_series(1,3000) i;
-INSERT INTO wide_owners SELECT * FROM wide_owners WHERE n1 IS NOT NULL;
-INSERT INTO wide_owners SELECT * FROM wide_owners WHERE n1 IS NOT NULL;
---replace_regex /.*"Fallback Strategy":"Rescan","Hash Build Fallbacks":1,.*/Hash Build Fallbacks: 1 (rescan)/
-EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT count(*), count(a.k), count(b.v), sum(b.v) FROM wide_owners a
-    LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
-SELECT count(*), count(a.k), count(b.v), sum(b.v) FROM wide_owners a
-    LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);
-INSERT INTO pairs SELECT i,1 FROM generate_series(2000,6999) i;
-INSERT INTO pairs SELECT i,1 FROM generate_series(7000,11999) i;
-INSERT INTO pairs SELECT i,1 FROM generate_series(12000,16999) i;
-INSERT INTO pairs SELECT i,1 FROM generate_series(17000,21999) i;
-INSERT INTO pairs SELECT i,1 FROM generate_series(22000,26999) i;
-INSERT INTO pairs SELECT i,1 FROM generate_series(27000,31999) i;
---replace_regex /.*"Fallback Strategy":"Rescan","Hash Build Fallbacks":1,.*/Hash Build Fallbacks: 1 (rescan)/
-EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT count(*), count(a.k), count(b.v), sum(b.v) FROM owners a
-    LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k);
-SELECT count(*), count(a.k), count(b.v), sum(b.v) FROM owners a
-    LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k);
--- Read variable-width offers on demand. The first five short offers are
--- followed by enough external data to exhaust an eager cursor read-ahead.
-CREATE TEMP TABLE large_offers(v int, payload text STORAGE EXTERNAL);
-INSERT INTO large_offers SELECT i,'short' FROM generate_series(1,5) i;
-CREATE TEMP TABLE large_pairs(k int, v int);
-INSERT INTO large_pairs VALUES (7,6);
-ANALYZE large_offers;
-ANALYZE large_pairs;
-INSERT INTO large_offers VALUES (6,repeat('x',8388608));
-INSERT INTO large_offers VALUES (7,repeat('x',8388608));
-INSERT INTO large_offers VALUES (8,repeat('x',8388608));
-INSERT INTO large_offers VALUES (9,repeat('x',8388608));
-INSERT INTO large_offers VALUES (10,repeat('x',8388608));
-INSERT INTO large_offers VALUES (11,repeat('x',8388608));
-INSERT INTO large_offers VALUES (12,repeat('x',8388608));
-INSERT INTO large_offers VALUES (13,repeat('x',8388608));
-SELECT count(*), sum(length(b.payload)) FROM owners a
-    LEFT JOIN large_offers b ON a.k IN (SELECT c.k FROM large_pairs c WHERE c.v=b.v);
-BEGIN;
 DELETE FROM owners WHERE k=10;
 -- A missing offer must null-extend each duplicate owner exactly once.
 DELETE FROM offers;
 SELECT a.label,b.title FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE c.k=a.k) ORDER BY 1;
 ROLLBACK;
-DROP TABLE large_offers, large_pairs, wide_owners, owners, offers, pairs;

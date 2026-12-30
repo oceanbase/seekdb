@@ -2257,7 +2257,7 @@ impl<'a> Description<'a> {
                                     build_left: false, ..
                                 }
                                 | JoinMethod::HashRightSemi { .. },
-                                InnerReuse::Scan | InnerReuse::LeftMembership,
+                                InnerReuse::Scan,
                             ) => Source::InnerBuild(node),
                             (JoinMethod::NestedLoop { probe: Some(_) }, InnerReuse::Scan)
                                 if condition.left_nulls.is_none() && matches!(inner, Inner::Table(_)) =>

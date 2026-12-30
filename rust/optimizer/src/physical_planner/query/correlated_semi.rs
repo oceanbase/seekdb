@@ -359,10 +359,7 @@ fn hash<T, I>(
             widths,
         },
         condition: JoinCondition {
-            reuse: match kind {
-                HashJoin::PreserveRight => InnerReuse::LeftMembership,
-                HashJoin::Inner { .. } => InnerReuse::Scan,
-            },
+            reuse: InnerReuse::Scan,
             on_probes: Vec::new(),
             lateral: false,
             parent_width: 0,
@@ -743,12 +740,11 @@ pub(super) fn split_left<C: PlanCatalog>(
     ) else {
         return Ok(None);
     };
-    // Both hash builds are in memory. Cost them from catalog statistics only.
-    const MAX_BUILD_ROWS: f32 = 16_384.0;
+    const MAX_CHECK_ROWS: f32 = 16_384.0;
     let (rows, pairs) = (rows.ceil(), pairs.ceil());
     if super::scan_cost::cheap_rescan(rows * candidates)
-        || rows > MAX_BUILD_ROWS
-        || pairs > MAX_BUILD_ROWS
+        || rows > MAX_CHECK_ROWS
+        || pairs > MAX_CHECK_ROWS
     {
         return Ok(None);
     }
