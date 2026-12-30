@@ -15,9 +15,6 @@
 //! Catalog inspection on the statement snapshot, with the caller's search path.
 use super::*;
 
-// PostgreSQL 19 pg_ts_dict.dat. Use the same catalog entries for input and output.
-const BUILTIN_DICTIONARIES: &[(Oid, &str)] = &[(Oid(3765), "simple")];
-
 // A clustered index shares its owner's storage. Its OID reserves a distinct
 // address in the same allocation space as local tablet numbers.
 fn mapped_node(class: &Class) -> Option<Oid> {
@@ -188,11 +185,6 @@ impl Resolver<'_, '_> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }
 
-    pub fn dictionary_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
-        if !self.builtin_namespace(schema)? { return Ok(None); }
-        Ok(BUILTIN_DICTIONARIES.iter().find_map(|&(id, label)| (name == label).then_some(id)))
-    }
-
     pub fn namespace_oid(self, name: &str) -> Result<Option<Oid>> {
         self.reader.namespace(name)
     }
@@ -274,9 +266,8 @@ impl Resolver<'_, '_> {
                 .map_or_else(|| oid.to_string(), |c| identifier(&c.collname))),
             Oid::REGDATABASE => Ok(self.reader.get::<Database>(oid)?
                 .map_or_else(|| oid.to_string(), |d| identifier(&d.datname))),
-            Oid::REGDICTIONARY => Ok(BUILTIN_DICTIONARIES.iter()
-                .find_map(|&(id, name)| (id == oid).then(|| identifier(name)))
-                .unwrap_or_else(|| oid.to_string())),
+            Oid::REGDICTIONARY => Ok(self.reader.get::<TextDictionary>(oid)?
+                .map_or_else(|| oid.to_string(), |d| identifier(&d.dictname))),
             Oid::REGOPERATOR => {
                 if self.reader.get::<Operator>(oid)?.is_none() { return Ok(oid.to_string()) }
                 Ok(self.operator_label(oid)?.trim_start_matches("operator ").to_owned())

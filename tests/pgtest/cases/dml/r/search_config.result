@@ -2,6 +2,8 @@ regconfig	regconfig	oid
 english	simple	3748
 regconfig	regconfig	text	int4
 simple	simple	english	13408
+dictionary_name	visible	valid_dictionary
+3765	NULL	f
 tsquery
 'abc' & ( 'def' | 'xyz' ) | !'foo':*AD <-> 'aaa'
 tsquery

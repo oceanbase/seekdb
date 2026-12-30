@@ -1,6 +1,13 @@
 --disable_query_log
 SELECT 'english'::regconfig,'pg_catalog.simple'::regconfig,'simple'::regconfig::oid;
 SELECT 3748::regconfig, 3748::oid::regconfig, 'english'::regconfig::text, 'english'::regconfig::int;
+-- A search configuration does not register a dictionary of the same name.
+--error 42704
+SELECT 'simple'::regdictionary;
+--error 42704
+SELECT regdictionary('pg_catalog.simple');
+SELECT 3765::regdictionary::text AS dictionary_name, pg_ts_dict_is_visible(3765) AS visible,
+       pg_input_is_valid('simple', 'regdictionary') AS valid_dictionary;
 SELECT 'abc & (def | xyz) | !foo:*AD <-> aaa'::tsquery;
 SELECT 'fat <2> cat & foo:*B'::tsquery;
 --error 22023
