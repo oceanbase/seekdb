@@ -20,45 +20,49 @@ on:
 
 permissions:
   pull-requests: write
+  id-token: write
 
 jobs:
   community-label:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Only use PR metadata; never check out or execute PR code here.
-      - name: Label community-authored pull requests
+      # Never check out or execute pull request code in this privileged workflow.
+      - name: Create organization membership token
+        if: github.event.pull_request.user.type != 'Bot'
+        id: membership-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.COMMUNITY_LABEL_APP_CLIENT_ID }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-members: read
+
+      - name: Check organization membership
+        if: github.event.pull_request.user.type != 'Bot'
+        id: membership
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ steps.membership-token.outputs.token }}
           script: |
-            const pr = context.payload.pull_request;
-            // author_association is a heuristic, not an organization membership lookup.
-            if (['MEMBER', 'OWNER'].includes(pr.author_association) || pr.user.type === 'Bot') {
-              return;
-            }
-
-            const label = 'community';
             try {
-              await github.rest.issues.getLabel({ ...context.repo, name: label });
+              await github.rest.orgs.checkMembershipForUser({
+                org: context.repo.owner,
+                username: context.payload.pull_request.user.login,
+              });
+              core.setOutput('external', 'false');
             } catch (error) {
               if (error.status !== 404) throw error;
-              try {
-                await github.rest.issues.createLabel({
-                  ...context.repo,
-                  name: label,
-                  color: '0E8A16',
-                  description: 'Community-authored pull requests',
-                });
-              } catch (error) {
-                if (error.status !== 422) throw error;
-                // Another run may have created it; verify that the label now exists.
-                await github.rest.issues.getLabel({ ...context.repo, name: label });
-              }
+              core.setOutput('external', 'true');
             }
 
+      - name: Label community-authored pull requests
+        if: steps.membership.outputs.external == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
             await github.rest.issues.addLabels({
               ...context.repo,
-              issue_number: pr.number,
-              labels: [label],
+              issue_number: context.payload.pull_request.number,
+              labels: ['community'],
             });
