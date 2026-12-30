@@ -35,7 +35,6 @@ jobs:
         with:
           client-id: ${{ vars.COMMUNITY_LABEL_APP_CLIENT_ID }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
           permission-members: read
 
       - name: Check organization membership
