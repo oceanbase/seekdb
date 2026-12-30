@@ -1,0 +1,29 @@
+-- Use the staged math package and test root described in scalar_types.test.
+--disable_query_log
+CREATE EXTENSION math;
+SELECT pg_typeof(wasm_add(1, 2)) AS i32,
+       pg_typeof(wasm_add(1::bigint, 2::bigint)) AS i64,
+       pg_typeof(wasm_add(1::real, 2::real)) AS f32,
+       pg_typeof(wasm_add(1::float8, 2::float8)) AS f64;
+SELECT wasm_add(1, 2) AS i32,
+       wasm_add(9007199254740993::bigint, 0::bigint) AS i64,
+       wasm_add(1.25::real, 2.5::real) AS f32,
+       wasm_add(1.25::float8, 2.5::float8) AS f64;
+SELECT pg_typeof(wasm_add(1, 2::bigint)) AS widened,
+       pg_typeof(wasm_add(1, 2::float8)) AS mixed,
+       wasm_add(1, 9007199254740992::bigint) AS exact_sum,
+       wasm_add(NULL::int, 2) AS strict_sum;
+--error 38000
+SELECT wasm_add(2147483647, 1);
+--error 38000
+SELECT wasm_add('-9223372036854775808'::bigint, '-1'::bigint);
+CREATE ROLE math_reader;
+REVOKE EXECUTE ON FUNCTION wasm_add(int4, int4) FROM PUBLIC;
+SET ROLE math_reader;
+--error 42501
+SELECT wasm_add(1, 2);
+SELECT wasm_add(1::float8, 2::float8) AS allowed;
+RESET ROLE;
+DROP ROLE math_reader;
+DROP EXTENSION math;
+SELECT count(*) AS remaining FROM pg_proc WHERE proname = 'wasm_add';

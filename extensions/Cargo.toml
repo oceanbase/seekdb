@@ -1,3 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["math"]
+members = ["math", "sdk-build"]
+default-members = ["math"]

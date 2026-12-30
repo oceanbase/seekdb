@@ -1,0 +1,13 @@
+id	chars	bytes	len
+1	🚀库据数	\x80ff00	3
+2		\x	0
+3	NULL	NULL	NULL
+4	cba	\x00020001	4
+reversed
+tsuR
+large_len
+1048576
+large_reversed
+t
+same_text	same_bytes
+t	t
