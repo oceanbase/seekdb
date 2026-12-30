@@ -35,7 +35,7 @@ pub(super) use types::Schema;
 use values::ScalarValue;
 
 pub(super) fn stack_bounds() -> parser::StackBounds {
-    parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
+    crate::statement::stack_bounds()
 }
 
 struct Invocation<'a, 'tx> {

@@ -1,0 +1,53 @@
+--disable_query_log
+-- 1. 8-level nested WITH (including shadowed w6) from with.sql via SELECT & PREPARE.
+WITH RECURSIVE w1(c1) AS
+ (WITH w2(c2) AS
+  (WITH w3(c3) AS
+   (WITH w4(c4) AS
+    (WITH w5(c5) AS
+     (WITH RECURSIVE w6(c6) AS
+      (WITH w6(c6) AS
+       (WITH w8(c8) AS
+        (SELECT 1)
+        SELECT * FROM w8)
+       SELECT * FROM w6)
+      SELECT * FROM w6)
+     SELECT * FROM w5)
+    SELECT * FROM w4)
+   SELECT * FROM w3)
+  SELECT * FROM w2)
+SELECT * FROM w1;
+
+PREPARE p_nested_cte AS
+WITH RECURSIVE w1(c1) AS
+ (WITH w2(c2) AS
+  (WITH w3(c3) AS
+   (WITH w4(c4) AS
+    (WITH w5(c5) AS
+     (WITH RECURSIVE w6(c6) AS
+      (WITH w6(c6) AS
+       (WITH w8(c8) AS
+        (SELECT 1)
+        SELECT * FROM w8)
+       SELECT * FROM w6)
+      SELECT * FROM w6)
+     SELECT * FROM w5)
+    SELECT * FROM w4)
+   SELECT * FROM w3)
+  SELECT * FROM w2)
+SELECT * FROM w1;
+--error 0A000
+EXECUTE p_nested_cte;
+DEALLOCATE p_nested_cte;
+
+-- 2. Binder depth cap boundary: 31 levels succeeds, 32 levels returns clean 0A000.
+WITH w1 AS (WITH w2 AS (WITH w3 AS (WITH w4 AS (WITH w5 AS (WITH w6 AS (WITH w7 AS (WITH w8 AS (WITH w9 AS (WITH w10 AS (WITH w11 AS (WITH w12 AS (WITH w13 AS (WITH w14 AS (WITH w15 AS (WITH w16 AS (WITH w17 AS (WITH w18 AS (WITH w19 AS (WITH w20 AS (WITH w21 AS (WITH w22 AS (WITH w23 AS (WITH w24 AS (WITH w25 AS (WITH w26 AS (WITH w27 AS (WITH w28 AS (WITH w29 AS (WITH w30 AS (WITH w31 AS (SELECT 1) SELECT * FROM w31) SELECT * FROM w30) SELECT * FROM w29) SELECT * FROM w28) SELECT * FROM w27) SELECT * FROM w26) SELECT * FROM w25) SELECT * FROM w24) SELECT * FROM w23) SELECT * FROM w22) SELECT * FROM w21) SELECT * FROM w20) SELECT * FROM w19) SELECT * FROM w18) SELECT * FROM w17) SELECT * FROM w16) SELECT * FROM w15) SELECT * FROM w14) SELECT * FROM w13) SELECT * FROM w12) SELECT * FROM w11) SELECT * FROM w10) SELECT * FROM w9) SELECT * FROM w8) SELECT * FROM w7) SELECT * FROM w6) SELECT * FROM w5) SELECT * FROM w4) SELECT * FROM w3) SELECT * FROM w2) SELECT * FROM w1;
+
+--error 0A000
+WITH w1 AS (WITH w2 AS (WITH w3 AS (WITH w4 AS (WITH w5 AS (WITH w6 AS (WITH w7 AS (WITH w8 AS (WITH w9 AS (WITH w10 AS (WITH w11 AS (WITH w12 AS (WITH w13 AS (WITH w14 AS (WITH w15 AS (WITH w16 AS (WITH w17 AS (WITH w18 AS (WITH w19 AS (WITH w20 AS (WITH w21 AS (WITH w22 AS (WITH w23 AS (WITH w24 AS (WITH w25 AS (WITH w26 AS (WITH w27 AS (WITH w28 AS (WITH w29 AS (WITH w30 AS (WITH w31 AS (WITH w32 AS (SELECT 1) SELECT * FROM w32) SELECT * FROM w31) SELECT * FROM w30) SELECT * FROM w29) SELECT * FROM w28) SELECT * FROM w27) SELECT * FROM w26) SELECT * FROM w25) SELECT * FROM w24) SELECT * FROM w23) SELECT * FROM w22) SELECT * FROM w21) SELECT * FROM w20) SELECT * FROM w19) SELECT * FROM w18) SELECT * FROM w17) SELECT * FROM w16) SELECT * FROM w15) SELECT * FROM w14) SELECT * FROM w13) SELECT * FROM w12) SELECT * FROM w11) SELECT * FROM w10) SELECT * FROM w9) SELECT * FROM w8) SELECT * FROM w7) SELECT * FROM w6) SELECT * FROM w5) SELECT * FROM w4) SELECT * FROM w3) SELECT * FROM w2) SELECT * FROM w1;
+
+-- 3. Parser stack/depth guard: 1100-level parentheses returns clean 54000.
+--error 54000
+SELECT ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+
+SELECT 1 AS alive;

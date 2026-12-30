@@ -34,6 +34,13 @@ use instance::{Instance, InstanceLock};
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const MAX_CONNECTIONS: usize = 128;
+// Debug frames in optimizer::physical_planner::query::build_source measured
+// ~276 KiB per nested CTE level; 12 MiB covers the binder's 32-level cap in
+// debug builds while release matches the 4 MiB worker stack convention.
+#[cfg(debug_assertions)]
+const CLIENT_STACK_SIZE: usize = 12 * 1024 * 1024;
+#[cfg(not(debug_assertions))]
+const CLIENT_STACK_SIZE: usize = 4 * 1024 * 1024;
 
 fn main() -> io::Result<()> {
     let Some(options) = command_line::startup_options()? else {
@@ -203,7 +210,10 @@ impl Connections {
         // The listener can interrupt a worker without waiting for its SQL session.
         let socket = Arc::new(stream);
         let stream = Arc::clone(&socket);
-        let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
+        let worker = thread::Builder::new()
+            .name("seekdb-client".into())
+            .stack_size(CLIENT_STACK_SIZE)
+            .spawn(move || {
             let _session = tracing::error_span!("session", session_id = id).entered();
             tracing::debug!("connection opened");
             let result = server.serve(Arc::clone(&stream), id);

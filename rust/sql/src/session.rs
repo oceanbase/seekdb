@@ -238,7 +238,7 @@ impl PreparedMetadata {
 pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
     crate::statement::parse_postgres(
         source,
-        parser::StackBounds { low: 0, high: usize::MAX },
+        crate::statement::stack_bounds(),
         settings,
     ).map_err(error::Error::from)
 }
@@ -786,8 +786,15 @@ impl Session {
             sql.as_bytes(),
             crate::statement::postgres_mode(settings),
             false,
-            parser::StackBounds { low: 0, high: usize::MAX },
+            crate::statement::stack_bounds(),
         );
+        if parts.error_kind == parser::ParseErrorKind::StackLimit {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "parser stack limit exceeded",
+            )
+            .into());
+        }
         if parts.ends.len() < 2 {
             return Ok(None);
         }
@@ -796,7 +803,7 @@ impl Session {
         for end in parts.ends {
             let text = sql.get(start..end).ok_or_else(sql_error::unsupported)?;
             let parsed = crate::statement::parse_postgres(
-                text.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX }, settings,
+                text.as_bytes(), crate::statement::stack_bounds(), settings,
             ).map_err(|mut error| {
                 // Syntax positions refer to the complete Query message. Only
                 // count the preceding UTF-8 characters on the error path.

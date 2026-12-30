@@ -90,6 +90,10 @@ pub(crate) enum Statement<'sql> {
     Write(WriteSource<'sql>),
 }
 
+pub(crate) fn stack_bounds() -> parser::StackBounds {
+    parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
+}
+
 pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
     parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
 }
