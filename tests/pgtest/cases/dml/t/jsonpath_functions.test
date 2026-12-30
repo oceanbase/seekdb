@@ -20,3 +20,20 @@ SELECT jsonb_path_match_tz('"2026-12-31"', '$.datetime() < "2027-01-01 00:00:00+
 SELECT jsonb_path_query_tz('"2026-12-31"', '$.timestamp_tz()');
 SELECT jsonb_path_query_first_tz('"2026-12-31"', '$.timestamp_tz()');
 SELECT jsonb_path_query_array_tz('"2026-12-31"', '$.timestamp_tz()');
+SELECT * FROM jsonb_path_query('[1,2]', '$[*]');
+SELECT count(*) AS null_rows FROM jsonb_path_query(NULL, '$');
+PREPARE jp(jsonb,jsonpath) AS SELECT jsonb_path_query_array($1,$2);
+EXECUTE jp('[1,2,3]','$[last,1]');
+EXECUTE jp('{"x":2.00}', '$.x');
+DEALLOCATE jp;
+CREATE TEMP TABLE doc_path (j json, b jsonb, p jsonpath);
+INSERT INTO doc_path VALUES ('{"x":1, "x":2.00}','{"x":1, "x":2.00}','$.x');
+SELECT j, b, p, jsonb_path_query_array(b,p) FROM doc_path;
+DROP TABLE doc_path;
+SET TIME ZONE 'America/New_York';
+SELECT jsonb_path_query_array_tz('["2026-01-01","2026-07-01"]', '$[*].timestamp_tz()');
+--error 0A000
+SELECT jsonb_path_query_array('"2026-12-31"', '$.timestamp_tz()',silent=>true);
+--error 54000
+SELECT jsonb_path_query_array('1', ('$' || repeat('[*]', 250))::jsonpath, silent => true);
+SELECT jsonb_path_match('{"a": [], "b": []}', '$.a == $.b') AS empty_match;

@@ -31,3 +31,18 @@ jsonb_path_query_first_tz
 "2026-12-31T00:00:00+00:00"
 jsonb_path_query_array_tz
 ["2026-12-31T00:00:00+00:00"]
+jsonb_path_query
+1
+2
+null_rows
+0
+jsonb_path_query_array
+[3, 2]
+jsonb_path_query_array
+[2.00]
+j	b	p	jsonb_path_query_array
+{"x":1, "x":2.00}	{"x": 2.00}	$."x"	[2.00]
+jsonb_path_query_array_tz
+["2026-01-01T00:00:00-05:00", "2026-07-01T00:00:00-04:00"]
+empty_match
+f

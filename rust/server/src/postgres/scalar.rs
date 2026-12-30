@@ -93,7 +93,7 @@ impl Scalar {
                 SqlState::UNDEFINED_FUNCTION,
                 "no binary input function available for type aclitem",
             )),
-            Oid::JSONPATH | Oid::ACLITEM | Oid::NUM_RANGE => Err(self.unsupported()),
+            Oid::ACLITEM | Oid::NUM_RANGE => Err(self.unsupported()),
             Oid::INT2_VECTOR | Oid::OID_VECTOR if format == FieldFormat::Binary => {
                 Err(self.unsupported())
             }
@@ -174,13 +174,13 @@ impl Scalar {
             }
             Oid::CHAR => ScalarValue::binary(fixed::<1>(bytes)?.into()),
             Oid::BYTEA => ScalarValue::binary(bytes.into()),
-            Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::JSON | Oid::JSONB => {
-                let raw = if oid == Oid::JSONB {
+            Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::JSON | Oid::JSONB | Oid::JSONPATH => {
+                let raw = if matches!(oid, Oid::JSONB | Oid::JSONPATH) {
                     let (&version, raw) = bytes.split_first().ok_or_else(short)?;
                     if version != 1 {
                         return Err(error(
                             SqlState::INTERNAL_ERROR,
-                            format!("unsupported jsonb version number {version}"),
+                            format!("unsupported {pg_type} version number {version}"),
                         ));
                     }
                     raw
@@ -188,7 +188,7 @@ impl Scalar {
                     bytes
                 };
                 let raw = utf8(raw)?;
-                if matches!(oid, Oid::JSON | Oid::JSONB | Oid::NAME) {
+                if matches!(oid, Oid::JSON | Oid::JSONB | Oid::JSONPATH | Oid::NAME) {
                     return sql::postgres_input(raw.to_owned(), oid, -1).map_err(query_error);
                 }
                 ScalarValue::binary(raw.as_bytes().into())
@@ -326,7 +326,6 @@ impl Scalar {
                 Oid::PG_NDISTINCT
                 | Oid::PG_DEPENDENCIES
                 | Oid::RECORD
-                | Oid::JSONPATH
                 | Oid::TSVECTOR
                 | Oid::TSQUERY
                 | Oid::CIRCLE
@@ -377,7 +376,7 @@ impl Scalar {
         if self.ty.base_type().is_named_enum()
             || matches!(
                 self.ty.oid(),
-                Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB
+                Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB | Oid::JSONPATH
             )
         {
             return self.write_text_value(raw, format, cx, out);
@@ -506,7 +505,7 @@ impl Scalar {
             out,
         };
         match oid {
-            Oid::JSON | Oid::JSONB => encoder.encode_field(&JsonField(text)),
+            Oid::JSON | Oid::JSONB | Oid::JSONPATH => encoder.encode_field(&JsonField(text)),
             Oid::INET | Oid::CIDR => {
                 let value = sql_types::postgres::Network::parse(text, oid == Oid::CIDR)
                     .ok_or_else(sql_error::invalid_row)?;

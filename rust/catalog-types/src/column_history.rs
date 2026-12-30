@@ -89,7 +89,7 @@ impl ColumnKind {
             Oid::MACADDR => 6,
             Oid::MACADDR8 => 8,
             Oid::TID => 18,
-            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::BPCHAR => u16::MAX.into(),
+            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::JSONPATH | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::BPCHAR => u16::MAX.into(),
             oid if oid.is_true_array() && oid.supports_value() && !oid.pseudo() => u16::MAX.into(),
             _ => return None,
         };
