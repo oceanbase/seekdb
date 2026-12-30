@@ -1,0 +1,14 @@
+--disable_query_log
+SET plan_cache_mode = force_generic_plan;
+CREATE TABLE point_version(i int PRIMARY KEY, v int);
+INSERT INTO point_version VALUES (1,7),(2,8);
+PREPARE point_lookup(int) AS SELECT v FROM point_version WHERE i=$1;
+EXECUTE point_lookup(1);
+EXECUTE point_lookup(2);
+ALTER TABLE point_version ADD COLUMN replacement int DEFAULT 42;
+ALTER TABLE point_version DROP COLUMN v;
+ALTER TABLE point_version RENAME COLUMN replacement TO v;
+EXECUTE point_lookup(1);
+DEALLOCATE point_lookup;
+DROP TABLE point_version;
+RESET plan_cache_mode;

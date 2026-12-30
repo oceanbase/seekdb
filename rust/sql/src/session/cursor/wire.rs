@@ -19,7 +19,7 @@ use crate::session::{
     portal::{self, Query, Stored},
     prepared,
     record::RecordCasts,
-    ReadExecution, ReadPlan, ScanParameters,
+    ReadExecution, ScanParameters,
 };
 use crate::{PreparedStatement, SelectColumn, SessionCommand, Statement};
 use parser::CursorMotion as Motion;
@@ -132,7 +132,7 @@ impl Session {
         };
         let (state, relations) = match plan {
             Plan::Read(stream, relations) => {
-                input.grow(size_of::<Query>() + relations.len() * size_of::<crate::rows::Binding>())?;
+                input.grow(Query::STREAM_BYTES + relations.len() * size_of::<crate::rows::Binding>())?;
                 (State::Stream(stream), relations)
             }
             Plan::Deferred(strategy) => (State::Bound(parameters, strategy), Vec::new()),
@@ -307,46 +307,51 @@ impl Session {
             self.function_definitions(&access, query, types, None)?;
             return Ok(Plan::Deferred(Strategy::Common(Box::new(access.snapshot))));
         }
-        let custom = matches!(self.settings.get(variables::Key::PlanCacheMode),
-            Some(variables::Value::Text(mode)) if mode == "force_custom_plan");
-        let bound = self
+        let Some(variables::Value::Text(mode)) = self.settings.get(variables::Key::PlanCacheMode) else {
+            return Err(sql_error::invalid_row());
+        };
+        let custom = mode == "force_custom_plan";
+        let generic = mode == "force_generic_plan";
+        let point = if generic || (mode == "auto" && metadata.usage.sampled_custom_plans()) {
+            metadata.point_parameter(query.source, parameters)
+        } else { None };
+        self
             .with_read_access(
-                |access, _| {
+                |access, cache| {
                     metadata.records.validate(access.resolver()?, true)?;
+                    if let Some(value) = point {
+                        return cache.generic(access, query, metadata, value);
+                    }
                     let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
                     metadata.validate_result(plan.columns())?;
                     if custom && !parameters.is_empty() {
                         plan.specialize_primary_key(parameters);
                     }
-                    Ok(plan)
+                    Ok(ReadExecution::Ordinary(plan, parameters.to_vec()))
                 },
-                |session, access, plan| {
-                    if plan.locks_rows {
+                |session, access, execution| {
+                    if execution.parts().0.locks_rows {
                         return Ok(Plan::Deferred(Locked));
                     }
                     let relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
-                    let (query, batch) = session.start_wire_read(access, plan, parameters.to_vec(), control)?;
+                    let shared = matches!(execution, ReadExecution::Point(..));
+                    let (query, batch) = session.start_wire_read(access, execution, control)?;
+                    metadata.usage.record(metadata.parameters.is_empty() || generic || shared);
                     Ok(Plan::Read(Stream::query(query, batch), relations))
                 },
             )
-            .map_err(|err| parsed.locate(err))?;
-        if matches!(bound, Plan::Read(..)) {
-            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
-        }
-        Ok(bound)
+            .map_err(|err| parsed.locate(err))
     }
 
     fn start_wire_read(
-        &self, access: &crate::rows::Access<'_>, plan: ReadPlan, parameters: Vec<ScalarValue>,
+        &self, access: &crate::rows::Access<'_>, mut execution: ReadExecution,
         control: executor::ExecContext<'_>,
     ) -> error::Result<(Query, NonZeroUsize)> {
-        let casts = RecordCasts::capture(access.resolver()?, &plan, false)?;
+        let casts = RecordCasts::capture(access.resolver()?, execution.parts().0, false)?;
         let functions = Calls::new(self, access);
-        let mut execution = ReadExecution::Ordinary(plan, parameters);
         prepared::keys::initialize(&mut execution, access, &functions)?;
-        let ReadExecution::Ordinary(plan, values) = execution else { unreachable!() };
-        let batch = output_batch_size(&plan, access)?;
-        Ok((Query::start(plan, values, access, casts, control), batch))
+        let batch = output_batch_size(execution.parts().0, access)?;
+        Ok((Query::start(execution, access, casts, control), batch))
     }
 
     fn with_wire<T>(
@@ -395,7 +400,9 @@ impl Session {
             query.node = &body;
             let plan = plan_read(&scope, query, types, ScanParameters::Execute(values))?;
             metadata.validate_result(plan.columns())?;
-            let (mut execution, batch) = self.start_wire_read(&scope, plan, std::mem::take(values), control)?;
+            let (mut execution, batch) = self.start_wire_read(
+                &scope, ReadExecution::Ordinary(plan, std::mem::take(values)), control,
+            )?;
             drop(scope);
             execution.retain_common(common)?;
             metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());

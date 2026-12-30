@@ -1718,6 +1718,42 @@ def check_portal_exchanges(port, password):
         expect([complete(b'DROP TABLE'), idle],
                simple_frame(b'DROP TABLE wp_x'))
 
+    def portal_point_reads():
+        for mode in ("auto", "force_generic_plan"):
+            observer.execute("CREATE TABLE wp_point(i int PRIMARY KEY, v int)")
+            observer.execute("INSERT INTO wp_point VALUES(1,7),(2,8)")
+            name = mode.encode()
+            expect([complete(b"SET"), idle], simple_frame(b"SET plan_cache_mode=" + name))
+            expect([parsed, idle], parse_frame(name, b"SELECT v FROM wp_point WHERE i=$1", (23,)), sync)
+            first = bind_frame(name, b"p", values=[b"1"])
+            second = bind_frame(name, b"q", values=[b"2"])
+            for _ in range(10):
+                expect([bound, portal_row(b"7"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            usage = (b"5", b"5") if mode == "auto" else (b"10", b"0")
+            expect([parsed, bound, portal_row(*usage), complete(b"SELECT 1"), idle],
+                   parse_frame(b"", b"SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='"
+                               + name + b"'"), bind_frame(b""), execute_frame(), sync)
+            expect([complete(b"BEGIN"), active], simple_frame(b"BEGIN"))
+            expect([bound, bound, active], first, second, sync)
+            observer.execute("UPDATE wp_point SET v=v+10")
+            expect([portal_row(b"7"), suspended], execute_frame(b"p", 1), batches=1)
+            expect([portal_row(b"8"), suspended], execute_frame(b"q", 1), batches=1)
+            expect([complete(b"SELECT 0"), complete(b"SELECT 0"), active],
+                   execute_frame(b"q"), execute_frame(b"p"), sync)
+            expect([complete(b"COMMIT"), idle], simple_frame(b"COMMIT"))
+            expect([bound, portal_row(b"17"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("ALTER TABLE wp_point ADD COLUMN replacement int DEFAULT 42")
+            observer.execute("ALTER TABLE wp_point DROP COLUMN v")
+            observer.execute("ALTER TABLE wp_point RENAME COLUMN replacement TO v")
+            expect([bound, portal_row(b"42"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("DROP TABLE wp_point")
+            observer.execute("CREATE TABLE wp_point(v int, i int PRIMARY KEY)")
+            observer.execute("INSERT INTO wp_point VALUES(91,1)")
+            expect([bound, portal_row(b"91"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("ALTER TABLE wp_point ALTER COLUMN v TYPE bigint")
+            expect([(b"E", b"0A000"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("DROP TABLE wp_point")
+
     def portal_transactions():
         observer.execute("CREATE TABLE wp_tx(i int)")
         insert = b"INSERT INTO wp_tx VALUES (1)"
@@ -1822,7 +1858,7 @@ def check_portal_exchanges(port, password):
             expect([idle], sync)
 
     with closing(connect(port, password)) as observer:
-        for case in (portal_cursor, portal_demand, portal_fetch, portal_returning, portal_scope, portal_xact,
+        for case in (portal_cursor, portal_demand, portal_fetch, portal_returning, portal_scope, portal_xact, portal_point_reads,
                      portal_transactions, portal_cte, portal_explain, portal_wide, portal_activity):
             with closing(connect(port, password)) as client, socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
                 sock.settimeout(120)

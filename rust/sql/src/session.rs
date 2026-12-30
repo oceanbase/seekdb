@@ -218,6 +218,12 @@ pub struct PreparedMetadata {
 }
 
 impl PreparedMetadata {
+    fn point_parameter<'a>(&self, sql: &[u8], values: &'a [ScalarValue]) -> Option<&'a ScalarValue> {
+        let ([Some(ty)], [value]) = (self.parameters.as_slice(), values) else { return None };
+        (matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) && PointRead::parameterized(sql))
+            .then_some(value)
+    }
+
     fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
             Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
@@ -1583,11 +1589,8 @@ impl Session {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
-            if let Some((metadata, [value])) = prepared {
-                if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
-                    if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
-                    && PointRead::parameterized(query.source)
-                {
+            if let Some((metadata, values)) = prepared.filter(|_| generic) {
+                if let Some(value) = metadata.point_parameter(query.source, values) {
                     return cache.generic(access, query, metadata, value);
                 }
             }

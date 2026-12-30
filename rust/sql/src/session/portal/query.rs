@@ -16,7 +16,7 @@ use super::{Motion, Portals, Rows};
 use crate::rows::{Access, Binding, BindingId, DeferredChecks};
 use crate::session::{
     spi::{Run, Spi},
-    ReadPlan, Session,
+    ReadExecution, ReadPlan, Session,
 };
 use executor::{ExecContext, QueryExecution};
 use std::cell::RefCell;
@@ -30,8 +30,15 @@ pub(in crate::session) struct QueryPlan<'a> {
     pub locator: Option<catalog::RelationVersion>,
 }
 
+type Stream = QueryExecution<BindingId, catalog::Oid, error::Error>;
+
+enum Execution {
+    Stream(Box<Stream>),
+    Point(std::sync::Arc<ReadPlan>, Option<ScalarValue>),
+}
+
 pub(in crate::session) struct Query {
-    execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
+    execution: Execution,
     common: Vec<crate::rows::CommonRows>,
     common_memory: executor::Reservation,
     bindings: Vec<Binding>,
@@ -103,13 +110,13 @@ impl Portals {
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
         let binding_bytes = access.bindings.borrow().capacity() * size_of::<Binding>();
         let bytes =
-            size_of::<Query>() + super::row_bytes(&parameters) + binding_bytes;
+            Query::STREAM_BYTES + super::row_bytes(&parameters) + binding_bytes;
         let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
             self.charge(bytes, control)?;
             rows.bytes += bytes;
-            rows.query = Some(Box::new(Query::start(plan, parameters, &access, casts, control)));
+            rows.query = Some(Box::new(Query::start(ReadExecution::Ordinary(plan, parameters), &access, casts, control)));
             Ok(id)
         });
         if result.is_err() {
@@ -144,9 +151,10 @@ impl Rows {
         let settings = current.as_deref().unwrap_or(&session.settings);
         let access = query.access(session, owner, settings, Some(run.settings))?;
         let spi = Spi::new(session, &access, run, pending.is_some());
+        let Execution::Stream(stream) = &mut query.execution else { return Err(sql_error::invalid_row()) };
         let n = spi.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {
-                query.execution.next(&access, control, eval)
+                stream.next(&access, control, eval)
             })
         })?;
         spi.publish(pending);
@@ -159,12 +167,20 @@ impl Rows {
 }
 
 impl Query {
+    pub(in crate::session) const STREAM_BYTES: usize = size_of::<Self>() + size_of::<Stream>();
+
     pub(in crate::session) fn start(
-        plan: ReadPlan, parameters: Vec<ScalarValue>, access: &Access<'_>,
+        execution: ReadExecution, access: &Access<'_>,
         casts: crate::session::record::RecordCasts, control: ExecContext<'_>,
     ) -> Self {
         Self {
-            execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
+            execution: match execution {
+                ReadExecution::Point(plan, value) => Execution::Point(plan, Some(value)),
+                ReadExecution::Ordinary(plan, values) | ReadExecution::Prepared(plan, values, _) =>
+                    Execution::Stream(Box::new(Stream::start(
+                        plan.into_physical(), values, &access.memory.for_execution(control),
+                    ))),
+            },
             common: Vec::new(),
             common_memory: access.memory.for_execution(control).reserve(),
             bindings: access.bindings.take(),
@@ -224,7 +240,13 @@ impl Query {
                 control.check()?;
                 let demand = batch_size.get().min(limit - count);
                 let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(demand).unwrap());
-                self.execution.read_into(&access, control, eval, &mut batch)?;
+                match &mut self.execution {
+                    Execution::Stream(stream) => stream.read_into(&access, control, eval, &mut batch)?,
+                    Execution::Point(plan, key) => {
+                        let Some(value) = key.take() else { break };
+                        plan.execute(&[value], &access, control, eval, |mut rows| rows.read_into(&mut batch))?;
+                    }
+                }
                 if batch.is_empty() { break; }
                 self.casts.validate_live(&access)?;
                 let rows = batch.take_rows();
