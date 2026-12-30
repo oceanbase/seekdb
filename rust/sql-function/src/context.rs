@@ -49,6 +49,17 @@ pub trait ExecutionServices {
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    /// Evaluate compact non-NULL columns and scatter results to the indicated
+    /// offsets in the current projection chunk. Other rows remain NULL.
+    fn native_batch(
+        &self,
+        _oid: Oid,
+        _columns: &[&[f64]],
+        _positions: &[usize],
+        _out: &mut [ScalarValue],
+    ) -> Result<(), FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     fn call_set(
         &self,
         _function: SessionFunction,

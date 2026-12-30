@@ -1603,6 +1603,11 @@ impl ExecutionServices for Calls<'_> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
     }
 
+    fn native_batch(&self, oid: Oid, columns: &[&[f64]], positions: &[usize], out: &mut [ScalarValue])
+        -> Result<(), FunctionError> {
+        self.invoke_batch(oid, columns, positions, out).map_err(|error| self.service_failure(error))
+    }
+
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {

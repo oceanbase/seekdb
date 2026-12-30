@@ -140,14 +140,14 @@ impl Calls<'_> {
             f.invoke(columns, Output::Boolean(&mut values))
                 .map_err(report)?;
             for (&pos, v) in positions.iter().zip(values) {
-                out[pos] = ScalarValue::boolean(v != 0);
+                *out.get_mut(pos).ok_or_else(sql_error::invalid_row)? = ScalarValue::boolean(v != 0);
             }
         } else {
             let mut values = vec![0.; n];
             f.invoke(columns, Output::Double(&mut values))
                 .map_err(report)?;
             for (&pos, v) in positions.iter().zip(values) {
-                out[pos] = ScalarValue::double(v);
+                *out.get_mut(pos).ok_or_else(sql_error::invalid_row)? = ScalarValue::double(v);
             }
         }
         Ok(())
