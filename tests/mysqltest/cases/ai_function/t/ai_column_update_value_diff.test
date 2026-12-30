@@ -1,0 +1,144 @@
+# Verify per-row dependency and rowkey value comparison on UPDATE without a mock
+# endpoint. An unconfigured model converges to FAILED in Change Stream, bumping
+# ora_rowscn only on rows whose AI columns were invalidated on commit.
+
+create database ai_update_value_diff;
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ai_update_value_diff_model',
+  '{"type":"completion","model_name":"unused"}');
+
+create table ai_update_value_diff.docs(
+  id int primary key,
+  title varchar(80),
+  body longtext not null,
+  b varchar(80),
+  g varchar(80) generated always as (lower(b)) stored,
+  upd_ts timestamp(6) default '2026-01-01 00:00:00.000000' on update current_timestamp(6),
+  answer varchar(100) AI COLUMN (
+    AI_COMPLETE('ai_update_value_diff_model', concat('p:', body))
+  ) WITH (sync_mode='async', max_retries=0),
+  gen_answer varchar(100) AI COLUMN (
+    AI_COMPLETE('ai_update_value_diff_model', concat('g:', g))
+  ) WITH (sync_mode='async', max_retries=0)
+);
+
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (1, 't1', repeat('a', 9000), 'hello', '2026-01-01 00:00:00.000000'),
+       (2, 't2', 'old', 'world', '2026-01-01 00:00:00.000000');
+
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MAX(ora_rowscn) FROM ai_update_value_diff.docs);
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+
+# 1. Pure no-op UPDATE preserving dependency and LOB values must keep ROW_COUNT() = 0.
+update ai_update_value_diff.docs
+set body = repeat('a', 9000), b = 'hello'
+where id = 1;
+select row_count() as noop_update_rows;
+select upd_ts = '2026-01-01 00:00:00.000000' as noop_update_keeps_ts
+from ai_update_value_diff.docs where id = 1;
+
+# 2. Pure no-op INSERT ... ON DUPLICATE KEY UPDATE must keep ROW_COUNT() = 0.
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (1, 't1', repeat('a', 9000), 'hello', '2026-01-01 00:00:00.000000')
+on duplicate key update
+  title = values(title),
+  body = values(body),
+  b = values(b);
+select row_count() as noop_iodku_rows;
+select upd_ts = '2026-01-01 00:00:00.000000' as noop_iodku_keeps_ts
+from ai_update_value_diff.docs where id = 1;
+
+# 3. Updating only an unrelated column skips Change Stream writeback for both rows.
+update ai_update_value_diff.docs set title = 'non_dep' where id in (1, 2);
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) =
+       (select max(ora_rowscn) from ai_update_value_diff.docs where id = 2) as non_dep_skips_both;
+
+# 4. Mixed multi-row UPDATE (unchanged out-row LOB + generated LOWER('HELLO') vs changed row)
+#    must invalidate and write back only row 2, advancing row 2's ora_rowscn past row 1's.
+update ai_update_value_diff.docs
+set title = 'mixed', body = repeat('a', 9000), b = 'HELLO'
+where id in (1, 2);
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MIN(ora_rowscn) FROM ai_update_value_diff.docs WHERE id IN (1, 2));
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 2) >
+       (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as mixed_recomputes_only_changed_row;
+
+# 5. Evaluate UPDATE IGNORE NULL->'' coercion and BEFORE UPDATE row trigger mutation.
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (3, 't3', '', 'keep', '2026-01-01 00:00:00.000000');
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MAX(ora_rowscn) FROM ai_update_value_diff.docs WHERE id = 3);
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+
+delimiter //;
+create trigger ai_update_value_diff.tr_docs_bu
+before update on ai_update_value_diff.docs
+for each row
+begin
+  if new.title = 'fire_trig' then
+    set new.b = 'mutated';
+  end if;
+end//
+delimiter ;//
+
+update ignore ai_update_value_diff.docs
+set title = case when id = 3 then 'coerced' else 'fire_trig' end,
+    body = case when id = 3 then null else body end
+where id in (1, 3);
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MIN(ora_rowscn) FROM ai_update_value_diff.docs WHERE id IN (1, 3));
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) >
+       (select max(ora_rowscn) from ai_update_value_diff.docs where id = 3) as ignore_and_trigger_handled;
+
+# 6. Primary key UPDATE invalidates only rows whose rowkey actually changed.
+update ai_update_value_diff.docs
+set id = case when id = 1 then 1 else 4 end,
+    title = 'pk_check'
+where id in (1, 3);
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MAX(ora_rowscn) FROM ai_update_value_diff.docs WHERE id = 1);
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 4) >
+       (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as rowkey_update_recomputes_only_changed_row;
+
+# 7. RETRY AI COLUMN still forces re-evaluation even without dependency changes.
+update ai_update_value_diff.docs set title = 'align' where id in (1, 4);
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MAX(ora_rowscn) FROM ai_update_value_diff.docs WHERE id IN (1, 4));
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+
+alter table ai_update_value_diff.docs retry ai column answer where id = 4;
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_core_table
+  WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn'
+    AND CAST(column_value AS UNSIGNED) >= (SELECT MAX(ora_rowscn) FROM ai_update_value_diff.docs WHERE id = 4);
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 4) >
+       (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as retry_forces_recompute;
+
+drop database ai_update_value_diff;
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_update_value_diff_model');

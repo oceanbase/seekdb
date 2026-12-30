@@ -42,6 +42,30 @@ from ai_column_p0_t1.docs where id = 1;
 unrelated_update_keeps_result
 1
 mock_no_requests=ok
+update ai_column_p0_t1.docs set title = 'title-3', content = 'initial' where id = 1;
+select title = 'title-3' as full_update_updates_title,
+       tags is not null as noop_dep_update_keeps_result,
+       json_unquote(json_extract(tags, '$.input')) = 'Classify: initial' as noop_dep_update_keeps_value
+from ai_column_p0_t1.docs where id = 1;
+full_update_updates_title	noop_dep_update_keeps_result	noop_dep_update_keeps_value
+1	1	1
+mock_no_requests=ok
+insert into ai_column_p0_t1.docs(id, title, content)
+values (3, 'row-3', 'same'), (4, 'row-4', 'old');
+start transaction;
+update ai_column_p0_t1.docs set title = 'mixed', content = 'same' where id in (3, 4);
+select id, title, tags is not null as kept_ai_result
+from ai_column_p0_t1.docs where id in (3, 4) order by id;
+id	title	kept_ai_result
+3	mixed	1
+4	mixed	0
+commit;
+select id, json_unquote(json_extract(tags, '$.input')) = 'Classify: same' as mixed_update_converged
+from ai_column_p0_t1.docs where id in (3, 4) order by id;
+id	mixed_update_converged
+3	1
+4	1
+delete from ai_column_p0_t1.docs where id in (3, 4);
 start transaction;
 update ai_column_p0_t1.docs set content = 'dependency-update' where id = 1;
 select tags is null as dependency_update_invalidates

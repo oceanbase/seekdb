@@ -62,6 +62,34 @@ select tags is not null as unrelated_update_keeps_result
 from ai_column_p0_t1.docs where id = 1;
 --exec python3 cases/ai_function/include/ai_column_mock.py assert 19121 no-requests
 
+--exec python3 cases/ai_function/include/ai_column_mock.py reset 19121
+update ai_column_p0_t1.docs set title = 'title-3', content = 'initial' where id = 1;
+--real_sleep 2
+select title = 'title-3' as full_update_updates_title,
+       tags is not null as noop_dep_update_keeps_result,
+       json_unquote(json_extract(tags, '$.input')) = 'Classify: initial' as noop_dep_update_keeps_value
+from ai_column_p0_t1.docs where id = 1;
+--exec python3 cases/ai_function/include/ai_column_mock.py assert 19121 no-requests
+
+insert into ai_column_p0_t1.docs(id, title, content)
+values (3, 'row-3', 'same'), (4, 'row-4', 'old');
+--disable_query_log
+let $wait_condition = select count(*) = 2 from ai_column_p0_t1.docs where id in (3, 4) and tags is not null;
+--source include/wait_condition.inc
+--enable_query_log
+start transaction;
+update ai_column_p0_t1.docs set title = 'mixed', content = 'same' where id in (3, 4);
+select id, title, tags is not null as kept_ai_result
+from ai_column_p0_t1.docs where id in (3, 4) order by id;
+commit;
+--disable_query_log
+let $wait_condition = select count(*) = 2 from ai_column_p0_t1.docs where id in (3, 4) and tags is not null;
+--source include/wait_condition.inc
+--enable_query_log
+select id, json_unquote(json_extract(tags, '$.input')) = 'Classify: same' as mixed_update_converged
+from ai_column_p0_t1.docs where id in (3, 4) order by id;
+delete from ai_column_p0_t1.docs where id in (3, 4);
+
 start transaction;
 update ai_column_p0_t1.docs set content = 'dependency-update' where id = 1;
 select tags is null as dependency_update_invalidates
