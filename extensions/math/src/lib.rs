@@ -12,33 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-wit_bindgen::generate!({
-    world: "math",
-    inline: r#"
-        package example:math;
+use plugin_sdk::Error;
 
-        world math {
-            export add: func(a: f64, b: f64) -> f64;
-            export sub: func(a: f64, b: f64) -> f64;
-            export in-range: func(x: f64, min: f64, max: f64) -> bool;
-        }
-    "#,
-});
-
-struct Math;
-
-impl Guest for Math {
-    fn add(a: f64, b: f64) -> f64 {
-        a + b
+fn add([a, b]: [&[f64]; 2], out: &mut [f64]) -> Result<(), Error> {
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = a[i] + b[i];
     }
-
-    fn sub(a: f64, b: f64) -> f64 {
-        a - b
+    Ok(())
+}
+fn sub([a, b]: [&[f64]; 2], out: &mut [f64]) -> Result<(), Error> {
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = a[i] - b[i];
     }
-
-    fn in_range(x: f64, min: f64, max: f64) -> bool {
-        min <= x && x <= max
+    Ok(())
+}
+fn in_range([x, min, max]: [&[f64]; 3], out: &mut [u8]) -> Result<(), Error> {
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = u8::from(min[i] <= x[i] && x[i] <= max[i]);
     }
+    Ok(())
 }
 
-export!(Math);
+plugin_sdk::export! {
+    "add"(2) -> float8 = add,
+    "sub"(2) -> float8 = sub,
+    "in-range"(3) -> bool = in_range,
+}
