@@ -1,7 +1,11 @@
 recovering
 f
-default_scans
-off
+default_scans	default_xml
+off	content
+synchronize_seqscans
+on
+xmloption
+document
 scans	rls	xml	am
 off	off	content	heap
 id

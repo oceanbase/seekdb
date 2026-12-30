@@ -1,10 +1,14 @@
 --disable_query_log
 SELECT pg_catalog.pg_is_in_recovery() AS recovering;
-SELECT current_setting('synchronize_seqscans') AS default_scans;
---error 22023
+SELECT current_setting('synchronize_seqscans') AS default_scans, current_setting('xmloption') AS default_xml;
 SET synchronize_seqscans TO on;
---error 22023
 SET xmloption = document;
+SHOW synchronize_seqscans;
+SHOW xmloption;
+--error 22023
+SET synchronize_seqscans = 'invalid';
+--error 22023
+SET xmloption = 'invalid';
 --error 22023
 SET default_tablespace = 'archive';
 --error 22023
