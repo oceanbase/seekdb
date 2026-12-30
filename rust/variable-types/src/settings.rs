@@ -104,7 +104,7 @@ settings! {
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
-    EffectiveIoConcurrency => effective_io_concurrency: SessionDefault, Integer(16) { min: 0, max: 1000, unit: Unit::Plain }, "Number of simultaneous requests that can be handled efficiently by the disk subsystem.";
+    EffectiveIoConcurrency => effective_io_concurrency: SessionDefault, Integer(16) { min: 0, max: 1000, unit: Unit::Plain }, "Stores the PostgreSQL I/O concurrency setting for compatibility. It does not control storage prefetch.";
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
     EnableEagerAggregate => enable_eager_aggregate: SessionDefault, Bool(true), "enable aggregation before joins";
     EnableHashagg => enable_hashagg: SessionDefault, Bool(true), "enable hashed aggregation plans";

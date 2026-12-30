@@ -383,43 +383,10 @@ enum ReadSelection {
     Framed(Arc<[u32]>),
 }
 
-/// Distances are in macroblocks, measured from the last demand read. Grow
-/// by one per block consumed, so short scans never fill a large window.
-#[derive(Default)]
-struct PrefetchWindow {
-    capacity: usize,
-    target: usize,
-    ahead: usize,
-}
-
-impl PrefetchWindow {
-    fn advance(
-        &mut self,
-        remaining: Range<usize>,
-        reverse: bool,
-        mut hint: impl FnMut(usize) -> bool,
-    ) {
-        self.ahead = self.ahead.saturating_sub(1);
-        while self.ahead < self.target.min(remaining.len()) {
-            let next = if reverse {
-                remaining.end - 1 - self.ahead
-            } else {
-                remaining.start + self.ahead
-            };
-            if !hint(next) {
-                break;
-            }
-            self.ahead += 1;
-        }
-        self.target = (self.target + 1).min(self.capacity);
-    }
-}
-
 struct RowCursor {
     plan: ReadPlan,
     blocks: Option<Range<usize>>,
     window: Option<crate::sstable::index::Window>,
-    prefetch: PrefetchWindow,
     batch: BlockCursor,
     failed: bool,
 }
@@ -617,7 +584,6 @@ impl RowCursor {
             },
             blocks: None,
             window: None,
-            prefetch: PrefetchWindow::default(),
             batch: BlockCursor::default(),
             failed: false,
         }
@@ -889,11 +855,6 @@ impl RowCursor {
                 self.plan.load(table, boundary, &entry, &mut self.batch)?;
             }
             drop(entry);
-            if self.prefetch.capacity != 0 {
-                self.prefetch.advance(blocks.clone(), self.plan.reverse, |next| {
-                    table.macros.prefetch(block, next, &mut pin)
-                });
-            }
             self.window = pin;
         }
         Ok(())
@@ -999,11 +960,6 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
         let cursor = RowCursor::new(bounds.into(), reverse, selection);
         Self { table, cursor }
     }
-
-    pub fn with_prefetch(mut self, capacity: usize) -> Self {
-        self.cursor.prefetch.capacity = capacity;
-        self
-    }
 }
 
 impl<T: AsRef<Sstable>> Iterator for VersionRows<T> {
@@ -1026,10 +982,6 @@ impl<T: AsRef<Sstable>> Rows<T> {
         reverse: bool, projection: Projection,
     ) -> Self {
         Self(VersionRows::new(table, bounds, reverse, projection))
-    }
-
-    pub fn with_prefetch(self, capacity: usize) -> Self {
-        Self(self.0.with_prefetch(capacity))
     }
 
     /// Push down a committed snapshot window only after the caller has

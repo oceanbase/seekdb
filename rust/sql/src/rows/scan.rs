@@ -176,12 +176,6 @@ impl Access<'_> {
         read(settings)
     }
 
-    fn scan_prefetch(&self) -> usize {
-        self.settings.map_or(0, |(_, active)| {
-            self.with_scan_settings(active, variables::SessionSettings::effective_io_concurrency)
-        })
-    }
-
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>, bounds: ScanBounds) -> error::Result<BaseRead> {
         if let Some(slot) = version.common_slot() {
             let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
@@ -236,7 +230,7 @@ impl Access<'_> {
                     leaf.leaf()?.base.tablet,
                     &self.snapshot,
                     projection.as_deref(),
-                )?.with_prefetch(self.scan_prefetch())))
+                )?))
             })
             .collect::<error::Result<_>>()?;
         Ok(BaseRead::Stored { table, reads, extended })
@@ -290,7 +284,6 @@ struct Resumable {
     snapshot: engine::Snapshot,
     tablet: engine::TabletId,
     columns: Option<Vec<u32>>,
-    prefetch: usize,
 }
 
 impl Resumable {
@@ -301,13 +294,11 @@ impl Resumable {
             snapshot: access.snapshot.clone(),
             tablet,
             columns: read.columns().map(<[u32]>::to_vec),
-            prefetch: access.scan_prefetch(),
         }
     }
 
     fn open(&self) -> error::Result<TabletRead> {
-        Ok(self.engine.read(self.tablet, &self.snapshot, self.columns.as_deref())?
-            .with_prefetch(self.prefetch))
+        Ok(self.engine.read(self.tablet, &self.snapshot, self.columns.as_deref())?)
     }
 }
 
@@ -1015,8 +1006,7 @@ impl<'tx> IndexReader for Access<'tx> {
         let read = self
             .instance
             .engine()
-            .read(target.tablet, &self.snapshot, None)?
-            .with_prefetch(self.scan_prefetch());
+            .read(target.tablet, &self.snapshot, None)?;
         Ok(Probe::Secondary(read, target.encoding, *id, target.key_format(0)))
     }
 

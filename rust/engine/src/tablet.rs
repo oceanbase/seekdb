@@ -27,7 +27,7 @@ use pinned_table::PinnedTable;
 mod publication;
 mod counter;
 mod disk_rows;
-use storage::sstable::{PhysicalRow, Projection};
+use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
 use storage::sstable::{append_pending_identity, decode_key, row_end, row_namespace, row_prefix};
 mod sstable_manifest;
@@ -244,7 +244,6 @@ pub(crate) struct TabletView {
 #[derive(Clone)]
 pub struct TabletRead {
     columns: Option<Arc<[u32]>>,
-    prefetch: usize,
     pin: Arc<ReadPin>,
     version: u64,
 }
@@ -347,30 +346,14 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
-    /// Limit speculative reads across this scan's merged SSTables to 4 MiB.
-    /// Each macroblock hint covers at most one physical block.
-    pub fn with_prefetch(mut self, depth: usize) -> Self {
-        self.prefetch = depth.min((4 << 20) / TABLE_BLOCK_BYTES as usize);
-        self
-    }
-
-    fn projection(&self, include_values: bool) -> Projection {
-        if include_values {
-            self.columns.clone().map_or(Projection::All, Projection::Columns)
-        } else {
-            Projection::Keys
-        }
-    }
-
     /// Pin the same physical generation and create independent scan state.
     pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
         let physical = self.pin.physical.clone();
         let columns = self.columns.clone();
-        let prefetch = self.prefetch;
         let version = self.version;
         let overlay = self.pin.overlay.worker_factory();
         move || Ok(Self {
-            columns: columns.clone(), version, prefetch,
+            columns: columns.clone(), version,
             pin: Arc::new(ReadPin {
                 physical: physical.clone(),
                 overlay: overlay().map_err(Error::transaction)?,
@@ -595,7 +578,7 @@ impl TabletRead {
             change.base_sequence,
         );
         let bounds = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.pin.project_disk_rows(bounds, false, before, self.projection(include_values), 0)
+        self.pin.project_disk_rows(bounds, false, before, include_values, self.columns.clone())
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -706,12 +689,12 @@ impl TabletRead {
         }
         if !self.pin.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
-            return self.pin.physical.point_row(key, upper, self.projection(include_values))
+            return self.pin.physical.point_row(key, upper, include_values, self.columns.clone())
                 .map(|row| row.filter(|row| row.version >= baseline));
         }
         let range = self.pin.physical.key_range(Bound::Included(key), Bound::Included(key));
         self.pin.project_disk_rows(
-            range, false, disk_rows::VersionSelection::All, self.projection(include_values), 0,
+            range, false, disk_rows::VersionSelection::All, include_values, self.columns.clone(),
         ).find(|row| {
             row.as_ref().map_or(true, |row| (baseline <= row.version && row.version <= upper) || (upper == self.version && row.version == u64::MAX))
         }).transpose()
@@ -850,7 +833,7 @@ impl TabletScan {
         );
         self.read.pin.project_disk_rows(
             bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window),
-            self.read.projection(self.include_values), self.read.prefetch,
+            self.include_values, self.read.columns.clone(),
         )
     }
 
@@ -1306,7 +1289,6 @@ impl TabletStore {
                     let version = physical.read_version(snapshot);
                     return Ok((TabletRead {
                         columns: None,
-                        prefetch: 0,
                         pin: Arc::new(ReadPin { physical, overlay }),
                         version,
                     }, metadata));
@@ -1442,7 +1424,7 @@ impl TabletView {
         if upper == 0 {
             return Ok(None);
         }
-        self.point_row(key, upper, Projection::All)
+        self.point_row(key, upper, true, None)
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {

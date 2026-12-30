@@ -204,13 +204,6 @@ impl SessionSettings {
         matches!(self.get(Key::ComputeQueryId), Some(Value::Text(mode)) if mode == "on")
     }
 
-    pub fn effective_io_concurrency(&self) -> usize {
-        let Some(Value::Integer(concurrency)) = self.get(Key::EffectiveIoConcurrency) else {
-            unreachable!()
-        };
-        usize::try_from(*concurrency).expect("validated effective_io_concurrency")
-    }
-
     pub fn max_parallel_maintenance_workers(&self) -> usize {
         let Some(Value::Integer(workers)) = self.get(Key::MaxParallelMaintenanceWorkers) else {
             unreachable!()

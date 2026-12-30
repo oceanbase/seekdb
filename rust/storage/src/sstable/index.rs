@@ -449,24 +449,6 @@ impl Index {
         })
     }
 
-    /// Never load a different index page for a speculative read. The demand
-    /// path pins replaceable pages, but borrows resident pages without a pin.
-    pub(super) fn prefetch(&self, current: usize, next: usize, pin: &mut Option<Window>) -> bool {
-        if let Self::Paged(tree) = self {
-            let same_page = match pin.as_ref() {
-                Some(page) => page.covers(next),
-                None => {
-                    let leaf = tree.leaves.partition_point(|leaf| leaf.through <= current.min(next));
-                    tree.leaves[leaf].through > current.max(next)
-                }
-            };
-            if !same_page {
-                return false;
-            }
-        }
-        self.entry(next, pin).is_ok_and(|(_, entry)| entry.object.prefetch())
-    }
-
     pub fn seek(&self, key: &[u8], pin: &mut Option<Window>) -> Result<Option<usize>> {
         match self {
             Self::Small(p) => Ok(p.lower_bound(key)),
