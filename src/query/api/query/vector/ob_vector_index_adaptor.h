@@ -113,6 +113,18 @@ struct ObVectorIndexRoaringBitMap
   roaring::api::roaring64_bitmap_t *delete_bitmap_;
 };
 
+class InitialBaseLoad;
+
+// A query owns its visibility bitmaps and the exact snapshot that produced
+// them. The Base scan is optional and cannot supply the row lookup SCN.
+struct VectorQueryBitmapView final : ObVectorIndexRoaringBitMap
+{
+  SCN read_scn_{};
+  InitialBaseLoad *initial_base_ = nullptr;
+  bool base_missing_ = false;
+  bool verify_base_version_ = false;
+};
+
 enum PluginVectorQueryResStatus
 {
   PVQ_START,
@@ -280,7 +292,7 @@ public:
       is_sparse_vector_(false) {};
   ~ObVectorQueryAdaptorResultContext();
   int init_bitmaps();
-  ObVectorIndexRoaringBitMap *get_bitmaps() const { return bitmaps_; }
+  VectorQueryBitmapView *get_bitmaps() const { return bitmaps_; }
   int init_prefilter(const int64_t &min, const int64_t &max);
   int init_prefilter(void *adaptor, double selectivity, const ObIArray<const ObNewRange *> &range,
                      const sql::ExprFixedArray &rowkey_exprs, const ObIArray<int64_t> &extra_in_rowkey_idxs);
@@ -329,7 +341,7 @@ private:
   int64_t extra_column_count_;
   void *incr_iter_ctx_;
   void *snap_iter_ctx_;
-  ObVectorIndexRoaringBitMap *bitmaps_;
+  VectorQueryBitmapView *bitmaps_;
   bool bitmap_view_ready_; // Query-local index-id view; do not merge newer shared state.
   ObHnswBitmapFilter *pre_filter_;  // pre filter only
   ObVectorParamData vec_data_;
@@ -418,6 +430,18 @@ enum ObCanSkip3rdAnd4thVecIndex
   SKIPMAX
 };
 
+// The serial maintenance task owns this worklist. It is never used as a
+// query visibility bitmap or as evidence for publishing a checkpoint.
+struct TailRebuildProgress
+{
+  void reset();
+  SCN last_id_scn_{SCN::min_scn()};
+  roaring::api::roaring64_bitmap_t *pending_ = nullptr;
+  int64_t id_rows_ = 0;
+  int64_t materialized_ = 0;
+  int64_t batches_ = 0;
+};
+
 struct ObVectorIndexMemData
 {
   ObVectorIndexMemData()
@@ -485,11 +509,15 @@ public:
   uint64_t checkpoint_saved_changes_ = 0;
   // Only the serial checkpoint scheduler reads and writes this marker.
   uint64_t checkpoint_oversized_changes_ = 0;
-  // Only cold readers take this mutex. If DML initializes the graph
-  // concurrently, the reader discards its private candidate.
+  // Cold reads and the first async write serialize graph restoration.
+  // Other DML can still win initialization and invalidate the candidate.
   lib::ObMutex checkpoint_restore_lock_;
   bool checkpoint_probed_ = false;
   bool checkpoint_restored_ = false;
+  // Set by readers after an exact tail scan, consumed by the index scheduler.
+  bool tail_rebuild_requested_ = false;
+  // A partial adapter can still receive an in-flight change after replacement.
+  bool recheck_async_dml_ = false;
   TCRWLock mem_data_rwlock_;
   TCRWLock bitmap_rwlock_;
   SCN scn_;
@@ -503,6 +531,16 @@ public:
   SCN last_dml_scn_;
   SCN last_read_scn_;
   ObCanSkip3rdAnd4thVecIndex can_skip_;
+  // Owned only by the serial vector index scheduler.
+  TailRebuildProgress tail_rebuild_;
+
+  // Cold Base ownership and its immutable TabletID_SCN travel with the
+  // shared graph across a FullPartial -> Complete promotion.
+  bool loading_base_ = false;
+  bool saw_empty_base_ = false;
+  SCN initial_base_visible_at_{};
+  char base_key_[2 * 20 + 1]{};
+  ObString initial_base_prefix_{};
 };
 
 struct ObVectorIndexFollowerSyncStatic
@@ -577,11 +615,14 @@ struct ObVectorIndexAcquireCtx
   TO_STRING_KV(K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(data_tablet_id), K_(embedded_tablet_id));
 };
 
+class FlatTailSearch;
+
 class ObPluginVectorIndexAdaptor
 {
 public:
   friend class ObVsagMemContext;
   friend class DeltaCheckpoint;
+  friend class InitialBaseLoad;
   ObPluginVectorIndexAdaptor(common::ObIAllocator *allocator, lib::MemoryContext &entity);
   ~ObPluginVectorIndexAdaptor();
 
@@ -624,7 +665,7 @@ public:
   uint64_t get_vid_rowkey_table_id() { return vid_rowkey_table_id_; }
   void close_snap_data_rb_flag() {
     if (is_mem_data_init_atomic(VIRT_SNAP)) {
-      snap_data_->rb_flag_ = false;
+      ATOMIC_STORE(&snap_data_->rb_flag_, false);
     }
   }
 
@@ -655,6 +696,8 @@ public:
 
   int get_dim(int64_t &dim);
   int get_hnsw_param(ObVectorIndexParam *&param);
+  // Borrowed until the query context releases its historical graphs.
+  ObPluginVectorIndexAdaptor &query_adapter(ObVectorQueryAdaptorResultContext &ctx);
   int vsag_query_vids(float *vector,
                       const int64_t *vids,
                       int64_t count,
@@ -715,14 +758,16 @@ public:
   int build_temp_bitmap_from_index_id_table(ObVectorQueryAdaptorResultContext *ctx,
                                             common::ObNewRowIterator *row_iter,
                                             SCN query_scn,
-                                            blocksstable::ObDatumRow *first_row);
+                                            blocksstable::ObDatumRow *first_row,
+                                            TailRebuildProgress *progress = nullptr);
   // Query Processor third
   int check_snapshot_table_wait_status(ObVectorQueryAdaptorResultContext *ctx);
 
   int query_result(ObVectorQueryAdaptorResultContext *ctx,
                    ObVectorQueryConditions *query_cond,
                    ObVectorQueryVidIterator *&vids_iter);
-  int deserialize_snap_data(ObVectorQueryConditions *query_cond, blocksstable::ObDatumRow *row);
+  int deserialize_snap_data(ObVectorQueryConditions *query_cond, blocksstable::ObDatumRow *row,
+                            const bool *cancelled = nullptr);
   int query_next_result(ObVectorQueryAdaptorResultContext *ctx,
                         ObVectorQueryConditions *query_cond,
                         ObVectorQueryVidIterator *&vids_iter);
@@ -815,7 +860,11 @@ public:
     }
   }
 
-  ObString &get_snapshot_key_prefix() { return snapshot_key_prefix_; }
+  ObString &get_snapshot_key_prefix()
+  {
+    return snapshot_key_prefix_.empty() && snap_data_ != nullptr && snap_data_->is_inited()
+        ? snap_data_->initial_base_prefix_ : snapshot_key_prefix_;
+  }
   int set_snapshot_key_prefix(const ObString &key_prefix);
   int set_snapshot_key_prefix(uint64_t tablet_id, uint64_t scn, uint64_t max_length);
   int copy_meta_info(ObPluginVectorIndexAdaptor &other);
@@ -912,7 +961,7 @@ private:
   int vsag_query_vids(ObVectorQueryAdaptorResultContext *ctx,
                       ObVectorQueryConditions *query_cond,
                       int64_t dim, float *query_vector,
-                      ObVectorQueryVidIterator *&vids_iter);
+                      ObVectorQueryVidIterator *&vids_iter, FlatTailSearch *prefetched);
   int get_current_scn(share::SCN &current_scn);
 
   int init_sparse_vector_type();

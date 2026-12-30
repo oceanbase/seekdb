@@ -17,6 +17,7 @@
 #ifndef OB_COMMON_OB_LIGHTY_QUEUE_
 #define OB_COMMON_OB_LIGHTY_QUEUE_
 
+#include <atomic>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -61,7 +62,9 @@ public:
   bool is_inited() const { return NULL != data_; }
   int push(void* p);
   int pop(void*& p, int64_t timeout = 0);
-  // Broadcast to all per-seq conds so every worker currently blocked in pop()
+  // Pair setting stop with wake_all(). Cancellation only interrupts waiting
+  // for work. If a producer already claimed the slot, pop still delivers it.
+  int pop(void*& p, int64_t timeout, const std::atomic<bool> *stop);
   void wake_all();
 private:
   static uint64_t calc_n_cond(uint64_t capacity)
@@ -70,7 +73,7 @@ private:
     return std::min(1024ULL, 1ULL<<(63 - __builtin_clzll(capacity)));
   }
   uint64_t push_bounded(void* p, uint64_t limit);
-  uint64_t wait_push(uint64_t seq, int64_t timeout);
+  void wait_push(uint64_t seq, int64_t timeout, const std::atomic<bool> *stop);
   static int64_t get_us();
   uint64_t idx(uint64_t x) { return x % capacity_; }
   Cond& get_cond(uint64_t seq) { return cond_[seq % n_cond_]; }

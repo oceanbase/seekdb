@@ -77,6 +77,7 @@ int ObLobAccessParam::assign(const ObLobAccessParam& other)
   this->is_total_quantity_log_ = other.is_total_quantity_log_;
   this->read_latest_ = other.read_latest_;
   this->scan_backward_ = other.scan_backward_;
+  this->prefetch_adjacent_blocks_ = other.prefetch_adjacent_blocks_;
   this->is_fill_zero_ = other.is_fill_zero_;
   this->inrow_read_nocopy_ = other.inrow_read_nocopy_;
   this->is_store_char_len_ = other.is_store_char_len_;

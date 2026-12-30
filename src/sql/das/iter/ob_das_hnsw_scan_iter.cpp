@@ -1555,7 +1555,8 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
       query_cond_.only_complete_data_ = true;
       if (OB_FAIL(process_adaptor_state_post_filter(ada_ctx, adaptor, is_vectorized))) {
       } else if (OB_FALSE_IT(need_complete_data = false)) {
-      } else if (OB_FAIL(process_adaptor_state_pre_filter_brute_force(ada_ctx, adaptor, brute_vids, brute_cnt, need_complete_data, false))) {
+      } else if (OB_FAIL(process_adaptor_state_pre_filter_brute_force(
+                     ada_ctx, &adaptor->query_adapter(*ada_ctx), brute_vids, brute_cnt, need_complete_data, false))) {
       }
     }
   } else if (adaptor->check_if_complete_data(ada_ctx)) {
@@ -1602,7 +1603,8 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
           adaptor_vid_iter_->~ObVectorQueryVidIterator();
           adaptor_vid_iter_ = nullptr;
         }
-        if (OB_FAIL(process_empty_filter_fallback(ada_ctx, adaptor, need_complete_data, false))) {
+        if (OB_FAIL(process_empty_filter_fallback(
+                ada_ctx, &adaptor->query_adapter(*ada_ctx), need_complete_data, false))) {
         }
       }
     }
@@ -2410,7 +2412,9 @@ int ObDASHNSWScanIter::process_adaptor_state_post_filter(
   while (OB_SUCC(ret) && !end_search) {
     ++adaptive_ctx_.iter_times_;
     if (first_search && OB_FAIL(process_adaptor_state_post_filter_once(ada_ctx, adaptor))) {
-    } else if (!first_search && !is_ipivf() && OB_FAIL(adaptor->query_next_result(ada_ctx, &query_cond_, tmp_adaptor_vid_iter_))) {
+    } else if (!first_search && !is_ipivf()
+               && OB_FAIL(adaptor->query_adapter(*ada_ctx).query_next_result(
+                   ada_ctx, &query_cond_, tmp_adaptor_vid_iter_))) {
     } else if (first_search && OB_FALSE_IT(first_search = false)) {
     } else if (!is_iter_filter() && !is_ipivf()) {
       end_search = true;

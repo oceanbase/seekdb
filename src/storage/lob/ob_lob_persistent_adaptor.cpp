@@ -279,6 +279,12 @@ int ObPersistentLobApator::build_common_scan_param(
   if (param.enable_block_cache()) query_flag.set_use_block_cache();
   query_flag.scan_order_ = param.scan_backward_ ? ObQueryFlag::Reverse : ObQueryFlag::Forward;
   scan_param.scan_flag_.flag_ = query_flag.flag_;
+  // A full binary LOB scan consumes each chunk. Merge only adjacent microblocks
+  // so that sequential reads never pull unrelated data across gaps.
+  const bool sequential = param.prefetch_adjacent_blocks_ && !is_get && !param.scan_backward_
+      && param.is_full_read() && !param.is_char() && param.byte_size_ >= 1_MB;
+  scan_param.table_scan_opt_.io_read_batch_size_ = sequential ? 1_MB : 0;
+  scan_param.table_scan_opt_.io_read_gap_size_ = 0;
   // set column ids
   scan_param.column_ids_.reuse();
   for (uint32_t i = 0; OB_SUCC(ret) && i < col_num; i++) {

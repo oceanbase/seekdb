@@ -24,7 +24,9 @@
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "observer/vector_index/ob_vector_index_async_task_util.h"
+#include "share/lob/ob_lob_text_iter_context.h"
 #include "share/ob_ddl_error_message_table_operator.h"
+#include "share/ob_i_lob_read_service.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/ob_server_struct.h"
 #include "share/rc/ob_server_runtime.h"
@@ -203,9 +205,19 @@ int DeltaCheckpointStore::publish(ObPluginVectorIndexAdaptor &adapter, const Del
   return ret;
 }
 
+bool DeltaCheckpointStore::has_candidate(ObPluginVectorIndexAdaptor &adapter, SCN read_scn,
+                                         const DeltaCheckpointKey &key)
+{
+  ObArenaAllocator arena("VecCkptProbe");
+  CheckpointRow candidate;
+  return OB_SUCCESS == find_checkpoint(adapter, read_scn, key, INT64_MAX, arena, candidate)
+      && candidate.generation_ > 0;
+}
+
 int DeltaCheckpointStore::load(ObPluginVectorIndexAdaptor &adapter, SCN read_scn, const DeltaCheckpointKey &key,
                                int64_t before_generation, ObIAllocator &allocator, ObString &blob, int64_t &generation)
 {
+  const int64_t start = ObTimeUtility::current_time();
   int ret = OB_SUCCESS;
   blob.reset();
   generation = 0;
@@ -225,11 +237,24 @@ int DeltaCheckpointStore::load(ObPluginVectorIndexAdaptor &adapter, SCN read_scn
     if (blob.empty() || !locator.is_valid(false) || OB_FAIL(locator.get_lob_data_byte_len(bytes))
         || bytes <= 0 || bytes > MAX_BLOB_SIZE) {
       ret = OB_INVALID_DATA;
-    } else if (OB_FAIL(lob_helper::read_real_string_data(&allocator, ObLongTextType, CS_TYPE_BINARY,
-                                                         true, blob, &options))) {
-    } else if (bytes != blob.length() || checkpoint_checksum(key, generation, blob) != candidate.checksum_) {
+    } else if (!locator.has_inrow_data() && locator.is_persist_lob() && bytes >= 1_MB) {
+      ObArenaAllocator scratch("VecDeltaRead");
+      ObLobTextIterCtx context(locator, *options.read_service_, options.timeout_ts_, &allocator);
+      context.init();
+      context.prefetch_adjacent_blocks_ = true;
+      if (OB_FAIL(options.read_service_->get_outrow_lob_full_data(context, CS_TYPE_BINARY, true, true, &scratch))) {
+      } else {
+        blob.assign_ptr(context.buff_, context.content_byte_len_);
+      }
+      context.reuse();
+    } else {
+      ret = lob_helper::read_real_string_data(&allocator, ObLongTextType, CS_TYPE_BINARY, true, blob, &options);
+    }
+    if (OB_SUCC(ret) && (bytes != blob.length() || checkpoint_checksum(key, generation, blob) != candidate.checksum_)) {
       ret = OB_INVALID_DATA;
     }
+    const int64_t load_us = ObTimeUtility::current_time() - start;
+    LOG_INFO("HNSW delta checkpoint load", K(ret), K(key.index_id_), K(generation), K(bytes), K(load_us));
   }
   return ret;
 }

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include <type_traits>
 #include "lib/thread/ob_thread_name.h"
 #include "lib/thread/ob_simple_thread_pool.h"
 #ifdef __APPLE__
@@ -254,7 +255,11 @@ void ObSimpleThreadPoolBase<T>::run1()
     QElemType *task = NULL;
     bool expand = false;
     int ret = this->pop_with_idle([&]() {
-      return queue_.pop(task, QUEUE_WAIT_TIME);
+      if constexpr (std::is_same_v<T, ObLightyQueue>) {
+        return queue_.pop(task, QUEUE_WAIT_TIME, &stop_);
+      } else {
+        return queue_.pop(task, QUEUE_WAIT_TIME);
+      }
     }, expand);
 
     if (OB_SUCC(ret)) {

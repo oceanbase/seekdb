@@ -17,7 +17,18 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "rust/config.h"
+#include "observer/vector_index/base_snapshot_reader.h"
 #include "observer/vector_index/delta_checkpoint.h"
+#include "observer/vector_index/delta_checkpoint_identity.h"
+#include "storage/tx/ob_trans_service.h"
+#include "observer/vector_index/heap_vector_reader.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include "lib/thread/threads.h"
 #include <inttypes.h>
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -181,6 +192,366 @@ OB_DEF_DESERIALIZE(ObVectorIndexParam)
   return ret;
 }
 
+bool can_load_initial_base(ObPluginVectorIndexAdaptor &adapter)
+{
+  auto *data = adapter.get_snap_data_();
+  return data != nullptr && !data->is_inited() && ATOMIC_LOAD(&data->rb_flag_)
+      && adapter.get_snapshot_key_prefix().empty()
+      && (adapter.get_create_type() == CreateTypeComplete || adapter.get_create_type() == CreateTypeFullPartial)
+      && DeltaCheckpoint::supports_flat_tail(adapter);
+}
+
+namespace
+{
+bool same_base(const ObString &key, const ObString &prefix)
+{
+  return !prefix.empty() && key.length() > prefix.length() && key.ptr()[prefix.length()] == '_'
+      && key.prefix_match(prefix);
+}
+} // namespace
+
+// Decode privately: try_init_snap_data publishes is_init_ before VSAG has
+// consumed its stream. Readers of the live graph must never see that state.
+class InitialBaseLoad final : public lib::Threads
+{
+public:
+  explicit InitialBaseLoad(ObPluginVectorIndexAdaptor &adapter)
+      : slot_(*adapter.snap_data_), candidate_(adapter.get_allocator(), adapter.parent_mem_ctx_),
+        deadline_(THIS_WORKER.get_timeout_ts())
+  {
+    set_run_wrapper(server_run_wrapper());
+  }
+
+  ~InitialBaseLoad()
+  {
+    ATOMIC_STORE(&cancelled_, true);
+    join_reader();
+    if (owns_slot_) {
+      ATOMIC_STORE(&slot_.loading_base_, false);
+    }
+    if (owns_worker_) {
+      worker_busy_.clear();
+    }
+  }
+
+  static bool needs_version_check(ObVectorIndexMemData &data, SCN scn)
+  {
+    return data.is_inited() && !data.initial_base_prefix_.empty() && scn < data.initial_base_visible_at_;
+  }
+
+  static void *query_index(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryAdaptorResultContext &ctx)
+  {
+    auto *view = ctx.get_bitmaps();
+    if (view != nullptr) {
+      if (view->base_missing_) {
+        return nullptr;
+      }
+      if (view->initial_base_ != nullptr && view->initial_base_->historical_) {
+        return view->initial_base_->candidate_.get_snap_index();
+      }
+    }
+    return adapter.get_snap_index();
+  }
+
+  static ObPluginVectorIndexAdaptor &select(ObPluginVectorIndexAdaptor &live, VectorQueryBitmapView *view)
+  {
+    auto *load = view != nullptr ? view->initial_base_ : nullptr;
+    return load != nullptr && load->historical_ ? load->candidate_ : live;
+  }
+
+  // A snapshot predating the first Base still needs a private Delta. In
+  // particular, a pre-filter retry must not materialize those VIDs in live.
+  static int use_empty_base(ObPluginVectorIndexAdaptor &live, ObVectorQueryAdaptorResultContext &ctx)
+  {
+    auto &load = ctx.get_bitmaps()->initial_base_;
+    if (load != nullptr && load->historical_) {
+      return OB_SUCCESS;
+    }
+    void *storage = ctx.get_tmp_allocator()->alloc(sizeof(InitialBaseLoad));
+    if (storage == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    load = new (storage) InitialBaseLoad(live);
+    const int ret = load->prepare(live);
+    load->historical_ = OB_SUCCESS == ret;
+    return ret;
+  }
+
+  static void release(VectorQueryBitmapView *view)
+  {
+    if (view != nullptr && view->initial_base_ != nullptr) {
+      view->initial_base_->~InitialBaseLoad();
+      view->initial_base_ = nullptr;
+    }
+  }
+
+  static void start_early(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryAdaptorResultContext &ctx, SCN scn)
+  {
+    auto *view = ctx.get_bitmaps();
+    if (ctx.get_ls_leader() && view->initial_base_ == nullptr && scn.is_valid_and_not_min()
+        && can_load_initial_base(adapter) && !ATOMIC_LOAD(&adapter.snap_data_->saw_empty_base_)
+        && !worker_busy_.test_and_set()) {
+      void *storage = ctx.get_tmp_allocator()->alloc(sizeof(InitialBaseLoad));
+      if (nullptr == storage) {
+        worker_busy_.clear();
+      } else {
+        auto *task = new (storage) InitialBaseLoad(adapter);
+        task->owns_worker_ = true;
+        task->scn_ = scn;
+        if (task->claim() && can_load_initial_base(adapter)
+            && OB_SUCCESS == task->prepare(adapter) && task->start_reader()) {
+          view->initial_base_ = task;
+        } else {
+          task->~InitialBaseLoad();
+        }
+      }
+    }
+  }
+
+  static int load_for_query(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryAdaptorResultContext &ctx,
+                            ObVectorQueryConditions &query, blocksstable::ObDatumRow &row)
+  {
+    auto *view = ctx.get_bitmaps();
+    if (view->initial_base_ == nullptr) {
+      void *storage = ctx.get_tmp_allocator()->alloc(sizeof(InitialBaseLoad));
+      if (storage == nullptr) {
+        return OB_ALLOCATE_MEMORY_FAILED;
+      }
+      view->initial_base_ = new (storage) InitialBaseLoad(adapter);
+    }
+    auto &loader = *view->initial_base_;
+    if (loader.historical_) {
+      return OB_SUCCESS;
+    }
+    const int status = loader.complete(adapter, query, row, false);
+    if (!loader.historical_) {
+      release(view);
+    }
+    return status;
+  }
+
+  int complete(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryConditions &query,
+               blocksstable::ObDatumRow &row, bool background)
+  {
+    int ret = OB_SUCCESS;
+    const ObString key = row.storage_datums_[0].get_string();
+    if (started_) {
+      {
+        std::unique_lock<std::mutex> guard(mutex_);
+        while (!finished_) {
+          done_.wait_for(guard, std::chrono::milliseconds(10));
+          if (OB_FAIL(THIS_WORKER.check_status())) {
+            ATOMIC_STORE(&cancelled_, true);
+            break;
+          }
+        }
+      }
+      join_reader();
+      LOG_INFO("HNSW early Base read", K_(result), K_(read_us), K_(scn));
+    } else {
+      // A sync task can defer to an active query. Other readers need the
+      // graph before returning, but must still respect their SQL deadlines.
+      while (!slot_.is_inited() && !claim()) {
+        if (background) {
+          return OB_SUCCESS;
+        } else if (OB_FAIL(THIS_WORKER.check_status())) {
+          return ret;
+        }
+        ob_usleep(1000);
+      }
+    }
+    const bool installed = slot_.is_inited();
+    if (OB_FAIL(THIS_WORKER.check_status())) {
+    } else if (installed && (background || same_base(key, adapter.get_snapshot_key_prefix()))) {
+      // Another owner published this generation during the Index ID scan.
+    } else if (!installed && (!owns_slot_ || !can_load_initial_base(adapter))) {
+      ret = OB_SCHEMA_EAGAIN;
+    } else if (!owns_worker_ && OB_FAIL(prepare(adapter))) {
+    } else if (!owns_worker_ && OB_FAIL(candidate_.deserialize_snap_data(&query, &row))) {
+    } else if (owns_worker_ && OB_FAIL(result_)) {
+    } else if (owns_worker_ && !same_base(key, candidate_.get_snapshot_key_prefix())) {
+      // Only the speculative reader used an independent iterator. The
+      // synchronous decoder already copied the key before advancing row.
+      ret = OB_SCHEMA_EAGAIN;
+    } else if (installed) {
+      historical_ = true;
+    } else {
+      // Matching the SQL snapshot alone is insufficient for historical
+      // reads. Only publish a generation still visible at the latest SCN.
+      SCN latest;
+      auto *txs = server_service<transaction::ObTransService>();
+      if (OB_ISNULL(txs)) {
+        ret = OB_NOT_INIT;
+      } else if (OB_FAIL(txs->get_read_snapshot_version(deadline_, latest))) {
+      } else if (OB_FAIL(read_snapshot(latest, false))) {
+        if (ret == OB_STATE_NOT_MATCH) {
+          // A pinned reader can still search its own historical graph, but
+          // must not publish it or make newer readers wait for its lifetime.
+          historical_ = !background;
+          ret = OB_SUCCESS;
+        }
+      } else if (OB_FAIL(THIS_WORKER.check_status())) {
+      } else {
+        ret = publish(adapter, latest);
+      }
+    }
+    if (historical_ && owns_slot_) {
+      ATOMIC_STORE(&slot_.loading_base_, false);
+      owns_slot_ = false;
+    }
+    return ret;
+  }
+
+private:
+  bool claim()
+  {
+    owns_slot_ = ATOMIC_BCAS(&slot_.loading_base_, false, true);
+    return owns_slot_;
+  }
+
+  int prepare(ObPluginVectorIndexAdaptor &adapter)
+  {
+    int ret = OB_SUCCESS;
+    candidate_.set_create_type(CreateTypeComplete);
+    candidate_.all_vsag_use_mem_ = adapter.all_vsag_use_mem_;
+    if (OB_FAIL(resolve_checkpoint_identity(adapter, candidate_))) {
+    } else if (OB_FAIL(candidate_.init(adapter.parent_mem_ctx_, adapter.all_vsag_use_mem_))) {
+    }
+    return ret;
+  }
+
+  bool start_reader()
+  {
+    if (OB_SUCCESS != start()) {
+      return false;
+    }
+    // Thread::start can report success before ThreadRoot is initialized.
+    // Wait only for entry into run1, not for the LOB read. The caller
+    // destroys an unacknowledged task and joins it before releasing the slot.
+    started_ = true;
+    std::unique_lock<std::mutex> guard(mutex_);
+    return done_.wait_for(guard, std::chrono::milliseconds(100), [this] { return entered_; });
+  }
+
+  void join_reader()
+  {
+    if (started_) {
+      wait();
+      started_ = false;
+    }
+  }
+
+  void run1() override
+  {
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      entered_ = true;
+      done_.notify_one();
+    }
+    if (ATOMIC_LOAD(&cancelled_)) {
+      return;
+    }
+    THIS_WORKER.set_timeout_ts(deadline_);
+    const int64_t begin = ObTimeUtility::current_time();
+    result_ = read_snapshot(scn_, true);
+    read_us_ = ObTimeUtility::current_time() - begin;
+    std::lock_guard<std::mutex> guard(mutex_);
+    finished_ = true;
+    done_.notify_one();
+  }
+
+  int read_snapshot(SCN scn, bool decode)
+  {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("VecColdBase");
+    storage::ObTableScanParam scan;
+    schema::ObTableParam table(arena);
+    ObNewRowIterator *iter = nullptr;
+    auto *access = server_service<storage::ObAccessService>();
+    auto *lob = server_service<common::ObILobReadService>();
+    if (OB_ISNULL(access) || OB_ISNULL(lob)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&candidate_, scn,
+                   schema::INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL, arena, arena, scan, table, iter))) {
+    } else {
+      blocksstable::ObDatumRow *row = nullptr;
+      auto *rows = static_cast<storage::ObTableScanIterator *>(iter);
+      if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(*rows, row))) {
+        if (ret == OB_ITER_END) {
+          ret = decode ? OB_SCHEMA_EAGAIN : OB_STATE_NOT_MATCH;
+        }
+      } else if (decode) {
+        ObVectorQueryConditions query;
+        const common::ObLobReadOptions options(*lob, deadline_);
+        query.lob_read_options_ = &options;
+        query.scan_param_ = &scan;
+        query.row_iter_ = iter;
+        ret = candidate_.deserialize_snap_data(&query, row, &cancelled_);
+      } else if (!same_base(row->storage_datums_[0].get_string(), candidate_.get_snapshot_key_prefix())) {
+        ret = OB_STATE_NOT_MATCH;
+      }
+    }
+    if (iter != nullptr && access != nullptr) {
+      access->revert_scan_iter(iter);
+    }
+    return ret;
+  }
+
+  int publish(ObPluginVectorIndexAdaptor &adapter, SCN verified_at)
+  {
+    int ret = OB_SUCCESS;
+    auto &source = *candidate_.snap_data_;
+    const auto &prefix = candidate_.get_snapshot_key_prefix();
+    TCWLockGuard lock(slot_.mem_data_rwlock_);
+    if (adapter.snap_data_ != &slot_ || !can_load_initial_base(adapter) || slot_.index_ != nullptr) {
+      ret = OB_SCHEMA_EAGAIN;
+    } else if (!source.is_inited() || source.index_ == nullptr || prefix.empty()
+               || prefix.length() > sizeof(slot_.base_key_)) {
+      ret = OB_INVALID_DATA;
+    } else {
+      MEMCPY(slot_.base_key_, prefix.ptr(), prefix.length());
+      slot_.initial_base_prefix_.assign_ptr(slot_.base_key_, prefix.length());
+      std::swap(slot_.mem_ctx_, source.mem_ctx_);
+      std::swap(slot_.index_, source.index_);
+      ATOMIC_STORE(&source.is_init_, false);
+      slot_.initial_base_visible_at_ = verified_at;
+      slot_.set_inited();
+      adapter.close_snap_data_rb_flag();
+      LOG_INFO("HNSW initial Base installed", K(prefix), KP(&slot_));
+    }
+    return ret;
+  }
+
+  ObVectorIndexMemData &slot_;
+  ObPluginVectorIndexAdaptor candidate_;
+  const int64_t deadline_;
+  SCN scn_{};
+  int result_ = OB_NOT_RUNNING;
+  int64_t read_us_ = 0;
+  bool owns_slot_ = false;
+  bool owns_worker_ = false;
+  bool started_ = false;
+  bool cancelled_ = false;
+  bool historical_ = false;
+  std::mutex mutex_;
+  std::condition_variable done_;
+  bool entered_ = false;
+  bool finished_ = false;
+  inline static std::atomic_flag worker_busy_ = ATOMIC_FLAG_INIT;
+};
+
+int sync_initial_base(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryConditions &query,
+                      blocksstable::ObDatumRow &first_row)
+{
+  InitialBaseLoad loader(adapter);
+  return loader.complete(adapter, query, first_row, true);
+}
+
+ObPluginVectorIndexAdaptor &ObPluginVectorIndexAdaptor::query_adapter(ObVectorQueryAdaptorResultContext &ctx)
+{
+  return InitialBaseLoad::select(*this, ctx.get_bitmaps());
+}
+
 ObVectorQueryAdaptorResultContext::~ObVectorQueryAdaptorResultContext() {
   status_ = PVQ_START;
   flag_ = PVQP_MAX;
@@ -204,6 +575,7 @@ ObVectorQueryAdaptorResultContext::~ObVectorQueryAdaptorResultContext() {
     obvectorutil::delete_iter_ctx(snap_iter_ctx_);
   }
 
+  InitialBaseLoad::release(bitmaps_);
   batch_allocator_.reset();
   search_allocator_.reset();
 };
@@ -216,13 +588,12 @@ int ObVectorQueryAdaptorResultContext::init_bitmaps()
   } else if (OB_NOT_NULL(bitmaps_)) {
     // bitmap has already been initialized
   } else {
-    ObVectorIndexRoaringBitMap *bitmaps = nullptr;
-    if (OB_ISNULL(bitmaps = static_cast<ObVectorIndexRoaringBitMap*>
-                          (tmp_allocator_->alloc(sizeof(ObVectorIndexRoaringBitMap))))) {
+    VectorQueryBitmapView *bitmaps = nullptr;
+    void *storage = tmp_allocator_->alloc(sizeof(VectorQueryBitmapView));
+    if (OB_ISNULL(storage)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      bitmaps->insert_bitmap_ = nullptr;
-      bitmaps->delete_bitmap_ = nullptr;
+      bitmaps = new (storage) VectorQueryBitmapView{};
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPC"));
       CROARING_TRY_CATCH(bitmaps->insert_bitmap_ = roaring::api::roaring64_bitmap_create());
       if (OB_SUCC(ret) && OB_ISNULL(bitmaps->insert_bitmap_)) {
@@ -365,6 +736,7 @@ void free_memdata_resource(ObVectorIndexRecordType type,
                            ObVectorIndexMemData *&memdata,
                            ObIAllocator *allocator)
 {
+  memdata->tail_rebuild_.reset();
   LOG_INFO("free memdata", K(type), KP(memdata), K(allocator), K(lbt())); // remove later
   if (OB_NOT_NULL(memdata->bitmap_)) {
     if (OB_NOT_NULL(memdata->bitmap_->insert_bitmap_)) {
@@ -388,6 +760,7 @@ void free_memdata_resource(ObVectorIndexRecordType type,
     memdata->index_ = nullptr;
   }
   free_hnswsq_array_data(memdata, allocator);
+  memdata->initial_base_prefix_.reset();
   ATOMIC_STORE(&memdata->is_init_, false);
 }
 
@@ -518,27 +891,22 @@ ObPluginVectorIndexAdaptor::~ObPluginVectorIndexAdaptor()
 int ObPluginVectorIndexAdaptor::init_mem(ObVectorIndexMemData *&table_info)
 {
   INIT_SUCC(ret);
-  void *table_buff = nullptr;
+  ObVectorIndexMemData *data = nullptr;
   if (OB_NOT_NULL(table_info)) {
     // do nothing
   } else if (OB_ISNULL(get_allocator())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(table_buff = static_cast<ObVectorIndexMemData *>(
-                                    get_allocator()->alloc(sizeof(ObVectorIndexMemData))))) {
+  } else if (OB_ISNULL(data = OB_NEWx(ObVectorIndexMemData, get_allocator()))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FALSE_IT(table_info = new(table_buff) ObVectorIndexMemData())) {
-  } else if (OB_ISNULL(table_info->mem_ctx_ = OB_NEWx(ObVsagMemContext, get_allocator(), all_vsag_use_mem_))) {
+  } else if (OB_ISNULL(data->mem_ctx_ = OB_NEWx(ObVsagMemContext, get_allocator(), all_vsag_use_mem_))) {
+    data->~ObVectorIndexMemData();
+    get_allocator()->free(data);
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    table_info->scn_.set_min();
-    table_info->inc_ref();
-  }
-
-  if (OB_FAIL(ret)) {
-    if (OB_NOT_NULL(table_buff)) {
-      get_allocator()->free(table_buff);
-      table_buff = nullptr;
-    }
+    // The adapter destructor must only see fully owned references.
+    data->scn_.set_min();
+    data->inc_ref();
+    table_info = data;
   }
   return ret;
 }
@@ -1014,20 +1382,15 @@ int ObPluginVectorIndexAdaptor::init_hnswsq_mem_data()
 
 void *ObPluginVectorIndexAdaptor::get_incr_index()
 {
-  void *res = nullptr;
-  if (OB_NOT_NULL(incr_data_)) {
-    res = incr_data_->index_;
-  }
-  return res;
+  // A parallel restore installs the pointer before publishing the Delta.
+  return is_mem_data_init_atomic(VIRT_INC) ? incr_data_->index_ : nullptr;
 }
 
 void *ObPluginVectorIndexAdaptor::get_snap_index()
 {
-  void *res = nullptr;
-  if (OB_NOT_NULL(snap_data_)) {
-    res = snap_data_->index_;
-  }
-  return res;
+  // InitialBaseLoad swaps the index before publishing the slot. PRE-FILTER
+  // can look up a VID before the first ANN finishes installing the Base.
+  return is_mem_data_init_atomic(VIRT_SNAP) ? snap_data_->index_ : nullptr;
 }
 
 
@@ -1884,6 +2247,7 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
         free_memdata_resource(VIRT_SNAP, snap_data_, get_allocator());
         if (snap_data_->mem_ctx_->is_inited()) {
           snap_data_->mem_ctx_->~ObVsagMemContext();
+          new (snap_data_->mem_ctx_) ObVsagMemContext(all_vsag_use_mem_);
         }
       }
     }
@@ -1893,14 +2257,9 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
 
 ObVectorIndexAlgorithmType ObPluginVectorIndexAdaptor::get_snap_index_type()
 {
-  ObVectorIndexAlgorithmType index_type = VIAT_MAX;
-  if (OB_NOT_NULL(snap_data_)) {
-    if (OB_NOT_NULL(snap_data_->index_)) {
-      int type = obvectorutil::get_index_type(snap_data_->index_);
-      index_type = static_cast<ObVectorIndexAlgorithmType>(type);
-    }
-  }
-  return index_type;
+  void *const index = get_snap_index();
+  return index == nullptr ? VIAT_MAX
+                          : static_cast<ObVectorIndexAlgorithmType>(obvectorutil::get_index_type(index));
 }
 
 int ObPluginVectorIndexAdaptor::check_if_need_optimize(ObVectorQueryAdaptorResultContext *ctx)
@@ -2394,7 +2753,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   // TODO First determine if waiting for PVQ_WAIT is needed
   if (OB_ISNULL(ctx) || OB_ISNULL(table_scan_iter)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (snap_data_->rb_flag_) {
+  } else if (ATOMIC_LOAD(&snap_data_->rb_flag_)) {
     ctx->status_ = PVQ_LACK_SCN;
     ctx->flag_ = PVQP_SECOND;
   } else {
@@ -2489,6 +2848,9 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
     update_index_id_read_scn();
   }
   if (OB_SUCC(ret)) {
+    if (is_async_mode) {
+      ctx->bitmaps_->read_scn_ = query_scn;
+    }
     ctx->bitmap_view_ready_ = true;
   }
 
@@ -2521,6 +2883,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
     if ((OB_ISNULL(ctx->bitmaps_) || OB_ISNULL(ctx->bitmaps_->insert_bitmap_)) &&
         OB_FAIL(ctx->init_bitmaps())) {
     } else {
+      InitialBaseLoad::start_early(*this, *ctx, query_scn);
       ret = complete_index_mem_data_incremental(ctx, query_scn, i_vids);
       if (OB_FAIL(ret)) {
       } else {
@@ -2530,6 +2893,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
         // In async mode, completeness should not depend on snapshot rb_flag.
         // Manual refresh expects current query to see all refresh-visible rows.
         if (OB_NOT_NULL(ctx->bitmaps_) && OB_NOT_NULL(ctx->bitmaps_->insert_bitmap_) &&
+            !DeltaCheckpoint::supports_flat_tail(*this) &&
             !DeltaCheckpoint::try_restore(*this, *ctx, query_scn) &&
             check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
           if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
@@ -2538,7 +2902,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
           }
         }
         if (OB_SUCC(ret) && ctx->status_ != PVQ_COM_DATA) {
-          if (snap_data_->rb_flag_) {
+          if (ATOMIC_LOAD(&snap_data_->rb_flag_)) {
             ctx->status_ = PVQ_LACK_SCN;
             ctx->flag_ = PVQP_SECOND;
           } else {
@@ -2568,6 +2932,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
     }
     if (OB_SUCC(ret)) {
       if (OB_NOT_NULL(ctx->bitmaps_) && OB_NOT_NULL(ctx->bitmaps_->insert_bitmap_) &&
+          !DeltaCheckpoint::supports_flat_tail(*this) &&
           !DeltaCheckpoint::try_restore(*this, *ctx, query_scn) &&
           check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, i_vids.count())) {
         if (OB_FAIL(prepare_delta_mem_data(ctx->bitmaps_->insert_bitmap_, i_vids, ctx))) {
@@ -2576,7 +2941,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
         }
       }
       if (OB_SUCC(ret) && ctx->status_ != PVQ_COM_DATA) {
-        if (snap_data_->rb_flag_) {
+        if (ATOMIC_LOAD(&snap_data_->rb_flag_)) {
           ctx->status_ = PVQ_LACK_SCN;
           ctx->flag_ = PVQP_SECOND;
         } else {
@@ -2587,6 +2952,15 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
     }
   }
 
+  // An old snapshot can predate either a cold publication or OPTIMIZE.
+  // Its private Index ID bitmap must be paired with the Base visible at
+  // the same SCN, including when no Base existed at that point.
+  if (OB_SUCC(ret) && DeltaCheckpoint::supports_flat_tail(*this)
+      && (query_scn < bitmap_scn || InitialBaseLoad::needs_version_check(*snap_data_, query_scn))) {
+    ctx->bitmaps_->verify_base_version_ = true;
+    ctx->status_ = PVQ_LACK_SCN;
+    ctx->flag_ = PVQP_SECOND;
+  }
   return ret;
 }
 
@@ -2594,7 +2968,7 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
     ObVectorQueryAdaptorResultContext *ctx,
     common::ObNewRowIterator *row_iter,
     SCN query_scn,
-    blocksstable::ObDatumRow *first_row)
+    blocksstable::ObDatumRow *first_row, TailRebuildProgress *progress)
 {
   INIT_SUCC(ret);
   blocksstable::ObDatumRow *datum_row = nullptr;
@@ -2607,35 +2981,9 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
   } else {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapAsync"));
 
-    // First process the first_row which has already been read
-    if (first_row->get_column_count() < 3) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      int64_t vid = first_row->storage_datums_[1].get_int();
-      ObString op = first_row->storage_datums_[2].get_string();
-      if (op.length() != 1) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
-        if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
-          CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-        }
-      } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
-        CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
-        CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-
-    // Then process remaining rows
+    datum_row = first_row;
     while (OB_SUCC(ret)) {
-      if (OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
-        if (OB_ITER_END != ret) {
-        }
-        break;
-      } else if (OB_ISNULL(datum_row) || !datum_row->is_valid()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (datum_row->get_column_count() < 3) {
+      if (OB_ISNULL(datum_row) || !datum_row->is_valid() || datum_row->get_column_count() < 3) {
         ret = OB_ERR_UNEXPECTED;
       } else {
         int64_t vid = datum_row->storage_datums_[1].get_int();
@@ -2652,11 +3000,23 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
+        if (OB_SUCC(ret) && progress != nullptr) {
+          // The Index ID key is the source SCN, which can lag the read SCN.
+          // Only advance past rows actually consumed from this committed scan.
+          SCN row_scn;
+          if (OB_FAIL(row_scn.convert_for_inner_table_field(datum_row->storage_datums_[0].get_uint64()))) {
+          } else {
+            progress->last_id_scn_.inc_update(row_scn);
+            ++progress->id_rows_;
+          }
+        }
       }
-    }
-
-    if (ret == OB_ITER_END) {
-      ret = OB_SUCCESS;
+      if (OB_SUCC(ret) && OB_FAIL(table_scan_iter->get_next_row(datum_row))) {
+        if (OB_ITER_END == ret) {
+          ret = OB_SUCCESS;
+        }
+        break;
+      }
     }
 
 #ifndef NDEBUG
@@ -2732,11 +3092,13 @@ bool ObPluginVectorIndexAdaptor::check_if_complete_data(ObVectorQueryAdaptorResu
     int64_t gene_vid_cnt = ctx->pre_filter_->get_valid_cnt();
 
     if (is_mem_data_init_atomic(VIRT_INC)) {
-      roaring::api::roaring64_bitmap_t *delta_bitmap = ATOMIC_LOAD(&(incr_data_->bitmap_->insert_bitmap_));
+      TCRLockGuard members_guard(incr_data_->bitmap_rwlock_);
+      auto *delta_bitmap = incr_data_->bitmap_->insert_bitmap_;
       if (!ctx->pre_filter_->is_subset(delta_bitmap)) {
         res = true;
       } else if (is_mem_data_init_atomic(VIRT_BITMAP)) {
-        roaring::api::roaring64_bitmap_t *index_bitmap = ATOMIC_LOAD(&(vbitmap_data_->bitmap_->insert_bitmap_));
+        TCRLockGuard index_guard(vbitmap_data_->bitmap_rwlock_);
+        auto *index_bitmap = vbitmap_data_->bitmap_->insert_bitmap_;
         if (!roaring64_bitmap_is_subset(index_bitmap, delta_bitmap)) {
           res = true;
         }
@@ -2921,7 +3283,10 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
     const bool can_omit_4th_table_scan =
         base_scn.is_valid_and_not_min() &&
         last_dml_scn.is_valid() &&
-        base_scn >= last_dml_scn;
+        base_scn >= last_dml_scn &&
+        // A change stream writer may still hold the adapter that preceded
+        // this checkpoint. Its watermark cannot cover that writer's commit.
+        !(incr_data_ != nullptr && incr_data_->recheck_async_dml_);
     if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
       FLOG_INFO("check_scan", K(can_omit_4th_table_scan), K(base_scn), K(last_dml_scn), K(base_scn>=last_dml_scn));
     }
@@ -3062,7 +3427,7 @@ int ObPluginVectorIndexAdaptor::apply_async_delta(const SCN &dml_scn, int64_t ev
   if (event_count <= 0 || insert_count < 0 || insert_count > event_count ||
       (insert_count > 0 && (OB_ISNULL(vectors) || OB_ISNULL(vids) || dim <= 0))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(try_init_mem_data(VIRT_INC))) {
+  } else if (OB_FAIL(DeltaCheckpoint::init_async_delta(*this))) {
   } else {
     DeltaMutationGuard mutation(*incr_data_);
     incr_data_->last_dml_scn_.inc_update(dml_scn);
@@ -3243,7 +3608,6 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
 int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb)
 {
   int ret = OB_SUCCESS;
-  ObVectorIndexSerializer index_seri(*allocator);
   int64_t snap_index_size = 0;
   if (!snap_data_->is_inited()) {
     ret = OB_NOT_INIT;
@@ -3251,11 +3615,34 @@ int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf:
   } else if (snap_index_size == 0) {
     // do nothing
     LOG_INFO("[vec index] empty snap index, do not need to serialize");
-  } else if (OB_FAIL(index_seri.serialize(snap_data_->index_, cb_param, cb))) {
   } else {
-    // for multi-version snapshot
-    // rb_flag is true means need check snapshot next query.
-    snap_data_->rb_flag_ = true;
+    if (get_index_type() == VIAT_HNSW && get_snap_index_type() == VIAT_HNSW) {
+      // Each part opens a new LOB scan on restore. Keep the write buffer
+      // separate from the locators that outlive serialization during OPTIMIZE.
+      ObArenaAllocator stream_allocator("VecSnapWrite");
+      ObVectorIndexSerializer serializer(stream_allocator);
+      constexpr int64_t MAX_BUFFER_SIZE = 32LL << 20;
+      int64_t dim = 0;
+      int64_t bytes = 0;
+      if (OB_SUCCESS == get_dim(dim) && dim > 0
+          && snap_index_size > MAX_BUFFER_SIZE / static_cast<int64_t>(sizeof(float)) / dim) {
+        // The vectors alone fill a part. Avoid counting every graph edge.
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb, MAX_BUFFER_SIZE);
+      } else if (OB_SUCCESS == obvectorutil::get_serialize_size(snap_data_->index_, bytes) && bytes > 0) {
+        // ObOStreamBuf reserves one byte for overflow().
+        const int64_t capacity = std::min(bytes, MAX_BUFFER_SIZE - 1) + 1;
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb, capacity);
+      } else {
+        ret = serializer.serialize(snap_data_->index_, cb_param, cb);
+      }
+    } else {
+      ObVectorIndexSerializer serializer(*allocator);
+      ret = serializer.serialize(snap_data_->index_, cb_param, cb);
+    }
+    if (OB_SUCC(ret)) {
+      // Check the multi-version snapshot on the next query.
+      ATOMIC_STORE(&snap_data_->rb_flag_, true);
+    }
   }
   return ret;
 }
@@ -3398,7 +3785,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(float *vector,
                                                 uint32_t sparse_byte_len)
 {
   INIT_SUCC(ret);
-  void *index = is_snap ? get_snap_index() : get_incr_index();
+  void *const index = is_snap ? get_snap_index() : get_incr_index();
   if (OB_ISNULL(index)) {
     // its normal, there maybe have no snap index
     distance = nullptr;
@@ -3413,12 +3800,12 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(float *vector,
       if (OB_FAIL(parse_sparse_vector((char *)vector, 1, sparse_byte_lens, &tmp_allocator,
                                      &sparse_lens, &sparse_dims, &sparse_vals))) {
       } else {
-        ret = obvectorutil::cal_distance_by_id(is_snap ? get_snap_index() : get_incr_index(),
+        ret = obvectorutil::cal_distance_by_id(index,
                                             *sparse_lens, sparse_dims, sparse_vals,
                                             vids, count, distance);
       }
     } else {
-      ret = obvectorutil::cal_distance_by_id(is_snap ? get_snap_index() : get_incr_index(),
+      ret = obvectorutil::cal_distance_by_id(index,
                                             vector,
                                             vids, count, distance);
     }
@@ -3466,12 +3853,289 @@ static int filter_vector_results_by_distance(ObIAllocator *allocator, float dist
   return ret;
 }
 
+// Keep only Top K while reading the tail. The scan row can be unaligned
+// and is only valid until the next get_next_row().
+class FlatTailSearch final : public IHeapVectorConsumer
+{
+  struct Neighbor
+  {
+    int64_t vid_ = 0;
+    float distance_ = 0;
+    bool operator<(const Neighbor &other) const
+    {
+      return distance_ < other.distance_ || (distance_ == other.distance_ && vid_ < other.vid_);
+    }
+  };
+
+public:
+  int scan(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryAdaptorResultContext &ctx,
+           uint64_t limit, const float *values, ObIAllocator &arena)
+  {
+    int ret = OB_SUCCESS;
+    query_ = values;
+    dim_ = ctx.get_dim();
+    limit_ = limit;
+    capacity_ = std::min<uint64_t>(limit, ctx.get_count());
+    int64_t null_count = 0;
+    const int64_t start = ObTimeUtility::current_time();
+    if (capacity_ <= 0 || capacity_ > INT64_MAX / sizeof(Neighbor)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_ISNULL(heap_ = static_cast<Neighbor *>(arena.alloc(capacity_ * sizeof(Neighbor))))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(read_heap_vectors(adapter, arena, ctx.get_bitmaps()->read_scn_, ctx, *this, &null_count))) {
+      LOG_WARN("failed to scan HNSW tail", K(ret), K(ctx.get_bitmaps()->read_scn_), K(ctx.get_count()));
+    } else {
+      const int64_t tail_count = scanned_;
+      const int64_t elapsed_us = ObTimeUtility::current_time() - start;
+      LOG_INFO("HNSW flat tail search", K(tail_count), K(null_count), K(elapsed_us));
+      if (tail_count > 0 && !ATOMIC_LOAD(&adapter.get_incr_data()->tail_rebuild_requested_)) {
+        ATOMIC_STORE(&adapter.get_incr_data()->tail_rebuild_requested_, true);
+      }
+    }
+    return ret;
+  }
+
+  int merge(ObIAllocator &arena, const int64_t *&vids, const float *&distances, int64_t &count)
+  {
+    int ret = OB_SUCCESS;
+    // The Delta result size is unknown when the two scans run in parallel.
+    // Grow only if the tail had fewer candidates than the requested K.
+    const int64_t required = std::min<uint64_t>(limit_, size_ + count);
+    if (size_ == 0) {
+      return ret;
+    } else if (required > capacity_) {
+      Neighbor *expanded = nullptr;
+      if (required > INT64_MAX / sizeof(Neighbor)
+          || OB_ISNULL(expanded = static_cast<Neighbor *>(arena.alloc(required * sizeof(Neighbor))))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(expanded, heap_, size_ * sizeof(Neighbor));
+        heap_ = expanded;
+        capacity_ = required;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      for (int64_t i = 0; i < count; ++i) {
+        consider(vids[i], distances[i]);
+      }
+      auto *output_vids = static_cast<int64_t *>(arena.alloc(sizeof(int64_t) * size_));
+      auto *output_distances = static_cast<float *>(arena.alloc(sizeof(float) * size_));
+      if (OB_ISNULL(output_vids) || OB_ISNULL(output_distances)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        std::sort_heap(heap_, heap_ + size_);
+        for (int64_t i = 0; i < size_; ++i) {
+          output_vids[i] = heap_[i].vid_;
+          output_distances[i] = heap_[i].distance_;
+        }
+        vids = output_vids;
+        distances = output_distances;
+        count = size_;
+      }
+    }
+    return ret;
+  }
+
+  void cancel() { canceled_.store(true); }
+
+  int check_status() const override
+  {
+    if (canceled_.load()) {
+      return OB_CANCELED;
+    }
+    return THIS_WORKER.is_timeout() ? OB_TIMEOUT : THIS_WORKER.check_status();
+  }
+
+  int consume(uint64_t vid, const ObString &vector) override
+  {
+    if (vector.length() != dim_ * sizeof(float)) {
+      return OB_INVALID_DATA;
+    }
+    // VSAG reports squared L2. Keep the same scale for all three result sets.
+    float distance = 0;
+    for (int64_t i = 0; i < dim_; ++i) {
+      float value;
+      MEMCPY(&value, vector.ptr() + i * sizeof(float), sizeof(value));
+      const float diff = value - query_[i];
+      distance += diff * diff;
+    }
+    consider(static_cast<int64_t>(vid), distance);
+    ++scanned_;
+    return OB_SUCCESS;
+  }
+
+private:
+  void consider(int64_t vid, float distance)
+  {
+    const Neighbor item{vid, distance};
+    if (size_ < capacity_) {
+      new (heap_ + size_++) Neighbor(item);
+    } else if (item < heap_[0]) {
+      std::pop_heap(heap_, heap_ + size_);
+      heap_[size_ - 1] = item;
+    } else {
+      return;
+    }
+    std::push_heap(heap_, heap_ + size_);
+  }
+
+  std::atomic<bool> canceled_{false};
+  const float *query_ = nullptr;
+  int64_t dim_ = 0;
+  uint64_t limit_ = 0;
+  Neighbor *heap_ = nullptr;
+  int64_t capacity_ = 0;
+  int64_t size_ = 0;
+  int64_t scanned_ = 0;
+};
+
+namespace
+{
+bool can_scan_tail(ObVectorQueryAdaptorResultContext &ctx, const ObVectorQueryConditions &query)
+{
+  return !query.only_complete_data_ && !query.is_post_with_filter_ && !ctx.is_prefilter_valid()
+      && query.distance_threshold_ == FLT_MAX && query.extra_column_count_ == 0;
+}
+
+int prepare_query_tail(ObPluginVectorIndexAdaptor &adapter, ObVectorQueryAdaptorResultContext &ctx,
+                       ObVectorQueryConditions &query)
+{
+  int ret = OB_SUCCESS;
+  auto *view = ctx.get_bitmaps();
+  ObArray<uint64_t> no_extra_ids;
+  if (OB_ISNULL(view) || OB_ISNULL(view->insert_bitmap_) || OB_ISNULL(view->delete_bitmap_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+    CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(view->insert_bitmap_, view->delete_bitmap_));
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(adapter.prepare_delta_mem_data(view->insert_bitmap_, no_extra_ids, &ctx))) {
+  } else if (ctx.get_count() == 0) {
+  } else if (!can_scan_tail(ctx, query)) {
+    // Filters with a cursor and callers requesting a materialized graph must
+    // keep using VSAG for all batches.
+    const auto status = ctx.get_status();
+    ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, *ctx.get_tmp_allocator(), view->read_scn_, ctx);
+    ctx.set_status(status);
+  } else {
+    // Freeze the partition for this query. Concurrent graph fills may add
+    // these VIDs before KNN starts, so remove them from its allowlist.
+    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+    for (int64_t i = 0; OB_SUCC(ret) && i < ctx.get_count(); ++i) {
+      CROARING_TRY_CATCH(roaring64_bitmap_remove(view->insert_bitmap_, ctx.get_vids()[i].get_uint64()));
+    }
+  }
+  return ret;
+}
+
+// The SQL iterator stays on the caller. Only immutable query inputs cross
+// threads. Publish the matching allowlist and Top K together after a complete
+// scan so a failed worker can be retried with the original visibility view.
+class DeltaQueryTask final : public lib::Threads
+{
+public:
+  DeltaQueryTask(ObPluginVectorIndexAdaptor &adapter, VectorQueryBitmapView &view,
+                 ObVectorQueryProcessFlag flag, uint32_t limit, const float *values)
+      : adapter_(adapter), view_(view), flag_(flag), limit_(limit), values_(values),
+        deadline_(THIS_WORKER.get_timeout_ts())
+  {
+    set_run_wrapper(server_run_wrapper());
+  }
+
+  int finish(int base_status, FlatTailSearch *&prefetched)
+  {
+    int ret = base_status;
+    {
+      std::unique_lock<std::mutex> guard(mutex_);
+      while (running_ && OB_SUCC(ret)) {
+        done_.wait_for(guard, std::chrono::milliseconds(10));
+        ret = THIS_WORKER.check_status();
+      }
+    }
+    if (OB_SUCCESS != ret) {
+      tail_.cancel();
+    }
+    wait();
+    if (OB_SUCCESS == ret) {
+      if (result_ == OB_SUCCESS) {
+        prefetched = &tail_;
+      } else if (result_ == OB_NOT_RUNNING || result_ == OB_ALLOCATE_MEMORY_FAILED) {
+        // No partial allowlist is published. Retry with the caller's arena.
+        LOG_INFO("retry HNSW delta query on caller", K_(result));
+      } else {
+        ret = result_;
+      }
+    }
+    return ret;
+  }
+
+private:
+  void set_running(bool active)
+  {
+    std::lock_guard<std::mutex> guard(mutex_);
+    running_ = active;
+    done_.notify_one();
+  }
+
+  void run1() override
+  {
+    set_running(true);
+    DEFER(set_running(false));
+    THIS_WORKER.set_timeout_ts(deadline_);
+    ObArenaAllocator scratch("VecTailTask");
+    ObVectorQueryAdaptorResultContext local(0, &scratch, &scratch);
+    ObVectorQueryConditions query;
+    query.extra_column_count_ = 0;
+    query.query_limit_ = limit_;
+    local.set_flag(flag_);
+    int ret = local.init_bitmaps();
+    auto *bits = local.get_bitmaps();
+    if (OB_SUCC(ret)) {
+      bits->read_scn_ = view_.read_scn_;
+      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+      CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(bits->insert_bitmap_, view_.insert_bitmap_));
+      if (OB_SUCC(ret)) {
+        CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(bits->delete_bitmap_, view_.delete_bitmap_));
+      }
+    }
+    if (OB_SUCC(ret) && OB_SUCC(tail_.check_status())) {
+      DeltaCheckpoint::try_restore(adapter_, local, bits->read_scn_);
+      if (DeltaCheckpoint::needs_replay(adapter_)) {
+        // A different Base is current. The caller will use its own graphs.
+        ret = OB_NOT_RUNNING;
+      } else if (OB_FAIL(tail_.check_status())) {
+      } else if (OB_FAIL(prepare_query_tail(adapter_, local, query))) {
+      } else if (local.if_next_batch() && OB_FAIL(tail_.scan(adapter_, local, limit_, values_, results_))) {
+      } else {
+        std::swap(view_.insert_bitmap_, bits->insert_bitmap_);
+      }
+    }
+    result_ = ret;
+  }
+
+  ObPluginVectorIndexAdaptor &adapter_;
+  VectorQueryBitmapView &view_;
+  const ObVectorQueryProcessFlag flag_;
+  const uint32_t limit_;
+  const float *values_;
+  const int64_t deadline_;
+  ObArenaAllocator results_{"VecTailKnn"};
+  FlatTailSearch tail_;
+  std::mutex mutex_;
+  std::condition_variable done_;
+  bool running_ = false;
+  int result_ = OB_NOT_RUNNING;
+};
+} // namespace
+
 int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContext *ctx,
                                                 ObVectorQueryConditions *query_cond,
                                                 int64_t dim, float *query_vector,
-                                                ObVectorQueryVidIterator *&vids_iter)
+                                                ObVectorQueryVidIterator *&vids_iter, FlatTailSearch *prefetched)
 {
   INIT_SUCC(ret);
+  auto base_index = [&] { return InitialBaseLoad::query_index(*this, *ctx); };
   ObHnswBitmapFilter ifilter{};
   ObHnswBitmapFilter dfilter{};
 
@@ -3540,7 +4204,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
     int64_t incr_cnt = 0;
     int64_t snap_cnt = 0;
     if (OB_NOT_NULL(get_incr_index()) && OB_FAIL(obvectorutil::get_index_number(get_incr_index(), incr_cnt))) {
-    } else if (OB_NOT_NULL(get_snap_index()) && OB_FAIL(obvectorutil::get_index_number(get_snap_index(), snap_cnt))) {
+    } else if (OB_NOT_NULL(base_index()) && OB_FAIL(obvectorutil::get_index_number(base_index(), snap_cnt))) {
     } else {
       incr_valid_ratio = ctx->pre_filter_->get_valid_ratio(incr_cnt);
       snap_valid_ratio = ctx->pre_filter_->get_valid_ratio(snap_cnt);
@@ -3559,7 +4223,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
     int64_t incr_cnt = 0;
     int64_t snap_cnt = 0;
     if (OB_NOT_NULL(get_incr_index()) && OB_FAIL(obvectorutil::get_index_number(get_incr_index(), incr_cnt))) {
-    } else if (OB_NOT_NULL(get_snap_index()) && OB_FAIL(obvectorutil::get_index_number(get_snap_index(), snap_cnt))) {
+    } else if (OB_NOT_NULL(base_index()) && OB_FAIL(obvectorutil::get_index_number(base_index(), snap_cnt))) {
     } else {
       is_incr_search_with_iter_ctx = is_incr_search_with_iter_ctx && (incr_cnt > 0);
       is_snap_search_with_iter_ctx = is_snap_search_with_iter_ctx && (snap_cnt > 0);
@@ -3634,6 +4298,16 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
     }
   }
 
+  if (OB_SUCC(ret) && prefetched != nullptr) {
+    ret = prefetched->merge(tmp_allocator, delta_vids, delta_distances, delta_res_cnt);
+  } else if (OB_SUCC(ret) && ctx->if_next_batch() && DeltaCheckpoint::supports_flat_tail(*this)) {
+    FlatTailSearch tail;
+    if (OB_FAIL(tail.scan(*this, *ctx, query_cond->query_limit_, query_vector, tmp_allocator))) {
+    } else {
+      ret = tail.merge(tmp_allocator, delta_vids, delta_distances, delta_res_cnt);
+    }
+  }
+
   if (OB_SUCC(ret) && delta_res_cnt && query_cond->extra_column_count_ > 0) {
     if (OB_FAIL(delta_extra_info_ptr.init(ctx->tmp_allocator_, delta_extra_info_buf_ptr, extra_info_actual_size, delta_res_cnt))) {
     }
@@ -3644,8 +4318,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
     ifilter.is_snap_ = true;
     dfilter.is_snap_ = true;
     bool is_pre_filter = ctx->is_prefilter_valid();
-    if (is_sparse_vector_index_type() && is_mem_data_init_atomic(VIRT_SNAP) &&
-      OB_FAIL(obvectorutil::knn_search(get_snap_index(),
+    if (is_sparse_vector_index_type() && base_index() != nullptr &&
+      OB_FAIL(obvectorutil::knn_search(base_index(),
                                          sparse_lens[0],
                                          sparse_dims,
                                          sparse_vals,
@@ -3662,8 +4336,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          valid_ratio,
                                          &ctx->search_allocator_,
                                          query_cond->extra_column_count_ > 0))) {
-    } else if (!is_sparse_vector_index_type() && !is_snap_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_SNAP)) {
-      if (OB_FAIL(obvectorutil::knn_search(get_snap_index(),
+    } else if (!is_sparse_vector_index_type() && !is_snap_search_with_iter_ctx && base_index() != nullptr) {
+      if (OB_FAIL(obvectorutil::knn_search(base_index(),
                                          query_vector,
                                          dim,
                                          query_cond->query_limit_,
@@ -3683,8 +4357,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
         ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
             snap_vids, snap_distances, snap_res_cnt);
       }
-    } else if (is_snap_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_SNAP)) {
-      if (OB_FAIL(obvectorutil::knn_search(get_snap_index(),
+    } else if (is_snap_search_with_iter_ctx && base_index() != nullptr) {
+      if (OB_FAIL(obvectorutil::knn_search(base_index(),
                                          query_vector,
                                          dim,
                                          query_cond->query_limit_,
@@ -3796,6 +4470,7 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
                                                   ObVectorQueryVidIterator *&vids_iter)
 {
   INIT_SUCC(ret);
+  auto base_index = [&] { return InitialBaseLoad::query_index(*this, *ctx); };
   vids_iter = nullptr;
   int64_t dim = 0;
   int64_t *merge_vids = nullptr;
@@ -3845,7 +4520,7 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
     int64_t snap_cnt = 0;
     if (OB_FAIL(ret)) {
     } else if (OB_NOT_NULL(get_incr_index()) && OB_FAIL(obvectorutil::get_index_number(get_incr_index(), incr_cnt))) {
-    } else if (OB_NOT_NULL(get_snap_index()) && OB_FAIL(obvectorutil::get_index_number(get_snap_index(), snap_cnt))) {
+    } else if (OB_NOT_NULL(base_index()) && OB_FAIL(obvectorutil::get_index_number(base_index(), snap_cnt))) {
     }
 
     if (OB_SUCC(ret)) {
@@ -3884,8 +4559,8 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
       TCRLockGuard lock_guard(snap_data_->mem_data_rwlock_);
 
       bool is_pre_filter = ctx->is_prefilter_valid();
-      if (snap_cnt > 0 && is_mem_data_init_atomic(VIRT_SNAP)) {
-        if (OB_FAIL(obvectorutil::knn_search(get_snap_index(),
+      if (snap_cnt > 0 && base_index() != nullptr) {
+        if (OB_FAIL(obvectorutil::knn_search(base_index(),
                                              query_vector,
                                              dim,
                                              query_cond->query_limit_,
@@ -3982,13 +4657,41 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
   }
 
   const bool need_load_data_from_table = (ctx->flag_ == PVQP_SECOND || !ctx->get_ls_leader()) ? true : false;
-  if (OB_FAIL(ret)) {
-  } else if (!need_load_data_from_table) {
-    if (query_cond->only_complete_data_) {
-      // do nothing
-    } else if (OB_FAIL(vsag_query_vids(ctx, query_cond, dim, query_vector, vids_iter))) {
+  const bool flat_tail = OB_SUCC(ret) && ctx->bitmap_view_ready_ && ctx->bitmaps_ != nullptr
+      && ctx->bitmaps_->read_scn_.is_valid_and_not_min() && DeltaCheckpoint::supports_flat_tail(*this);
+  std::optional<DeltaQueryTask> task;
+  FlatTailSearch *prefetched = nullptr;
+  auto load_base = [&](blocksstable::ObDatumRow *row, bool initial) {
+    // A burst of simultaneous first reads must not create one extra
+    // storage worker per connection. Busy callers use the serial path.
+    static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    const bool acquired = flat_tail && !ctx->bitmaps_->verify_base_version_
+        && !is_mem_data_init_atomic(VIRT_SNAP) && can_scan_tail(*ctx, *query_cond)
+        && ctx->bitmaps_->insert_bitmap_ != nullptr && ctx->bitmaps_->delete_bitmap_ != nullptr
+        && !roaring64_bitmap_is_empty(ctx->bitmaps_->insert_bitmap_) && !busy.test_and_set();
+    DEFER(if (acquired) { busy.clear(); });
+    if (acquired) {
+      task.emplace(*this, *ctx->bitmaps_, ctx->flag_, query_cond->query_limit_, query_vector);
+      if (task->start() != OB_SUCCESS) {
+        task.reset();
+      }
     }
-  } else { // need load data
+    const int64_t start = ObTimeUtility::current_time();
+    int status = OB_SUCCESS;
+    if (!initial) {
+      status = deserialize_snap_data(query_cond, row);
+    } else {
+      status = InitialBaseLoad::load_for_query(*this, *ctx, *query_cond, *row);
+    }
+    if (task) {
+      const int64_t base_us = ObTimeUtility::current_time() - start;
+      status = task->finish(status, prefetched);
+      const int64_t total_us = ObTimeUtility::current_time() - start;
+      LOG_INFO("HNSW parallel snapshot load", K(status), K(base_us), K(total_us), KP(prefetched));
+    }
+    return status;
+  };
+  if (OB_SUCC(ret) && need_load_data_from_table) {
     if (OB_ISNULL(query_cond->row_iter_) || OB_ISNULL(query_cond->scan_param_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -3996,36 +4699,63 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
       ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(query_cond->row_iter_);
       if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(*table_scan_iter, row))) {
         if (OB_ITER_END == ret) {
+          if (flat_tail) {
+            // Suppress only speculative work. Continue to probe for a new
+            // Base through DAS even after many reads of a Delta-only index.
+            ctx->bitmaps_->base_missing_ = true;
+            ATOMIC_STORE(&snap_data_->saw_empty_base_, true);
+            InitialBaseLoad::release(ctx->bitmaps_);
+          }
           ret = OB_SUCCESS;
         }
       } else if (get_snapshot_key_prefix().empty() ||
-          !row->storage_datums_[0].get_string().prefix_match(get_snapshot_key_prefix()))
+          !(flat_tail ? same_base(row->storage_datums_[0].get_string(), get_snapshot_key_prefix())
+                      : row->storage_datums_[0].get_string().prefix_match(get_snapshot_key_prefix())))
       {
-        if (get_create_type() == CreateTypeComplete) {
+        const bool initial = flat_tail && ctx->get_ls_leader()
+            && (ctx->bitmaps_->initial_base_ != nullptr || can_load_initial_base(*this)
+                || ctx->bitmaps_->verify_base_version_);
+        if (!initial && get_create_type() == CreateTypeComplete) {
           ctx->status_ = PVQ_REFRESH;
           LOG_INFO("query result need refresh adapter, ls leader",
               K(ret), K(ctx->get_ls_leader()), K(snapshot_tablet_id_), K(get_snapshot_key_prefix()), K(row->storage_datums_[0].get_string()));
-        } else if (OB_FAIL(deserialize_snap_data(query_cond, row))) {
+        } else if (OB_FAIL(load_base(row, initial))) {
           if (ret == OB_ERR_VSAG_RETURN_ERROR) {
             // snapshot data may be transiently incomplete under concurrent DDL/DML;
             // trigger refresh path and let upper layer retry with refreshed memdata.
             ctx->status_ = PVQ_REFRESH;
             ret = OB_SUCCESS;
             LOG_INFO("deserialize snap data got vsag transient error, mark refresh",
-                K(snapshot_tablet_id_), K(get_snapshot_key_prefix()),
-                K(row->storage_datums_[0].get_string()));
+                K(snapshot_tablet_id_), K(get_snapshot_key_prefix()));
           } else {
           }
         }
       }
     }
+  }
 
+  if (OB_SUCC(ret) && PVQ_REFRESH != ctx->status_) {
+    if (flat_tail && prefetched == nullptr && &query_adapter(*ctx) == this) {
+      auto &view = *ctx->bitmaps_;
+      if (view.base_missing_ && (view.verify_base_version_ || is_mem_data_init_atomic(VIRT_SNAP))) {
+        ret = InitialBaseLoad::use_empty_base(*this, *ctx);
+      } else {
+        DeltaCheckpoint::try_restore(*this, *ctx, view.read_scn_);
+        if (view.base_missing_ && DeltaCheckpoint::needs_replay(*this)) {
+          ret = InitialBaseLoad::use_empty_base(*this, *ctx);
+        }
+      }
+    }
+    // A completed prefetch partitioned the allowlist against the live
+    // Delta. Otherwise keep all graph fills local to the selected Base.
+    auto &reader = prefetched != nullptr ? *this : query_adapter(*ctx);
     if (OB_FAIL(ret)) {
-    } else if (PVQ_REFRESH == ctx->status_) { // skip
+    } else if (flat_tail && prefetched == nullptr && reader.check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, 0)
+        && OB_FAIL(prepare_query_tail(reader, *ctx, *query_cond))) {
     } else if (query_cond->only_complete_data_) {
-      // do nothing
-    } else if (OB_FAIL(vsag_query_vids(ctx, query_cond, dim, query_vector, vids_iter))) {
-    } else {
+      // DAS borrows this same adapter for lookup and distance release.
+    } else if (OB_FAIL(reader.vsag_query_vids(ctx, query_cond, dim, query_vector, vids_iter, prefetched))) {
+    } else if (need_load_data_from_table) {
       close_snap_data_rb_flag();
     }
   }
@@ -4038,31 +4768,25 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
   return ret;
 }
 
-int ObPluginVectorIndexAdaptor::deserialize_snap_data(ObVectorQueryConditions *query_cond, blocksstable::ObDatumRow *row)
+int ObPluginVectorIndexAdaptor::deserialize_snap_data(ObVectorQueryConditions *query_cond,
+                                                     blocksstable::ObDatumRow *row, const bool *cancelled)
 {
   int ret = OB_SUCCESS;
   ObVectorIndexAlgorithmType index_type;
   ObString key_prefix;
-  ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(query_cond->row_iter_);
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObArenaAllocator allocator;
-  if (OB_ISNULL(table_scan_iter) || OB_ISNULL(query_cond)) {
+  if (OB_ISNULL(query_cond) || OB_ISNULL(query_cond->row_iter_) || OB_ISNULL(query_cond->scan_param_)
+      || OB_ISNULL(query_cond->lob_read_options_) || OB_ISNULL(query_cond->lob_read_options_->read_service_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ob_write_string(allocator, row->storage_datums_[0].get_string(), key_prefix))) {
-  } else if (OB_FAIL(ObPluginVectorIndexUtils::iter_table_rescan(*query_cond->scan_param_, table_scan_iter))) {
   } else {
-    ObHNSWDeserializeCallback::CbParam param(
-        query_cond->row_iter_, &tmp_allocator, *query_cond->lob_read_options_);
-    ObHNSWDeserializeCallback callback(static_cast<void*>(this));
-    ObIStreamBuf::Callback cb = callback;
-    ObVectorIndexSerializer index_seri(tmp_allocator);
     TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     ObString target_prefix;
     if (!get_snapshot_key_prefix().empty() && key_prefix.prefix_match(get_snapshot_key_prefix()) && !snap_data_->rb_flag_) {
       // skip deserialize, already been deserialized by other concurrent thread
-    } else if (OB_FAIL(index_seri.deserialize(snap_data_->index_, param, cb))) {
+    } else if (OB_FAIL(deserialize_base_snapshot(*this, snap_data_->index_, *query_cond, *row, cancelled))) {
     } else if (OB_FAIL(obvectorutil::immutable_optimize(snap_data_->index_))) {
     } else if (OB_FALSE_IT(index_type = get_snap_index_type())) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::get_split_snapshot_prefix(index_type, key_prefix, target_prefix))) {
@@ -4203,7 +4927,7 @@ int ObPluginVectorIndexAdaptor::set_adaptor_ctx_flag(ObVectorQueryAdaptorResultC
   if (OB_ISNULL(ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ctx->flag_ = snap_data_->rb_flag_ ? PVQP_SECOND : PVQP_FIRST;
+    ctx->flag_ = ATOMIC_LOAD(&snap_data_->rb_flag_) ? PVQP_SECOND : PVQP_FIRST;
   }
 
   return ret;

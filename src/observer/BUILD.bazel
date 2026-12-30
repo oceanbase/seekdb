@@ -94,6 +94,7 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/share:geo_types",
     "//src/share:io_request",
     "//src/share:lob_diff_interface",
+    "//src/share:lob_read_context",
     "//src/share:lob_read_service",
     "//src/share:lob_runtime",
     "//src/share:object_cast",

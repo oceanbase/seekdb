@@ -76,6 +76,7 @@ struct ObLobTextIterCtx
   uint32_t iter_count_;
   bool is_cloned_temporary_;
   bool is_backward_;
+  bool prefetch_adjacent_blocks_ = false;
   ObLobLocatorV2 locator_;
   ObILobReadCursor *read_cursor_;
   ObILobAccessContext *access_context_;
