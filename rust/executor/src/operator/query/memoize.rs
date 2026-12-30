@@ -23,12 +23,19 @@ use std::{
     sync::Arc,
 };
 
-type CachedRows = (Vec<Row>, Reservation);
+enum CachedResult {
+    Rows(Vec<Row>),
+    Exists(bool),
+}
+
+type CachedRows = (CachedResult, Reservation);
 
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
     Null,
     Integer(i64),
+    // Lossless binary-mode key, including scale, NaN and infinities.
+    Decimal(Box<str>),
     // Retain the stored representation too. Replaying a projected value
     // must preserve its physical size and compression metadata.
     Text(std::sync::Arc<[u8]>, Option<usize>, bool),
@@ -40,6 +47,8 @@ impl Key {
             Ok(Self::Null)
         } else if let Ok(Some(n)) = value.as_i64() {
             Ok(Self::Integer(n))
+        } else if let Ok(Some(number)) = value.as_decimal() {
+            Ok(Self::Decimal(number.to_sql_text().into_boxed_str()))
         } else {
             Ok(Self::Text(
                 value.clone().into_bytes()?,
@@ -51,6 +60,7 @@ impl Key {
 
     fn payload(&self) -> usize {
         match self {
+            Self::Decimal(text) => text.len(),
             Self::Text(bytes, ..) => bytes.len() + 2 * std::mem::size_of::<usize>(),
             _ => 0,
         }
@@ -59,6 +69,7 @@ impl Key {
 
 struct Cache {
     strategy: InnerReuse,
+    existence_only: bool,
     entries: RefCell<HashMap<[Key; 2], Arc<CachedRows>>>,
     remaining: Cell<usize>,
     stats: Cell<crate::operator::CacheStats>,
@@ -68,10 +79,12 @@ impl Cache {
     fn new(strategy: InnerReuse, memory: &MemoryBudget) -> Self {
         Self {
             strategy,
+            existence_only: false,
             entries: RefCell::default(),
             remaining: Cell::new(
                 memory
-                    .sort_target
+                    .hash_target
+                    .or(memory.sort_target)
                     .unwrap_or(crate::operator::memory::DEFAULT_MEMORY_BUDGET_BYTES / 16),
             ),
             stats: Cell::default(),
@@ -86,6 +99,11 @@ impl Cache {
         let mut stats = self.stats.get();
         update(&mut stats);
         self.stats.set(stats);
+    }
+
+    fn publish(&self, key: [Key; 2], result: CachedResult, reservation: Reservation) {
+        self.remaining.set(self.remaining.get() - reservation.bytes());
+        self.entries.borrow_mut().insert(key, Arc::new((result, reservation)));
     }
 
     fn rows(&self, outer: &[ScalarValue], memory: &MemoryBudget) -> Result<Rows, Error> {
@@ -154,7 +172,10 @@ impl Rows {
         match self {
             Self::Stream => return read(),
             Self::Shared(batch, index) => {
-                let row = batch.0.get(*index).cloned();
+                let row = match &batch.0 {
+                    CachedResult::Rows(rows) => rows.get(*index).cloned(),
+                    CachedResult::Exists(found) => (*found && *index == 0).then(Vec::new),
+                };
                 *index += usize::from(row.is_some());
                 return Ok(row);
             }
@@ -164,7 +185,11 @@ impl Rows {
             unreachable!()
         };
         let next = read()?;
-        if let Some(row) = &next {
+        if cache.existence_only {
+            // The first qualifying row settles existence. Never publish
+            // the unread tail as though this were a complete row set.
+            cache.publish(entry.key, CachedResult::Exists(next.is_some()), entry.reservation);
+        } else if let Some(row) = &next {
             if entry.reservation.reserve_slot(&mut entry.rows).is_err()
                 || entry.reservation.grow(row_bytes(row)).is_err()
                 || entry.reservation.bytes() > cache.remaining.get()
@@ -180,13 +205,7 @@ impl Rows {
                 rows,
                 reservation,
             } = *entry;
-            cache
-                .remaining
-                .set(cache.remaining.get() - reservation.bytes());
-            cache
-                .entries
-                .borrow_mut()
-                .insert(key, Arc::new((rows, reservation)));
+            cache.publish(key, CachedResult::Rows(rows), reservation);
         }
         Ok(next)
     }
@@ -216,9 +235,14 @@ impl<
         control: ExecContext<'_>,
         memory: &MemoryBudget,
     ) -> Self {
+        // A residual ON predicate can reject an early row, or depend on
+        // an outer field that is not in the inner plan's cache key.
+        let mut cache = Cache::new(condition.reuse, memory);
+        cache.existence_only = condition.output == physical_plan::JoinOutput::Anti
+            && condition.predicates.is_empty() && condition.on_probes.is_empty();
         Self {
             active: crate::operator::nested_loop::JoinState::new(memory),
-            cache: Cache::new(condition.reuse, memory),
+            cache,
             rescans: apply::Constants::rescans(),
             tests: JoinState::new(condition, control),
         }
@@ -260,7 +284,7 @@ impl<
             None,
             samples.as_mut(),
             |left, _| {
-                let prefixed = if condition.parent_width == 0 {
+                let prefixed = if !condition.lateral || condition.parent_width == 0 {
                     None
                 } else {
                     let parent = eval
@@ -288,16 +312,14 @@ impl<
                         }
                         OperatorState::start(&plan.root, memory)
                     });
-                    let outer = probe
-                        .prefixed
-                        .as_ref()
-                        .map_or(left, |(row, _)| row.as_slice());
+                    let outer = if condition.lateral {
+                        Some(probe.prefixed.as_ref().map_or(left, |(row, _)| row.as_slice()))
+                    } else {
+                        eval.outer
+                    };
                     let context = Context {
                         inputs: inputs.rescanned(rescans).subquery(),
-                        eval: EvalContext {
-                            outer: Some(outer),
-                            ..eval
-                        },
+                        eval: EvalContext { outer, ..eval },
                         reader,
                         control,
                         memory,

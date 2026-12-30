@@ -1,0 +1,83 @@
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop Anti Join (actual rows=33.00 loops=1)
+        ->  Seq Scan on tab_anti t1 (actual rows=100.00 loops=1)
+        ->  Memoize (actual rows=0.67 loops=100)
+              Cache Key: t1.a
+              Cache Mode: binary
+              Hits: 97  Misses: 3  Overflows: 0
+              ->  Subquery Scan on t2 (actual rows=0.67 loops=3)
+                    Filter: ((t1.a + 1) = t2.a)
+                    Rows Removed by Filter: 2
+                    ->  Unique (actual rows=3.00 loops=3)
+                          ->  Sort (actual rows=100.00 loops=3)
+                                Sort Key: t2.a
+                                Sort Method: heapsort  Memory: NkB
+                                ->  Seq Scan on tab_anti t2 (actual rows=100.00 loops=3)
+count
+33
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=20.00 loops=1)
+        ->  Seq Scan on items t1 (actual rows=10.00 loops=1)
+              Filter: (id < 10)
+              Rows Removed by Filter: 10
+        ->  Memoize (actual rows=2.00 loops=10)
+              Cache Key: t1.k
+              Cache Mode: binary
+              Hits: 8  Misses: 2  Overflows: 0
+              ->  Subquery Scan on t2 (actual rows=2.00 loops=2)
+                    Filter: (t1.k = t2.k)
+                    Rows Removed by Filter: 2
+                    ->  Seq Scan on items t2 (actual rows=4.00 loops=2)
+                          Filter: (t2.id < 4)
+                          Rows Removed by Filter: 16
+count	mean
+20	0.50000000000000000000
+id	arg	k	v
+1	0	0	NULL
+2	0	0	NULL
+3	0	0	NULL
+6	NULL	NULL	NULL
+7	NULL	NULL	NULL
+8	NULL	NULL	NULL
+9	NULL	NULL	NULL
+id	arg	k
+6	NULL	NULL
+7	NULL	NULL
+8	NULL	NULL
+9	NULL	NULL
+id	arg	k
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+4	1	1
+5	1	1
+6	NULL	NULL
+7	NULL	NULL
+8	NULL	NULL
+9	NULL	NULL
+id	arg	extra	k
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+3	NULL	NULL	NULL
+4	1	1	1
+5	1	2	1
+6	NULL	NULL	NULL
+7	NULL	NULL	NULL
+8	NULL	NULL	NULL
+9	NULL	NULL	NULL
+id
+2
+4
+5
+6
+7
+8
+9
+count
+10
+count
+33
+count	mean
+20	0.50000000000000000000

@@ -1,0 +1,98 @@
+QUERY PLAN
+Aggregate
+  ->  Hash Full Join
+        Hash Cond: (l.id = (0 - r.id))
+        ->  Seq Scan on lhs l
+        ->  Hash
+              ->  Result
+                    ->  Seq Scan on lhs r
+id	label	id	label
+1	a	-1	c
+1	a	-1	d
+1	b	-1	c
+1	b	-1	d
+-1	c	1	a
+-1	c	1	b
+-1	d	1	a
+-1	d	1	b
+-3	e	NULL	NULL
+NULL	n	NULL	NULL
+0	z	0	z
+NULL	NULL	-3	e
+NULL	NULL	NULL	n
+id	label	id	label
+1	a	-1	c
+1	a	-1	d
+1	b	-1	c
+1	b	-1	d
+-1	c	1	a
+-1	c	1	b
+-1	d	1	a
+-1	d	1	b
+-3	e	NULL	NULL
+NULL	n	NULL	NULL
+0	z	0	z
+NULL	NULL	-3	e
+NULL	NULL	NULL	n
+id	label	id	label
+1	a	-1	c
+1	a	-1	d
+1	b	-1	c
+1	b	-1	d
+-1	c	1	a
+-1	c	1	b
+-1	d	1	a
+-1	d	1	b
+-3	e	NULL	NULL
+NULL	n	NULL	NULL
+0	z	0	z
+NULL	NULL	-3	e
+NULL	NULL	NULL	n
+id	label	id	label
+1	a	-1	c
+1	a	-1	d
+1	b	-1	c
+1	b	-1	d
+-1	c	NULL	NULL
+-1	d	NULL	NULL
+-3	e	NULL	NULL
+NULL	n	NULL	NULL
+0	z	0	z
+NULL	NULL	1	a
+NULL	NULL	1	b
+NULL	NULL	-3	e
+NULL	NULL	NULL	n
+id	label	id	label
+1	a	1	a
+1	a	1	b
+1	b	1	a
+1	b	1	b
+-1	c	-1	c
+-1	c	-1	d
+-1	d	-1	c
+-1	d	-1	d
+-3	e	-3	e
+NULL	n	NULL	n
+NULL	n	0	z
+0	z	NULL	n
+0	z	0	z
+n
+13
+n
+13
+n
+13
+n
+13
+n
+3
+n
+0
+n	nonnull
+161	80
+n
+160
+n	lhs	rhs
+160	80	80
+n	lhs	rhs
+160	80	80

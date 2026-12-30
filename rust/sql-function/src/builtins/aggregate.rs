@@ -28,6 +28,7 @@ pub enum AggregateState {
     Empty,
     Integer(i128),
     Moments(Box<super::moments::Moments>),
+    FloatInputs(Vec<u8>),
     Scalar(ScalarValue),
     Numeric(Box<values::decimal::NumericAccumulator>),
     Interval {
@@ -44,6 +45,7 @@ impl AggregateState {
             Self::Scalar(value) => value.retained_payload_bytes(),
             Self::Numeric(state) => state.retained_bytes(),
             Self::Moments(state) => std::mem::size_of_val(&**state),
+            Self::FloatInputs(bytes) => bytes.capacity(),
             _ => 0,
         }
     }
@@ -52,7 +54,8 @@ impl AggregateState {
         match self {
             Self::Empty => Ok(None),
             Self::Integer(n) => Ok(Some(n)),
-            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_) => Err(FunctionError::InvalidRow),
+            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_)
+            | Self::FloatInputs(_) => Err(FunctionError::InvalidRow),
         }
     }
 }
@@ -89,6 +92,8 @@ enum Program {
     Moments(Oid),
     PartialMoments { paired: bool },
     CombineMoments { paired: bool, finish: Oid },
+    PackAverageInputs,
+    ReplayAverageInputs,
     CountPair,
 }
 
@@ -263,6 +268,17 @@ impl AggregateInfo {
         Some((prepare(Program::PartialMoments { paired }), prepare(Program::CombineMoments { paired, finish })))
     }
 
+    /// Floating-point results and overflow depend on transition order.
+    /// Keep each key's non-null inputs in scan order and replay them once
+    /// per matching probe row. Unmatched keys never run the transition.
+    pub fn split_eager_average(&self) -> Option<(Self, Self)> {
+        let Program::Moments(procedure::FLOAT8_AVG) = self.program else { return None };
+        Some((
+            Self { initial: AggregateState::FloatInputs(Vec::new()), strict: true, program: Program::PackAverageInputs },
+            Self { program: Program::ReplayAverageInputs, ..self.clone() },
+        ))
+    }
+
     pub fn split_exact(&self) -> Option<(Self, Self)> {
         let (step, finish) = match self.program {
             Program::Exact(step, finish) => (step, finish),
@@ -277,11 +293,11 @@ impl AggregateInfo {
     }
 
     pub fn is_partial(&self) -> bool {
-        matches!(self.program, Program::PartialMoments { .. } | Program::PartialExact(_))
+        matches!(self.program, Program::PartialMoments { .. } | Program::PartialExact(_) | Program::PackAverageInputs)
     }
 
     pub fn is_combine(&self) -> bool {
-        matches!(self.program, Program::CombineMoments { .. } | Program::CombineExact(_))
+        matches!(self.program, Program::CombineMoments { .. } | Program::CombineExact(_) | Program::ReplayAverageInputs)
     }
 
     pub fn advance(
@@ -335,6 +351,21 @@ impl AggregateInfo {
                 Ok(AggregateState::Scalar(result))
             }
             Program::CountPair => change_count(state, 1),
+            Program::PackAverageInputs => {
+                let AggregateState::FloatInputs(mut bytes) = state else { return Err(FunctionError::InvalidRow) };
+                let sample = value.ok_or(FunctionError::MissingInput)?.as_float()?.ok_or(FunctionError::InvalidRow)?;
+                bytes.extend_from_slice(&sample.to_le_bytes());
+                Ok(AggregateState::FloatInputs(bytes))
+            }
+            Program::ReplayAverageInputs => {
+                let AggregateState::Moments(mut moments) = state else { return Err(FunctionError::InvalidRow) };
+                let bytes = value.ok_or(FunctionError::MissingInput)?.as_bytes()?.ok_or(FunctionError::InvalidRow)?;
+                let (samples, []) = bytes.as_chunks::<8>() else { return Err(FunctionError::InvalidRow) };
+                for &sample in samples {
+                    moments.advance(&ScalarValue::double(f64::from_le_bytes(sample)), None)?;
+                }
+                Ok(AggregateState::Moments(moments))
+            }
             Program::CombineMoments { paired, .. } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
                 let next = moments.combine_array(value.ok_or(FunctionError::MissingInput)?, paired)?;
@@ -366,6 +397,15 @@ impl AggregateInfo {
                 _ => Err(FunctionError::InvalidRow),
             },
             Program::CountPair => int8_result(state),
+            Program::PackAverageInputs => {
+                let AggregateState::FloatInputs(bytes) = state else { return Err(FunctionError::InvalidRow) };
+                if bytes.is_empty() { return Ok(ScalarValue::NULL); }
+                Ok(ScalarValue::binary(bytes.into()))
+            }
+            Program::ReplayAverageInputs => {
+                let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
+                moments.finish(procedure::FLOAT8_AVG)
+            }
             Program::PartialMoments { paired } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
                 moments.output(paired)
@@ -495,7 +535,8 @@ pub(crate) fn interval_accum(
             positive,
             negative,
         } => (sum, count, positive, negative),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => {
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_)
+        | AggregateState::Moments(_) | AggregateState::FloatInputs(_) => {
             return Err(FunctionError::InvalidRow);
         }
     };
@@ -532,7 +573,8 @@ fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, 
     use super::extended::interval;
     match state {
         AggregateState::Empty => Ok(ScalarValue::NULL),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_)
+        | AggregateState::Moments(_) | AggregateState::FloatInputs(_) => Err(FunctionError::InvalidRow),
         AggregateState::Interval {
             positive: true,
             negative: true,

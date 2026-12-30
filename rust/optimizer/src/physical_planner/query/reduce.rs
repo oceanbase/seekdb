@@ -355,6 +355,44 @@ pub(super) fn append_constants<T, I>(
     Some(Projection::from_items(items, 0))
 }
 
+/// A strict comparison between plain columns can safely skip whole
+/// partitions. Keep the original join predicate for the selected leaves.
+pub(super) fn partition_loop<C: PlanCatalog>(
+    catalog: &C,
+    table: &C::Table,
+    conditions: &[Predicate],
+    outer_slots: &[u64],
+) -> Result<Option<physical_plan::JoinMethod>, C::Error> {
+    use query::{ColumnRef, Comparison::*};
+    use sql_types::Oid;
+    let [Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(left)),
+        right: Expr::Column(ColumnRef::Column(right)), operator, ..
+    }] = conditions else { return Ok(None) };
+    if ![left, right].iter().all(|column|
+        matches!(column.column_type.sql_type.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
+    {
+        return Ok(None);
+    }
+    let Some(comparison @ (Eq | Lt | Le | Gt | Ge)) = access::key_comparison(*operator)
+        else { return Ok(None) };
+    // Store the operator in inner-key OP outer-value order.
+    let (outer, inner, comparison) = match (left.relation.0, right.relation.0) {
+        (1, 0) => (right, left, comparison),
+        (0, 1) => (left, right, match comparison {
+            Lt => Gt, Le => Ge, Gt => Lt, Ge => Le, other => other,
+        }),
+        _ => return Ok(None),
+    };
+    let (Some(key), Some(column)) = (outer.catalog_id(), inner.catalog_id())
+        else { return Ok(None) };
+    let Some(slot) = outer_slots.iter().position(|&id| id == key.0) else { return Ok(None) };
+    let ranges = catalog.integer_leaf_ranges(table, column.0)?;
+    Ok((!ranges.is_empty()).then_some(physical_plan::JoinMethod::PartitionLoop {
+        outer: physical_expr::InputSlot(slot), comparison, ranges,
+    }))
+}
+
 /// Materialized subtrees expose one row layout for all their relations.
 /// Resolve hash keys in the concatenated layout before making them local.
 pub(super) fn subtree_key(

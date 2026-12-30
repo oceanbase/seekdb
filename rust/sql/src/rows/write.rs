@@ -22,6 +22,7 @@ use values::{Row, ScalarValue};
 use crate::session::trigger::{Modification, RowEvent, Target};
 
 pub(crate) struct Writer<'a> {
+    pub(crate) statement_settings: Option<&'a std::cell::RefCell<Option<Box<variables::SessionSettings>>>>,
     pub(crate) nested_command: u64,
     pub(crate) with_start: Option<engine::WritePosition>,
     pub(crate) can_rebind: bool,
@@ -116,12 +117,12 @@ impl Writer<'_> {
         }
         let insert_root = old.is_none().then_some(root);
         if root.oid() == leaf.oid() {
-            return self.session.trigger_row(self.tx, Target::Table(leaf), insert_root, old, new,
+            return self.session.trigger_row(self.tx, self.statement_settings, Target::Table(leaf), insert_root, old, new,
                 assigned, &mut self.trigger_checks);
         }
         let before = old.map(|row| leaf.leaf_values(row)).transpose()?;
         let after = new.map(|row| leaf.leaf_values(row)).transpose()?;
-        let result = self.session.trigger_row(self.tx, Target::Table(leaf), insert_root,
+        let result = self.session.trigger_row(self.tx, self.statement_settings, Target::Table(leaf), insert_root,
             before.as_deref(), after.as_deref(), &leaf.leaf_ids(assigned)?, &mut self.trigger_checks)?;
         result.map(|row| Ok(std::borrow::Cow::Owned(leaf.parent_values(&row)?.into_owned()))).transpose()
     }
@@ -219,6 +220,7 @@ impl Writer<'_> {
     /// Share storage and the rollback boundary, but isolate per-target state.
     pub(crate) fn nested(&self) -> Self {
         Self {
+            statement_settings: self.statement_settings,
             nested_command: self.nested_command,
             with_start: self.with_start,
             can_rebind: self.can_rebind,
@@ -241,6 +243,49 @@ impl Writer<'_> {
             resolver: self.resolver,
             authorized_functions: Default::default(),
         }
+    }
+
+    fn update_relation_estimates(
+        &mut self, source: &Relation, before: &[ScalarValue], after: &[ScalarValue], assigned: &[u64],
+    ) -> error::Result<()> {
+        let codec = source.codec();
+        let columns = codec.columns();
+        let slot = |name: &[u8]| columns.iter().position(|c| c.name == name)
+            .ok_or_else(sql_error::invalid_row);
+        let tuples = slot(b"reltuples")?;
+        let pages = slot(b"relpages")?;
+        let allowed = [columns[tuples].id, columns[pages].id];
+        // Check the actual row image as well as the SET list. A view or
+        // trigger must not change another field behind the typed editor.
+        if assigned.is_empty() || assigned.iter().any(|id| !allowed.contains(id))
+            || before.iter().zip(after).enumerate().any(|(i, (a, b))|
+                a != b && !assigned.contains(&columns[i].id))
+        {
+            return Err(sql_error::unsupported());
+        }
+        for slot in [tuples, pages] {
+            if after[slot].is_null() {
+                return Err(crate::diagnostic::write_failure(
+                    &self.details, self.date_style, row_store::Error::NotNull { slot }, source, after,
+                ));
+            }
+        }
+        let id = before[codec.primary_slot()].as_i64().map_err(physical_expr::Error::from)?
+            .ok_or_else(sql_error::invalid_row)?;
+        let estimates = |row: &[ScalarValue]| -> error::Result<catalog::RelationEstimates> {
+            let tuples = row[tuples].as_float().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            let pages = row[pages].as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            Ok(catalog::RelationEstimates {
+                tuples: tuples as f32,
+                pages: pages.try_into().map_err(|_| row_store::Error::NumericOverflow)?,
+            })
+        };
+        let tx = self.engine.catalog_transaction(self.tx);
+        let snapshot = self.engine.catalog_snapshot(self.tx)?;
+        self.session.statement_catalog()?.edit(&tx, &snapshot).update_cardinality(
+            catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), estimates(before)?, estimates(after)?)?;
+        self.trigger_checks.catalog_changed = true;
+        Ok(())
     }
 
     fn normalize<'a>(
@@ -363,11 +408,22 @@ fn check_record_domains(
     Ok(())
 }
 
+/// Number the scan and its metrics in the order of the selected leaves.
+pub(crate) fn scan_leaves<'a>(
+    storage: &'a Relation, slots: Option<&'a [usize]>,
+) -> impl ExactSizeIterator<Item = &'a Relation> {
+    let leaves = storage.leaves();
+    (0..slots.map_or(leaves.len(), <[usize]>::len)).map(move |i| {
+        &leaves[slots.map_or(i, |selected| selected[i])]
+    })
+}
+
 /// One execution of a write plan. COPY and referential
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) terms: Option<&'w crate::write::WriteTerms>,
     pub(crate) probing_conflict: bool,
+    pub(crate) scan_slots: Option<&'w [usize]>,
     pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
     pub(crate) writer: &'w mut Writer<'a>,
@@ -380,11 +436,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: physical_expr::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, statement_checks: Some((checks, eval)) }
+        StatementRows { statement_checks: Some((checks, eval)), ..self.direct() }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, statement_checks: None }
+        StatementRows { writer: self, terms: None, probing_conflict: false, scan_slots: None, source_leaf: None, delete_key: None, statement_checks: None }
     }
 }
 
@@ -608,8 +664,10 @@ impl StatementWriter for StatementRows<'_, '_> {
                 selection = ScanBounds::Encoded(&probed);
             }
         }
-        let mut append = clocks.filter(|_| storage.leaves().len() > 1).map(|_| Interval::start());
-        for (slot, leaf) in storage.leaves().iter().enumerate() {
+        let leaves = scan_leaves(storage, self.scan_slots);
+        let leaf_count = leaves.len();
+        let mut append = clocks.filter(|_| leaf_count > 1).map(|_| Interval::start());
+        for (slot, leaf) in leaves.enumerate() {
             if self.source_leaf.is_some_and(|id| id != leaf.oid()) { continue; }
             let timing = clocks.map(|(counts, times)| {
                 (counts, times, probe_start.take().unwrap_or_else(Interval::start))
@@ -636,14 +694,14 @@ impl StatementWriter for StatementRows<'_, '_> {
                 })?;
                 let elapsed = scan.finish();
                 let mut times = times.borrow_mut();
-                times.leaves.resize_with(storage.leaves().len(), Default::default);
+                times.leaves.resize_with(leaf_count, Default::default);
                 times.leaves[slot].record(elapsed);
             } else {
                 rows.visit(self.probing_conflict, &mut consume)?;
             }
             if let (Some((counts, before)), Some(terms)) = (start, self.terms) {
                 let mut members = terms.leaf_images.borrow_mut();
-                members.resize(storage.leaves().len(), Default::default());
+                members.resize(leaf_count, Default::default());
                 let stats = &mut members[slot];
                 stats.loops += 1;
                 stats.rows += counts.get().rows - before.rows;
@@ -853,24 +911,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             if moved || source.oid() != catalog::RELATION_CATALOG {
                 return Err(sql_error::unsupported());
             }
-            let codec = source.codec();
-            let slot = codec.columns().iter().position(|c| c.name == b"reltuples")
-                .ok_or_else(sql_error::invalid_row)?;
-            if assigned != [codec.columns()[slot].id]
-                || before.iter().zip(after).enumerate().any(|(i, (a, b))| i != slot && a != b)
-            {
-                return Err(sql_error::unsupported());
-            }
-            let id = before[codec.primary_slot()].as_i64().map_err(physical_expr::Error::from)?
-                .ok_or_else(sql_error::invalid_row)?;
-            let estimate = |row: &[ScalarValue]| -> error::Result<f32> {
-                Ok(row[slot].as_float().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)? as f32)
-            };
-            let tx = self.writer.engine.catalog_transaction(self.writer.tx);
-            let snapshot = self.writer.engine.catalog_snapshot(self.writer.tx)?;
-            self.writer.session.statement_catalog()?.edit(&tx, &snapshot).update_cardinality(
-                catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), estimate(before)?, estimate(after)?)?;
-            self.writer.trigger_checks.catalog_changed = true;
+            self.writer.update_relation_estimates(source, before, after, assigned)?;
             row_store::row_key(codec, before)?
         } else if moved || primary_changed {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }

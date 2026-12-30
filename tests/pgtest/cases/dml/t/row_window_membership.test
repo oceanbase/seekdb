@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE pairs(a int, b int);
+INSERT INTO pairs VALUES (1,1),(1,2),(2,2),(3,3),(4,4),(5,NULL),(NULL,3);
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) NOT IN (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,rank() OVER (PARTITION BY a ORDER BY b) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY a,b)+1 FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs WHERE a>1) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (b,a) IN (SELECT row_number() OVER (ORDER BY a,b),a FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,a,b) IN (SELECT a,a,row_number() OVER (ORDER BY a,b) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs LIMIT 1) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,max(b) OVER (PARTITION BY a) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) IN (SELECT a,row_number() OVER () FROM pairs WHERE false) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) NOT IN (SELECT a,row_number() OVER () FROM pairs WHERE false) ORDER BY a,b;
+SELECT a,b,(a,b) IN (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs) AS found FROM pairs ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (a,b) = ANY (SELECT a,row_number() OVER (ORDER BY a,b) FROM pairs) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) NOT IN (SELECT a,row_number() OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) IN (SELECT a,max(b) OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a AND p.b>1) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a ORDER BY b LIMIT 1) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY b)+p.a FROM pairs q WHERE p.b IS NOT NULL) ORDER BY a,b;
+SELECT a,b FROM pairs p WHERE (a,b) = ANY (SELECT a,row_number() OVER (ORDER BY b) FROM pairs q WHERE q.a=p.a) ORDER BY a,b;
+DROP TABLE pairs;
+SET parallel_setup_cost=0;
+SET parallel_tuple_cost=0;
+SET min_parallel_table_scan_size=0;
+SET max_parallel_workers_per_gather=4;
+CREATE TABLE ordered_pairs (a int,b int);
+INSERT INTO ordered_pairs SELECT i,i FROM generate_series(1,128) i;
+ANALYZE ordered_pairs;
+SELECT count(*) FROM ordered_pairs WHERE (a,b) IN (SELECT a,row_number() OVER (ORDER BY a) FROM ordered_pairs);
+SELECT count(*) FROM ordered_pairs WHERE (a,b) NOT IN (SELECT a,row_number() OVER (ORDER BY a) FROM ordered_pairs);
+EXPLAIN (COSTS OFF, VERBOSE)
+SELECT count(*) FROM ordered_pairs WHERE (a,b) IN (SELECT a,row_number() OVER () FROM ordered_pairs);
+DROP TABLE ordered_pairs;

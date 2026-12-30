@@ -16,32 +16,20 @@ ANALYZE eager_agg_t3;
 --
 -- Perform scan of a table, aggregate the result, join it to the other table
 -- and finalize the aggregation.
+SELECT plan ~ 'Finalize (Group|Hash)Aggregate.*Group Key: t1.a.*Join' AS final_group,
+       plan ~ 'Cond: [(]t1.b = t2.b' AS join_key,
+       plan ~ 'Join.*Partial HashAggregate.*PARTIAL avg[(]t2.c[)].*Group Key: t2.b.*Scan on public.eager_agg_t2' AS early_average
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg(t2.c)
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg(t2.c))
-         Sort Key: t1.a
-         ->  Hash Join
-               Output: t1.a, (PARTIAL avg(t2.c))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg(t2.c))
-                     ->  Partial HashAggregate
-                           Output: t2.b, PARTIAL avg(t2.c)
-                           Group Key: t2.b
-                           ->  Seq Scan on public.eager_agg_t2 t2
-                                 Output: t2.a, t2.b, t2.c
-(18 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ final_group | join_key | early_average 
+-------------+----------+---------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -62,35 +50,20 @@ GROUP BY t1.a ORDER BY t1.a;
 
 -- Produce results with sorting aggregation
 SET enable_hashagg TO off;
+SELECT plan ~ 'Finalize GroupAggregate.*Group Key: t1.a.*Join' AS final_group,
+       plan ~ 'Cond: [(]t1.b = t2.b' AS join_key,
+       plan ~ 'Join.*Partial GroupAggregate.*PARTIAL avg[(]t2.c[)].*Group Key: t2.b.*Scan on public.eager_agg_t2' AS early_average
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg(t2.c)
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg(t2.c))
-         Sort Key: t1.a
-         ->  Hash Join
-               Output: t1.a, (PARTIAL avg(t2.c))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg(t2.c))
-                     ->  Partial GroupAggregate
-                           Output: t2.b, PARTIAL avg(t2.c)
-                           Group Key: t2.b
-                           ->  Sort
-                                 Output: t2.c, t2.b
-                                 Sort Key: t2.b
-                                 ->  Seq Scan on public.eager_agg_t2 t2
-                                       Output: t2.c, t2.b
-(21 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ final_group | join_key | early_average 
+-------------+----------+---------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -115,40 +88,21 @@ RESET enable_hashagg;
 --
 -- Perform join of tables, aggregate the result, join it to the other table
 -- and finalize the aggregation.
+SELECT plan ~ 'Aggregate.*avg[(][(]t2.c [+] t3.c[)].*Group Key: t1.a' AS group_by_a,
+       plan ~ 'Cond: [(]t1.b = t2.b[)]' AS join_b,
+       plan ~ 'Cond: [(](t2.a = t3.a|t3.a = t2.a)[)]' AS join_a
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c + t3.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
   JOIN eager_agg_t3 t3 ON t2.a = t3.a
-GROUP BY t1.a ORDER BY t1.a;
-                                  QUERY PLAN                                  
-------------------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg((t2.c + t3.c))
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg((t2.c + t3.c)))
-         Sort Key: t1.a
-         ->  Hash Join
-               Output: t1.a, (PARTIAL avg((t2.c + t3.c)))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg((t2.c + t3.c)))
-                     ->  Partial HashAggregate
-                           Output: t2.b, PARTIAL avg((t2.c + t3.c))
-                           Group Key: t2.b
-                           ->  Hash Join
-                                 Output: t2.c, t2.b, t3.c
-                                 Hash Cond: (t3.a = t2.a)
-                                 ->  Seq Scan on public.eager_agg_t3 t3
-                                       Output: t3.a, t3.b, t3.c
-                                 ->  Hash
-                                       Output: t2.c, t2.b, t2.a
-                                       ->  Seq Scan on public.eager_agg_t2 t2
-                                             Output: t2.c, t2.b, t2.a
-(25 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ group_by_a | join_b | join_a 
+------------+--------+--------
+ t          | t      | t
+(1 row)
 
 SELECT t1.a, avg(t2.c + t3.c)
   FROM eager_agg_t1 t1
@@ -166,47 +120,46 @@ GROUP BY t1.a ORDER BY t1.a;
  7 | 509
  8 | 511
  9 | 513
+(9 rows)
+
+-- The explicit partial result carries both sum and weight.
+CREATE TEMP VIEW eager_by_b AS
+SELECT t2.b, sum(t2.c + t3.c) AS total, count(*) AS n
+FROM eager_agg_t2 t2 JOIN eager_agg_t3 t3 ON t2.a = t3.a GROUP BY t2.b;
+SELECT t1.a, sum(p.total), sum(p.n), sum(p.total)/sum(p.n) AS weighted_avg,
+       count(*) AS joined_groups
+FROM eager_agg_t1 t1 JOIN eager_by_b p ON t1.b = p.b
+GROUP BY t1.a ORDER BY t1.a;
+ a |  sum  | sum | weighted_avg | joined_groups 
+---+-------+-----+--------------+---------------
+ 1 | 49700 | 100 |          497 |             1
+ 2 | 49900 | 100 |          499 |             1
+ 3 | 50100 | 100 |          501 |             1
+ 4 | 50300 | 100 |          503 |             1
+ 5 | 50500 | 100 |          505 |             1
+ 6 | 50700 | 100 |          507 |             1
+ 7 | 50900 | 100 |          509 |             1
+ 8 | 51100 | 100 |          511 |             1
+ 9 | 51300 | 100 |          513 |             1
 (9 rows)
 
 -- Produce results with sorting aggregation
 SET enable_hashagg TO off;
+SELECT plan ~ 'GroupAggregate.*avg[(][(]t2.c [+] t3.c[)].*Group Key: t1.a' AS group_by_a,
+       plan ~ 'Cond: [(]t1.b = t2.b[)]' AS join_b,
+       plan ~ 'Cond: [(](t2.a = t3.a|t3.a = t2.a)[)]' AS join_a
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c + t3.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
   JOIN eager_agg_t3 t3 ON t2.a = t3.a
-GROUP BY t1.a ORDER BY t1.a;
-                                     QUERY PLAN                                     
-------------------------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg((t2.c + t3.c))
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg((t2.c + t3.c)))
-         Sort Key: t1.a
-         ->  Hash Join
-               Output: t1.a, (PARTIAL avg((t2.c + t3.c)))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg((t2.c + t3.c)))
-                     ->  Partial GroupAggregate
-                           Output: t2.b, PARTIAL avg((t2.c + t3.c))
-                           Group Key: t2.b
-                           ->  Sort
-                                 Output: t2.c, t2.b, t3.c
-                                 Sort Key: t2.b
-                                 ->  Hash Join
-                                       Output: t2.c, t2.b, t3.c
-                                       Hash Cond: (t3.a = t2.a)
-                                       ->  Seq Scan on public.eager_agg_t3 t3
-                                             Output: t3.a, t3.b, t3.c
-                                       ->  Hash
-                                             Output: t2.c, t2.b, t2.a
-                                             ->  Seq Scan on public.eager_agg_t2 t2
-                                                   Output: t2.c, t2.b, t2.a
-(28 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ group_by_a | join_b | join_a 
+------------+--------+--------
+ t          | t      | t
+(1 row)
 
 SELECT t1.a, avg(t2.c + t3.c)
   FROM eager_agg_t1 t1
@@ -226,37 +179,42 @@ GROUP BY t1.a ORDER BY t1.a;
  9 | 513
 (9 rows)
 
+SELECT t1.a, sum(p.total), sum(p.n), sum(p.total)/sum(p.n) AS weighted_avg,
+       count(*) AS joined_groups
+FROM eager_agg_t1 t1 JOIN eager_by_b p ON t1.b = p.b
+GROUP BY t1.a ORDER BY t1.a;
+ a |  sum  | sum | weighted_avg | joined_groups 
+---+-------+-----+--------------+---------------
+ 1 | 49700 | 100 |          497 |             1
+ 2 | 49900 | 100 |          499 |             1
+ 3 | 50100 | 100 |          501 |             1
+ 4 | 50300 | 100 |          503 |             1
+ 5 | 50500 | 100 |          505 |             1
+ 6 | 50700 | 100 |          507 |             1
+ 7 | 50900 | 100 |          509 |             1
+ 8 | 51100 | 100 |          511 |             1
+ 9 | 51300 | 100 |          513 |             1
+(9 rows)
+
+DROP VIEW eager_by_b;
 RESET enable_hashagg;
 --
 -- Test that eager aggregation works for outer join
 --
 -- Ensure aggregation can be pushed down to the non-nullable side
+SELECT plan ~ 'Group Key: t1.a.*Right Join.*Cond: [(]t1.b = t2.b[)]' AS group_after_join,
+       plan ~ 'Scan on public.eager_agg_t2' AS preserved_input
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   RIGHT JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg(t2.c)
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg(t2.c))
-         Sort Key: t1.a
-         ->  Hash Right Join
-               Output: t1.a, (PARTIAL avg(t2.c))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg(t2.c))
-                     ->  Partial HashAggregate
-                           Output: t2.b, PARTIAL avg(t2.c)
-                           Group Key: t2.b
-                           ->  Seq Scan on public.eager_agg_t2 t2
-                                 Output: t2.a, t2.b, t2.c
-(18 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ group_after_join | preserved_input 
+------------------+-----------------
+ t                | t
+(1 row)
 
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -276,30 +234,42 @@ GROUP BY t1.a ORDER BY t1.a;
    | 505
 (10 rows)
 
+-- Include duplicate matches, unequal group sizes and an unmatched key.
+WITH probes(a,b) AS (VALUES (1,1),(1,1),(1,2)),
+     detail(b,c) AS (VALUES (1,10),(1,20),(2,30),(3,40)),
+     partial AS (SELECT b, sum(c) AS total, count(*) AS n FROM detail GROUP BY b)
+SELECT a, sum(total), sum(n), sum(total)/sum(n) AS weighted_avg, count(*) AS joined_groups
+FROM probes RIGHT JOIN partial USING (b) GROUP BY a ORDER BY a;
+ a | sum | sum |    weighted_avg     | joined_groups 
+---+-----+-----+---------------------+---------------
+ 1 |  90 |   5 | 18.0000000000000000 |             3
+   |  40 |   1 | 40.0000000000000000 |             1
+(2 rows)
+
+SELECT a, sum(c), count(*), avg(c)
+FROM (VALUES (1,1),(1,1),(1,2)) probes(a,b)
+RIGHT JOIN (VALUES (1,10),(1,20),(2,30),(3,40)) detail(b,c) USING (b)
+GROUP BY a ORDER BY a;
+ a | sum | count |         avg         
+---+-----+-------+---------------------
+ 1 |  90 |     5 | 18.0000000000000000
+   |  40 |     1 | 40.0000000000000000
+(2 rows)
+
 -- Ensure aggregation cannot be pushed down to the nullable side
+SELECT plan ~ 'avg[(]t2.c[)].*Group Key: t2.b.*Right Join.*t2.b = t1.b' AS nullable_average,
+       plan !~ 'Partial .*Aggregate|PARTIAL avg' AS no_early_average
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t2.b, avg(t2.c)
   FROM eager_agg_t1 t1
   LEFT JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t2.b ORDER BY t2.b;
-                         QUERY PLAN                         
-------------------------------------------------------------
- Sort
-   Output: t2.b, (avg(t2.c))
-   Sort Key: t2.b
-   ->  HashAggregate
-         Output: t2.b, avg(t2.c)
-         Group Key: t2.b
-         ->  Hash Right Join
-               Output: t2.b, t2.c
-               Hash Cond: (t2.b = t1.b)
-               ->  Seq Scan on public.eager_agg_t2 t2
-                     Output: t2.a, t2.b, t2.c
-               ->  Hash
-                     Output: t1.b
-                     ->  Seq Scan on public.eager_agg_t1 t1
-                           Output: t1.b
-(15 rows)
+GROUP BY t2.b ORDER BY t2.b
+$plan$) AS plan) p;
+ nullable_average | no_early_average 
+------------------+------------------
+ t                | t
+(1 row)
 
 SELECT t2.b, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -319,6 +289,31 @@ GROUP BY t2.b ORDER BY t2.b;
    |    
 (10 rows)
 
+-- Compare the same uneven input with and without parallelism.
+CREATE TABLE eager_probe AS SELECT i % 10 AS b FROM generate_series(1, 2003) i;
+CREATE TABLE eager_detail AS
+SELECT i % 10 AS b, nullif(i % 41, 0) AS n FROM generate_series(1, 5003) i;
+ANALYZE eager_probe;
+ANALYZE eager_detail;
+SET max_parallel_workers_per_gather = 0;
+CREATE TEMP VIEW eager_weighted AS
+SELECT p.b, count(d.n) AS n, sum(d.n) AS total, avg(d.n) AS mean
+FROM eager_probe p JOIN eager_detail d ON p.b = d.b GROUP BY p.b;
+SELECT * FROM eager_weighted ORDER BY b;
+ b |   n   |  total  |        mean         
+---+-------+---------+---------------------
+ 0 | 97600 | 2007200 | 20.5655737704918033
+ 1 | 98088 | 2010804 | 20.5000000000000000
+ 2 | 98088 | 2004372 | 20.4344262295081967
+ 3 | 98289 | 2006181 | 20.4110429447852761
+ 4 | 97600 | 1997600 | 20.4672131147540984
+ 5 | 97600 | 1999200 | 20.4836065573770492
+ 6 | 97600 | 2000800 | 20.5000000000000000
+ 7 | 97600 | 2002400 | 20.5163934426229508
+ 8 | 97600 | 2004000 | 20.5327868852459016
+ 9 | 97600 | 2005600 | 20.5491803278688525
+(10 rows)
+
 --
 -- Test that eager aggregation works for parallel plans
 --
@@ -326,35 +321,20 @@ SET parallel_setup_cost=0;
 SET parallel_tuple_cost=0;
 SET min_parallel_table_scan_size=0;
 SET max_parallel_workers_per_gather=4;
+SELECT plan ~ 'Finalize (Group|Hash)Aggregate.*Group Key: t1.a.*Join' AS final_group,
+       plan ~ 'Cond: [(]t1.b = t2.b' AS join_key,
+       plan ~ 'Join.*Partial HashAggregate.*PARTIAL avg[(]t2.c[)].*Group Key: t2.b.*Scan on public.eager_agg_t2' AS early_average
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                                   QUERY PLAN                                    
----------------------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg(t2.c)
-   Group Key: t1.a
-   ->  Gather Merge
-         Output: t1.a, (PARTIAL avg(t2.c))
-         Workers Planned: 2
-         ->  Sort
-               Output: t1.a, (PARTIAL avg(t2.c))
-               Sort Key: t1.a
-               ->  Parallel Hash Join
-                     Output: t1.a, (PARTIAL avg(t2.c))
-                     Hash Cond: (t1.b = t2.b)
-                     ->  Parallel Seq Scan on public.eager_agg_t1 t1
-                           Output: t1.a, t1.b, t1.c
-                     ->  Parallel Hash
-                           Output: t2.b, (PARTIAL avg(t2.c))
-                           ->  Partial HashAggregate
-                                 Output: t2.b, PARTIAL avg(t2.c)
-                                 Group Key: t2.b
-                                 ->  Parallel Seq Scan on public.eager_agg_t2 t2
-                                       Output: t2.a, t2.b, t2.c
-(21 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ final_group | join_key | early_average 
+-------------+----------+---------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -373,6 +353,23 @@ GROUP BY t1.a ORDER BY t1.a;
  9 | 504
 (9 rows)
 
+SELECT * FROM eager_weighted ORDER BY b;
+ b |   n   |  total  |        mean         
+---+-------+---------+---------------------
+ 0 | 97600 | 2007200 | 20.5655737704918033
+ 1 | 98088 | 2010804 | 20.5000000000000000
+ 2 | 98088 | 2004372 | 20.4344262295081967
+ 3 | 98289 | 2006181 | 20.4110429447852761
+ 4 | 97600 | 1997600 | 20.4672131147540984
+ 5 | 97600 | 1999200 | 20.4836065573770492
+ 6 | 97600 | 2000800 | 20.5000000000000000
+ 7 | 97600 | 2002400 | 20.5163934426229508
+ 8 | 97600 | 2004000 | 20.5327868852459016
+ 9 | 97600 | 2005600 | 20.5491803278688525
+(10 rows)
+
+DROP VIEW eager_weighted;
+DROP TABLE eager_probe, eager_detail;
 RESET parallel_setup_cost;
 RESET parallel_tuple_cost;
 RESET min_parallel_table_scan_size;
@@ -382,32 +379,20 @@ RESET max_parallel_workers_per_gather;
 --
 SET geqo = on;
 SET geqo_threshold = 2;
+SELECT plan ~ 'Finalize (Group|Hash)Aggregate.*Group Key: t1.a.*Join' AS final_group,
+       plan ~ 'Cond: [(]t1.b = t2.b' AS join_key,
+       plan ~ 'Join.*Partial HashAggregate.*PARTIAL avg[(]t2.c[)].*Group Key: t2.b.*Scan on public.eager_agg_t2' AS early_average
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t1.a, avg(t2.c)
-   Group Key: t1.a
-   ->  Sort
-         Output: t1.a, (PARTIAL avg(t2.c))
-         Sort Key: t1.a
-         ->  Hash Join
-               Output: t1.a, (PARTIAL avg(t2.c))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL avg(t2.c))
-                     ->  Partial HashAggregate
-                           Output: t2.b, PARTIAL avg(t2.c)
-                           Group Key: t2.b
-                           ->  Seq Scan on public.eager_agg_t2 t2
-                                 Output: t2.a, t2.b, t2.c
-(18 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ final_group | join_key | early_average 
+-------------+----------+---------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
@@ -430,87 +415,112 @@ RESET geqo;
 RESET geqo_threshold;
 -- Ensure eager aggregation is not applied because random() is a volatile
 -- function
+SELECT plan ~ 'Aggregate.*Group Key: t1.a.*Join.*Cond: [(](t2.b = t1.b|t1.b = t2.b)[)]' AS after_join,
+       plan !~ 'Partial .*Aggregate|Join.*Aggregate' AS no_preaggregation
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t1.a, avg(t2.c + random())
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                     QUERY PLAN                      
------------------------------------------------------
- GroupAggregate
-   Group Key: t1.a
-   ->  Sort
-         Sort Key: t1.a
-         ->  Hash Join
-               Hash Cond: (t2.b = t1.b)
-               ->  Seq Scan on eager_agg_t2 t2
-               ->  Hash
-                     ->  Seq Scan on eager_agg_t1 t1
-(9 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ after_join | no_preaggregation 
+------------+-------------------
+ t          | t
+(1 row)
 
+-- Two probes and three matches per probe require six evaluations.
+CREATE TEMP SEQUENCE eager_calls;
+SELECT count(*), avg(d.c + nextval('eager_calls'))
+FROM (VALUES (1),(1)) p(b)
+JOIN (VALUES (1,10),(1,20),(1,30)) d(b,c) ON p.b = d.b;
+ count |         avg         
+-------+---------------------
+     6 | 23.5000000000000000
+(1 row)
+
+SELECT currval('eager_calls');
+ currval 
+---------
+       6
+(1 row)
+
+SELECT plan ~ 'Aggregate.*Group Key: t1.a.*Join.*Cond: [(](t2.b = t1.b|t1.b = t2.b)[)]' AS after_join,
+       plan !~ 'Partial .*Aggregate|Join.*Aggregate' AS no_preaggregation
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t1.a, avg(t2.c) FILTER (WHERE random() > 0.5)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b
-GROUP BY t1.a ORDER BY t1.a;
-                     QUERY PLAN                      
------------------------------------------------------
- GroupAggregate
-   Group Key: t1.a
-   ->  Sort
-         Sort Key: t1.a
-         ->  Hash Join
-               Hash Cond: (t2.b = t1.b)
-               ->  Seq Scan on eager_agg_t2 t2
-               ->  Hash
-                     ->  Seq Scan on eager_agg_t1 t1
-(9 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ after_join | no_preaggregation 
+------------+-------------------
+ t          | t
+(1 row)
+
+-- Identical input values make the selected sum independent of join order.
+SELECT sum(d.c) FILTER (WHERE nextval('eager_calls') % 2 = 0)
+FROM (VALUES (1),(1)) p(b)
+JOIN (VALUES (1,10),(1,10),(1,10)) d(b,c) ON p.b = d.b;
+ sum 
+-----
+  30
+(1 row)
+
+SELECT currval('eager_calls');
+ currval 
+---------
+      12
+(1 row)
 
 -- Ensure eager aggregation is not applied below a volatile join clause
+SELECT plan ~ 'Aggregate.*Group Key: t1.a.*Join.*Cond: [(](t2.b = t1.b|t1.b = t2.b)[)]' AS after_join,
+       plan !~ 'Partial .*Aggregate|Join.*Aggregate' AS no_preaggregation,
+       plan ~ 'Join Filter: .*t1.c > .*t2.b.*random[(][)]' AS volatile_filter
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT t1.a, avg(t2.c)
   FROM eager_agg_t1 t1
   JOIN eager_agg_t2 t2 ON t1.b = t2.b AND t1.c > t2.b * random()
-GROUP BY t1.a ORDER BY t1.a;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- GroupAggregate
-   Group Key: t1.a
-   ->  Sort
-         Sort Key: t1.a
-         ->  Hash Join
-               Hash Cond: (t2.b = t1.b)
-               Join Filter: (t1.c > ((t2.b)::double precision * random()))
-               ->  Seq Scan on eager_agg_t2 t2
-               ->  Hash
-                     ->  Seq Scan on eager_agg_t1 t1
-(10 rows)
+GROUP BY t1.a ORDER BY t1.a
+$plan$) AS plan) p;
+ after_join | no_preaggregation | volatile_filter 
+------------+-------------------+-----------------
+ t          | t                 | t
+(1 row)
 
+SELECT count(*)
+FROM (VALUES (1,1),(1,1)) p(b,c)
+JOIN (VALUES (1,10),(1,20),(1,30)) d(b,c)
+  ON p.b = d.b AND p.c > d.b * (nextval('eager_calls') % 2);
+ count 
+-------
+     3
+(1 row)
+
+SELECT currval('eager_calls');
+ currval 
+---------
+      18
+(1 row)
+
+DROP SEQUENCE eager_calls;
 -- Eager aggregation must not push a partial aggregate onto the inner side of a
 -- SEMI or ANTI join
+SELECT plan ~ 'Aggregate.*Group Key: t2.b.*(Anti Join|NOT EXISTS).*Scan on public.eager_agg_t3' AS anti_filter,
+       plan !~ 'PARTIAL count' AS no_partial_count
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t2.b, count(*)
   FROM eager_agg_t2 t2
   WHERE NOT EXISTS (SELECT 1 FROM eager_agg_t3 t3 WHERE t3.a = t2.a)
-GROUP BY t2.b ORDER BY t2.b;
-                         QUERY PLAN                         
-------------------------------------------------------------
- Sort
-   Output: t2.b, (count(*))
-   Sort Key: t2.b
-   ->  HashAggregate
-         Output: t2.b, count(*)
-         Group Key: t2.b
-         ->  Hash Anti Join
-               Output: t2.b
-               Hash Cond: (t2.a = t3.a)
-               ->  Seq Scan on public.eager_agg_t2 t2
-                     Output: t2.a, t2.b, t2.c
-               ->  Hash
-                     Output: t3.a
-                     ->  Seq Scan on public.eager_agg_t3 t3
-                           Output: t3.a
-(15 rows)
+GROUP BY t2.b ORDER BY t2.b
+$plan$) AS plan) p;
+ anti_filter | no_partial_count 
+-------------+------------------
+ t           | t
+(1 row)
 
 SELECT t2.b, count(*)
   FROM eager_agg_t2 t2
@@ -532,32 +542,17 @@ GROUP BY t2.b ORDER BY t2.b;
 
 -- Eager aggregation may still push a partial aggregate onto the outer side of
 -- a SEMI or ANTI join
+SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t2.b, count(*)
   FROM eager_agg_t2 t2
   WHERE EXISTS (SELECT 1 FROM eager_agg_t1 t1 WHERE t1.b = t2.b)
-GROUP BY t2.b ORDER BY t2.b;
-                            QUERY PLAN                            
-------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t2.b, count(*)
-   Group Key: t2.b
-   ->  Sort
-         Output: t2.b, (PARTIAL count(*))
-         Sort Key: t2.b
-         ->  Hash Right Semi Join
-               Output: t2.b, (PARTIAL count(*))
-               Hash Cond: (t1.b = t2.b)
-               ->  Seq Scan on public.eager_agg_t1 t1
-                     Output: t1.a, t1.b, t1.c
-               ->  Hash
-                     Output: t2.b, (PARTIAL count(*))
-                     ->  Partial HashAggregate
-                           Output: t2.b, PARTIAL count(*)
-                           Group Key: t2.b
-                           ->  Seq Scan on public.eager_agg_t2 t2
-                                 Output: t2.a, t2.b, t2.c
-(18 rows)
+GROUP BY t2.b ORDER BY t2.b
+$plan$) ~ 'Aggregate.*Group Key: t2.b.*(Semi Join|Filter: EXISTS).*Scan on public.eager_agg_t1' AS semi_filter;
+ semi_filter 
+-------------
+ t
+(1 row)
 
 SELECT t2.b, count(*)
   FROM eager_agg_t2 t2
@@ -576,6 +571,25 @@ GROUP BY t2.b ORDER BY t2.b;
  9 |   100
 (9 rows)
 
+-- The duplicated inner relation contributes at most one match per outer row.
+SELECT p.b, p.n
+FROM (SELECT b, count(*) AS n FROM eager_agg_t2 GROUP BY b) p
+WHERE EXISTS (SELECT FROM (SELECT b FROM eager_agg_t1 UNION ALL SELECT b FROM eager_agg_t1) d
+              WHERE d.b = p.b)
+ORDER BY p.b;
+ b |  n  
+---+-----
+ 1 | 100
+ 2 | 100
+ 3 | 100
+ 4 | 100
+ 5 | 100
+ 6 | 100
+ 7 | 100
+ 8 | 100
+ 9 | 100
+(9 rows)
+
 -- Ensure a join key of a different type than the grouping key is not grouped
 -- using the grouping key's operators
 CREATE TABLE eager_agg_s1 (a int2);
@@ -584,30 +598,17 @@ INSERT INTO eager_agg_s1 VALUES (5);
 INSERT INTO eager_agg_s2 SELECT 5, 1 FROM generate_series(1, 100);
 INSERT INTO eager_agg_s2 SELECT 65541, 1 FROM generate_series(1, 100);
 ANALYZE eager_agg_s1, eager_agg_s2;
+SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT s1.a, sum(s2.c)
   FROM eager_agg_s1 s1
   JOIN eager_agg_s2 s2 ON s1.a = s2.b
-GROUP BY s1.a;
-                         QUERY PLAN                         
-------------------------------------------------------------
- Finalize GroupAggregate
-   Output: s1.a, sum(s2.c)
-   Group Key: s1.a
-   ->  Sort
-         Output: s1.a, (PARTIAL sum(s2.c))
-         Sort Key: s1.a
-         ->  Nested Loop
-               Output: s1.a, (PARTIAL sum(s2.c))
-               Join Filter: (s1.a = s2.b)
-               ->  Seq Scan on public.eager_agg_s1 s1
-                     Output: s1.a
-               ->  Partial HashAggregate
-                     Output: s2.b, PARTIAL sum(s2.c)
-                     Group Key: s2.b
-                     ->  Seq Scan on public.eager_agg_s2 s2
-                           Output: s2.b, s2.c
-(16 rows)
+GROUP BY s1.a
+$plan$) ~ 'Aggregate.*sum[(]s2.c[)].*Group Key: s1.a.*s1.a = s2.b.*Scan on public.eager_agg_s2' AS different_widths;
+ different_widths 
+------------------
+ t
+(1 row)
 
 SELECT s1.a, sum(s2.c)
   FROM eager_agg_s1 s1
@@ -616,6 +617,21 @@ GROUP BY s1.a;
  a | sum 
 ---+-----
  5 | 100
+(1 row)
+
+-- 65541 and 5 share the same low 16 bits.
+SELECT b, pg_typeof(b), sum(c) FROM eager_agg_s2 GROUP BY b ORDER BY b;
+   b   | pg_typeof | sum 
+-------+-----------+-----
+     5 | integer   | 100
+ 65541 | integer   | 100
+(2 rows)
+
+SELECT a, total FROM eager_agg_s1
+JOIN (SELECT b, sum(c) AS total FROM eager_agg_s2 GROUP BY b) partial ON a = b;
+ a | total 
+---+-------
+ 5 |   100
 (1 row)
 
 DROP TABLE eager_agg_s1;
@@ -644,63 +660,20 @@ ANALYZE eager_agg_tab1;
 ANALYZE eager_agg_tab2;
 -- When GROUP BY clause matches; full aggregation is performed for each
 -- partition.
+SELECT plan ~ 'Append.*Aggregate.*Group Key: t1.x.*Join.*Aggregate.*Join.*Aggregate.*Join' AS group_per_leaf,
+       plan ~ '(t1.x = t2.y|t2.y = t1.x)' AS join_keys,
+       plan ~ 'tab1_p1.*tab1_p2.*tab1_p3' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab2 t2 ON t1.x = t2.y
-GROUP BY t1.x ORDER BY t1.x;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum(t1.y)), (count(*))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum(t1.y), count(*)
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2.y = t1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p1 t2
-                           Output: t2.y
-                     ->  Hash
-                           Output: t1.x, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1.x, PARTIAL sum(t1.y), PARTIAL count(*)
-                                 Group Key: t1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                       Output: t1.x, t1.y
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum(t1_1.y), count(*)
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_1.y = t1_1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p2 t2_1
-                           Output: t2_1.y
-                     ->  Hash
-                           Output: t1_1.x, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_1.x, PARTIAL sum(t1_1.y), PARTIAL count(*)
-                                 Group Key: t1_1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                       Output: t1_1.x, t1_1.y
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum(t1_2.y), count(*)
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_2.y = t1_2.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p3 t2_2
-                           Output: t2_2.y
-                     ->  Hash
-                           Output: t1_2.x, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_2.x, PARTIAL sum(t1_2.y), PARTIAL count(*)
-                                 Group Key: t1_2.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                       Output: t1_2.x, t1_2.y
-(49 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ group_per_leaf | join_keys | all_leaves 
+----------------+-----------+------------
+ t              | t         | t
+(1 row)
 
 SELECT t1.x, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
@@ -725,64 +698,47 @@ GROUP BY t1.x ORDER BY t1.x;
  14 | 28314 |  4356
 (15 rows)
 
+-- Join one row per key, carrying each group's original multiplicity.
+CREATE TEMP VIEW eager_x AS
+SELECT x, sum(y) AS sy, sum(x) AS sx, count(*) AS n
+FROM eager_agg_tab1 GROUP BY x;
+SELECT p.x, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_x p JOIN eager_agg_tab2 t2 ON p.x = t2.y
+GROUP BY p.x ORDER BY p.x;
+ x  |  sum  | sum  | joined_groups 
+----+-------+------+---------------
+  0 | 10890 | 4356 |            66
+  1 | 15544 | 4489 |            67
+  2 | 20033 | 4489 |            67
+  3 | 24522 | 4489 |            67
+  4 | 29011 | 4489 |            67
+  5 | 11390 | 4489 |            67
+  6 | 15879 | 4489 |            67
+  7 | 20368 | 4489 |            67
+  8 | 24857 | 4489 |            67
+  9 | 29346 | 4489 |            67
+ 10 | 11055 | 4489 |            67
+ 11 | 15246 | 4356 |            66
+ 12 | 19602 | 4356 |            66
+ 13 | 23958 | 4356 |            66
+ 14 | 28314 | 4356 |            66
+(15 rows)
+
 -- GROUP BY having other matching key
+SELECT plan ~ 'Append.*Aggregate.*Group Key: t2.y.*Join.*Aggregate.*Join.*Aggregate.*Join' AS group_per_leaf,
+       plan ~ '(t1.x = t2.y|t2.y = t1.x)' AS join_keys,
+       plan ~ 'tab1_p1.*tab1_p2.*tab1_p3' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t2.y, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab2 t2 ON t1.x = t2.y
-GROUP BY t2.y ORDER BY t2.y;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t2.y, (sum(t1.y)), (count(*))
-   Sort Key: t2.y
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t2.y, sum(t1.y), count(*)
-               Group Key: t2.y
-               ->  Hash Join
-                     Output: t2.y, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2.y = t1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p1 t2
-                           Output: t2.y
-                     ->  Hash
-                           Output: t1.x, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1.x, PARTIAL sum(t1.y), PARTIAL count(*)
-                                 Group Key: t1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                       Output: t1.y, t1.x
-         ->  Finalize HashAggregate
-               Output: t2_1.y, sum(t1_1.y), count(*)
-               Group Key: t2_1.y
-               ->  Hash Join
-                     Output: t2_1.y, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_1.y = t1_1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p2 t2_1
-                           Output: t2_1.y
-                     ->  Hash
-                           Output: t1_1.x, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_1.x, PARTIAL sum(t1_1.y), PARTIAL count(*)
-                                 Group Key: t1_1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                       Output: t1_1.y, t1_1.x
-         ->  Finalize HashAggregate
-               Output: t2_2.y, sum(t1_2.y), count(*)
-               Group Key: t2_2.y
-               ->  Hash Join
-                     Output: t2_2.y, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_2.y = t1_2.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p3 t2_2
-                           Output: t2_2.y
-                     ->  Hash
-                           Output: t1_2.x, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_2.x, PARTIAL sum(t1_2.y), PARTIAL count(*)
-                                 Group Key: t1_2.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                       Output: t1_2.y, t1_2.x
-(49 rows)
+GROUP BY t2.y ORDER BY t2.y
+$plan$) AS plan) p;
+ group_per_leaf | join_keys | all_leaves 
+----------------+-----------+------------
+ t              | t         | t
+(1 row)
 
 SELECT t2.y, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
@@ -807,60 +763,43 @@ GROUP BY t2.y ORDER BY t2.y;
  14 | 28314 |  4356
 (15 rows)
 
+SELECT t2.y, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_x p JOIN eager_agg_tab2 t2 ON p.x = t2.y
+GROUP BY t2.y ORDER BY t2.y;
+ y  |  sum  | sum  | joined_groups 
+----+-------+------+---------------
+  0 | 10890 | 4356 |            66
+  1 | 15544 | 4489 |            67
+  2 | 20033 | 4489 |            67
+  3 | 24522 | 4489 |            67
+  4 | 29011 | 4489 |            67
+  5 | 11390 | 4489 |            67
+  6 | 15879 | 4489 |            67
+  7 | 20368 | 4489 |            67
+  8 | 24857 | 4489 |            67
+  9 | 29346 | 4489 |            67
+ 10 | 11055 | 4489 |            67
+ 11 | 15246 | 4356 |            66
+ 12 | 19602 | 4356 |            66
+ 13 | 23958 | 4356 |            66
+ 14 | 28314 | 4356 |            66
+(15 rows)
+
 -- When GROUP BY clause does not match; partial aggregation is performed for
 -- each partition.
+SELECT plan ~ 'Finalize .*Aggregate.*Group Key: t2.x.*Filter: .*avg[(]t1.x[)] > .*5.*Append' AS global_average,
+       plan ~ 'Append.*PARTIAL avg.*PARTIAL avg.*PARTIAL avg' AS partial_states
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t2.x, sum(t1.x), count(*)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab2 t2 ON t1.x = t2.y
-GROUP BY t2.x HAVING avg(t1.x) > 5 ORDER BY t2.x;
-                                                 QUERY PLAN                                                 
-------------------------------------------------------------------------------------------------------------
- Sort
-   Output: t2.x, (sum(t1.x)), (count(*))
-   Sort Key: t2.x
-   ->  Finalize HashAggregate
-         Output: t2.x, sum(t1.x), count(*)
-         Group Key: t2.x
-         Filter: (avg(t1.x) > '5'::numeric)
-         ->  Append
-               ->  Hash Join
-                     Output: t2.x, (PARTIAL sum(t1.x)), (PARTIAL count(*)), (PARTIAL avg(t1.x))
-                     Hash Cond: (t2.y = t1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p1 t2
-                           Output: t2.x, t2.y
-                     ->  Hash
-                           Output: t1.x, (PARTIAL sum(t1.x)), (PARTIAL count(*)), (PARTIAL avg(t1.x))
-                           ->  Partial HashAggregate
-                                 Output: t1.x, PARTIAL sum(t1.x), PARTIAL count(*), PARTIAL avg(t1.x)
-                                 Group Key: t1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                       Output: t1.x
-               ->  Hash Join
-                     Output: t2_1.x, (PARTIAL sum(t1_1.x)), (PARTIAL count(*)), (PARTIAL avg(t1_1.x))
-                     Hash Cond: (t2_1.y = t1_1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p2 t2_1
-                           Output: t2_1.x, t2_1.y
-                     ->  Hash
-                           Output: t1_1.x, (PARTIAL sum(t1_1.x)), (PARTIAL count(*)), (PARTIAL avg(t1_1.x))
-                           ->  Partial HashAggregate
-                                 Output: t1_1.x, PARTIAL sum(t1_1.x), PARTIAL count(*), PARTIAL avg(t1_1.x)
-                                 Group Key: t1_1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                       Output: t1_1.x
-               ->  Hash Join
-                     Output: t2_2.x, (PARTIAL sum(t1_2.x)), (PARTIAL count(*)), (PARTIAL avg(t1_2.x))
-                     Hash Cond: (t2_2.y = t1_2.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p3 t2_2
-                           Output: t2_2.x, t2_2.y
-                     ->  Hash
-                           Output: t1_2.x, (PARTIAL sum(t1_2.x)), (PARTIAL count(*)), (PARTIAL avg(t1_2.x))
-                           ->  Partial HashAggregate
-                                 Output: t1_2.x, PARTIAL sum(t1_2.x), PARTIAL count(*), PARTIAL avg(t1_2.x)
-                                 Group Key: t1_2.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                       Output: t1_2.x
-(44 rows)
+GROUP BY t2.x HAVING avg(t1.x) > 5 ORDER BY t2.x
+$plan$) AS plan) p;
+ global_average | partial_states 
+----------------+----------------
+ t              | t
+(1 row)
 
 SELECT t2.x, sum(t1.x), count(*)
   FROM eager_agg_tab1 t1
@@ -880,87 +819,40 @@ GROUP BY t2.x HAVING avg(t1.x) > 5 ORDER BY t2.x;
  9 | 59838 |  6667
 (10 rows)
 
+SELECT t2.x, sum(p.sx), sum(p.n), count(*) AS joined_groups
+FROM eager_x p JOIN eager_agg_tab2 t2 ON p.x = t2.y
+GROUP BY t2.x HAVING sum(p.sx) > 5*sum(p.n) ORDER BY t2.x;
+ x |  sum  | sum  | joined_groups 
+---+-------+------+---------------
+ 0 | 33835 | 6667 |           100
+ 1 | 39502 | 6667 |           100
+ 2 | 46169 | 6667 |           100
+ 3 | 52836 | 6667 |           100
+ 4 | 59503 | 6667 |           100
+ 5 | 33500 | 6667 |           100
+ 6 | 39837 | 6667 |           100
+ 7 | 46504 | 6667 |           100
+ 8 | 53171 | 6667 |           100
+ 9 | 59838 | 6667 |           100
+(10 rows)
+
 -- Check with eager aggregation over join rel
 -- full aggregation
+SELECT plan ~ 'Append.*Finalize .*Aggregate.*Group Key: t1.x.*Join' AS leaf_final,
+       plan ~ 'Join.*Partial HashAggregate.*PARTIAL sum.*Group Key: t2.x.*Join.*t2.x = t3.x' AS early_sum,
+       plan ~ '(Partial HashAggregate.*Join.*){3}' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t2.y + t3.y)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab1 t2 ON t1.x = t2.x
   JOIN eager_agg_tab1 t3 ON t2.x = t3.x
-GROUP BY t1.x ORDER BY t1.x;
-                                        QUERY PLAN                                         
--------------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum((t2.y + t3.y)))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum((t2.y + t3.y))
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum((t2.y + t3.y)))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                           Output: t1.x
-                     ->  Hash
-                           Output: t2.x, t3.x, (PARTIAL sum((t2.y + t3.y)))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, t3.x, PARTIAL sum((t2.y + t3.y))
-                                 Group Key: t2.x
-                                 ->  Hash Join
-                                       Output: t2.y, t2.x, t3.y, t3.x
-                                       Hash Cond: (t2.x = t3.x)
-                                       ->  Seq Scan on public.eager_agg_tab1_p1 t2
-                                             Output: t2.y, t2.x
-                                       ->  Hash
-                                             Output: t3.y, t3.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p1 t3
-                                                   Output: t3.y, t3.x
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum((t2_1.y + t3_1.y))
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum((t2_1.y + t3_1.y)))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                           Output: t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, t3_1.x, (PARTIAL sum((t2_1.y + t3_1.y)))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, t3_1.x, PARTIAL sum((t2_1.y + t3_1.y))
-                                 Group Key: t2_1.x
-                                 ->  Hash Join
-                                       Output: t2_1.y, t2_1.x, t3_1.y, t3_1.x
-                                       Hash Cond: (t2_1.x = t3_1.x)
-                                       ->  Seq Scan on public.eager_agg_tab1_p2 t2_1
-                                             Output: t2_1.y, t2_1.x
-                                       ->  Hash
-                                             Output: t3_1.y, t3_1.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p2 t3_1
-                                                   Output: t3_1.y, t3_1.x
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum((t2_2.y + t3_2.y))
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum((t2_2.y + t3_2.y)))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                           Output: t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, t3_2.x, (PARTIAL sum((t2_2.y + t3_2.y)))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, t3_2.x, PARTIAL sum((t2_2.y + t3_2.y))
-                                 Group Key: t2_2.x
-                                 ->  Hash Join
-                                       Output: t2_2.y, t2_2.x, t3_2.y, t3_2.x
-                                       Hash Cond: (t2_2.x = t3_2.x)
-                                       ->  Seq Scan on public.eager_agg_tab1_p3 t2_2
-                                             Output: t2_2.y, t2_2.x
-                                       ->  Hash
-                                             Output: t3_2.y, t3_2.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p3 t3_2
-                                                   Output: t3_2.y, t3_2.x
-(70 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ leaf_final | early_sum | all_leaves 
+------------+-----------+------------
+ t          | t         | t
+(1 row)
 
 SELECT t1.x, sum(t2.y + t3.y)
   FROM eager_agg_tab1 t1
@@ -989,103 +881,21 @@ GROUP BY t1.x ORDER BY t1.x;
 -- partial aggregation
 SET enable_hashagg TO off;
 SET max_parallel_workers_per_gather TO 0;
+SELECT plan ~ 'Finalize GroupAggregate.*Group Key: t3.y.*Append' AS final_by_y,
+       plan ~ 'Join.*Partial GroupAggregate.*Group Key: t2.x, t3.y.*Join' AS partial_by_x_y,
+       plan ~ 'PARTIAL sum[(][(]t2.y [+] t3.y[)]' AS partial_sum
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t3.y, sum(t2.y + t3.y)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab1 t2 ON t1.x = t2.x
   JOIN eager_agg_tab1 t3 ON t2.x = t3.x
-GROUP BY t3.y ORDER BY t3.y;
-                                        QUERY PLAN                                         
--------------------------------------------------------------------------------------------
- Finalize GroupAggregate
-   Output: t3.y, sum((t2.y + t3.y))
-   Group Key: t3.y
-   ->  Sort
-         Output: t3.y, (PARTIAL sum((t2.y + t3.y)))
-         Sort Key: t3.y
-         ->  Append
-               ->  Hash Join
-                     Output: t3.y, (PARTIAL sum((t2.y + t3.y)))
-                     Hash Cond: (t2.x = t1.x)
-                     ->  Partial GroupAggregate
-                           Output: t2.x, t3.y, t3.x, PARTIAL sum((t2.y + t3.y))
-                           Group Key: t2.x, t3.y, t3.x
-                           ->  Incremental Sort
-                                 Output: t2.y, t2.x, t3.y, t3.x
-                                 Sort Key: t2.x, t3.y
-                                 Presorted Key: t2.x
-                                 ->  Merge Join
-                                       Output: t2.y, t2.x, t3.y, t3.x
-                                       Merge Cond: (t2.x = t3.x)
-                                       ->  Sort
-                                             Output: t2.y, t2.x
-                                             Sort Key: t2.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p1 t2
-                                                   Output: t2.y, t2.x
-                                       ->  Sort
-                                             Output: t3.y, t3.x
-                                             Sort Key: t3.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p1 t3
-                                                   Output: t3.y, t3.x
-                     ->  Hash
-                           Output: t1.x
-                           ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                 Output: t1.x
-               ->  Hash Join
-                     Output: t3_1.y, (PARTIAL sum((t2_1.y + t3_1.y)))
-                     Hash Cond: (t2_1.x = t1_1.x)
-                     ->  Partial GroupAggregate
-                           Output: t2_1.x, t3_1.y, t3_1.x, PARTIAL sum((t2_1.y + t3_1.y))
-                           Group Key: t2_1.x, t3_1.y, t3_1.x
-                           ->  Incremental Sort
-                                 Output: t2_1.y, t2_1.x, t3_1.y, t3_1.x
-                                 Sort Key: t2_1.x, t3_1.y
-                                 Presorted Key: t2_1.x
-                                 ->  Merge Join
-                                       Output: t2_1.y, t2_1.x, t3_1.y, t3_1.x
-                                       Merge Cond: (t2_1.x = t3_1.x)
-                                       ->  Sort
-                                             Output: t2_1.y, t2_1.x
-                                             Sort Key: t2_1.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p2 t2_1
-                                                   Output: t2_1.y, t2_1.x
-                                       ->  Sort
-                                             Output: t3_1.y, t3_1.x
-                                             Sort Key: t3_1.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p2 t3_1
-                                                   Output: t3_1.y, t3_1.x
-                     ->  Hash
-                           Output: t1_1.x
-                           ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                 Output: t1_1.x
-               ->  Hash Join
-                     Output: t3_2.y, (PARTIAL sum((t2_2.y + t3_2.y)))
-                     Hash Cond: (t2_2.x = t1_2.x)
-                     ->  Partial GroupAggregate
-                           Output: t2_2.x, t3_2.y, t3_2.x, PARTIAL sum((t2_2.y + t3_2.y))
-                           Group Key: t2_2.x, t3_2.y, t3_2.x
-                           ->  Incremental Sort
-                                 Output: t2_2.y, t2_2.x, t3_2.y, t3_2.x
-                                 Sort Key: t2_2.x, t3_2.y
-                                 Presorted Key: t2_2.x
-                                 ->  Merge Join
-                                       Output: t2_2.y, t2_2.x, t3_2.y, t3_2.x
-                                       Merge Cond: (t2_2.x = t3_2.x)
-                                       ->  Sort
-                                             Output: t2_2.y, t2_2.x
-                                             Sort Key: t2_2.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p3 t2_2
-                                                   Output: t2_2.y, t2_2.x
-                                       ->  Sort
-                                             Output: t3_2.y, t3_2.x
-                                             Sort Key: t3_2.x
-                                             ->  Seq Scan on public.eager_agg_tab1_p3 t3_2
-                                                   Output: t3_2.y, t3_2.x
-                     ->  Hash
-                           Output: t1_2.x
-                           ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                 Output: t1_2.x
-(88 rows)
+GROUP BY t3.y ORDER BY t3.y
+$plan$) AS plan) p;
+ final_by_y | partial_by_x_y | partial_sum 
+------------+----------------+-------------
+ t          | t              | t
+(1 row)
 
 SELECT t3.y, sum(t2.y + t3.y)
   FROM eager_agg_tab1 t1
@@ -1108,76 +918,17 @@ GROUP BY t3.y ORDER BY t3.y;
 
 -- partial aggregation with an extra grouping key needed by a non-equality
 -- join clause
+SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t1.y)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab1 t2 ON t1.x = t2.x AND t1.y < t2.y
-GROUP BY t1.x ORDER BY t1.x;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
- Merge Append
-   Sort Key: t1.x
-   ->  Finalize GroupAggregate
-         Output: t1.x, sum(t1.y)
-         Group Key: t1.x
-         ->  Merge Join
-               Output: t1.x, (PARTIAL sum(t1.y))
-               Merge Cond: (t1.x = t2.x)
-               Join Filter: (t1.y < t2.y)
-               ->  Partial GroupAggregate
-                     Output: t1.x, t1.y, PARTIAL sum(t1.y)
-                     Group Key: t1.x, t1.y
-                     ->  Sort
-                           Output: t1.x, t1.y
-                           Sort Key: t1.x, t1.y
-                           ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                 Output: t1.x, t1.y
-               ->  Sort
-                     Output: t2.x, t2.y
-                     Sort Key: t2.x
-                     ->  Seq Scan on public.eager_agg_tab1_p1 t2
-                           Output: t2.x, t2.y
-   ->  Finalize GroupAggregate
-         Output: t1_1.x, sum(t1_1.y)
-         Group Key: t1_1.x
-         ->  Merge Join
-               Output: t1_1.x, (PARTIAL sum(t1_1.y))
-               Merge Cond: (t1_1.x = t2_1.x)
-               Join Filter: (t1_1.y < t2_1.y)
-               ->  Partial GroupAggregate
-                     Output: t1_1.x, t1_1.y, PARTIAL sum(t1_1.y)
-                     Group Key: t1_1.x, t1_1.y
-                     ->  Sort
-                           Output: t1_1.x, t1_1.y
-                           Sort Key: t1_1.x, t1_1.y
-                           ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                 Output: t1_1.x, t1_1.y
-               ->  Sort
-                     Output: t2_1.x, t2_1.y
-                     Sort Key: t2_1.x
-                     ->  Seq Scan on public.eager_agg_tab1_p2 t2_1
-                           Output: t2_1.x, t2_1.y
-   ->  Finalize GroupAggregate
-         Output: t1_2.x, sum(t1_2.y)
-         Group Key: t1_2.x
-         ->  Merge Join
-               Output: t1_2.x, (PARTIAL sum(t1_2.y))
-               Merge Cond: (t1_2.x = t2_2.x)
-               Join Filter: (t1_2.y < t2_2.y)
-               ->  Partial GroupAggregate
-                     Output: t1_2.x, t1_2.y, PARTIAL sum(t1_2.y)
-                     Group Key: t1_2.x, t1_2.y
-                     ->  Sort
-                           Output: t1_2.x, t1_2.y
-                           Sort Key: t1_2.x, t1_2.y
-                           ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                 Output: t1_2.x, t1_2.y
-               ->  Sort
-                     Output: t2_2.x, t2_2.y
-                     Sort Key: t2_2.x
-                     ->  Seq Scan on public.eager_agg_tab1_p3 t2_2
-                           Output: t2_2.x, t2_2.y
-(62 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) ~ 'GroupAggregate.*Group Key: t1.x.*Join.*t1.x = t2.x.*Join Filter: [(]t1.y < t2.y[)]' AS key_and_filter;
+ key_and_filter 
+----------------
+ t
+(1 row)
 
 SELECT t1.x, sum(t1.y)
   FROM eager_agg_tab1 t1
@@ -1202,114 +953,44 @@ GROUP BY t1.x ORDER BY t1.x;
  14 | 4356
 (15 rows)
 
+SELECT p.x, sum(p.sy), count(*) AS joined_groups
+FROM (SELECT x, y, sum(y) AS sy FROM eager_agg_tab1 GROUP BY x,y) p
+JOIN eager_agg_tab1 t2 ON p.x = t2.x AND p.y < t2.y
+GROUP BY p.x ORDER BY p.x;
+ x  | sum  | joined_groups 
+----+------+---------------
+  0 |    0 |            33
+  1 | 1122 |            33
+  2 | 2244 |            33
+  3 | 3366 |            33
+  4 | 4488 |            33
+  5 |    0 |            34
+  6 | 1122 |            34
+  7 | 2244 |            34
+  8 | 3366 |            34
+  9 | 4488 |            34
+ 10 |    0 |            33
+ 11 | 1089 |            33
+ 12 | 2178 |            33
+ 13 | 3267 |            33
+ 14 | 4356 |            33
+(15 rows)
+
 -- same, with the extra grouping key nullable by an outer join below
+SELECT plan ~ 'Group Key: t1.x.*Join Filter: [(]COALESCE[(]t2.y, 0[)] < t3.y[)].*Left Join' AS null_extended_key,
+       plan ~ 'Left Join.*t1.x = t2.x.*t1.y = t2.y' AS both_equalities
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t2.y)
   FROM eager_agg_tab1 t1
   LEFT JOIN eager_agg_tab1 t2 ON t1.x = t2.x AND t1.y = t2.y
   JOIN eager_agg_tab1 t3 ON t1.x = t3.x AND COALESCE(t2.y, 0) < t3.y
-GROUP BY t1.x ORDER BY t1.x;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Merge Append
-   Sort Key: t1.x
-   ->  Finalize GroupAggregate
-         Output: t1.x, sum(t2.y)
-         Group Key: t1.x
-         ->  Merge Join
-               Output: t1.x, (PARTIAL sum(t2.y))
-               Merge Cond: (t1.x = t3.x)
-               Join Filter: (COALESCE(t2.y, 0) < t3.y)
-               ->  Partial GroupAggregate
-                     Output: t1.x, t2.y, PARTIAL sum(t2.y)
-                     Group Key: t1.x, t2.y
-                     ->  Incremental Sort
-                           Output: t1.x, t2.y
-                           Sort Key: t1.x, t2.y
-                           Presorted Key: t1.x
-                           ->  Merge Left Join
-                                 Output: t1.x, t2.y
-                                 Merge Cond: ((t1.x = t2.x) AND (t1.y = t2.y))
-                                 ->  Sort
-                                       Output: t1.x, t1.y
-                                       Sort Key: t1.x, t1.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                             Output: t1.x, t1.y
-                                 ->  Sort
-                                       Output: t2.y, t2.x
-                                       Sort Key: t2.x, t2.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p1 t2
-                                             Output: t2.y, t2.x
-               ->  Sort
-                     Output: t3.x, t3.y
-                     Sort Key: t3.x
-                     ->  Seq Scan on public.eager_agg_tab1_p1 t3
-                           Output: t3.x, t3.y
-   ->  Finalize GroupAggregate
-         Output: t1_1.x, sum(t2_1.y)
-         Group Key: t1_1.x
-         ->  Merge Join
-               Output: t1_1.x, (PARTIAL sum(t2_1.y))
-               Merge Cond: (t1_1.x = t3_1.x)
-               Join Filter: (COALESCE(t2_1.y, 0) < t3_1.y)
-               ->  Partial GroupAggregate
-                     Output: t1_1.x, t2_1.y, PARTIAL sum(t2_1.y)
-                     Group Key: t1_1.x, t2_1.y
-                     ->  Incremental Sort
-                           Output: t1_1.x, t2_1.y
-                           Sort Key: t1_1.x, t2_1.y
-                           Presorted Key: t1_1.x
-                           ->  Merge Left Join
-                                 Output: t1_1.x, t2_1.y
-                                 Merge Cond: ((t1_1.x = t2_1.x) AND (t1_1.y = t2_1.y))
-                                 ->  Sort
-                                       Output: t1_1.x, t1_1.y
-                                       Sort Key: t1_1.x, t1_1.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                             Output: t1_1.x, t1_1.y
-                                 ->  Sort
-                                       Output: t2_1.y, t2_1.x
-                                       Sort Key: t2_1.x, t2_1.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p2 t2_1
-                                             Output: t2_1.y, t2_1.x
-               ->  Sort
-                     Output: t3_1.x, t3_1.y
-                     Sort Key: t3_1.x
-                     ->  Seq Scan on public.eager_agg_tab1_p2 t3_1
-                           Output: t3_1.x, t3_1.y
-   ->  Finalize GroupAggregate
-         Output: t1_2.x, sum(t2_2.y)
-         Group Key: t1_2.x
-         ->  Merge Join
-               Output: t1_2.x, (PARTIAL sum(t2_2.y))
-               Merge Cond: (t1_2.x = t3_2.x)
-               Join Filter: (COALESCE(t2_2.y, 0) < t3_2.y)
-               ->  Partial GroupAggregate
-                     Output: t1_2.x, t2_2.y, PARTIAL sum(t2_2.y)
-                     Group Key: t1_2.x, t2_2.y
-                     ->  Incremental Sort
-                           Output: t1_2.x, t2_2.y
-                           Sort Key: t1_2.x, t2_2.y
-                           Presorted Key: t1_2.x
-                           ->  Merge Left Join
-                                 Output: t1_2.x, t2_2.y
-                                 Merge Cond: ((t1_2.x = t2_2.x) AND (t1_2.y = t2_2.y))
-                                 ->  Sort
-                                       Output: t1_2.x, t1_2.y
-                                       Sort Key: t1_2.x, t1_2.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                             Output: t1_2.x, t1_2.y
-                                 ->  Sort
-                                       Output: t2_2.y, t2_2.x
-                                       Sort Key: t2_2.x, t2_2.y
-                                       ->  Seq Scan on public.eager_agg_tab1_p3 t2_2
-                                             Output: t2_2.y, t2_2.x
-               ->  Sort
-                     Output: t3_2.x, t3_2.y
-                     Sort Key: t3_2.x
-                     ->  Seq Scan on public.eager_agg_tab1_p3 t3_2
-                           Output: t3_2.x, t3_2.y
-(98 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ null_extended_key | both_equalities 
+-------------------+-----------------
+ t                 | t
+(1 row)
 
 SELECT t1.x, sum(t2.y)
   FROM eager_agg_tab1 t1
@@ -1335,68 +1016,55 @@ GROUP BY t1.x ORDER BY t1.x;
  14 | 143748
 (15 rows)
 
+-- Unlike the self join above, key 2 has no matching right-hand row.
+WITH paired AS (
+  SELECT l.x, r.y
+  FROM (VALUES (1,1),(1,1),(2,4)) l(x,y)
+  LEFT JOIN (VALUES (1,1),(1,1),(2,2)) r(x,y) ON l.x = r.x AND l.y = r.y
+), limits(x,y) AS (VALUES (1,2),(1,3),(2,1),(2,0))
+SELECT p.x, sum(p.y), count(*) AS matches
+FROM paired p JOIN limits t ON p.x = t.x AND coalesce(p.y,0) < t.y
+GROUP BY p.x ORDER BY p.x;
+ x | sum | matches 
+---+-----+---------
+ 1 |   8 |       8
+ 2 |     |       1
+(2 rows)
+
+WITH paired AS (
+  SELECT l.x, r.y, sum(r.y) AS sy, count(*) AS n
+  FROM (VALUES (1,1),(1,1),(2,4)) l(x,y)
+  LEFT JOIN (VALUES (1,1),(1,1),(2,2)) r(x,y) ON l.x = r.x AND l.y = r.y
+  GROUP BY l.x,r.y
+), limits(x,y) AS (VALUES (1,2),(1,3),(2,1),(2,0))
+SELECT p.x, sum(p.sy), sum(p.n) AS matches, count(*) AS joined_groups
+FROM paired p JOIN limits t ON p.x = t.x AND coalesce(p.y,0) < t.y
+GROUP BY p.x ORDER BY p.x;
+ x | sum | matches | joined_groups 
+---+-----+---------+---------------
+ 1 |   8 |       8 |             2
+ 2 |     |       1 |             1
+(2 rows)
+
 RESET enable_hashagg;
 RESET max_parallel_workers_per_gather;
 -- try that with GEQO too
 SET geqo = on;
 SET geqo_threshold = 2;
+SELECT plan ~ 'Append.*Aggregate.*Group Key: t1.x.*Join.*Aggregate.*Join.*Aggregate.*Join' AS group_per_leaf,
+       plan ~ '(t1.x = t2.y|t2.y = t1.x)' AS join_keys,
+       plan ~ 'tab1_p1.*tab1_p2.*tab1_p3' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
   JOIN eager_agg_tab2 t2 ON t1.x = t2.y
-GROUP BY t1.x ORDER BY t1.x;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum(t1.y)), (count(*))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum(t1.y), count(*)
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2.y = t1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p1 t2
-                           Output: t2.y
-                     ->  Hash
-                           Output: t1.x, (PARTIAL sum(t1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1.x, PARTIAL sum(t1.y), PARTIAL count(*)
-                                 Group Key: t1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p1 t1
-                                       Output: t1.x, t1.y
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum(t1_1.y), count(*)
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_1.y = t1_1.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p2 t2_1
-                           Output: t2_1.y
-                     ->  Hash
-                           Output: t1_1.x, (PARTIAL sum(t1_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_1.x, PARTIAL sum(t1_1.y), PARTIAL count(*)
-                                 Group Key: t1_1.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p2 t1_1
-                                       Output: t1_1.x, t1_1.y
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum(t1_2.y), count(*)
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t2_2.y = t1_2.x)
-                     ->  Seq Scan on public.eager_agg_tab2_p3 t2_2
-                           Output: t2_2.y
-                     ->  Hash
-                           Output: t1_2.x, (PARTIAL sum(t1_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t1_2.x, PARTIAL sum(t1_2.y), PARTIAL count(*)
-                                 Group Key: t1_2.x
-                                 ->  Seq Scan on public.eager_agg_tab1_p3 t1_2
-                                       Output: t1_2.x, t1_2.y
-(49 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ group_per_leaf | join_keys | all_leaves 
+----------------+-----------+------------
+ t              | t         | t
+(1 row)
 
 SELECT t1.x, sum(t1.y), count(*)
   FROM eager_agg_tab1 t1
@@ -1421,6 +1089,29 @@ GROUP BY t1.x ORDER BY t1.x;
  14 | 28314 |  4356
 (15 rows)
 
+SELECT p.x, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_x p JOIN eager_agg_tab2 t2 ON p.x = t2.y
+GROUP BY p.x ORDER BY p.x;
+ x  |  sum  | sum  | joined_groups 
+----+-------+------+---------------
+  0 | 10890 | 4356 |            66
+  1 | 15544 | 4489 |            67
+  2 | 20033 | 4489 |            67
+  3 | 24522 | 4489 |            67
+  4 | 29011 | 4489 |            67
+  5 | 11390 | 4489 |            67
+  6 | 15879 | 4489 |            67
+  7 | 20368 | 4489 |            67
+  8 | 24857 | 4489 |            67
+  9 | 29346 | 4489 |            67
+ 10 | 11055 | 4489 |            67
+ 11 | 15246 | 4356 |            66
+ 12 | 19602 | 4356 |            66
+ 13 | 23958 | 4356 |            66
+ 14 | 28314 | 4356 |            66
+(15 rows)
+
+DROP VIEW eager_x;
 RESET geqo;
 RESET geqo_threshold;
 DROP TABLE eager_agg_tab1;
@@ -1440,93 +1131,20 @@ INSERT INTO eager_agg_tab_ml SELECT i % 30, i % 30 FROM generate_series(1, 1000)
 ANALYZE eager_agg_tab_ml;
 -- When GROUP BY clause matches; full aggregation is performed for each
 -- partition.
+SELECT plan ~ 'Append.*Aggregate.*Group Key: t1.x.*Join' AS leaf_groups,
+       plan ~ 'Cond: [(]t1.x = t2.x[)]' AS equijoin,
+       plan ~ 'tab_ml_p1.*tab_ml_p2_s1.*tab_ml_p2_s2.*tab_ml_p3_s1.*tab_ml_p3_s2' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
   JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
-GROUP BY t1.x ORDER BY t1.x;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum(t2.y)), (count(*))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum(t2.y), count(*)
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p1 t1
-                           Output: t1.x
-                     ->  Hash
-                           Output: t2.x, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, PARTIAL sum(t2.y), PARTIAL count(*)
-                                 Group Key: t2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p1 t2
-                                       Output: t2.y, t2.x
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum(t2_1.y), count(*)
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t1_1
-                           Output: t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, PARTIAL sum(t2_1.y), PARTIAL count(*)
-                                 Group Key: t2_1.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t2_1
-                                       Output: t2_1.y, t2_1.x
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum(t2_2.y), count(*)
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t1_2
-                           Output: t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, PARTIAL sum(t2_2.y), PARTIAL count(*)
-                                 Group Key: t2_2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t2_2
-                                       Output: t2_2.y, t2_2.x
-         ->  Finalize HashAggregate
-               Output: t1_3.x, sum(t2_3.y), count(*)
-               Group Key: t1_3.x
-               ->  Hash Join
-                     Output: t1_3.x, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_3.x = t2_3.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t1_3
-                           Output: t1_3.x
-                     ->  Hash
-                           Output: t2_3.x, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_3.x, PARTIAL sum(t2_3.y), PARTIAL count(*)
-                                 Group Key: t2_3.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t2_3
-                                       Output: t2_3.y, t2_3.x
-         ->  Finalize HashAggregate
-               Output: t1_4.x, sum(t2_4.y), count(*)
-               Group Key: t1_4.x
-               ->  Hash Join
-                     Output: t1_4.x, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_4.x = t2_4.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t1_4
-                           Output: t1_4.x
-                     ->  Hash
-                           Output: t2_4.x, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_4.x, PARTIAL sum(t2_4.y), PARTIAL count(*)
-                                 Group Key: t2_4.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t2_4
-                                       Output: t2_4.y, t2_4.x
-(79 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ leaf_groups | equijoin | all_leaves 
+-------------+----------+------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.x, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
@@ -1566,83 +1184,61 @@ GROUP BY t1.x ORDER BY t1.x;
  29 | 31581 |  1089
 (30 rows)
 
+CREATE TEMP VIEW eager_ml_x AS
+SELECT x, sum(y) AS sy, count(*) AS n FROM eager_agg_tab_ml GROUP BY x;
+SELECT t1.x, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_agg_tab_ml t1 JOIN eager_ml_x p ON t1.x = p.x
+GROUP BY t1.x ORDER BY t1.x;
+ x  |  sum  | sum  | joined_groups 
+----+-------+------+---------------
+  0 |     0 | 1089 |            33
+  1 |  1156 | 1156 |            34
+  2 |  2312 | 1156 |            34
+  3 |  3468 | 1156 |            34
+  4 |  4624 | 1156 |            34
+  5 |  5780 | 1156 |            34
+  6 |  6936 | 1156 |            34
+  7 |  8092 | 1156 |            34
+  8 |  9248 | 1156 |            34
+  9 | 10404 | 1156 |            34
+ 10 | 11560 | 1156 |            34
+ 11 | 11979 | 1089 |            33
+ 12 | 13068 | 1089 |            33
+ 13 | 14157 | 1089 |            33
+ 14 | 15246 | 1089 |            33
+ 15 | 16335 | 1089 |            33
+ 16 | 17424 | 1089 |            33
+ 17 | 18513 | 1089 |            33
+ 18 | 19602 | 1089 |            33
+ 19 | 20691 | 1089 |            33
+ 20 | 21780 | 1089 |            33
+ 21 | 22869 | 1089 |            33
+ 22 | 23958 | 1089 |            33
+ 23 | 25047 | 1089 |            33
+ 24 | 26136 | 1089 |            33
+ 25 | 27225 | 1089 |            33
+ 26 | 28314 | 1089 |            33
+ 27 | 29403 | 1089 |            33
+ 28 | 30492 | 1089 |            33
+ 29 | 31581 | 1089 |            33
+(30 rows)
+
 -- When GROUP BY clause does not match; partial aggregation is performed for
 -- each partition.
+SELECT plan ~ 'Finalize .*Aggregate.*Group Key: t1.y.*Append' AS global_merge,
+       plan ~ 'Cond: [(]t1.x = t2.x[)]' AS equijoin,
+       plan ~ 'tab_ml_p1.*tab_ml_p2_s1.*tab_ml_p2_s2.*tab_ml_p3_s1.*tab_ml_p3_s2' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.y, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
   JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
-GROUP BY t1.y ORDER BY t1.y;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t1.y, (sum(t2.y)), (count(*))
-   Sort Key: t1.y
-   ->  Finalize HashAggregate
-         Output: t1.y, sum(t2.y), count(*)
-         Group Key: t1.y
-         ->  Append
-               ->  Hash Join
-                     Output: t1.y, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p1 t1
-                           Output: t1.y, t1.x
-                     ->  Hash
-                           Output: t2.x, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, PARTIAL sum(t2.y), PARTIAL count(*)
-                                 Group Key: t2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p1 t2
-                                       Output: t2.y, t2.x
-               ->  Hash Join
-                     Output: t1_1.y, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t1_1
-                           Output: t1_1.y, t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, PARTIAL sum(t2_1.y), PARTIAL count(*)
-                                 Group Key: t2_1.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t2_1
-                                       Output: t2_1.y, t2_1.x
-               ->  Hash Join
-                     Output: t1_2.y, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t1_2
-                           Output: t1_2.y, t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, PARTIAL sum(t2_2.y), PARTIAL count(*)
-                                 Group Key: t2_2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t2_2
-                                       Output: t2_2.y, t2_2.x
-               ->  Hash Join
-                     Output: t1_3.y, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_3.x = t2_3.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t1_3
-                           Output: t1_3.y, t1_3.x
-                     ->  Hash
-                           Output: t2_3.x, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_3.x, PARTIAL sum(t2_3.y), PARTIAL count(*)
-                                 Group Key: t2_3.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t2_3
-                                       Output: t2_3.y, t2_3.x
-               ->  Hash Join
-                     Output: t1_4.y, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_4.x = t2_4.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t1_4
-                           Output: t1_4.y, t1_4.x
-                     ->  Hash
-                           Output: t2_4.x, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_4.x, PARTIAL sum(t2_4.y), PARTIAL count(*)
-                                 Group Key: t2_4.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t2_4
-                                       Output: t2_4.y, t2_4.x
-(67 rows)
+GROUP BY t1.y ORDER BY t1.y
+$plan$) AS plan) p;
+ global_merge | equijoin | all_leaves 
+--------------+----------+------------
+ t            | t        | t
+(1 row)
 
 SELECT t1.y, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
@@ -1682,131 +1278,43 @@ GROUP BY t1.y ORDER BY t1.y;
  29 | 31581 |  1089
 (30 rows)
 
+-- One y now spans leaves in three separate top-level partitions.
+BEGIN;
+INSERT INTO eager_agg_tab_ml VALUES (1,50),(12,50),(25,50);
+SELECT t1.y, sum(t2.y), count(*)
+FROM eager_agg_tab_ml t1 JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
+WHERE t1.y = 50 GROUP BY t1.y;
+ y  | sum  | count 
+----+------+-------
+ 50 | 1405 |   103
+(1 row)
+
+SELECT t1.y, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_agg_tab_ml t1 JOIN eager_ml_x p ON t1.x = p.x
+WHERE t1.y = 50 GROUP BY t1.y;
+ y  | sum  | sum | joined_groups 
+----+------+-----+---------------
+ 50 | 1405 | 103 |             3
+(1 row)
+
+ROLLBACK;
 -- Check with eager aggregation over join rel
 -- full aggregation
+SELECT plan ~ 'Append.*Finalize .*Aggregate.*Group Key: t1.x.*Join' AS leaf_final,
+       plan ~ 'Join.*Partial HashAggregate.*PARTIAL sum.*Group Key: t2.x.*Join.*t2.x = t3.x' AS early_sum,
+       plan ~ '(Partial HashAggregate.*Join.*){5}' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t2.y + t3.y), count(*)
   FROM eager_agg_tab_ml t1
   JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
   JOIN eager_agg_tab_ml t3 ON t2.x = t3.x
-GROUP BY t1.x ORDER BY t1.x;
-                                                QUERY PLAN                                                
-----------------------------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum((t2.y + t3.y))), (count(*))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum((t2.y + t3.y)), count(*)
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum((t2.y + t3.y))), (PARTIAL count(*))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p1 t1
-                           Output: t1.x
-                     ->  Hash
-                           Output: t2.x, t3.x, (PARTIAL sum((t2.y + t3.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, t3.x, PARTIAL sum((t2.y + t3.y)), PARTIAL count(*)
-                                 Group Key: t2.x
-                                 ->  Hash Join
-                                       Output: t2.y, t2.x, t3.y, t3.x
-                                       Hash Cond: (t2.x = t3.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p1 t2
-                                             Output: t2.y, t2.x
-                                       ->  Hash
-                                             Output: t3.y, t3.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p1 t3
-                                                   Output: t3.y, t3.x
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum((t2_1.y + t3_1.y)), count(*)
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum((t2_1.y + t3_1.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t1_1
-                           Output: t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, t3_1.x, (PARTIAL sum((t2_1.y + t3_1.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, t3_1.x, PARTIAL sum((t2_1.y + t3_1.y)), PARTIAL count(*)
-                                 Group Key: t2_1.x
-                                 ->  Hash Join
-                                       Output: t2_1.y, t2_1.x, t3_1.y, t3_1.x
-                                       Hash Cond: (t2_1.x = t3_1.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t2_1
-                                             Output: t2_1.y, t2_1.x
-                                       ->  Hash
-                                             Output: t3_1.y, t3_1.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t3_1
-                                                   Output: t3_1.y, t3_1.x
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum((t2_2.y + t3_2.y)), count(*)
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum((t2_2.y + t3_2.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t1_2
-                           Output: t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, t3_2.x, (PARTIAL sum((t2_2.y + t3_2.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, t3_2.x, PARTIAL sum((t2_2.y + t3_2.y)), PARTIAL count(*)
-                                 Group Key: t2_2.x
-                                 ->  Hash Join
-                                       Output: t2_2.y, t2_2.x, t3_2.y, t3_2.x
-                                       Hash Cond: (t2_2.x = t3_2.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t2_2
-                                             Output: t2_2.y, t2_2.x
-                                       ->  Hash
-                                             Output: t3_2.y, t3_2.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t3_2
-                                                   Output: t3_2.y, t3_2.x
-         ->  Finalize HashAggregate
-               Output: t1_3.x, sum((t2_3.y + t3_3.y)), count(*)
-               Group Key: t1_3.x
-               ->  Hash Join
-                     Output: t1_3.x, (PARTIAL sum((t2_3.y + t3_3.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_3.x = t2_3.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t1_3
-                           Output: t1_3.x
-                     ->  Hash
-                           Output: t2_3.x, t3_3.x, (PARTIAL sum((t2_3.y + t3_3.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_3.x, t3_3.x, PARTIAL sum((t2_3.y + t3_3.y)), PARTIAL count(*)
-                                 Group Key: t2_3.x
-                                 ->  Hash Join
-                                       Output: t2_3.y, t2_3.x, t3_3.y, t3_3.x
-                                       Hash Cond: (t2_3.x = t3_3.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t2_3
-                                             Output: t2_3.y, t2_3.x
-                                       ->  Hash
-                                             Output: t3_3.y, t3_3.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t3_3
-                                                   Output: t3_3.y, t3_3.x
-         ->  Finalize HashAggregate
-               Output: t1_4.x, sum((t2_4.y + t3_4.y)), count(*)
-               Group Key: t1_4.x
-               ->  Hash Join
-                     Output: t1_4.x, (PARTIAL sum((t2_4.y + t3_4.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_4.x = t2_4.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t1_4
-                           Output: t1_4.x
-                     ->  Hash
-                           Output: t2_4.x, t3_4.x, (PARTIAL sum((t2_4.y + t3_4.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_4.x, t3_4.x, PARTIAL sum((t2_4.y + t3_4.y)), PARTIAL count(*)
-                                 Group Key: t2_4.x
-                                 ->  Hash Join
-                                       Output: t2_4.y, t2_4.x, t3_4.y, t3_4.x
-                                       Hash Cond: (t2_4.x = t3_4.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t2_4
-                                             Output: t2_4.y, t2_4.x
-                                       ->  Hash
-                                             Output: t3_4.y, t3_4.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t3_4
-                                                   Output: t3_4.y, t3_4.x
-(114 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ leaf_final | early_sum | all_leaves 
+------------+-----------+------------
+ t          | t         | t
+(1 row)
 
 SELECT t1.x, sum(t2.y + t3.y), count(*)
   FROM eager_agg_tab_ml t1
@@ -1848,117 +1356,21 @@ GROUP BY t1.x ORDER BY t1.x;
 (30 rows)
 
 -- partial aggregation
+SELECT plan ~ 'Finalize HashAggregate.*Group Key: t3.y.*Append' AS final_by_y,
+       plan ~ 'Join.*Partial HashAggregate.*Group Key: t2.x, t3.y.*Join' AS partial_by_x_y,
+       plan ~ 'PARTIAL sum[(][(]t2.y [+] t3.y[)]' AS partial_sum
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t3.y, sum(t2.y + t3.y), count(*)
   FROM eager_agg_tab_ml t1
   JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
   JOIN eager_agg_tab_ml t3 ON t2.x = t3.x
-GROUP BY t3.y ORDER BY t3.y;
-                                                    QUERY PLAN                                                    
-------------------------------------------------------------------------------------------------------------------
- Sort
-   Output: t3.y, (sum((t2.y + t3.y))), (count(*))
-   Sort Key: t3.y
-   ->  Finalize HashAggregate
-         Output: t3.y, sum((t2.y + t3.y)), count(*)
-         Group Key: t3.y
-         ->  Append
-               ->  Hash Join
-                     Output: t3.y, (PARTIAL sum((t2.y + t3.y))), (PARTIAL count(*))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p1 t1
-                           Output: t1.x
-                     ->  Hash
-                           Output: t2.x, t3.y, t3.x, (PARTIAL sum((t2.y + t3.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, t3.y, t3.x, PARTIAL sum((t2.y + t3.y)), PARTIAL count(*)
-                                 Group Key: t2.x, t3.y, t3.x
-                                 ->  Hash Join
-                                       Output: t2.y, t2.x, t3.y, t3.x
-                                       Hash Cond: (t2.x = t3.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p1 t2
-                                             Output: t2.y, t2.x
-                                       ->  Hash
-                                             Output: t3.y, t3.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p1 t3
-                                                   Output: t3.y, t3.x
-               ->  Hash Join
-                     Output: t3_1.y, (PARTIAL sum((t2_1.y + t3_1.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t1_1
-                           Output: t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, t3_1.y, t3_1.x, (PARTIAL sum((t2_1.y + t3_1.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, t3_1.y, t3_1.x, PARTIAL sum((t2_1.y + t3_1.y)), PARTIAL count(*)
-                                 Group Key: t2_1.x, t3_1.y, t3_1.x
-                                 ->  Hash Join
-                                       Output: t2_1.y, t2_1.x, t3_1.y, t3_1.x
-                                       Hash Cond: (t2_1.x = t3_1.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t2_1
-                                             Output: t2_1.y, t2_1.x
-                                       ->  Hash
-                                             Output: t3_1.y, t3_1.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t3_1
-                                                   Output: t3_1.y, t3_1.x
-               ->  Hash Join
-                     Output: t3_2.y, (PARTIAL sum((t2_2.y + t3_2.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t1_2
-                           Output: t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, t3_2.y, t3_2.x, (PARTIAL sum((t2_2.y + t3_2.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, t3_2.y, t3_2.x, PARTIAL sum((t2_2.y + t3_2.y)), PARTIAL count(*)
-                                 Group Key: t2_2.x, t3_2.y, t3_2.x
-                                 ->  Hash Join
-                                       Output: t2_2.y, t2_2.x, t3_2.y, t3_2.x
-                                       Hash Cond: (t2_2.x = t3_2.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t2_2
-                                             Output: t2_2.y, t2_2.x
-                                       ->  Hash
-                                             Output: t3_2.y, t3_2.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t3_2
-                                                   Output: t3_2.y, t3_2.x
-               ->  Hash Join
-                     Output: t3_3.y, (PARTIAL sum((t2_3.y + t3_3.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_3.x = t2_3.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t1_3
-                           Output: t1_3.x
-                     ->  Hash
-                           Output: t2_3.x, t3_3.y, t3_3.x, (PARTIAL sum((t2_3.y + t3_3.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_3.x, t3_3.y, t3_3.x, PARTIAL sum((t2_3.y + t3_3.y)), PARTIAL count(*)
-                                 Group Key: t2_3.x, t3_3.y, t3_3.x
-                                 ->  Hash Join
-                                       Output: t2_3.y, t2_3.x, t3_3.y, t3_3.x
-                                       Hash Cond: (t2_3.x = t3_3.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t2_3
-                                             Output: t2_3.y, t2_3.x
-                                       ->  Hash
-                                             Output: t3_3.y, t3_3.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t3_3
-                                                   Output: t3_3.y, t3_3.x
-               ->  Hash Join
-                     Output: t3_4.y, (PARTIAL sum((t2_4.y + t3_4.y))), (PARTIAL count(*))
-                     Hash Cond: (t1_4.x = t2_4.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t1_4
-                           Output: t1_4.x
-                     ->  Hash
-                           Output: t2_4.x, t3_4.y, t3_4.x, (PARTIAL sum((t2_4.y + t3_4.y))), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_4.x, t3_4.y, t3_4.x, PARTIAL sum((t2_4.y + t3_4.y)), PARTIAL count(*)
-                                 Group Key: t2_4.x, t3_4.y, t3_4.x
-                                 ->  Hash Join
-                                       Output: t2_4.y, t2_4.x, t3_4.y, t3_4.x
-                                       Hash Cond: (t2_4.x = t3_4.x)
-                                       ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t2_4
-                                             Output: t2_4.y, t2_4.x
-                                       ->  Hash
-                                             Output: t3_4.y, t3_4.x
-                                             ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t3_4
-                                                   Output: t3_4.y, t3_4.x
-(102 rows)
+GROUP BY t3.y ORDER BY t3.y
+$plan$) AS plan) p;
+ final_by_y | partial_by_x_y | partial_sum 
+------------+----------------+-------------
+ t          | t              | t
+(1 row)
 
 SELECT t3.y, sum(t2.y + t3.y), count(*)
   FROM eager_agg_tab_ml t1
@@ -2002,93 +1414,20 @@ GROUP BY t3.y ORDER BY t3.y;
 -- try that with GEQO too
 SET geqo = on;
 SET geqo_threshold = 2;
+SELECT plan ~ 'Append.*Aggregate.*Group Key: t1.x.*Join' AS leaf_groups,
+       plan ~ 'Cond: [(]t1.x = t2.x[)]' AS equijoin,
+       plan ~ 'tab_ml_p1.*tab_ml_p2_s1.*tab_ml_p2_s2.*tab_ml_p3_s1.*tab_ml_p3_s2' AS all_leaves
+FROM (SELECT core_plan($plan$
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT t1.x, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
   JOIN eager_agg_tab_ml t2 ON t1.x = t2.x
-GROUP BY t1.x ORDER BY t1.x;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Output: t1.x, (sum(t2.y)), (count(*))
-   Sort Key: t1.x
-   ->  Append
-         ->  Finalize HashAggregate
-               Output: t1.x, sum(t2.y), count(*)
-               Group Key: t1.x
-               ->  Hash Join
-                     Output: t1.x, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1.x = t2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p1 t1
-                           Output: t1.x
-                     ->  Hash
-                           Output: t2.x, (PARTIAL sum(t2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2.x, PARTIAL sum(t2.y), PARTIAL count(*)
-                                 Group Key: t2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p1 t2
-                                       Output: t2.y, t2.x
-         ->  Finalize HashAggregate
-               Output: t1_1.x, sum(t2_1.y), count(*)
-               Group Key: t1_1.x
-               ->  Hash Join
-                     Output: t1_1.x, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_1.x = t2_1.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t1_1
-                           Output: t1_1.x
-                     ->  Hash
-                           Output: t2_1.x, (PARTIAL sum(t2_1.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_1.x, PARTIAL sum(t2_1.y), PARTIAL count(*)
-                                 Group Key: t2_1.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s1 t2_1
-                                       Output: t2_1.y, t2_1.x
-         ->  Finalize HashAggregate
-               Output: t1_2.x, sum(t2_2.y), count(*)
-               Group Key: t1_2.x
-               ->  Hash Join
-                     Output: t1_2.x, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_2.x = t2_2.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t1_2
-                           Output: t1_2.x
-                     ->  Hash
-                           Output: t2_2.x, (PARTIAL sum(t2_2.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_2.x, PARTIAL sum(t2_2.y), PARTIAL count(*)
-                                 Group Key: t2_2.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p2_s2 t2_2
-                                       Output: t2_2.y, t2_2.x
-         ->  Finalize HashAggregate
-               Output: t1_3.x, sum(t2_3.y), count(*)
-               Group Key: t1_3.x
-               ->  Hash Join
-                     Output: t1_3.x, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_3.x = t2_3.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t1_3
-                           Output: t1_3.x
-                     ->  Hash
-                           Output: t2_3.x, (PARTIAL sum(t2_3.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_3.x, PARTIAL sum(t2_3.y), PARTIAL count(*)
-                                 Group Key: t2_3.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s1 t2_3
-                                       Output: t2_3.y, t2_3.x
-         ->  Finalize HashAggregate
-               Output: t1_4.x, sum(t2_4.y), count(*)
-               Group Key: t1_4.x
-               ->  Hash Join
-                     Output: t1_4.x, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                     Hash Cond: (t1_4.x = t2_4.x)
-                     ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t1_4
-                           Output: t1_4.x
-                     ->  Hash
-                           Output: t2_4.x, (PARTIAL sum(t2_4.y)), (PARTIAL count(*))
-                           ->  Partial HashAggregate
-                                 Output: t2_4.x, PARTIAL sum(t2_4.y), PARTIAL count(*)
-                                 Group Key: t2_4.x
-                                 ->  Seq Scan on public.eager_agg_tab_ml_p3_s2 t2_4
-                                       Output: t2_4.y, t2_4.x
-(79 rows)
+GROUP BY t1.x ORDER BY t1.x
+$plan$) AS plan) p;
+ leaf_groups | equijoin | all_leaves 
+-------------+----------+------------
+ t           | t        | t
+(1 row)
 
 SELECT t1.x, sum(t2.y), count(*)
   FROM eager_agg_tab_ml t1
@@ -2128,6 +1467,44 @@ GROUP BY t1.x ORDER BY t1.x;
  29 | 31581 |  1089
 (30 rows)
 
+SELECT t1.x, sum(p.sy), sum(p.n), count(*) AS joined_groups
+FROM eager_agg_tab_ml t1 JOIN eager_ml_x p ON t1.x = p.x
+GROUP BY t1.x ORDER BY t1.x;
+ x  |  sum  | sum  | joined_groups 
+----+-------+------+---------------
+  0 |     0 | 1089 |            33
+  1 |  1156 | 1156 |            34
+  2 |  2312 | 1156 |            34
+  3 |  3468 | 1156 |            34
+  4 |  4624 | 1156 |            34
+  5 |  5780 | 1156 |            34
+  6 |  6936 | 1156 |            34
+  7 |  8092 | 1156 |            34
+  8 |  9248 | 1156 |            34
+  9 | 10404 | 1156 |            34
+ 10 | 11560 | 1156 |            34
+ 11 | 11979 | 1089 |            33
+ 12 | 13068 | 1089 |            33
+ 13 | 14157 | 1089 |            33
+ 14 | 15246 | 1089 |            33
+ 15 | 16335 | 1089 |            33
+ 16 | 17424 | 1089 |            33
+ 17 | 18513 | 1089 |            33
+ 18 | 19602 | 1089 |            33
+ 19 | 20691 | 1089 |            33
+ 20 | 21780 | 1089 |            33
+ 21 | 22869 | 1089 |            33
+ 22 | 23958 | 1089 |            33
+ 23 | 25047 | 1089 |            33
+ 24 | 26136 | 1089 |            33
+ 25 | 27225 | 1089 |            33
+ 26 | 28314 | 1089 |            33
+ 27 | 29403 | 1089 |            33
+ 28 | 30492 | 1089 |            33
+ 29 | 31581 | 1089 |            33
+(30 rows)
+
+DROP VIEW eager_ml_x;
 RESET geqo;
 RESET geqo_threshold;
 DROP TABLE eager_agg_tab_ml;

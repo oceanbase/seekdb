@@ -57,6 +57,7 @@ impl Environment<'_> {
             statement_settings: Some(self.attempt),
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
+            snapshot_dependent: None,
             bindings: Default::default(),
             owner: Some(self.transaction()),
             reads: None,
@@ -184,6 +185,7 @@ impl Session {
                 } else {
                     &value
                 };
+                let (min, max) = key.display_bounds().unzip();
                 project(key, [
                     text(key.name()),
                     text(key.raw(&value)),
@@ -195,10 +197,8 @@ impl Session {
                     text(key.description()),
                     text(key.raw(key.default_value())),
                     text(key.raw(reset)),
-                    key.bounds()
-                        .map_or(ScalarValue::NULL, |(min, _)| text(min.to_string())),
-                    key.bounds()
-                        .map_or(ScalarValue::NULL, |(_, max)| text(max.to_string())),
+                    min.map_or(ScalarValue::NULL, text),
+                    max.map_or(ScalarValue::NULL, text),
                     key.choices().map_or(ScalarValue::NULL, |choices| {
                         text(sql_types::postgres::encode_text_array(
                             choices.iter().map(|s| s.to_string()),
@@ -239,6 +239,15 @@ impl Session {
         use sql_error::{Diagnostic, SqlState};
         let mut options = Vec::new();
         for action in settings {
+            // Role has a dedicated identity stack. Parse its value here, but
+            // leave authorization to the routine's catalog snapshot.
+            if action.as_text().eq_ignore_ascii_case(b"role") {
+                options.retain(|(existing, _)| *existing != Key::Role);
+                if let Some(value) = self.parameter_input(Key::Role, action)? {
+                    options.push((Key::Role, value.to_string()));
+                }
+                continue;
+            }
             let name = if action.as_text().eq_ignore_ascii_case(b"seed") {
                 "seed"
             } else {
@@ -274,6 +283,15 @@ impl Session {
         key: Key,
         action: &parser::Node,
     ) -> error::Result<Option<variables::Value>> {
+        self.parameter_input_for(&self.settings, key, action)
+    }
+
+    pub(super) fn parameter_input_for(
+        &self,
+        settings: &variables::SessionSettings,
+        key: Key,
+        action: &parser::Node,
+    ) -> error::Result<Option<variables::Value>> {
         self.check_parameter_access(key)?;
         let nodes = parser::setting_assignments(action);
         if nodes
@@ -281,7 +299,7 @@ impl Session {
             .is_some_and(|n| n.kind() == parser::NodeKind::ParameterFromCurrent)
         {
             return Ok(Some(
-                self.parameter(key, &self.config.snapshot().effective)
+                Self::effective_parameter(key, &self.config.snapshot().effective, settings, self.active.as_ref())
                     .into_owned(),
             ));
         }
@@ -312,7 +330,7 @@ impl Session {
                 parts.push(name.to_owned());
             }
         }
-        Self::parse_parameter(&self.settings, key, &parts.join(", ")).map(Some)
+        Self::parse_parameter(settings, key, &parts.join(", ")).map(Some)
     }
 
     pub(super) fn parse_parameter(
@@ -347,13 +365,30 @@ impl Session {
     pub(super) fn alter_defaults(&mut self, node: &parser::Node) -> error::Result<&'static str> {
         let command = ::ddl::command::SessionDefaults::prepare(node, |action| {
             let key = Self::session_key(action.as_text())?;
-            Ok((key.name(), self.parameter_input(key, action)?.map(|value| value.to_string())))
+            let value = self.parameter_input(key, action)?.map(|value| {
+                // pg_db_role_setting preserves the spelling of validated
+                // boolean inputs. FROM CURRENT has no input token.
+                if let variables::Value::Bool(_) = value {
+                    if let [input] = parser::setting_assignments(action) {
+                        if input.kind() != parser::NodeKind::ParameterFromCurrent {
+                            return String::from_utf8_lossy(input.as_text()).into_owned();
+                        }
+                    }
+                    key.show(&value)
+                } else {
+                    value.to_string()
+                }
+            });
+            Ok((key.name(), value))
         })?;
         self.with_session_transaction(|session, tx| {
             if tx.is_read_only() {
                 return Err(error::transaction::Failure::ReadOnly.into());
             }
-            command.execute(&session.ddl_context(tx)?)
+            command.execute(&session.ddl_context(tx)?, |name| {
+                session.execution_settings().superuser()
+                    || Key::named(name.as_bytes()).is_some_and(|key| !key.superuser_only())
+            })
         })
     }
 }

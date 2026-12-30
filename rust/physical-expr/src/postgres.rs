@@ -56,6 +56,7 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
 }
 
 pub fn array_item_text(value: &ScalarValue, element: Oid) -> Result<String, Error> {
+    value.check_record_output()?;
     Ok(values::array::storage_text(value, element).map_err(sql_function::FunctionError::from)?)
 }
 

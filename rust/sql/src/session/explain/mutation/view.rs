@@ -134,7 +134,14 @@ pub(super) fn describe(
         )
     });
     let inner = Plan::view_scan(a, l, verbose, left, pushed, scanned);
-    let outer = Plan::view_scan(b, r, verbose, right, vec![], count(|m| (m.loops, m.probes)));
+    let outer = Plan::view_scan(
+        b,
+        r,
+        verbose,
+        right,
+        vec![],
+        count(|m| (m.loops, m.probes)),
+    );
     let selected = stats.as_ref().map_or(Runtime::NotRequested, |_| {
         let images = terms.images.get();
         Runtime::observed(

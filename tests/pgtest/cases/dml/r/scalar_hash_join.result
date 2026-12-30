@@ -1,0 +1,79 @@
+QUERY PLAN
+Result (actual rows=3.00 loops=1)
+  Filter: (((SubPlan expr_1).col1 = (SubPlan expr_2).col1) AND ((SubPlan expr_3).col1 < 10) AND ((SubPlan expr_4).col1 < 11) AND (a.label <> b.label))
+  Rows Removed by Filter: 17
+  ->  Hash Join (actual rows=20.00 loops=1)
+        Hash Cond: (a.k = (SubPlan expr_5).col1)
+        ->  Seq Scan on a (actual rows=5.00 loops=1)
+        ->  Hash (actual rows=6.00 loops=1)
+              ->  Result (actual rows=6.00 loops=1)
+                    ->  Seq Scan on b (actual rows=6.00 loops=1)
+                    SubPlan expr_5
+                      ->  Result (actual rows=0.83 loops=6)
+                            Filter: (b.k = 1)
+                            Rows Removed by Filter: 0
+  SubPlan expr_1
+    ->  Result (actual rows=1.00 loops=20)
+  SubPlan expr_2
+    ->  Result (actual rows=1.00 loops=20)
+  SubPlan expr_3
+    ->  Result (actual rows=1.00 loops=4)
+  SubPlan expr_4
+    ->  Result (actual rows=1.00 loops=4)
+label	label
+one	other
+two	one
+two	other
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: ((a.k = (SubPlan expr_1).col1) AND ((SubPlan expr_2).col1 = 6))
+        ->  Nested Loop
+              ->  Seq Scan on a
+              ->  Seq Scan on b
+        SubPlan expr_1
+          ->  Result
+        SubPlan expr_2
+          ->  Result
+count
+4
+count
+7
+currval
+30
+label	label
+one	other
+two	one
+two	other
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+count
+0
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: ((SubPlan expr_1).col1 > 0)
+        ->  Nested Loop
+              ->  Seq Scan on a
+              ->  Index Scan using b_pkey on b
+                    Index Cond: (k = a.k)
+        SubPlan expr_1
+          ->  Result
+count
+31

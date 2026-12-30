@@ -68,10 +68,19 @@ SELECT * FROM pred_tab t1
 
 -- Ensure the IS_NOT_NULL qual is not ignored when columns are made nullable
 -- by an outer join
+INSERT INTO pred_tab VALUES (1, 4, 1), (2, NULL, 2);
+SELECT plan ~ $re$Join Filter: [^\n]*t2[.]a IS NOT NULL$re$
+   AND plan ~ $re$t1[.]a = t2[.]a$re$ AS nullable_full_join
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM pred_tab t1
     FULL JOIN pred_tab t2 ON t1.a = t2.a
-    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL;
+    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL
+$plan$) AS plan) p;
+SELECT t1.a, t2.a, t3.a FROM pred_tab t1
+    FULL JOIN (SELECT * FROM pred_tab WHERE a = 1) t2 ON t1.a = t2.a
+    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL
+    ORDER BY t1.a, t2.a, t3.a;
 
 -- Ensure the IS_NULL qual is reduced to constant-FALSE, since a) it's on a NOT
 -- NULL column, and b) its Var is not nullable by any outer joins
@@ -81,10 +90,18 @@ SELECT * FROM pred_tab t1
 
 -- Ensure the IS_NULL qual is not reduced to constant-FALSE when the column is
 -- nullable by an outer join
+SELECT plan ~ $re$Join Filter: [^\n]*t2[.]a IS NULL$re$
+   AND plan ~ $re$t1[.]a = 1$re$ AS nullable_left_join
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON t1.a = 1
-    LEFT JOIN pred_tab t3 ON t2.a IS NULL;
+    LEFT JOIN pred_tab t3 ON t2.a IS NULL
+$plan$) AS plan) p;
+SELECT t1.a, t2.a, t3.a FROM pred_tab t1
+    LEFT JOIN (SELECT * FROM pred_tab WHERE a = 1) t2 ON t1.a = 1
+    LEFT JOIN pred_tab t3 ON t2.a IS NULL
+    ORDER BY t1.a, t2.a, t3.a;
 
 --
 -- Tests for OR clauses in join clauses
@@ -97,10 +114,18 @@ SELECT * FROM pred_tab t1
 
 -- Ensure the NullTest is not ignored when the column is nullable by an outer
 -- join
+SELECT plan ~ $re$Join Filter: [^\n]*t2[.]a IS NOT NULL[^\n]* OR [^\n]*t2[.]b = 1$re$
+   AND plan ~ $re$t1[.]a = t2[.]a$re$ AS nullable_full_or
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM pred_tab t1
     FULL JOIN pred_tab t2 ON t1.a = t2.a
-    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL OR t2.b = 1;
+    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL OR t2.b = 1
+$plan$) AS plan) p;
+SELECT t1.a, t2.a, t3.a FROM pred_tab t1
+    FULL JOIN (SELECT * FROM pred_tab WHERE a = 1) t2 ON t1.a = t2.a
+    LEFT JOIN pred_tab t3 ON t2.a IS NOT NULL OR t2.b = 1
+    ORDER BY t1.a, t2.a, t3.a;
 
 -- Ensure the OR clause is reduced to constant-FALSE when all OR branches are
 -- provably false
@@ -110,28 +135,55 @@ SELECT * FROM pred_tab t1
 
 -- Ensure the OR clause is not reduced to constant-FALSE when a column is
 -- made nullable from an outer join
+SELECT plan ~ $re$Join Filter: [^\n]*t2[.]a IS NULL[^\n]* OR [^\n]*t2[.]c IS NULL$re$
+   AND plan ~ $re$t1[.]a = 1$re$ AS nullable_left_or
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON t1.a = 1
-    LEFT JOIN pred_tab t3 ON t2.a IS NULL OR t2.c IS NULL;
+    LEFT JOIN pred_tab t3 ON t2.a IS NULL OR t2.c IS NULL
+$plan$) AS plan) p;
+SELECT t1.a, t2.a, t3.a FROM pred_tab t1
+    LEFT JOIN (SELECT * FROM pred_tab WHERE a = 1) t2 ON t1.a = 1
+    LEFT JOIN pred_tab t3 ON t2.a IS NULL OR t2.c IS NULL
+    ORDER BY t1.a, t2.a, t3.a;
 
 --
 -- Tests for NullTest reduction in EXISTS sublink
 --
 
--- Ensure the IS_NOT_NULL qual is ignored
+-- Keep the correlated predicate even when the null check is redundant.
+SELECT plan ~ $re$Left Join$re$
+   AND plan ~ $re$t1[.]a = (t3[.])?a$re$ AS correlated_exists
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON EXISTS
         (SELECT 1 FROM pred_tab t3, pred_tab t4, pred_tab t5, pred_tab t6
-         WHERE t1.a = t3.a AND t6.a IS NOT NULL);
+         WHERE t1.a = t3.a AND t6.a IS NOT NULL)
+$plan$) AS plan) p;
+SELECT t1.a, t2.a FROM pred_tab t1
+    LEFT JOIN pred_tab t2 ON EXISTS
+        (SELECT 1 FROM pred_tab t3, pred_tab t4, pred_tab t5, pred_tab t6
+         WHERE t1.a = t3.a AND t6.a IS NOT NULL AND t3.a = 1)
+    ORDER BY t1.a, t2.a;
 
--- Ensure the IS_NULL qual is reduced to constant-FALSE
-EXPLAIN (COSTS OFF)
+-- The correlated EXISTS must never admit a NULL in a NOT NULL column.
+SELECT plan ~ $re$Left Join$re$
+   AND plan ~ $re$actual rows=2([.]0+)? loops=1$re$
+   AND plan ~ $re$(One-Time Filter: false|t6[.]a IS NULL)$re$ AS no_exists_match
+FROM (SELECT core_plan($plan$
+EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS OFF, COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON EXISTS
         (SELECT 1 FROM pred_tab t3, pred_tab t4, pred_tab t5, pred_tab t6
-         WHERE t1.a = t3.a AND t6.a IS NULL);
+         WHERE t1.a = t3.a AND t6.a IS NULL)
+$plan$) AS plan) p;
+SELECT t1.a, t2.a FROM pred_tab t1
+    LEFT JOIN pred_tab t2 ON EXISTS
+        (SELECT 1 FROM pred_tab t3, pred_tab t4, pred_tab t5, pred_tab t6
+         WHERE t1.a = t3.a AND t6.a IS NULL)
+    ORDER BY t1.a;
 
 DROP TABLE pred_tab;
 
@@ -142,8 +194,17 @@ CREATE TABLE pred_child () INHERITS (pred_parent);
 ALTER TABLE ONLY pred_parent ALTER a SET NOT NULL;
 
 -- Ensure that the scan on pred_child contains the IS NOT NULL qual.
+SELECT plan ~ $re$pred_child$re$
+   AND plan ~ $re$Filter: .*a IS NOT NULL$re$ AS nullable_child
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT * FROM pred_parent WHERE a IS NOT NULL;
+SELECT * FROM pred_parent WHERE a IS NOT NULL
+$plan$) AS plan) p;
+INSERT INTO pred_parent VALUES (1);
+INSERT INTO pred_child VALUES (2), (NULL);
+SELECT * FROM pred_parent WHERE a IS NOT NULL ORDER BY a;
+SELECT * FROM pred_parent WHERE a IS NULL;
+DELETE FROM pred_child WHERE a IS NULL;
 
 -- Ensure we only scan pred_child and not pred_parent
 EXPLAIN (COSTS OFF)
@@ -152,9 +213,16 @@ SELECT * FROM pred_parent WHERE a IS NULL;
 ALTER TABLE pred_parent ALTER a DROP NOT NULL;
 ALTER TABLE pred_child ALTER a SET NOT NULL;
 
--- Ensure the IS NOT NULL qual is removed from the pred_child scan.
+-- After swapping constraints, preserve the filter on nullable parent rows.
+SELECT plan ~ $re$pred_parent$re$
+   AND plan ~ $re$Filter: .*a IS NOT NULL$re$ AS nullable_parent
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT * FROM pred_parent WHERE a IS NOT NULL;
+SELECT * FROM pred_parent WHERE a IS NOT NULL
+$plan$) AS plan) p;
+INSERT INTO pred_parent VALUES (NULL);
+SELECT * FROM pred_parent WHERE a IS NOT NULL ORDER BY a;
+SELECT * FROM pred_parent WHERE a IS NULL;
 
 -- Ensure we only scan pred_parent and not pred_child
 EXPLAIN (COSTS OFF)
@@ -176,11 +244,16 @@ ANALYZE pred_tab;
 ANALYZE pred_tab_notnull;
 
 -- Ensure the IS_NOT_NULL qual is not reduced to constant true and removed
-EXPLAIN (COSTS OFF)
+SELECT plan ~ $re$t2[.]a = t3[.]a$re$
+   AND plan ~ $re$t3[.]b IS NOT NULL$re$
+   AND plan ~ $re$actual rows=6([.]0+)? loops=1$re$ AS match_nonnull
+FROM (SELECT core_plan($plan$
+EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS OFF, COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON TRUE
     LEFT JOIN pred_tab_notnull t3 ON t2.a = t3.a
-    LEFT JOIN pred_tab t4 ON t3.b IS NOT NULL;
+    LEFT JOIN pred_tab t4 ON t3.b IS NOT NULL
+$plan$) AS plan) p;
 
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON TRUE
@@ -188,11 +261,16 @@ SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t4 ON t3.b IS NOT NULL;
 
 -- Ensure the IS_NULL qual is not reduced to constant false
-EXPLAIN (COSTS OFF)
+SELECT plan ~ $re$t2[.]a = t3[.]a$re$
+   AND plan ~ $re$t3[.]b IS NULL[^\n]* AND [^\n]*t3[.]a IS NOT NULL$re$
+   AND plan ~ $re$actual rows=4([.]0+)? loops=1$re$ AS match_nullable
+FROM (SELECT core_plan($plan$
+EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS OFF, COSTS OFF)
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON TRUE
     LEFT JOIN pred_tab_notnull t3 ON t2.a = t3.a
-    LEFT JOIN pred_tab t4 ON t3.b IS NULL AND t3.a IS NOT NULL;
+    LEFT JOIN pred_tab t4 ON t3.b IS NULL AND t3.a IS NOT NULL
+$plan$) AS plan) p;
 
 SELECT * FROM pred_tab t1
     LEFT JOIN pred_tab t2 ON TRUE
@@ -210,12 +288,30 @@ CREATE TABLE pred_tab2 (a int, b int,
 
 SET constraint_exclusion TO ON;
 
--- Ensure that we get a dummy plan
-EXPLAIN (COSTS OFF)
-SELECT * FROM pred_tab1, pred_tab2 WHERE pred_tab2.a IS NULL;
+-- The check constraint rules out every row.
+INSERT INTO pred_tab1 VALUES (1, NULL), (2, 3);
+INSERT INTO pred_tab2 VALUES (10, 1);
+SELECT plan ~ $re$actual rows=0([.]0+)? loops=1$re$
+   AND plan ~ $re$(One-Time Filter: false|pred_tab2[.]a IS NULL)$re$ AS check_nonnull
+FROM (SELECT core_plan($plan$
+EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS OFF, COSTS OFF)
+SELECT * FROM pred_tab1, pred_tab2 WHERE pred_tab2.a IS NULL
+$plan$) AS plan) p;
 
--- Ensure that we get a dummy plan
-EXPLAIN (COSTS OFF)
+-- The check constraint rules out every row.
+SELECT plan ~ $re$actual rows=0([.]0+)? loops=1$re$
+   AND plan ~ $re$(One-Time Filter: false|pred_tab1[.]b < 2)$re$ AS check_range
+FROM (SELECT core_plan($plan$
+EXPLAIN (ANALYZE, TIMING OFF, SUMMARY OFF, BUFFERS OFF, COSTS OFF)
+SELECT * FROM pred_tab2, pred_tab1 WHERE pred_tab1.a IS NULL OR pred_tab1.b < 2
+$plan$) AS plan) p;
+-- The result must also be empty with constraint exclusion disabled.
+SET constraint_exclusion TO OFF;
+SELECT * FROM pred_tab1, pred_tab2 WHERE pred_tab2.a IS NULL;
+SELECT * FROM pred_tab2, pred_tab1 WHERE pred_tab1.a IS NULL OR pred_tab1.b < 2;
+ALTER TABLE pred_tab1 ALTER COLUMN a DROP NOT NULL;
+INSERT INTO pred_tab1 VALUES (NULL, 1);
+SET constraint_exclusion TO ON;
 SELECT * FROM pred_tab2, pred_tab1 WHERE pred_tab1.a IS NULL OR pred_tab1.b < 2;
 
 RESET constraint_exclusion;
@@ -235,8 +331,12 @@ SELECT * FROM pred_tab WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE
 SELECT * FROM pred_tab WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE;
 
 -- Ensure that index pred_tab_pred_idx is used
+SELECT plan ~ $re$Index Scan using pred_tab_pred_idx on pred_tab$re$
+   AND plan ~ $re$Index Cond: \(a (< 3|<= 2)\)$re$ AS partial_index_bound
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT * FROM pred_tab WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL;
+SELECT * FROM pred_tab WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL
+$plan$) AS plan) p;
 SELECT * FROM pred_tab WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL;
 
 DROP TABLE pred_tab;
@@ -344,14 +444,23 @@ SELECT id FROM dist_tab WHERE val_nn IS NOT DISTINCT FROM 10;
 RESET enable_seqscan;
 
 -- Ensure that the predicate is preserved as "IS DISTINCT FROM"
+SELECT plan ~ $re$Filter: .*val_null (IS DISTINCT FROM|<=>) 20$re$ AS distinct_including_null
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT id FROM dist_tab WHERE val_null IS DISTINCT FROM 20;
+SELECT id FROM dist_tab WHERE val_null IS DISTINCT FROM 20
+$plan$) AS plan) p;
 SELECT id FROM dist_tab WHERE val_null IS DISTINCT FROM 20;
 
 -- Safety check for rowtypes
--- Ensure that the predicate is converted to an inequality operator
+-- Preserve comparisons of composite values with NULL fields.
+SELECT plan ~ $re$Filter: .*row_nn (<>|<=>)$re$
+   AND plan ~ $re$\(1,5\)$re$ AS composite_distinct
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT id FROM dist_tab WHERE row_nn IS DISTINCT FROM ROW(1, 5)::dist_row_t;
+SELECT id FROM dist_tab WHERE row_nn IS DISTINCT FROM ROW(1, 5)::dist_row_t
+$plan$) AS plan) p;
+SELECT ROW(1, 5)::dist_row_t IS DISTINCT FROM ROW(1, 5)::dist_row_t AS same_pair,
+       ROW(1, NULL)::dist_row_t IS DISTINCT FROM ROW(1, NULL)::dist_row_t AS same_nulls;
 -- ... and that all 3 rows are returned
 SELECT id FROM dist_tab WHERE row_nn IS DISTINCT FROM ROW(1, 5)::dist_row_t;
 
@@ -377,15 +486,23 @@ SELECT id FROM dist_tab WHERE val_null IS NOT DISTINCT FROM NULL::INT;
 -- The predicate is converted to IS NOT NULL, and get_rule_expr prints it as IS
 -- DISTINCT FROM because argisrow is false, indicating that we're applying a
 -- scalar test
+SELECT plan ~ $re$ROW[(]val_null, val_null[)] (IS DISTINCT FROM|<=>) NULL$re$ AS constructed_row
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT id FROM dist_tab WHERE (val_null, val_null) IS DISTINCT FROM NULL::RECORD;
+SELECT id FROM dist_tab WHERE (val_null, val_null) IS DISTINCT FROM NULL::RECORD
+$plan$) AS plan) p;
 SELECT id FROM dist_tab WHERE (val_null, val_null) IS DISTINCT FROM NULL::RECORD;
 
 -- The predicate is converted to IS NULL, and get_rule_expr prints it as IS NOT
 -- DISTINCT FROM because argisrow is false, indicating that we're applying a
 -- scalar test
+SELECT plan ~ $re$ROW[(]val_null, val_null[)] (IS NOT DISTINCT FROM|<=>) NULL$re$ AS constructed_row
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT id FROM dist_tab WHERE (val_null, val_null) IS NOT DISTINCT FROM NULL::RECORD;
+SELECT id FROM dist_tab WHERE (val_null, val_null) IS NOT DISTINCT FROM NULL::RECORD
+$plan$) AS plan) p;
+SELECT ROW(NULL::int, NULL::int) IS DISTINCT FROM NULL::record AS present_row,
+       NULL::record IS NOT DISTINCT FROM NULL::record AS absent_row;
 SELECT id FROM dist_tab WHERE (val_null, val_null) IS NOT DISTINCT FROM NULL::RECORD;
 
 DROP TABLE dist_tab;
@@ -439,8 +556,12 @@ SELECT id FROM bool_tab WHERE flag_nn IS NOT TRUE;
 RESET enable_seqscan;
 
 -- Ensure that the predicate is preserved as a BooleanTest
+SELECT plan ~ $re$flag_null IS (UNKNOWN|NULL)$re$ AS boolean_unknown
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
-SELECT id FROM bool_tab WHERE flag_null IS UNKNOWN;
+SELECT id FROM bool_tab WHERE flag_null IS UNKNOWN
+$plan$) AS plan) p;
+INSERT INTO bool_tab VALUES (3, false, false);
 SELECT id FROM bool_tab WHERE flag_null IS UNKNOWN;
 
 DROP TABLE bool_tab;

@@ -497,6 +497,49 @@ impl TabletRead {
         Ok(complete.then_some(rows))
     }
 
+    /// Prove a row bound for an optional plan without merging version chains.
+    /// A visible row needs either an uncovered resident image or a physical
+    /// record. Counting every disk version (even a delete) can only overcount.
+    pub fn rows_at_most(&self, limit: usize) -> Result<bool, Error> {
+        // Reject a large or fragmented root before reading any data blocks.
+        let mut blocks = 64usize;
+        let mut bytes = blocks as u64 * TABLE_BLOCK_BYTES;
+        for table in &self.pin.physical.tables {
+            if table.macroblock_count() > blocks || table.reference().length.get() > bytes {
+                return Ok(false);
+            }
+            blocks -= table.macroblock_count();
+            let Some(left) = bytes.checked_sub(table.encoded_bytes()) else { return Ok(false) };
+            bytes = left;
+        }
+
+        // Charge all resident versions against the work limit, even those
+        // already covered by a flush. Only uncovered rows add to the bound.
+        let range = ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: false, limit,
+        };
+        let (resident, complete) = self.pin.overlay.bounded_uncovered_rows(range, limit)
+            .map_err(Error::transaction)?;
+        if !complete { return Ok(false); }
+        let mut remaining = limit - resident;
+        let mut scratch = Vec::new();
+        for table in &self.pin.physical.tables {
+            // Each macroblock contains at least one physical version.
+            if table.macroblock_count() > remaining { return Ok(false); }
+            for index in 0..table.macroblock_count() {
+                let data = table.read_macroblock(index).map_err(Error::sstable)?;
+                let block = data.open().map_err(Error::sstable)?;
+                for position in 0..block.microblock_count() {
+                    let micro = block.projected(position, &mut scratch, Some(&[0]))
+                        .map_err(|error| Error::sstable(error.into()))?;
+                    let Some(left) = remaining.checked_sub(micro.row_count()) else { return Ok(false) };
+                    remaining = left;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Return a lower bound when the visible-row budget is exhausted.
     pub fn count_range_rows(
         &self,
@@ -1159,9 +1202,10 @@ impl TabletStore {
         insert: impl FnOnce(transaction::InsertBase<'_>) -> R,
     ) -> Result<R, Error> {
         let read = self.pin_read(tablet, snapshot)?;
-        let version = snapshot.version();
-        let rows = Self::probe_insert_rows(mutations, |key| read.physical_row(key, version))?;
-        Ok(insert(read.pin.physical.insert_base(version, &rows)))
+        let rows = Self::probe_insert_rows(mutations, |key| read.physical_row(key, read.version))?;
+        // Private keys affect presence, not coverage of committed history.
+        // Admission still checks the original statement snapshot.
+        Ok(insert(read.pin.physical.insert_base(snapshot.version(), &rows)))
     }
 
     fn probe_insert_rows(
@@ -1242,10 +1286,11 @@ impl TabletStore {
                         (physical, metadata) = pin()?;
                         continue;
                     }
+                    let version = physical.read_version(snapshot);
                     return Ok((TabletRead {
                         columns: None,
                         pin: Arc::new(ReadPin { physical, overlay }),
-                        version: snapshot.version(),
+                        version,
                     }, metadata));
                 }
                 Err(Error::Transaction(error))
@@ -1332,10 +1377,28 @@ impl TabletView {
         &self,
         snapshot: &transaction::Snapshot,
     ) -> Result<transaction::PhysicalReadLease, Error> {
+        if matches!(self.backfill, Some(Backfill::Published(version)) if snapshot.version() < version.get()) {
+            return Err(Error::transaction(error::transaction::Failure::StaleWrite.into()));
+        }
         self.check_history(snapshot.version())?;
         snapshot
             .pin_physical(self.tablet, self.coverage)
             .map_err(Error::transaction)
+    }
+
+    // A locked build has checked the source against the owner's fixed
+    // snapshot. Its private runs carry the later marker SCN. Read exactly
+    // that baseline in this tablet, leaving the MVCC overlay unchanged.
+    fn read_version(&self, snapshot: &transaction::Snapshot) -> u64 {
+        if let Some(Backfill::Ready(version)) = self.backfill {
+            let base = backfill_log::Baseline { tablet: self.tablet, version };
+            if snapshot.version() < version.get() && snapshot.owns_storage_effect(transaction::StorageEffect {
+                kind: effects::FINISH_BACKFILL, payload: &base.encode(),
+            }) {
+                return version.get();
+            }
+        }
+        snapshot.version()
     }
 
     fn insert_base<'a>(&self, version: u64, rows: &'a [transaction::BaseRow]) -> transaction::InsertBase<'a> {

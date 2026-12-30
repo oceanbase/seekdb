@@ -147,6 +147,7 @@ instant
 2024-01-01 00:00:00+00
 id	bound_at	supplied
 1	2024-02-01 00:00:00+00	2024-01-31 16:00:00+00
+3	2024-02-01 00:00:00+00	2024-01-31 16:00:00+00
 after_retries
 0
 id	bound_at	supplied
@@ -175,6 +176,12 @@ NULL
 infinity
 day
 2024-02-01
+NULL
+next_day
+2024-02-02
+shifted
+2024-02-03
+NULL
 NULL
 local_time
 2024-02-01 08:00:00

@@ -1,0 +1,77 @@
+enable_parallel_append
+on
+enable_parallel_append
+off
+QUERY PLAN
+Finalize GroupAggregate
+  Group Key: pa.b
+  ->  Sort
+        Sort Key: pa.b
+        ->  Append
+              ->  Partial HashAggregate
+                    Group Key: pa.b
+                    ->  Seq Scan on pa1 pa
+              ->  Partial HashAggregate
+                    Group Key: pa_1.b
+                    ->  Seq Scan on pa2 pa_1
+b	sum
+0	500
+1	1000
+QUERY PLAN
+Append
+  ->  GroupAggregate
+        Group Key: pa.a
+        ->  Sort
+              Sort Key: pa.a, pa.b
+              ->  Seq Scan on pa1 pa
+  ->  GroupAggregate
+        Group Key: pa_1.a
+        ->  Sort
+              Sort Key: pa_1.a, pa_1.b
+              ->  Seq Scan on pa2 pa_1
+QUERY PLAN
+Append
+  ->  Finalize GroupAggregate
+        Group Key: pa.a
+        ->  Gather Merge
+              Workers Planned: 2
+              ->  Sort
+                    Sort Key: pa.a
+                    ->  Partial HashAggregate
+                          Group Key: pa.a
+                          ->  Parallel Seq Scan on pa1 pa
+  ->  Finalize GroupAggregate
+        Group Key: pa_1.a
+        ->  Gather Merge
+              Workers Planned: 2
+              ->  Sort
+                    Sort Key: pa_1.a
+                    ->  Partial HashAggregate
+                          Group Key: pa_1.a
+                          ->  Parallel Seq Scan on pa2 pa_1
+a	sum
+0	0
+1	250
+2	0
+3	250
+enable_parallel_append
+on
+QUERY PLAN
+Finalize GroupAggregate
+  Group Key: pa.b
+  ->  Gather Merge
+        Workers Planned: 2
+        ->  Sort
+              Sort Key: pa.b
+              ->  Partial HashAggregate
+                    Group Key: pa.b
+                    ->  Parallel Append
+                          ->  Seq Scan on pa1 pa
+                          ->  Seq Scan on pa2 pa_1
+b	sum
+0	500
+1	1000
+enable_parallel_append
+off
+enable_parallel_append
+on

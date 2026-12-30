@@ -1,0 +1,68 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE feed(id integer PRIMARY KEY);
+INSERT INTO feed VALUES (1), (2);
+-- Sort the expanded values. No pair is needed if the whole set is empty.
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT unnest(ARRAY[]::integer[]) + 1 AS pathkey
+FROM feed a JOIN feed b ON true ORDER BY pathkey;
+SELECT unnest(ARRAY[]::integer[]) + 1 AS pathkey
+FROM feed a JOIN feed b ON true ORDER BY pathkey;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT unnest(ARRAY[4,1]) + 1 AS pathkey
+FROM feed a JOIN feed b ON true ORDER BY pathkey;
+SELECT unnest(ARRAY[4,1]) + 1 AS pathkey
+FROM feed a JOIN feed b ON true ORDER BY pathkey;
+-- A scalar column cannot keep a pair of empty sibling sets alive.
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT id, unnest('{}'::int[]) AS item, unnest(NULL::text[]) AS label FROM feed;
+SELECT pg_typeof((SELECT unnest(ARRAY[]::int[]) FROM feed)) AS item_type;
+-- Sibling SRFs are padded to the longest result, including a real NULL element.
+SELECT id, unnest(ARRAY[]::text[]) AS empty_label, unnest(ARRAY[NULL::int,id]) AS item
+FROM feed ORDER BY id, item;
+-- A parameter can change between executions of the same plan.
+SET LOCAL plan_cache_mode = force_generic_plan;
+PREPARE expand(int[]) AS SELECT unnest($1) AS item FROM feed ORDER BY item;
+EXECUTE expand(ARRAY[]::int[]);
+EXECUTE expand(ARRAY[3,1]);
+DEALLOCATE expand;
+-- An exhausted SRF still evaluates scalar siblings for every input row.
+CREATE TEMP SEQUENCE calls;
+SELECT nextval('calls') AS n, unnest(ARRAY[]::int[]) AS item FROM feed;
+SELECT currval('calls');
+SELECT unnest(ARRAY[]::int[]) AS item FROM feed WHERE nextval('calls') > 0;
+SELECT currval('calls');
+WITH added AS (INSERT INTO feed VALUES (3) RETURNING id)
+SELECT unnest(ARRAY[]::int[]) AS item FROM feed;
+SELECT id FROM feed ORDER BY id;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT unnest(ARRAY[]::int[]) AS item FROM (SELECT id FROM feed FOR UPDATE) locked;
+-- Row policies are evaluated by the scan, even without an explicit filter.
+CREATE ROLE feed_reader;
+CREATE TABLE protected_feed (x int);
+INSERT INTO protected_feed VALUES (0);
+ALTER TABLE protected_feed ENABLE ROW LEVEL SECURITY;
+CREATE POLICY visible_rows ON protected_feed FOR SELECT USING (1/x > 0);
+GRANT SELECT ON feed, protected_feed TO feed_reader;
+SET ROLE feed_reader;
+SAVEPOINT before_policy;
+--error 22012
+SELECT unnest(ARRAY[]::int[]) FROM protected_feed;
+ROLLBACK TO before_policy;
+--error 22012
+SELECT unnest(ARRAY[]::int[]) FROM feed CROSS JOIN protected_feed;
+ROLLBACK TO before_policy;
+--error 22012
+SELECT unnest(ARRAY[]::int[]) FROM protected_feed CROSS JOIN feed;
+ROLLBACK TO before_policy;
+RESET ROLE;
+SAVEPOINT before_error;
+--error 22012
+SELECT 1/(id-1), unnest(ARRAY[]::int[]) FROM feed;
+ROLLBACK TO before_error;
+--error 22P02
+SELECT unnest(ARRAY[]::int[]), unnest('[2]={1}'::int[]) FROM feed;
+ROLLBACK TO before_error;
+--error 22012
+SELECT unnest(ARRAY[]::int[]) FROM feed a JOIN feed b ON 1/(a.id-b.id)>0;
+ROLLBACK;

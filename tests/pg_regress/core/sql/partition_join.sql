@@ -30,8 +30,12 @@ CREATE INDEX iprt2_p3_b on prt2_p3(b);
 ANALYZE prt2;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan LIKE '%Sort Key: t1.a%' AS ordered,
+       plan LIKE '%Filter: (b = 0)%' AS filtered
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- inner join with partially-redundant join clauses
@@ -39,71 +43,103 @@ SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b =
 -- merge join is the cheapest plan, and we want to test a partitionwise join)
 BEGIN;
 SET LOCAL enable_mergejoin = false;
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.a AND t1.a = t2.b ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan NOT LIKE '%Merge Join%' AS merge_disabled
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.a AND t1.a = t2.b ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.a AND t1.a = t2.b ORDER BY t1.a, t2.b;
 COMMIT;
 
 -- left outer join, 3-way
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join,
+       plan LIKE '%Left Join%Left Join%' AS both_outer
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT COUNT(*) FROM prt1 t1
   LEFT JOIN prt1 t2 ON t1.a = t2.a
-  LEFT JOIN prt1 t3 ON t2.a = t3.a;
+  LEFT JOIN prt1 t3 ON t2.a = t3.a$plan$) AS plan) AS p;
 SELECT COUNT(*) FROM prt1 t1
   LEFT JOIN prt1 t2 ON t1.a = t2.a
   LEFT JOIN prt1 t3 ON t2.a = t3.a;
 
 -- left outer join, with whole-row reference; partitionwise join does not apply
-EXPLAIN (COSTS OFF)
-SELECT t1, t2 FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1, t2 FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1, t2 FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- right outer join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join,
+       plan LIKE '%iprt1_p3_a on prt1_p3%Index Cond: (a = t2%.b)%' AS parameterized
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
 
 -- full outer join, with placeholder vars
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
 
 -- Join with pruned partitions from joining relations
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a < 450 AND t2.b > 250 AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan NOT LIKE '%Append%' AS single_pair
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a < 450 AND t2.b > 250 AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a < 450 AND t2.b > 250 AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- Currently we can't do partitioned join if nullable-side partitions are pruned
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       (plan LIKE '%Left Join%Append%' OR plan LIKE '%Right Join%Append%') AS outer_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- Currently we can't do partitioned join if nullable-side partitions are pruned
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 FULL JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 OR t2.a = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 FULL JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 OR t2.a = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a < 450) t1 FULL JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 OR t2.a = 0 ORDER BY t1.a, t2.b;
 
 -- Semi-join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t2.b FROM prt2 t2 WHERE t2.a = 0) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t2.b FROM prt2 t2 WHERE t2.a = 0) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t2.b FROM prt2 t2 WHERE t2.a = 0) AND t1.b = 0 ORDER BY t1.a;
 
 -- Anti-join with aggregates
-EXPLAIN (COSTS OFF)
-SELECT sum(t1.a), avg(t1.a), sum(t1.b), avg(t1.b) FROM prt1 t1 WHERE NOT EXISTS (SELECT 1 FROM prt2 t2 WHERE t1.a = t2.b);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT sum(t1.a), avg(t1.a), sum(t1.b), avg(t1.b) FROM prt1 t1 WHERE NOT EXISTS (SELECT 1 FROM prt2 t2 WHERE t1.a = t2.b)$plan$) AS plan) AS p;
 SELECT sum(t1.a), avg(t1.a), sum(t1.b), avg(t1.b) FROM prt1 t1 WHERE NOT EXISTS (SELECT 1 FROM prt2 t2 WHERE t1.a = t2.b);
 
 -- lateral reference
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join,
+       plan LIKE '%Index Cond: (a = t1%.a)%Index Cond: (b = t2%.a)%' AS probe_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT * FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
-			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a;
+			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT * FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
 			  ON t1.a = ss.t2a WHERE t1.b = 0 ORDER BY t1.a;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Left Join%Append%' AS global_join,
+       plan LIKE '%COALESCE(t2.b, 0)%' AS fallback
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
+			  (SELECT t2.a AS t2a, t3.a AS t3a, t2.b t2b, t2.c t2c, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
+			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a$plan$) AS plan) AS p;
+SELECT t1.a, ss.t2a, ss.t2c, ss.least FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t3.a AS t3a, t2.b t2b, t2.c t2c, least(t1.a,t2.a,t3.b) FROM prt1 t2 JOIN prt2 t3 ON (t2.a = t3.b)) ss
 			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a;
 SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
@@ -111,18 +147,24 @@ SELECT t1.a, ss.t2a, ss.t2c FROM prt1 t1 LEFT JOIN LATERAL
 			  ON t1.c = ss.t2c WHERE (t1.b + coalesce(ss.t2b, 0)) = 0 ORDER BY t1.a;
 
 -- lateral reference in scan's restriction clauses
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join,
+       plan LIKE '%Index Cond: (b = t1%.a)%' AS parameterized
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.a;
+			  ON t1.a = s.b WHERE s.t1b = s.a$plan$) AS plan) AS p;
 SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
 			  ON t1.a = s.b WHERE s.t1b = s.a;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join,
+       plan LIKE '%Index Cond: (b = t1%.a)%' AS parameterized
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
-			  ON t1.a = s.b WHERE s.t1b = s.b;
+			  ON t1.a = s.b WHERE s.t1b = s.b$plan$) AS plan) AS p;
 SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2 t2) s
 			  ON t1.a = s.b WHERE s.t1b = s.b;
@@ -131,10 +173,13 @@ SELECT count(*) FROM prt1 t1 LEFT JOIN LATERAL
 SET enable_partitionwise_aggregate TO true;
 SET enable_hashjoin TO false;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Merge Full Join%' AS local_join,
+       plan LIKE '%Group Key:%COALESCE(prt1.a, p2.a)%COALESCE(prt1.b, p2.b)%Sort Key:%COALESCE(prt1.a, p2.a)%COALESCE(prt1.b, p2.b)%' AS coalesced_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
   WHERE a BETWEEN 490 AND 510
-  GROUP BY 1, 2 ORDER BY 1, 2;
+  GROUP BY 1, 2 ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT a, b FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b)
   WHERE a BETWEEN 490 AND 510
   GROUP BY 1, 2 ORDER BY 1, 2;
@@ -146,13 +191,32 @@ RESET enable_hashjoin;
 SET enable_hashjoin TO false;
 SET enable_mergejoin TO false;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join,
+       plan LIKE '%Index Cond: (a = prt2%.b)%' AS parameterized,
+       plan LIKE '%COALESCE(prt2%.c, ''x''%' AS fallback
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN
+  (SELECT b, COALESCE(c, 'x') AS c FROM prt2 WHERE a = 0) t2 ON t1.a = t2.b
+  WHERE t1.c = t2.c ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN
   (SELECT b, COALESCE(c, 'x') AS c FROM prt2 WHERE a = 0) t2 ON t1.a = t2.b
   WHERE t1.c = t2.c ORDER BY t1.a, t2.b;
+
+-- Recheck repeated a values with each new c, including the fallback.
+BEGIN;
+CREATE INDEX ON prt1 (c, a);
+INSERT INTO prt1 VALUES (2, 0, 'x'), (252, 0, 'x'), (502, 0, 'x');
+INSERT INTO prt2 VALUES (0, 2, NULL), (0, 2, '0002'), (0, 252, '0252'), (0, 502, NULL);
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN
   (SELECT b, COALESCE(c, 'x') AS c FROM prt2 WHERE a = 0) t2 ON t1.a = t2.b
-  WHERE t1.c = t2.c ORDER BY t1.a, t2.b;
+  WHERE t1.c = t2.c AND t1.a IN (2, 252, 502) ORDER BY t1.a, t1.c;
+-- Probe the same (c, a) key using a fresh lateral parameter in each range.
+SELECT t2.b, t2.c, hit.c FROM prt2 t2 CROSS JOIN LATERAL (
+  SELECT t1.c FROM prt1 t1
+  WHERE t1.a = t2.b AND t1.c = COALESCE(t2.c, 'x') OFFSET 0
+) hit WHERE t2.b IN (2, 252, 502) AND t2.a = 0 ORDER BY t2.b, t2.c;
+ROLLBACK;
 
 -- same, with the PlaceHolderVar needed by a parameterized child join nested
 -- inside the child join that supplies the parameter
@@ -172,25 +236,41 @@ INSERT INTO prt4 SELECT lb + i / 5, i % 25, to_char(i % 5, 'FM0000') FROM genera
 CREATE INDEX iprt4_c_a ON prt4(c, a);
 ANALYZE prt4;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%COALESCE(t3%.c, t4%.c)%' AS key_fallback,
+       plan LIKE '%b = 0%' AS filtered
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
+  (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
+   WHERE t4.b = 0) t2 ON t1.a = t2.a
+  WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
   (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
    WHERE t4.b = 0) t2 ON t1.a = t2.a
   WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c;
-SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
-  (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
-   WHERE t4.b = 0) t2 ON t1.a = t2.a
-  WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c;
+
+-- Resolve a NULL in a child join before probing the (c, a) index.
+BEGIN;
+INSERT INTO prt3 VALUES (0, 0, NULL), (250, 0, NULL), (500, 0, NULL);
+INSERT INTO prt4 VALUES (250, 0, '0250'), (500, 0, '0500');
+SELECT t3.a, t3.c, t4.c, t1.c
+FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
+JOIN prt4 t1 ON t1.a = t3.a AND t1.c = COALESCE(t3.c, t4.c)
+WHERE t4.b = 0 ORDER BY t3.a, t3.c, t4.c, t1.c;
+ROLLBACK;
 
 RESET enable_hashjoin;
 RESET enable_mergejoin;
 
 -- bug with sorting a child join by an expression containing a PlaceHolderVar
 SET enable_seqscan TO false;
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Merge Join%' AS local_join,
+       plan LIKE '%Sort Key:%COALESCE(t2.a, t1.b) + 0%' AS sort_expression
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT s.x + 0 FROM prt1 t0 LEFT JOIN
   (SELECT t1.a, COALESCE(t2.a, t1.b) AS x FROM prt1 t1 JOIN prt2 t2 ON t1.a = t2.b) s
-  ON true WHERE s.a = s.x + 0 AND t0.a = 0 ORDER BY 1;
+  ON true WHERE s.a = s.x + 0 AND t0.a = 0 ORDER BY 1$plan$) AS plan) AS p;
 SELECT s.x + 0 FROM prt1 t0 LEFT JOIN
   (SELECT t1.a, COALESCE(t2.a, t1.b) AS x FROM prt1 t1 JOIN prt2 t2 ON t1.a = t2.b) s
   ON true WHERE s.a = s.x + 0 AND t0.a = 0 ORDER BY 1;
@@ -198,10 +278,13 @@ RESET enable_seqscan;
 
 -- bug with duplicate clauses for a parameterized child join, when an
 -- EquivalenceClass member references a rel outside the join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan LIKE '%COALESCE(t3.c,%t5.f1%' AS external_key
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT t1.a, t1.c, t3.c, t5.f1 FROM prt4 t1 JOIN prt3 t2 ON t1.a = t2.a
   JOIN prt1 t3 ON t2.a = t3.a, int4_tbl t5
-  WHERE t1.c = COALESCE(t3.c, t5.f1::text) AND t3.b = 0 ORDER BY t1.a, t5.f1;
+  WHERE t1.c = COALESCE(t3.c, t5.f1::text) AND t3.b = 0 ORDER BY t1.a, t5.f1$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t3.c, t5.f1 FROM prt4 t1 JOIN prt3 t2 ON t1.a = t2.a
   JOIN prt1 t3 ON t2.a = t3.a, int4_tbl t5
   WHERE t1.c = COALESCE(t3.c, t5.f1::text) AND t3.b = 0 ORDER BY t1.a, t5.f1;
@@ -209,21 +292,45 @@ SELECT t1.a, t1.c, t3.c, t5.f1 FROM prt4 t1 JOIN prt3 t2 ON t1.a = t2.a
 -- same, with the child joins built repeatedly by GEQO
 SET geqo_threshold = 2;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%COALESCE(t3%.c, t4%.c)%' AS key_fallback,
+       plan LIKE '%b = 0%' AS filtered
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
+  (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
+   WHERE t4.b = 0) t2 ON t1.a = t2.a
+  WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
   (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
    WHERE t4.b = 0) t2 ON t1.a = t2.a
   WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c;
-SELECT t1.a, t1.c, t2.a, t2.c FROM prt4 t1 LEFT JOIN
-  (SELECT t3.a, COALESCE(t3.c, t4.c) AS c FROM prt3 t3 JOIN prt1 t4 ON t3.a = t4.a
-   WHERE t4.b = 0) t2 ON t1.a = t2.a
-  WHERE t1.c = t2.c AND t2.a IS NOT NULL ORDER BY t1.a, t1.c;
+
+-- Rebuild a searchable four-way join at the lower GEQO threshold.
+SELECT t1.a, t1.c, count(*)
+FROM prt4 t1 JOIN prt3 t3 ON t1.a = t3.a
+JOIN prt1 t4 ON t3.a = t4.a JOIN prt2 t5 ON t5.b = t1.a
+WHERE t4.b = 0 AND t1.c = COALESCE(t3.c, t4.c)
+GROUP BY t1.a, t1.c ORDER BY t1.a, t1.c;
 
 RESET geqo_threshold;
 
 -- bug in freeing the SpecialJoinInfo of a child-join
-EXPLAIN (COSTS OFF)
-SELECT * FROM prt1 t1 JOIN prt1 t2 ON t1.a = t2.a WHERE t1.a IN (SELECT a FROM prt1 t3);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join,
+       plan LIKE '%Semi Join%Hash Join%' AS join_then_semi
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT * FROM prt1 t1 JOIN prt1 t2 ON t1.a = t2.a WHERE t1.a IN (SELECT a FROM prt1 t3)$plan$) AS plan) AS p;
+-- Plan and release the same child joins more than once.
+PREPARE child_join AS
+SELECT count(*) FROM prt1 t1 JOIN prt1 t2 ON t1.a = t2.a
+WHERE t1.a IN (SELECT a FROM prt1 t3);
+EXECUTE child_join;
+DEALLOCATE child_join;
+PREPARE child_join AS
+SELECT count(*) FROM prt1 t1 JOIN prt1 t2 ON t1.a = t2.a
+WHERE t1.a IN (SELECT a FROM prt1 t3);
+EXECUTE child_join;
+DEALLOCATE child_join;
 
 --
 -- partitioned by expression
@@ -245,56 +352,78 @@ CREATE TABLE prt2_e_p3 PARTITION OF prt2_e FOR VALUES FROM (500) TO (600);
 INSERT INTO prt2_e SELECT i, i, i % 25 FROM generate_series(0, 599, 3) i;
 ANALYZE prt2_e;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_e t1, prt2_e t2 WHERE (t1.a + t1.b)/2 = (t2.b + t2.a)/2 AND t1.c = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_e t1, prt2_e t2 WHERE (t1.a + t1.b)/2 = (t2.b + t2.a)/2 AND t1.c = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_e t1, prt2_e t2 WHERE (t1.a + t1.b)/2 = (t2.b + t2.a)/2 AND t1.c = 0 ORDER BY t1.a, t2.b;
 
 --
 -- N-way join
 --
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM prt1 t1, prt2 t2, prt1_e t3 WHERE t1.a = t2.b AND t1.a = (t3.a + t3.b)/2 AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join,
+       plan LIKE '%Index Cond: (((a + b) / 2) = t2%.b)%' AS expression_key
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM prt1 t1, prt2 t2, prt1_e t3 WHERE t1.a = t2.b AND t1.a = (t3.a + t3.b)/2 AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM prt1 t1, prt2 t2, prt1_e t3 WHERE t1.a = t2.b AND t1.a = (t3.a + t3.b)/2 AND t1.b = 0 ORDER BY t1.a, t2.b;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) LEFT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) LEFT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a + t3.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) LEFT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join,
+       plan LIKE '%Index Cond: (b = t1%.a)%' AS parameterized
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
 
 --
 -- 3-way full join
 --
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join,
+       plan LIKE '%Filter:%COALESCE(%COALESCE(%' AS merged_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
+  WHERE a BETWEEN 490 AND 510$plan$) AS plan) AS p;
 SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b)
   WHERE a BETWEEN 490 AND 510;
 
 --
 -- 4-way full join
 --
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join,
+       plan LIKE '%Filter:%COALESCE(%COALESCE(%' AS merged_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b) FULL JOIN prt1 p4 (a,b,c) USING (a, b)
-  WHERE a BETWEEN 490 AND 510;
+  WHERE a BETWEEN 490 AND 510$plan$) AS plan) AS p;
 SELECT COUNT(*) FROM prt1 FULL JOIN prt2 p2(b,a,c) USING(a,b) FULL JOIN prt2 p3(b,a,c) USING (a, b) FULL JOIN prt1 p4 (a,b,c) USING (a, b)
   WHERE a BETWEEN 490 AND 510;
 
 -- Cases with non-nullable expressions in subquery results;
 -- make sure these go to null as expected
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.phv, t2.b, t2.phv, t3.a + t3.b, t3.phv FROM ((SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b)) FULL JOIN (SELECT 50 phv, * FROM prt1_e WHERE prt1_e.c = 0) t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.a = t1.phv OR t2.b = t2.phv OR (t3.a + t3.b)/2 = t3.phv ORDER BY t1.a, t2.b, t3.a + t3.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.phv, t2.b, t2.phv, t3.a + t3.b, t3.phv FROM ((SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b)) FULL JOIN (SELECT 50 phv, * FROM prt1_e WHERE prt1_e.c = 0) t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.a = t1.phv OR t2.b = t2.phv OR (t3.a + t3.b)/2 = t3.phv ORDER BY t1.a, t2.b, t3.a + t3.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.phv, t2.b, t2.phv, t3.a + t3.b, t3.phv FROM ((SELECT 50 phv, * FROM prt1 WHERE prt1.b = 0) t1 FULL JOIN (SELECT 75 phv, * FROM prt2 WHERE prt2.a = 0) t2 ON (t1.a = t2.b)) FULL JOIN (SELECT 50 phv, * FROM prt1_e WHERE prt1_e.c = 0) t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t1.a = t1.phv OR t2.b = t2.phv OR (t3.a + t3.b)/2 = t3.phv ORDER BY t1.a, t2.b, t3.a + t3.b;
 
 -- Semi-join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1, prt1_e t2 WHERE t1.a = 0 AND t1.b = (t2.a + t2.b)/2) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1, prt1_e t2 WHERE t1.a = 0 AND t1.b = (t2.a + t2.b)/2) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1, prt1_e t2 WHERE t1.a = 0 AND t1.b = (t2.a + t2.b)/2) AND t1.b = 0 ORDER BY t1.a;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) AND t1.b = 0 ORDER BY t1.a;
 
 -- test merge joins, slightly modifying the query to ensure that we still
@@ -302,24 +431,42 @@ SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (
 SET enable_hashjoin TO off;
 SET enable_nestloop TO off;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Merge Semi Join%' AS local_join,
+       plan LIKE '%Merge Semi Join%Merge Semi Join%Filter: (c = 0)%' AS nested_semi
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1 t1 WHERE t1.a IN (SELECT t1.b FROM prt2 t1 WHERE t1.b IN (SELECT (t1.a + t1.b)/2 FROM prt1_e t1 WHERE t1.c = 0)) ORDER BY t1.a;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Merge Left Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a + t3.b, t3.c FROM (prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b) RIGHT JOIN prt1_e t3 ON (t1.a = (t3.a + t3.b)/2) WHERE t3.c = 0 ORDER BY t1.a, t2.b, t3.a + t3.b;
 
 -- MergeAppend on nullable column
 -- This should generate a partitionwise join, but currently fails to
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       (plan LIKE '%Left Join%Append%' OR plan LIKE '%Right Join%Append%') AS outer_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
-SELECT t1.a, t2.b FROM (SELECT * FROM prt1 WHERE a < 450) t1 LEFT JOIN (SELECT * FROM prt2 WHERE b > 250) t2 ON t1.a = t2.b WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+
+-- Both sides have rows in the same ranges.  Keep unmatched NULL keys.
+BEGIN;
+INSERT INTO prt1 VALUES (7, 0, NULL), (257, 0, NULL), (507, 0, NULL);
+INSERT INTO prt2 VALUES (0, 7, NULL), (0, 257, NULL), (0, 507, NULL);
+SELECT t1.a, t1.c, t2.b, t2.c
+FROM prt1 t1 LEFT JOIN prt2 t2 ON t1.a = t2.b AND t1.c = t2.c
+WHERE t1.b = 0 ORDER BY t2.b NULLS FIRST, t1.a;
+ROLLBACK;
 
 -- merge join when expression with whole-row reference needs to be sorted;
 -- partitionwise join does not apply
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Merge Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t2.b FROM prt1 t1, prt2 t2 WHERE t1::text = t2::text AND t1.a = t2.b ORDER BY t1.a;
 
 RESET enable_hashjoin;
@@ -342,8 +489,10 @@ CREATE TABLE prt2_m_p3 PARTITION OF prt2_m FOR VALUES FROM (500, 500) TO (600, 6
 INSERT INTO prt2_m SELECT i, i, i % 25 FROM generate_series(0, 599, 3) i;
 ANALYZE prt2_m;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_m WHERE prt1_m.c = 0) t1 FULL JOIN (SELECT * FROM prt2_m WHERE prt2_m.c = 0) t2 ON (t1.a = (t2.b + t2.a)/2 AND t2.b = (t1.a + t1.b)/2) ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_m WHERE prt1_m.c = 0) t1 FULL JOIN (SELECT * FROM prt2_m WHERE prt2_m.c = 0) t2 ON (t1.a = (t2.b + t2.a)/2 AND t2.b = (t1.a + t1.b)/2) ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_m WHERE prt1_m.c = 0) t1 FULL JOIN (SELECT * FROM prt2_m WHERE prt2_m.c = 0) t2 ON (t1.a = (t2.b + t2.a)/2 AND t2.b = (t1.a + t1.b)/2) ORDER BY t1.a, t2.b;
 
 --
@@ -374,21 +523,33 @@ INSERT INTO plt1_e SELECT i, i, 'A' || to_char(i/50, 'FM0000') FROM generate_ser
 ANALYZE plt1_e;
 
 -- test partition matching with N-way join
-EXPLAIN (COSTS OFF)
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM plt1 t1, plt2 t2, plt1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan LIKE '%ltrim(%t3%.c%' AS expression_key
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM plt1 t1, plt2 t2, plt1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c$plan$) AS plan) AS p;
 SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM plt1 t1, plt2 t2, plt1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
 
 -- joins where one of the relations is proven empty
 EXPLAIN (COSTS OFF)
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.a = 1 AND t1.a = 2;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%One-Time Filter: false%' AS empty_input
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 LEFT JOIN prt2 t2 ON t1.a = t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 LEFT JOIN prt2 t2 ON t1.a = t2.b;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b, prt1 t3 WHERE t2.b = t3.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%One-Time Filter: false%' AS empty_input
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b, prt1 t3 WHERE t2.b = t3.a$plan$) AS plan) AS p;
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2 t2 ON t1.a = t2.b, prt1 t3 WHERE t2.b = t3.a ORDER BY t2.b, t2.c;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%One-Time Filter: false%' AS empty_input
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 FULL JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1 WHERE a = 1 AND a = 2) t1 FULL JOIN prt2 t2 ON t1.a = t2.b WHERE t2.a = 0 ORDER BY t1.a, t2.b;
 
 --
@@ -419,8 +580,11 @@ INSERT INTO pht1_e SELECT i, i, 'A' || to_char(i/50, 'FM0000') FROM generate_ser
 ANALYZE pht1_e;
 
 -- test partition matching with N-way join
-EXPLAIN (COSTS OFF)
-SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM pht1 t1, pht2 t2, pht1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan LIKE '%ltrim(%t3%.c%' AS expression_key
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM pht1 t1, pht2 t2, pht1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c$plan$) AS plan) AS p;
 SELECT avg(t1.a), avg(t2.b), avg(t3.a + t3.b), t1.c, t2.c, t3.c FROM pht1 t1, pht2 t2, pht1_e t3 WHERE t1.b = t2.b AND t1.c = t2.c AND ltrim(t3.c, 'A') = t1.c GROUP BY t1.c, t2.c, t3.c ORDER BY t1.c, t2.c, t3.c;
 
 -- test default partition behavior for range
@@ -431,7 +595,12 @@ ALTER TABLE prt2 DETACH PARTITION prt2_p3;
 ALTER TABLE prt2 ATTACH PARTITION prt2_p3 DEFAULT;
 ANALYZE prt2;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join,
+       plan LIKE '%Sort Key: t1.a%' AS ordered,
+       plan LIKE '%Filter: (b = 0)%' AS filtered
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt2 t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- test default partition behavior for list
@@ -442,7 +611,10 @@ ALTER TABLE plt2 DETACH PARTITION plt2_p3;
 ALTER TABLE plt2 ATTACH PARTITION plt2_p3 DEFAULT;
 ANALYZE plt2;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT avg(t1.a), avg(t2.b), t1.c, t2.c FROM plt1 t1 RIGHT JOIN plt2 t2 ON t1.c = t2.c WHERE t1.a % 25 = 0 GROUP BY t1.c, t2.c ORDER BY t1.c, t2.c$plan$) AS plan) AS p;
 SELECT avg(t1.a), avg(t2.b), t1.c, t2.c FROM plt1 t1 RIGHT JOIN plt2 t2 ON t1.c = t2.c WHERE t1.a % 25 = 0 GROUP BY t1.c, t2.c ORDER BY t1.c, t2.c;
 --
 -- multiple levels of partitioning
@@ -470,65 +642,101 @@ INSERT INTO prt2_l SELECT i % 25, i, to_char(i % 4, 'FM0000') FROM generate_seri
 ANALYZE prt2_l;
 
 -- inner join, qual covering only top-level partitions
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.b AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- inner join with partially-redundant join clauses
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.a AND t1.a = t2.b AND t1.c = t2.c ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.a AND t1.a = t2.b AND t1.c = t2.c ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1, prt2_l t2 WHERE t1.a = t2.a AND t1.a = t2.b AND t1.c = t2.c ORDER BY t1.a, t2.b;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 LEFT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 LEFT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 LEFT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- right join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t2.a = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t2.a = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_l t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.c = t2.c WHERE t2.a = 0 ORDER BY t1.a, t2.b;
 
 -- full join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE prt1_l.b = 0) t1 FULL JOIN (SELECT * FROM prt2_l WHERE prt2_l.a = 0) t2 ON (t1.a = t2.b AND t1.c = t2.c) ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE prt1_l.b = 0) t1 FULL JOIN (SELECT * FROM prt2_l WHERE prt2_l.a = 0) t2 ON (t1.a = t2.b AND t1.c = t2.c) ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE prt1_l.b = 0) t1 FULL JOIN (SELECT * FROM prt2_l WHERE prt2_l.a = 0) t2 ON (t1.a = t2.b AND t1.c = t2.c) ORDER BY t1.a, t2.b;
 
 -- lateral partitionwise join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t2.c AS t2c, t2.b AS t2b, t3.b AS t3b, least(t1.a,t2.a,t3.b) FROM prt1_l t2 JOIN prt2_l t3 ON (t2.a = t3.b AND t2.c = t3.c)) ss
-			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a;
+			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT * FROM prt1_l t1 LEFT JOIN LATERAL
 			  (SELECT t2.a AS t2a, t2.c AS t2c, t2.b AS t2b, t3.b AS t3b, least(t1.a,t2.a,t3.b) FROM prt1_l t2 JOIN prt2_l t3 ON (t2.a = t3.b AND t2.c = t3.c)) ss
 			  ON t1.a = ss.t2a AND t1.c = ss.t2c WHERE t1.b = 0 ORDER BY t1.a;
 
 -- partitionwise join with lateral reference in scan's restriction clauses
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Nested Loop%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 SELECT COUNT(*) FROM prt1_l t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2_l t2) s
 			  ON t1.a = s.b AND t1.b = s.a AND t1.c = s.c
-			  WHERE s.t1b = s.a;
+			  WHERE s.t1b = s.a$plan$) AS plan) AS p;
 SELECT COUNT(*) FROM prt1_l t1 LEFT JOIN LATERAL
 			  (SELECT t1.b AS t1b, t2.* FROM prt2_l t2) s
 			  ON t1.a = s.b AND t1.b = s.a AND t1.c = s.c
 			  WHERE s.t1b = s.a;
 
 -- join with one side empty
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.b = t2.a AND t1.c = t2.c;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%One-Time Filter: false%' AS empty_input
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.b = t2.a AND t1.c = t2.c$plan$) AS plan) AS p;
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT * FROM prt1_l WHERE a = 1 AND a = 2) t1 RIGHT JOIN prt2_l t2 ON t1.a = t2.b AND t1.b = t2.a AND t1.c = t2.c ORDER BY t2.b, t2.c;
 
 -- Test case to verify proper handling of subqueries in a partitioned delete.
 -- The weird-looking lateral join is just there to force creation of a
 -- nestloop parameter within the subquery, which exposes the problem if the
 -- planner fails to make multiple copies of the subquery as appropriate.
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Delete on prt1_l%' AS deletes,
+       plan LIKE '%Nested Loop%Limit%' AS lateral_limit
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
 DELETE FROM prt1_l
 WHERE EXISTS (
   SELECT 1
     FROM int4_tbl,
          LATERAL (SELECT int4_tbl.f1 FROM int8_tbl LIMIT 2) ss
-    WHERE prt1_l.c IS NULL);
+    WHERE prt1_l.c IS NULL)$plan$) AS plan) AS p;
+
+-- Two different int4_tbl rows must provide the lateral parameter.
+BEGIN;
+INSERT INTO prt1_l VALUES (1, 0, NULL), (501, 0, NULL), (515, 15, NULL), (516, 16, NULL);
+WITH deleted AS (
+  DELETE FROM prt1_l
+  WHERE EXISTS (
+    SELECT 1 FROM int4_tbl,
+      LATERAL (SELECT int4_tbl.f1 FROM int8_tbl LIMIT 2) ss
+    WHERE prt1_l.c IS NULL
+      AND ss.f1 = CASE WHEN prt1_l.b = 15 THEN 123456 ELSE prt1_l.b END)
+  RETURNING a, b, c
+)
+SELECT * FROM deleted ORDER BY a;
+SELECT * FROM prt1_l WHERE c IS NULL;
+ROLLBACK;
 
 --
 -- negative testcases
@@ -560,44 +768,101 @@ INSERT INTO prt4_n SELECT i, i, to_char(i, 'FM0000') FROM generate_series(0, 599
 ANALYZE prt4_n;
 
 -- partitionwise join can not be applied if the partition ranges differ
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2 WHERE t1.a = t2.a;
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2, prt2 t3 WHERE t1.a = t2.a and t1.a = t3.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2 WHERE t1.a = t2.a$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1 t1, prt4_n t2 WHERE t1.a = t2.a
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%Join%' AS global_and_local
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1, prt4_n t2, prt2 t3 WHERE t1.a = t2.a and t1.a = t3.b$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1 t1, prt4_n t2, prt2 t3 WHERE t1.a = t2.a and t1.a = t3.b
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- partitionwise join can not be applied if there are no equi-join conditions
 -- between partition keys
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN prt2 t2 ON (t1.a < t2.b);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Left Join%Append%' AS global_join,
+       plan LIKE '%b > t1%.a%' AS non_equality
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1 t1 LEFT JOIN prt2 t2 ON (t1.a < t2.b)$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1 t1 LEFT JOIN prt2 t2 ON (t1.a < t2.b)
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
+SELECT count(*) AS pairs, count(*) FILTER (WHERE t2.b IS NULL) AS unmatched
+FROM prt1 t1 LEFT JOIN prt2 t2 ON (t1.a < t2.b);
 
 -- equi-join with join condition on partial keys does not qualify for
 -- partitionwise join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1, prt2_m t2 WHERE t1.a = (t2.b + t2.a)/2;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1, prt2_m t2 WHERE t1.a = (t2.b + t2.a)/2$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_m t1, prt2_m t2 WHERE t1.a = (t2.b + t2.a)/2
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- equi-join between out-of-order partition key columns does not qualify for
 -- partitionwise join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.a = t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Left Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.a = t2.b$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.a = t2.b
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- equi-join between non-key columns does not qualify for partitionwise join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.c = t2.c;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Left Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.c = t2.c$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_m t1 LEFT JOIN prt2_m t2 ON t1.c = t2.c
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- partitionwise join can not be applied for a join between list and range
 -- partitioned tables
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 LEFT JOIN prt2_n t2 ON (t1.c = t2.c);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 LEFT JOIN prt2_n t2 ON (t1.c = t2.c)$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_n t1 LEFT JOIN prt2_n t2 ON (t1.c = t2.c)
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- partitionwise join can not be applied between tables with different
 -- partition lists
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 JOIN prt2_n t2 ON (t1.c = t2.c) JOIN plt1 t3 ON (t1.c = t3.c);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 JOIN prt2_n t2 ON (t1.c = t2.c) JOIN plt1 t3 ON (t1.c = t3.c)$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_n t1 JOIN prt2_n t2 ON (t1.c = t2.c) JOIN plt1 t3 ON (t1.c = t3.c)
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 -- partitionwise join can not be applied for a join between key column and
 -- non-key column
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 FULL JOIN prt1 t2 ON (t1.c = t2.c);
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_n t1 FULL JOIN prt1 t2 ON (t1.c = t2.c)$plan$) AS plan) AS p;
+SELECT t1.tableoid::regclass::text AS left_leaf, t2.tableoid::regclass::text AS right_leaf,
+       count(*) AS pairs, min(t1.a), max(t1.a), min(t2.b), max(t2.b)
+FROM prt1_n t1 FULL JOIN prt1 t2 ON (t1.c = t2.c)
+GROUP BY 1, 2 ORDER BY left_leaf, right_leaf;
 
 --
 -- Test some other plan types in a partitionwise join (unfortunately,
@@ -622,27 +887,43 @@ create index on prtx2 (c);
 analyze prtx1;
 analyze prtx2;
 
-explain (costs off)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join,
+       plan LIKE '%Recheck Cond:%b = prtx1%.b%AND (c = 123)%' AS intersection
+FROM (SELECT core_plan($plan$explain (costs off)
+select * from prtx1
+where not exists (select 1 from prtx2
+                  where prtx2.a=prtx1.a and prtx2.b=prtx1.b and prtx2.c=123)
+  and a<20 and c=120$plan$) AS plan) AS p;
+
 select * from prtx1
 where not exists (select 1 from prtx2
                   where prtx2.a=prtx1.a and prtx2.b=prtx1.b and prtx2.c=123)
   and a<20 and c=120;
 
-select * from prtx1
-where not exists (select 1 from prtx2
-                  where prtx2.a=prtx1.a and prtx2.b=prtx1.b and prtx2.c=123)
-  and a<20 and c=120;
-
-explain (costs off)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join,
+       plan LIKE '%Recheck Cond:%b = (prtx1%.b + 1)%OR (c = 99)%' AS alternatives
+FROM (SELECT core_plan($plan$explain (costs off)
 select * from prtx1
 where not exists (select 1 from prtx2
                   where prtx2.a=prtx1.a and (prtx2.b=prtx1.b+1 or prtx2.c=99))
-  and a<20 and c=91;
+  and a<20 and c=91$plan$) AS plan) AS p;
 
 select * from prtx1
 where not exists (select 1 from prtx2
                   where prtx2.a=prtx1.a and (prtx2.b=prtx1.b+1 or prtx2.c=99))
   and a<20 and c=91;
+
+-- Matching b and c do not suffice for the anti-join until a also matches.
+BEGIN;
+INSERT INTO prtx2 VALUES (2, 120, 123);
+SELECT * FROM prtx1 WHERE a < 20 AND c = 120 AND NOT EXISTS (
+  SELECT 1 FROM prtx2 WHERE prtx2.a = prtx1.a AND prtx2.b = prtx1.b AND prtx2.c = 123);
+INSERT INTO prtx2 VALUES (1, 120, 123);
+SELECT * FROM prtx1 WHERE a < 20 AND c = 120 AND NOT EXISTS (
+  SELECT 1 FROM prtx2 WHERE prtx2.a = prtx1.a AND prtx2.b = prtx1.b AND prtx2.c = 123);
+ROLLBACK;
 
 --
 -- Test advanced partition-matching algorithm for partitioned join
@@ -668,28 +949,38 @@ INSERT INTO prt2_adv_p3 SELECT i % 25, i, to_char(i, 'FM0000') FROM generate_ser
 ANALYZE prt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- semi join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- anti join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
 
 -- Test cases where one side has an extra partition
@@ -698,43 +989,62 @@ INSERT INTO prt2_adv SELECT i % 25, i, to_char(i, 'FM0000') FROM generate_series
 ANALYZE prt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- semi join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- left join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.b, t1.c, t2.a, t2.c FROM prt2_adv t1 LEFT JOIN prt1_adv t2 ON (t1.b = t2.a) WHERE t1.a = 0 ORDER BY t1.b, t2.a$plan$) AS plan) AS p;
 SELECT t1.b, t1.c, t2.a, t2.c FROM prt2_adv t1 LEFT JOIN prt1_adv t2 ON (t1.b = t2.a) WHERE t1.a = 0 ORDER BY t1.b, t2.a;
 
 -- anti join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- anti join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Anti Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt2_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt1_adv t2 WHERE t1.b = t2.a) AND t1.a = 0 ORDER BY t1.b$plan$) AS plan) AS p;
 SELECT t1.* FROM prt2_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt1_adv t2 WHERE t1.b = t2.a) AND t1.a = 0 ORDER BY t1.b;
 
 -- full join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
 
 -- 3-way join where not every pair of relations can do partitioned join
-EXPLAIN (COSTS OFF)
-SELECT t1.b, t1.c, t2.a, t2.c, t3.a, t3.c FROM prt2_adv t1 LEFT JOIN prt1_adv t2 ON (t1.b = t2.a) INNER JOIN prt1_adv t3 ON (t1.b = t3.a) WHERE t1.a = 0 ORDER BY t1.b, t2.a, t3.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.b, t1.c, t2.a, t2.c, t3.a, t3.c FROM prt2_adv t1 LEFT JOIN prt1_adv t2 ON (t1.b = t2.a) INNER JOIN prt1_adv t3 ON (t1.b = t3.a) WHERE t1.a = 0 ORDER BY t1.b, t2.a, t3.a$plan$) AS plan) AS p;
 SELECT t1.b, t1.c, t2.a, t2.c, t3.a, t3.c FROM prt2_adv t1 LEFT JOIN prt1_adv t2 ON (t1.b = t2.a) INNER JOIN prt1_adv t3 ON (t1.b = t3.a) WHERE t1.a = 0 ORDER BY t1.b, t2.a, t3.a;
 
 DROP TABLE prt2_adv_extra;
@@ -749,23 +1059,38 @@ INSERT INTO prt2_adv SELECT i % 25, i, to_char(i, 'FM0000') FROM generate_series
 ANALYZE prt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- semi join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Semi Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- anti join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Anti Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM prt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM prt2_adv t2 WHERE t1.a = t2.b) AND t1.b = 0 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM (SELECT 175 phv, * FROM prt1_adv WHERE prt1_adv.b = 0) t1 FULL JOIN (SELECT 425 phv, * FROM prt2_adv WHERE prt2_adv.a = 0) t2 ON (t1.a = t2.b) WHERE t1.phv = t1.a OR t2.phv = t2.b ORDER BY t1.a, t2.b;
 
 DROP TABLE prt2_adv_p3_1;
@@ -781,8 +1106,10 @@ ANALYZE prt1_adv;
 
 -- We can do partitioned join even if only one of relations has the default
 -- partition
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 -- Restore prt1_adv_p3
@@ -795,7 +1122,10 @@ ANALYZE prt2_adv;
 
 -- Partitioned join can't be applied because the default partition of prt1_adv
 -- matches prt2_adv_p1 and prt2_adv_p3
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 ALTER TABLE prt2_adv DETACH PARTITION prt2_adv_p3;
@@ -805,7 +1135,10 @@ ANALYZE prt2_adv;
 
 -- Partitioned join can't be applied because the default partition of prt1_adv
 -- matches prt2_adv_p1 and prt2_adv_p3
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.b = 0 ORDER BY t1.a, t2.b;
 
 DROP TABLE prt1_adv_p3;
@@ -822,8 +1155,10 @@ INSERT INTO prt3_adv SELECT i, i % 25, to_char(i, 'FM0000') FROM generate_series
 ANALYZE prt3_adv;
 
 -- 3-way join to test the default partition of a join relation
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c, t3.a, t3.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) LEFT JOIN prt3_adv t3 ON (t1.a = t3.a) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c, t3.a, t3.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) LEFT JOIN prt3_adv t3 ON (t1.a = t3.a) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c, t3.a, t3.c FROM prt1_adv t1 LEFT JOIN prt2_adv t2 ON (t1.a = t2.b) LEFT JOIN prt3_adv t3 ON (t1.a = t3.a) WHERE t1.b = 0 ORDER BY t1.a, t2.b, t3.a;
 
 DROP TABLE prt1_adv;
@@ -846,8 +1181,10 @@ CREATE INDEX prt2_adv_b_idx ON prt2_adv (b);
 INSERT INTO prt2_adv SELECT i % 25, i, to_char(i, 'FM0000') FROM generate_series(100, 399) i;
 ANALYZE prt2_adv;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 DROP TABLE prt1_adv_p3;
@@ -857,8 +1194,10 @@ ANALYZE prt1_adv;
 CREATE TABLE prt2_adv_default PARTITION OF prt2_adv DEFAULT;
 ANALYZE prt2_adv;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a >= 100 AND t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a >= 100 AND t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.b, t2.c FROM prt1_adv t1 INNER JOIN prt2_adv t2 ON (t1.a = t2.b) WHERE t1.a >= 100 AND t1.a < 300 AND t1.b = 0 ORDER BY t1.a, t2.b;
 
 DROP TABLE prt1_adv;
@@ -881,28 +1220,38 @@ INSERT INTO plt2_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- semi join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- anti join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 -- Test cases where one side has an extra partition
@@ -911,38 +1260,55 @@ INSERT INTO plt2_adv_extra VALUES (0, 0, '0000');
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- semi join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- left join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt2_adv t1 LEFT JOIN plt1_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt2_adv t1 LEFT JOIN plt1_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- anti join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- anti join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Anti Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt2_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt1_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt2_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt1_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- full join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 DROP TABLE plt2_adv_extra;
@@ -957,23 +1323,38 @@ INSERT INTO plt2_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- semi join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Semi Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- anti join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Anti Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 DROP TABLE plt2_adv_p2_1;
@@ -997,28 +1378,38 @@ INSERT INTO plt2_adv VALUES (-1, -1, NULL);
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- semi join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Semi Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- anti join
-EXPLAIN (COSTS OFF)
-SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Anti Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.* FROM plt1_adv t1 WHERE NOT EXISTS (SELECT 1 FROM plt2_adv t2 WHERE t1.a = t2.a AND t1.c = t2.c) AND t1.b < 10 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 DROP TABLE plt1_adv_p1_null;
@@ -1036,18 +1427,26 @@ ALTER TABLE plt2_adv ATTACH PARTITION plt2_adv_p3 FOR VALUES IN ('0007', '0009')
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- left join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Right Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- full join; currently we can't do partitioned join if there are no matched
 -- partitions on the nullable side
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Full Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 -- Add to plt2_adv the extra NULL partition containing only NULL values as the
@@ -1057,23 +1456,31 @@ INSERT INTO plt2_adv VALUES (-1, -1, NULL);
 ANALYZE plt2_adv;
 
 -- inner join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- left join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- full join
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 FULL JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE coalesce(t1.b, 0) < 10 AND coalesce(t2.b, 0) < 10 ORDER BY t1.a, t2.a;
 
 -- 3-way join to test the NULL partition of a join relation
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt1_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Left Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt1_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt1_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 DROP TABLE plt1_adv_extra;
@@ -1091,8 +1498,10 @@ ANALYZE plt2_adv;
 
 -- We can do partitioned join even if only one of relations has the default
 -- partition
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 ALTER TABLE plt2_adv DETACH PARTITION plt2_adv_p2;
@@ -1104,7 +1513,10 @@ ANALYZE plt2_adv;
 
 -- Partitioned join can't be applied because the default partition of plt1_adv
 -- matches plt2_adv_p1 and plt2_adv_p2_ext
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 ALTER TABLE plt2_adv DETACH PARTITION plt2_adv_p2_ext;
@@ -1114,7 +1526,10 @@ ANALYZE plt2_adv;
 
 -- Partitioned join can't be applied because the default partition of plt1_adv
 -- matches plt2_adv_p1 and plt2_adv_p2_ext
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Join%Append%' AS global_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 DROP TABLE plt2_adv_p2_ext;
@@ -1129,8 +1544,10 @@ INSERT INTO plt3_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series
 ANALYZE plt3_adv;
 
 -- 3-way join to test the default partition of a join relation
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Right Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) LEFT JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 -- Test cases where one side has the default partition while the other side
@@ -1142,8 +1559,10 @@ INSERT INTO plt2_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series
 INSERT INTO plt2_adv VALUES (-1, -1, NULL);
 ANALYZE plt2_adv;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.b < 10 ORDER BY t1.a;
 
 DROP TABLE plt2_adv_p1_null;
@@ -1179,12 +1598,16 @@ INSERT INTO plt2_adv SELECT i, i, to_char(i % 10, 'FM0000') FROM generate_series
 INSERT INTO plt2_adv VALUES (-1, -1, NULL);
 ANALYZE plt2_adv;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan NOT LIKE '%Append%' AS single_pair
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a;
 
 CREATE TABLE plt1_adv_default PARTITION OF plt1_adv DEFAULT;
@@ -1193,12 +1616,16 @@ ANALYZE plt1_adv;
 CREATE TABLE plt2_adv_default PARTITION OF plt2_adv DEFAULT;
 ANALYZE plt2_adv;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 INNER JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IN ('0003', '0004', '0005') AND t1.b < 10 ORDER BY t1.a;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a;
+SELECT core_scans(plan) AS relations,
+       plan NOT LIKE '%Append%' AS single_pair
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c FROM plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE t1.c IS NULL AND t1.b < 10 ORDER BY t1.a;
 
 DROP TABLE plt1_adv;
@@ -1227,8 +1654,10 @@ ANALYZE plt3_adv;
 -- merge_list_bounds(), process_outer_partition() returns an already-assigned
 -- merged partition when re-called with plt1_adv_p1 for the second list value
 -- '0001' of that partition
-EXPLAIN (COSTS OFF)
-SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM (plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c)) FULL JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE coalesce(t1.a, 0) % 5 != 3 AND coalesce(t1.a, 0) % 5 != 4 ORDER BY t1.c, t1.a, t2.a, t3.a;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Full Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM (plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c)) FULL JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE coalesce(t1.a, 0) % 5 != 3 AND coalesce(t1.a, 0) % 5 != 4 ORDER BY t1.c, t1.a, t2.a, t3.a$plan$) AS plan) AS p;
 SELECT t1.a, t1.c, t2.a, t2.c, t3.a, t3.c FROM (plt1_adv t1 LEFT JOIN plt2_adv t2 ON (t1.a = t2.a AND t1.c = t2.c)) FULL JOIN plt3_adv t3 ON (t1.a = t3.a AND t1.c = t3.c) WHERE coalesce(t1.a, 0) % 5 != 3 AND coalesce(t1.a, 0) % 5 != 4 ORDER BY t1.c, t1.a, t2.a, t3.a;
 
 DROP TABLE plt1_adv;
@@ -1267,16 +1696,22 @@ INSERT INTO beta_pos SELECT  1.0, i, to_char(i % 10, 'FM0000') FROM generate_ser
 INSERT INTO beta_pos SELECT  1.0, i, to_char(i % 10, 'FM0000') FROM generate_series(350, 499) i WHERE i % 10 IN (2, 3, 4, 6, 7, 9);
 ANALYZE beta;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b) WHERE t1.b >= 125 AND t1.b < 225 ORDER BY t1.a, t1.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b) WHERE t1.b >= 125 AND t1.b < 225 ORDER BY t1.a, t1.b$plan$) AS plan) AS p;
 SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b) WHERE t1.b >= 125 AND t1.b < 225 ORDER BY t1.a, t1.b;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b, t2.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b, t2.b$plan$) AS plan) AS p;
 SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b, t2.b;
 
-EXPLAIN (COSTS OFF)
-SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Append%Join%' AS local_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b$plan$) AS plan) AS p;
 SELECT t1.*, t2.* FROM alpha t1 INNER JOIN beta t2 ON (t1.a = t2.a AND t1.b = t2.b AND t1.c = t2.c) WHERE ((t1.b >= 100 AND t1.b < 110) OR (t1.b >= 200 AND t1.b < 210)) AND ((t2.b >= 100 AND t2.b < 110) OR (t2.b >= 200 AND t2.b < 210)) AND t1.c IN ('0004', '0009') ORDER BY t1.a, t1.b;
 
 -- partitionwise join with fractional paths
@@ -1288,20 +1723,42 @@ CREATE TABLE fract_t1 PARTITION OF fract_t FOR VALUES FROM ('1000') TO ('2000');
 INSERT INTO fract_t (id) (SELECT generate_series(0, 1999));
 ANALYZE fract_t;
 
--- verify plan; nested index only scans
+-- Verify the parameterized nested loop and ordered merge across partitions.
 -- (avoid merge joins, because the costs of partitionwise and non-partitionwise
 -- merge joins tend to be almost equal, and we want this test to be stable)
 SET max_parallel_workers_per_gather = 0;
 SET enable_mergejoin = off;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Merge Append%Sort Key: x.id%' AS ordered_limit,
+       plan LIKE '%Nested Loop Left Join%Index Cond: (id = x%.id)%' AS indexed_inner
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id ASC LIMIT 10$plan$) AS plan) AS p;
 SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id ASC LIMIT 10;
 
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Merge Append%Sort Key: x.id DESC%' AS ordered_limit,
+       plan LIKE '%Nested Loop Left Join%Index Cond: (id = x%.id)%' AS indexed_inner
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id DESC LIMIT 10$plan$) AS plan) AS p;
 SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id) ORDER BY x.id DESC LIMIT 10;
-EXPLAIN (COSTS OFF) -- Should use NestLoop with parameterised inner scan
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Merge Append%Sort Key: x.id DESC%' AS ordered_limit,
+       plan LIKE '%Nested Loop Left Join%Index Cond: (id = x%.id)%' AS indexed_inner
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF) -- Should use NestLoop with parameterised inner scan
+SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id)
+ORDER BY x.id DESC LIMIT 2$plan$) AS plan) AS p;
 SELECT x.id, y.id FROM fract_t x LEFT JOIN fract_t y USING (id)
 ORDER BY x.id DESC LIMIT 2;
+
+-- Cover a second output column in the index and cross the range boundary.
+BEGIN;
+ALTER TABLE fract_t ADD COLUMN payload int;
+UPDATE fract_t SET payload = id * 2;
+CREATE INDEX ON fract_t (id) INCLUDE (payload);
+SELECT x.id, y.id, y.payload FROM fract_t x LEFT JOIN fract_t y USING (id)
+WHERE x.id >= 998 ORDER BY x.id LIMIT 4;
+ROLLBACK;
 
 --
 -- Test Append's fractional paths
@@ -1309,17 +1766,56 @@ ORDER BY x.id DESC LIMIT 2;
 
 CREATE INDEX pht1_c_idx ON pht1(c);
 -- SeqScan might be the best choice if we need one single tuple
-EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Append%Nested Loop%' AS limited_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1$plan$) AS plan) AS p;
+SELECT count(*) AS joined,
+       bool_and(left_key = right_key AND left_id / 50 = right_id / 50) AS matching_keys
+FROM (
+  SELECT p1.c AS left_key, p2.c AS right_key, p1.a AS left_id, p2.a AS right_id
+  FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1
+) AS limited;
+SELECT core_scans(core_plan($plan$EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1$plan$)) AS started_leaves;
 -- Increase number of tuples requested and an IndexScan will be chosen
-EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Append%Nested Loop%' AS limited_join,
+       plan LIKE '%Memoize%Cache Key: p1%.c%Index Cond: (c = p1%.c)%' AS parameter_cache
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100$plan$) AS plan) AS p;
+SELECT count(*) AS joined,
+       bool_and(left_key = right_key AND left_id / 50 = right_id / 50) AS matching_keys
+FROM (
+  SELECT p1.c AS left_key, p2.c AS right_key, p1.a AS left_id, p2.a AS right_id
+  FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100
+) AS limited;
 -- If almost all the data should be fetched - prefer SeqScan
-EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1000;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Append%Join%' AS limited_join
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1000$plan$) AS plan) AS p;
+SELECT count(*) AS joined,
+       bool_and(left_key = right_key AND left_id / 50 = right_id / 50) AS matching_keys
+FROM (
+  SELECT p1.c AS left_key, p2.c AS right_key, p1.a AS left_id, p2.a AS right_id
+  FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1000
+) AS limited;
+SELECT core_scans(core_plan($plan$EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 1000$plan$)) AS started_leaves;
 
 RESET enable_mergejoin;
 SET max_parallel_workers_per_gather = 1;
 SET debug_parallel_query = on;
 -- Partial paths should also be smart enough to employ limits
-EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100;
+SELECT core_scans(plan) AS relations,
+       plan LIKE '%Limit%Append%Nested Loop%' AS limited_join,
+       plan LIKE '%Memoize%Cache Key: p1%.c%Index Cond: (c = p1%.c)%' AS parameter_cache,
+       plan LIKE '%Gather%Single Copy: true%' AS single_copy
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF) SELECT * FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100$plan$) AS plan) AS p;
+SELECT count(*) AS joined,
+       bool_and(left_key = right_key AND left_id / 50 = right_id / 50) AS matching_keys
+FROM (
+  SELECT p1.c AS left_key, p2.c AS right_key, p1.a AS left_id, p2.a AS right_id
+  FROM pht1 p1 JOIN pht1 p2 USING (c) LIMIT 100
+) AS limited;
 RESET debug_parallel_query;
 
 -- Remove indexes from the partitioned table and its partitions

@@ -113,7 +113,9 @@ pub(super) fn is_merge(method: &JoinMethod) -> bool {
         | MergeRightAnti { .. }
         | ConstantFull { .. } => true,
         NestedLoop { .. }
+        | PartitionLoop { .. }
         | Hash { .. }
+        | ParameterizedHash { .. }
         | RecordHash { .. }
         | HashPairs { .. }
         | HashRightSemi { .. }
@@ -256,6 +258,7 @@ impl<'a> Description<'a> {
         inputs: &mut Vec<Input>,
         outer: Option<&Slots>,
         consumer: Option<OutputTypes<'_>>,
+        parallel: bool,
     ) -> Option<Input> {
         let condition = match node {
             Node::Join { condition, .. } => condition,
@@ -271,6 +274,37 @@ impl<'a> Description<'a> {
             }
         }
         let (condition, pairs, build_left, materialize) = match node {
+            PhysicalOperator::Join {
+                inner: Inner::Table(id),
+                method: JoinMethod::NestedLoop { probe: Some(probe) },
+                condition,
+                ..
+            } => {
+                // join_where opens a primary-key cursor for each non-null
+                // probe. Its bounds use the clustered column of the leaf.
+                let binding = access.binding(id).ok()?;
+                let mut leaves = binding.leaves();
+                let (_, table) = leaves.next()?;
+                if leaves.next().is_some() {
+                    return None;
+                }
+                let (name, column) = table.primary_probe_key()?;
+                let relation = origins.relation(id)?;
+                let slot = relation.index_slot(table, column)?;
+                let labels = if self.verbose { &right.slots } else { &relation.columns };
+                let key = labels.get(slot)?.as_ref()?.text()?;
+                let value = left.slots.get(probe.0)?.as_ref()?.text()?;
+                let Operator::Scan { index, disabled, .. } = &mut self.steps[right.id.0].op else {
+                    return None;
+                };
+                *index = Some(Index {
+                    name: name.to_owned(),
+                    condition: Some(format!("({key} = {value})")),
+                    ..Index::default()
+                });
+                *disabled = index::disabled(access, index.as_ref());
+                (condition, vec![(*probe, physical_expr::InputSlot(slot))], false, false)
+            }
             PhysicalOperator::Join {
                 inner,
                 method,
@@ -338,7 +372,8 @@ impl<'a> Description<'a> {
                     }
                 }
                 let (pairs, build_left) = match method {
-                    JoinMethod::NestedLoop { probe: None } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
+                    JoinMethod::NestedLoop { probe: None } | JoinMethod::PartitionLoop { .. }
+                    | JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
                     JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } => {
                         (keys.clone(), false)
                     }
@@ -356,6 +391,9 @@ impl<'a> Description<'a> {
                     JoinMethod::Hash { outer, inner } => {
                         (outer.iter().map(|key| (*key, *inner)).collect(), false)
                     }
+                    // The counted build projects just its key into slot zero.
+                    JoinMethod::CountedHash { probe } if right.slots.len() == 1 =>
+                        (vec![(*probe, physical_expr::InputSlot(0))], false),
                     JoinMethod::HashPairs {
                         keys,
                         build_left,
@@ -375,7 +413,7 @@ impl<'a> Description<'a> {
                         self.skip_inner(node, inner, condition.output, &mut right)?;
                         false
                     }
-                    Inner::Query(_) if condition.lateral => false,
+                    Inner::Query(_) if condition.lateral || condition.reuse == InnerReuse::Rescan => false,
                     Inner::Query(plan) if plan.root.parameterized_function().is_some() => {
                         // Prepared::Function opens its cursor inside join_where.
                         // It does not call instantiate on the inner root.
@@ -540,7 +578,7 @@ impl<'a> Description<'a> {
         let mut algorithm = match node {
             PhysicalOperator::IndexNestedLoopJoin(_)
             | PhysicalOperator::Join {
-                method: JoinMethod::NestedLoop { .. },
+                method: JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. },
                 ..
             } => Algorithm::NestedLoop {
                 ordered_lookup: None,
@@ -549,7 +587,8 @@ impl<'a> Description<'a> {
                 self.merge_inputs(node, method, &mut left, &mut right, &pairs, &mut keys)?;
                 Algorithm::Merge(keys)
             }
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
+            PhysicalOperator::Join { method: JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
+            _ if parallel && !keys.is_empty() => Algorithm::ParallelHash(keys),
             _ if !keys.is_empty() => Algorithm::Hash(keys),
             _ => return None,
         };
@@ -568,7 +607,8 @@ impl<'a> Description<'a> {
                     }
                     (keys, "binary")
                 }
-                InnerReuse::Materialize | InnerReuse::Filtered { .. } | InnerReuse::Empty => {
+                InnerReuse::Rescan | InnerReuse::CheckNonEmpty | InnerReuse::EagerAggregate | InnerReuse::ScalarHash
+                | InnerReuse::Materialize | InnerReuse::Filtered { .. } | InnerReuse::Empty => {
                     return None
                 }
             };
@@ -607,9 +647,9 @@ impl<'a> Description<'a> {
         };
         let mut prefilter = None;
         let residual = match node {
-            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => {
-                // record_keys selects the first ON expression, including the
-                // field access on each side. Other predicates remain filters.
+            PhysicalOperator::Join { method: JoinMethod::ParameterizedHash { .. } | JoinMethod::RecordHash { .. }, .. } => {
+                // Expression keys use the first ON term in its original scope.
+                // Other predicates remain filters.
                 let (key, rest) = condition.predicates.split_first()?;
                 let Algorithm::Hash(keys) = &mut algorithm else { return None };
                 keys.push(expressions::term(access, key, slots, outer, 0)?);
@@ -665,7 +705,10 @@ impl<'a> Description<'a> {
         for label in left.slots.iter_mut().flatten() {
             label.at_join();
         }
-        if returns_right {
+        if matches!(node, Node::Join { method: JoinMethod::CountedHash { .. }, .. }) {
+            // Counts::probe emits one empty tuple per matching pair.
+            left.slots.clear();
+        } else if returns_right {
             left.slots.drain(..width);
         } else if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
             left.slots.truncate(width);
@@ -700,6 +743,7 @@ impl<'a> Description<'a> {
         let inner = match &algorithm {
             Algorithm::Merge(_) => build,
             Algorithm::Hash(_) => self.step(Operator::Hash, Source::Hash(node), vec![build]),
+            Algorithm::ParallelHash(_) => self.step(Operator::ParallelHash, Source::Hash(node), vec![build]),
             Algorithm::NestedLoop { .. } if materialize => {
                 self.step(Operator::Materialize, Source::Probes(node), vec![build])
             }
@@ -714,7 +758,7 @@ impl<'a> Description<'a> {
         let disabled = access.settings.is_some_and(|(_, settings)| {
             use variables::Key;
             !settings.boolean(match algorithm {
-                Algorithm::Hash(_) => Key::EnableHashjoin,
+                Algorithm::Hash(_) | Algorithm::ParallelHash(_) => Key::EnableHashjoin,
                 Algorithm::NestedLoop { .. } => Key::EnableNestloop,
                 Algorithm::Merge(_) => Key::EnableMergejoin,
             })

@@ -151,6 +151,16 @@ impl<E> Source<E> {
                             None => reader.prepare(table)?,
                         };
                         let probe = reader.prepare_index(&base, index)?;
+                        let bound;
+                        let key = if let IndexSearch::ParameterPrefix { parameter, bitmap, .. } = key {
+                            let Some(search) = ctx.inputs.parameter_prefix(*parameter, *bitmap)? else {
+                                return Ok(None);
+                            };
+                            bound = search;
+                            &bound
+                        } else {
+                            key
+                        };
                         match key {
                             IndexSearch::Point(value) if value.is_null() => return Ok(None),
                             IndexSearch::SignedRange { lower, upper } if lower > upper => {

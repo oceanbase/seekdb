@@ -34,3 +34,9 @@ Limit (actual rows=0.00 loops=1)
               Sort Key: length(sort_labels.val)
               ->  Result (never executed)
                     ->  Seq Scan on sort_labels (never executed)
+k	n
+1	1
+1	2
+-2	NULL
+-2	0
+NULL	1

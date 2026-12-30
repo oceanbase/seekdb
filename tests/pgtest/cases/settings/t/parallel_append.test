@@ -1,0 +1,35 @@
+--disable_query_log
+SHOW enable_parallel_append;
+--error 22023
+SET enable_parallel_append = 'sometimes';
+SET enable_parallel_append TO off;
+SHOW enable_parallel_append;
+BEGIN;
+SET LOCAL enable_partitionwise_aggregate = on;
+SET LOCAL max_parallel_workers_per_gather = 2;
+SET LOCAL parallel_setup_cost = 0;
+SET LOCAL parallel_tuple_cost = 0;
+CREATE TABLE pa(a int, b int) PARTITION BY RANGE(a);
+CREATE TABLE pa1 PARTITION OF pa FOR VALUES FROM (0) TO (2);
+CREATE TABLE pa2 PARTITION OF pa FOR VALUES FROM (2) TO (4);
+INSERT INTO pa SELECT i%4,i%2 FROM generate_series(1,1000) i;
+ANALYZE pa;
+-- Neither partial states nor whole groups may use Parallel Append.
+EXPLAIN (COSTS OFF) SELECT b,sum(a) FROM pa GROUP BY b;
+SELECT b,sum(a) FROM pa GROUP BY b ORDER BY b;
+EXPLAIN (COSTS OFF) SELECT a,array_agg(DISTINCT b) FROM pa GROUP BY a;
+-- Independent parallel scans still run under an ordinary Append.
+ALTER TABLE pa1 SET (parallel_workers=2);
+ALTER TABLE pa2 SET (parallel_workers=2);
+EXPLAIN (COSTS OFF) SELECT a,sum(b) FROM pa GROUP BY a;
+SELECT a,sum(b) FROM pa GROUP BY a ORDER BY a;
+ALTER TABLE pa1 RESET (parallel_workers);
+ALTER TABLE pa2 RESET (parallel_workers);
+SET LOCAL enable_parallel_append TO on;
+SHOW enable_parallel_append;
+EXPLAIN (COSTS OFF) SELECT b,sum(a) FROM pa GROUP BY b;
+SELECT b,sum(a) FROM pa GROUP BY b ORDER BY b;
+ROLLBACK;
+SHOW enable_parallel_append;
+RESET enable_parallel_append;
+SHOW enable_parallel_append;

@@ -12,6 +12,43 @@ target_empty
 0
 pos_ok
 1
+Warnings:
+NOTICE	00000	assigned row checked on output
+NOTICE	00000	forwarded row checked on output
+NOTICE	00000	whole row checked on output
+NOTICE	00000	case row checked on output
+Warnings:
+NOTICE	00000	mixed text ("(a)",{x},"(1)")
+NOTICE	00000	mixed ("(,{x},""(1)"")","({NULL},{})")
+NOTICE	00000	assigned arrays ({NULL},{})
+NOTICE	00000	new field beside null ("(""(,{x},""""(1)"""")"",""(b)"")")
+Warnings:
+NOTICE	00000	assigned ("(""(a)"")")
+NOTICE	00000	as text ("(a)")
+NOTICE	00000	null child ("(""()"")")
+Warnings:
+NOTICE	00000	added ("(""(a,)"")","(""{""""(a,)""""}"")")
+NOTICE	00000	two versions ("(""(b,8)"",""(""""(a,)"""")"")")
+NOTICE	00000	dropped ("(""(a)"")","(""{(a)}"")")
+Warnings:
+NOTICE	00000	absent ("()")
+NOTICE	00000	forwarded null ("()")
+NOTICE	00000	whole null ("(""()"")","(""()"",42)")
+NOTICE	00000	case null ("()")
+Warnings:
+NOTICE	00000	current type ("(""(,)"",""(1,a)"")")
+NOTICE	00000	current width ("(""(,)"",""(7,8,9)"")")
+NOTICE	00000	current slots ("(""(,)"",""(8,9)"")")
+Warnings:
+NOTICE	00000	fresh second (abc)
+NOTICE	00000	old first checked on output
+NOTICE	00000	fresh first (xyz)
+Warnings:
+NOTICE	00000	direct null ("(,42)",43)
+NOTICE	00000	extracted null ("(,42)",43)
+Warnings:
+NOTICE	00000	text checked
+NOTICE	00000	binary checked
 inside_sp
 (1,2)
 cached_v1	caller_schema

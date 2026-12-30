@@ -1,0 +1,32 @@
+QUERY PLAN
+Nested Loop (actual rows=4.00 loops=1)
+  ->  Seq Scan on products p (actual rows=4.00 loops=1)
+        Filter: (flag = 2)
+        Rows Removed by Filter: 1
+  ->  Nested Loop (actual rows=1.00 loops=4)
+        ->  Seq Scan on regions r (actual rows=4.00 loops=4)
+              Filter: (flag = 1)
+              Rows Removed by Filter: 1
+        ->  Index Scan using detail_item_area on detail d (actual rows=0.25 loops=16)
+              Index Cond: ((item = p.item) AND (area = r.area))
+id	area	item	area	flag	item	flag
+0	3	23	3	1	23	2
+0	3	23	3	1	23	2
+23	3	23	3	1	23	2
+23	3	23	3	1	23	2
+QUERY PLAN
+Nested Loop (actual rows=0.00 loops=1)
+  ->  Seq Scan on products p (actual rows=4.00 loops=1)
+        Filter: (flag = 2)
+        Rows Removed by Filter: 1
+  ->  Nested Loop (actual rows=0.00 loops=4)
+        ->  Seq Scan on regions r (actual rows=0.00 loops=4)
+              Filter: (flag = 9)
+              Rows Removed by Filter: 5
+        ->  Index Scan using detail_item_area on detail d (never executed)
+              Index Cond: ((item = p.item) AND (area = r.area))
+id	area	item	area	flag	item	flag
+0	3	23	3	1	23	2
+0	3	23	3	1	23	2
+23	3	23	3	1	23	2
+23	3	23	3	1	23	2

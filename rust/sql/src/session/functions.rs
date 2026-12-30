@@ -39,6 +39,27 @@ pub(super) use large_object::Descriptors;
 mod range;
 mod sequence;
 
+fn unnest_values(raw: &ScalarValue, array_type: Oid) -> Result<Vec<ScalarValue>, physical_expr::Error> {
+    let Some(raw) = raw.as_bytes()? else { return Ok(Vec::new()) };
+    let raw = std::str::from_utf8(raw).map_err(|_| physical_expr::Error::InvalidText)?;
+    let array = sql_types::postgres::Array::parse(raw, array_type).ok_or(physical_expr::Error::InvalidText)?;
+    let element = array_type.array_element().ok_or(physical_expr::Error::TypeMismatch)?;
+    let mut values = Vec::with_capacity(array.elements.len());
+    for item in array.elements {
+        let value = match (element, item) {
+            (_, None) => ScalarValue::NULL,
+            (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC
+                | Oid::TID | Oid::XID | Oid::DATE | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, Some(v)) =>
+                physical_expr::array_element(&v, element)?,
+            (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
+                ScalarValue::bigint(v.parse().map_err(|_| physical_expr::Error::InvalidText)?),
+            (_, Some(v)) => system_view::text(v),
+        };
+        values.push(value);
+    }
+    Ok(values)
+}
+
 fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]) -> error::Result<Vec<Option<String>>> {
     if input.is_null() { return Ok(Vec::new()); }
     let input = text_arg(input)?;
@@ -273,14 +294,14 @@ impl<'a> Calls<'a> {
     }
 
     /// Deliver batches through the same execution path for SELECT and ANALYZE.
-    /// Only a launched single-copy worker reports off-thread block reads.
+    /// Return the block count only when a single-copy worker ran the plan.
     pub(super) fn run_read(
         &self,
         plan: &super::ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
         mode: super::parallel::Mode,
-        mut deliver: impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>,
+        mut deliver: Option<impl FnMut(Vec<Vec<ScalarValue>>) -> error::Result<()>>,
     ) -> error::Result<Option<u64>> {
         use super::parallel::Mode;
 
@@ -289,14 +310,20 @@ impl<'a> Calls<'a> {
             if let Some((batch, reads)) =
                 self.session.gather(self.access, plan, parameters, control)?
             {
-                deliver(batch)?;
+                if let Some(deliver) = &mut deliver { deliver(batch)?; }
                 return Ok(Some(reads));
             }
         }
         let _leader = (mode != Mode::Serial).then(|| self.session.parallel_leader());
         self.evaluate(|eval| {
             plan.execute(parameters, self.access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(limit)? {
+                let Some(deliver) = &mut deliver else {
+                    return batches.drain(limit);
+                };
+                let replay = std::cell::LazyCell::new(|| super::replay_batch_size(plan.columns()));
+                loop {
+                    let request = if batches.can_batch_replay() { *replay } else { limit };
+                    let Some(batch) = batches.next_batch(request)? else { break };
                     deliver(batch)?;
                 }
                 Ok(())
@@ -587,7 +614,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     entry
                 };
                 let probe = self.session.cancellation_probe();
-                let control = self.session.read_control(&probe);
+                let control = self.session.read_control(&probe, &self.session.instance.active_workers);
                 let (read, control) = match &plan {
                     ViewFilter::Cached(plan) => (plan.as_ref(), control),
                     ViewFilter::Observed(filters, index) => {
@@ -1315,6 +1342,11 @@ Ok(self.access.resolver()?.constraint_definition(
                         format!(r#"parameter "{key}" cannot be set during a parallel operation"#),
                     ).into());
                 }
+                // EXECUTE shares a settings frame for PL SET, but a procedural
+                // argument must not enable set_config in this or another input.
+                if self.session.procedural_argument.get() {
+                    return Err(sql_error::unsupported());
+                }
                 if let Some(name) = Session::custom_name(name)? {
                     let value = value.as_bytes().map_err(physical_expr::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
@@ -1520,31 +1552,16 @@ impl Calls<'_> {
                     vec![ScalarValue::integer(index)]
                 })))
             }
-            (SessionFunction::Unnest(ty) | SessionFunction::ExpandArray(ty), [raw]) => {
-                use sql_types::postgres::{Array, Oid};
-                let raw = raw.as_bytes()?.ok_or(physical_expr::Error::TypeMismatch)?;
-                let raw = std::str::from_utf8(raw).map_err(|_| physical_expr::Error::InvalidText)?;
-                let array = Array::parse(raw, ty).ok_or(physical_expr::Error::InvalidText)?;
-                let element = ty.array_element().ok_or(physical_expr::Error::TypeMismatch)?;
-                let mut rows = Vec::with_capacity(array.elements.len());
-                for item in array.elements {
-                    let value = match (element, item) {
-                        (_, None) => ScalarValue::NULL,
-                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC
-                            | Oid::DATE | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, Some(v)) =>
-                            physical_expr::array_element(&v, element)?,
-                        (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
-                            ScalarValue::bigint(v.parse().map_err(|_| physical_expr::Error::InvalidText)?),
-                        (_, Some(v)) => system_view::text(v),
-                    };
-                    let mut row = vec![value];
-                    if matches!(function, SessionFunction::ExpandArray(_)) {
-                        let position = i32::try_from(rows.len() + 1).map_err(|_| physical_expr::Error::InvalidText)?;
-                        row.push(ScalarValue::integer(position));
-                    }
-                    rows.push(row);
-                }
-                Ok(Box::new(rows.into_iter()))
+            (SessionFunction::Unnest(ty), [raw]) => {
+                let values = unnest_values(raw, ty)?;
+                Ok(Box::new(values.into_iter().map(|value| vec![value])))
+            }
+            (SessionFunction::ExpandArray(ty), [raw]) => {
+                let values = unnest_values(raw, ty)?;
+                let count = i32::try_from(values.len()).map_err(|_| physical_expr::Error::InvalidText)?;
+                Ok(Box::new((1..=count).zip(values).map(|(position, value)| {
+                    vec![value, ScalarValue::integer(position)]
+                })))
             }
             (SessionFunction::SnapshotXip(format), [value]) => {
                 let raw = text_arg(value).map_err(function_error)?;
@@ -1632,6 +1649,20 @@ impl ExecutionServices for Calls<'_> {
                 .invoke_routine_set(call, arguments, set, result)
                 .map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
+        }
+        if function == SessionFunction::UnnestArrays {
+            let mut columns = Vec::with_capacity(arguments.len());
+            let mut length = 0;
+            for (index, arg) in arguments.iter().enumerate() {
+                let array_type = (set.argument_type)(index);
+                let values = unnest_values(arg, array_type).map_err(|e| self.service_failure(e.into()))?;
+                length = length.max(values.len());
+                columns.push(values.into_iter());
+            }
+            // Construct padding only for rows the caller actually fetches.
+            return Ok(Box::new((0..length).map(move |_| {
+                Ok(columns.iter_mut().map(|column| column.next().unwrap_or(ScalarValue::NULL)).collect())
+            })));
         }
         self.call_set_typed(function, arguments, result)
     }
@@ -1843,9 +1874,18 @@ impl Session {
         }
     }
 
+    pub(super) fn statement_limits<'a>(
+        &self, control: ExecContext<'a>, settings: &variables::SessionSettings,
+        active: &'a std::sync::atomic::AtomicUsize,
+    ) -> ExecContext<'a> {
+        let workers = if self.in_parallel() { 0 } else { settings.max_parallel_workers() };
+        control.with_hash_target(settings.hash_mem_bytes()).with_worker_limit(workers, active)
+    }
+
     pub(super) fn read_control<'a>(
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
+        active: &'a std::sync::atomic::AtomicUsize,
     ) -> ExecContext<'a> {
         if let Some(worker) = &self.worker {
             let control = match worker.deadline {
@@ -1853,7 +1893,7 @@ impl Session {
                 Some(at) => ExecContext::new(at, None),
                 None => ExecContext::default(),
             };
-            return control.with_cancellation_probe(probe);
+            return self.statement_limits(control.with_cancellation_probe(probe), self.execution_settings(), active);
         }
         let statement = self
             .timeout(variables::Key::StatementTimeout)
@@ -1867,7 +1907,7 @@ impl Session {
             (None, Some(transaction)) => ExecContext::transaction_deadline(transaction, None),
             (None, None) => ExecContext::default(),
         };
-        control.with_cancellation_probe(probe)
+        self.statement_limits(control.with_cancellation_probe(probe), self.execution_settings(), active)
     }
 
     pub(super) fn publish_read(

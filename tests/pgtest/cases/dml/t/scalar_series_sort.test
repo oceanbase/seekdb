@@ -1,0 +1,40 @@
+--disable_query_log
+set enable_hashagg=off;
+set enable_incremental_sort=off;
+create temp table source_keys(n int,k int);
+insert into source_keys values(11,1),(12,1),(13,2),(14,null),(15,3);
+create temp table labels(k int);
+create index labels_k on labels(k);
+insert into labels values(1),(3),(null);
+-- Both sort keys are determined by the driver, and the series is nonempty.
+explain (analyze,costs off,timing off,buffers off,summary off)
+select d.k,(select d.n from labels i where i.k=d.k) as v
+from source_keys d,generate_series(1,3) order by 1,2;
+select d.k,(select d.n from labels i where i.k=d.k) as v
+from source_keys d,generate_series(3,1,-1) order by 1 desc nulls last,2;
+explain (analyze,costs off,timing off,buffers off,summary off)
+select distinct d.k,(select d.k from labels i where d.k=i.k) as v
+from source_keys d,generate_series(1,3);
+select distinct d.k,(select d.k from labels i where d.k=i.k) as v
+from source_keys d,generate_series(1,3) order by 1,2;
+-- Either the lookup key or its output may instead come from the series.
+select d.n,(select d.n from labels i where i.k=g) as v
+from source_keys d,generate_series(1,2) g order by 1,2;
+select d.n,(select g from labels i where i.k=d.k) as v
+from source_keys d,generate_series(1,2) g order by 1,2;
+-- Volatile outputs still run on every joined row.
+create temp sequence calls;
+select distinct (select nextval('calls') from labels i where i.k=d.k) as v
+from source_keys d,generate_series(1,2) order by 1;
+select currval('calls');
+insert into labels values(1);
+-- No driver output means no cardinality error.
+select distinct d.k,(select d.n from labels i where i.k=d.k) as v
+from source_keys d,generate_series(2,1);
+--error 21000
+select distinct d.k,(select d.n from labels i where i.k=d.k) as v
+from source_keys d,generate_series(1,2);
+-- The original driver must still be repeated if no index can be selected.
+drop index labels_k;
+select d.k,(select d.k from labels i where i.k=d.k limit 1) as v
+from source_keys d,generate_series(1,2) order by 1,2;

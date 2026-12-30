@@ -1,0 +1,63 @@
+QUERY PLAN
+Finalize Aggregate (actual rows=1.00 loops=1)
+  ->  Gather (actual rows=5.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 4
+        ->  Partial Aggregate (actual rows=1.00 loops=5)
+              ->  Parallel Index Scan using range_counts_k on range_counts (actual rows=1960.00 loops=5)
+                    Index Cond: (k >= 2)
+count
+9800
+count	count	sum
+4902	4901	24392404
+count	count	sum
+9803	9802	49024907
+count	count	sum
+9803	9802	49024907
+QUERY PLAN
+Finalize GroupAggregate
+  Group Key: g
+  ->  Gather Merge
+        Workers Planned: 4
+        ->  Partial GroupAggregate
+              Group Key: g
+              ->  Sort
+                    Sort Key: g
+                    ->  Parallel Seq Scan on range_counts
+count
+2001
+2001
+2000
+2000
+2001
+2
+g	count	count	sum
+0	2001	2001	10015003
+1	2001	2000	9997000
+2	2000	2000	9999000
+3	2000	2000	10001000
+4	2001	2001	10013002
+NULL	2	2	20005
+g	count	count	sum
+0	2001	2001	10015003
+1	2001	2000	9997000
+2	2000	2000	9999000
+3	2000	2000	10001000
+4	2001	2001	10013002
+NULL	2	2	20005
+QUERY PLAN
+GroupAggregate
+  Group Key: g
+  ->  Sort
+        Sort Key: g, id
+        ->  Seq Scan on range_counts
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on range_counts
+        Filter: (random() > '0'::double precision)
+QUERY PLAN
+GroupAggregate
+  Group Key: g
+  ->  Sort
+        Sort Key: g
+        ->  Seq Scan on range_counts

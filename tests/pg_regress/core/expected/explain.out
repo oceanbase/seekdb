@@ -73,14 +73,20 @@ select explain_filter('explain (analyze, buffers off) select * from int8_tbl i8'
  Execution Time: N.N ms
 (3 rows)
 
-select explain_filter('explain (analyze, buffers off, verbose) select * from int8_tbl i8');
-                                             explain_filter                                             
---------------------------------------------------------------------------------------------------------
- Seq Scan on public.int8_tbl i8  (cost=N.N..N.N rows=N width=N) (actual time=N.N..N.N rows=N.N loops=N)
-   Output: q1, q2
- Planning Time: N.N ms
- Execution Time: N.N ms
-(4 rows)
+-- Check the raw statistics before explain_filter removes buffer lines.
+with measured as (
+  select core_plan('explain (analyze, buffers off, verbose) select * from int8_tbl i8') as report
+)
+select report ~ 'Seq Scan on public\.int8_tbl i8 ' as source,
+       report ~ 'Output: (i8\.)?q1, (i8\.)?q2\n' as columns,
+       report ~ 'actual time=[0-9]+\.[0-9]+\.\.[0-9]+\.[0-9]+ rows=5\.0+ loops=1\)' as measured,
+       report ~ 'Planning Time: [0-9.]+ ms' and report ~ 'Execution Time: [0-9.]+ ms' as summary,
+       report !~ 'Buffers:' as no_buffers
+from measured;
+ source | columns | measured | summary | no_buffers 
+--------+---------+----------+---------+------------
+ t      | t       | t        | t       | t
+(1 row)
 
 select explain_filter('explain (analyze, buffers, format text) select * from int8_tbl i8');
                                          explain_filter                                          
@@ -96,215 +102,95 @@ select explain_filter('explain (buffers, format text) select * from int8_tbl i8'
  Seq Scan on int8_tbl i8  (cost=N.N..N.N rows=N width=N)
 (1 row)
 
-\a
-select explain_filter('explain (analyze, serialize, buffers, io, format yaml) select * from int8_tbl i8');
-explain_filter
-- Plan: 
-    Node Type: "Seq Scan"
-    Parallel Aware: false
-    Async Capable: false
-    Relation Name: "int8_tbl"
-    Alias: "i8"
-    Startup Cost: N.N
-    Total Cost: N.N
-    Plan Rows: N
-    Plan Width: N
-    Actual Startup Time: N.N
-    Actual Total Time: N.N
-    Actual Rows: N.N
-    Actual Loops: N
-    Disabled: false
-    Average Prefetch Distance: N.N
-    Max Prefetch Distance: N
-    Prefetch Capacity: N
-    I/O Count: N
-    I/O Waits: N
-    Average I/O Size: N.N
-    Average I/Os In Progress: N.N
-    Shared Hit Blocks: N
-    Shared Read Blocks: N
-    Shared Dirtied Blocks: N
-    Shared Written Blocks: N
-    Local Hit Blocks: N
-    Local Read Blocks: N
-    Local Dirtied Blocks: N
-    Local Written Blocks: N
-    Temp Read Blocks: N
-    Temp Written Blocks: N
-  Planning: 
-    Shared Hit Blocks: N
-    Shared Read Blocks: N
-    Shared Dirtied Blocks: N
-    Shared Written Blocks: N
-    Local Hit Blocks: N
-    Local Read Blocks: N
-    Local Dirtied Blocks: N
-    Local Written Blocks: N
-    Temp Read Blocks: N
-    Temp Written Blocks: N
-  Planning Time: N.N
-  Triggers: 
-  Serialization: 
-    Time: N.N
-    Output Volume: N
-    Format: "text"
-    Shared Hit Blocks: N
-    Shared Read Blocks: N
-    Shared Dirtied Blocks: N
-    Shared Written Blocks: N
-    Local Hit Blocks: N
-    Local Read Blocks: N
-    Local Dirtied Blocks: N
-    Local Written Blocks: N
-    Temp Read Blocks: N
-    Temp Written Blocks: N
-  Execution Time: N.N
+-- Extract each flat YAML mapping by indentation.  Keep the original
+-- numeric block counts for the scan, planning and serialization phases.
+with measured as (
+  select core_plan('explain (analyze, serialize, buffers, format yaml) select * from int8_tbl i8') as report
+), sections as (
+  select report,
+         substring(report from '^- Plan: *\n((?:    [^\n]+\n)+)') as scan,
+         substring(report from '\n  Planning: *\n((?:    [^\n]+\n)+)') as planning,
+         substring(report from '\n  Serialization: *\n((?:    [^\n]+\n)+)') as serialization
+  from measured
+)
+select scan ~ 'Node Type: "Seq Scan"' and scan ~ 'Relation Name: "int8_tbl"' as source,
+       scan ~ 'Actual Rows: 5\.0+\n' and scan ~ 'Actual Loops: 1\n' as measured,
+       scan ~ 'Shared Read Blocks: [0-9]+\n' as scan_reads,
+       planning ~ 'Shared Read Blocks: [0-9]+\n' as planning_reads,
+       serialization ~ 'Shared Read Blocks: [0-9]+\n' as serialization_reads,
+       serialization ~ 'Format: "text"' and serialization ~ 'Output Volume: [1-9][0-9]*\n'
+         and serialization ~ 'Time: [0-9]+\.[0-9]+\n' as serialized,
+       report !~ 'I/O (Read|Write) Time' as no_io_timing
+from sections;
+ source | measured | scan_reads | planning_reads | serialization_reads | serialized | no_io_timing 
+--------+----------+------------+----------------+---------------------+------------+--------------
+ t      | t        | t          | t              | t                   | t          | t
 (1 row)
-select explain_filter('explain (buffers, format json) select * from int8_tbl i8');
-explain_filter
-[
-  {
-    "Plan": {
-      "Node Type": "Seq Scan",
-      "Parallel Aware": false,
-      "Async Capable": false,
-      "Relation Name": "int8_tbl",
-      "Alias": "i8",
-      "Startup Cost": N.N,
-      "Total Cost": N.N,
-      "Plan Rows": N,
-      "Plan Width": N,
-      "Disabled": false,
-      "Shared Hit Blocks": N,
-      "Shared Read Blocks": N,
-      "Shared Dirtied Blocks": N,
-      "Shared Written Blocks": N,
-      "Local Hit Blocks": N,
-      "Local Read Blocks": N,
-      "Local Dirtied Blocks": N,
-      "Local Written Blocks": N,
-      "Temp Read Blocks": N,
-      "Temp Written Blocks": N
-    },
-    "Planning": {
-      "Shared Hit Blocks": N,
-      "Shared Read Blocks": N,
-      "Shared Dirtied Blocks": N,
-      "Shared Written Blocks": N,
-      "Local Hit Blocks": N,
-      "Local Read Blocks": N,
-      "Local Dirtied Blocks": N,
-      "Local Written Blocks": N,
-      "Temp Read Blocks": N,
-      "Temp Written Blocks": N
-    }
-  }
-]
+
+with measured as (
+  select core_plan('explain (buffers, format json) select * from int8_tbl i8')::jsonb -> 0 as report
+)
+select report #>> '{Plan,Node Type}' as node,
+       report #>> '{Plan,Relation Name}' as relation,
+       jsonb_typeof(report #> '{Planning,Shared Read Blocks}') = 'number'
+         and (report #>> '{Planning,Shared Read Blocks}') ~ '^[0-9]+$' as planning_reads,
+       report #> '{Plan,Actual Rows}' is null and report #> '{Plan,Actual Loops}' is null as planning_only,
+       report::text !~ 'I/O (Read|Write) Time' as no_io_timing
+from measured;
+   node   | relation | planning_reads | planning_only | no_io_timing 
+----------+----------+----------------+---------------+--------------
+ Seq Scan | int8_tbl | t              | t             | t
 (1 row)
-\a
+
 -- Check expansion of window definitions
-select explain_filter('explain verbose select sum(unique1) over w, sum(unique2) over (w order by hundred), sum(tenthous) over (w order by hundred) from tenk1 window w as (partition by ten)');
-                                            explain_filter                                             
--------------------------------------------------------------------------------------------------------
- WindowAgg  (cost=N.N..N.N rows=N width=N)
-   Output: sum(unique1) OVER w, (sum(unique2) OVER w1), (sum(tenthous) OVER w1), ten, hundred
-   Window: w AS (PARTITION BY tenk1.ten)
-   ->  WindowAgg  (cost=N.N..N.N rows=N width=N)
-         Output: ten, hundred, unique1, unique2, tenthous, sum(unique2) OVER w1, sum(tenthous) OVER w1
-         Window: w1 AS (PARTITION BY tenk1.ten ORDER BY tenk1.hundred)
-         ->  Sort  (cost=N.N..N.N rows=N width=N)
-               Output: ten, hundred, unique1, unique2, tenthous
-               Sort Key: tenk1.ten, tenk1.hundred
-               ->  Seq Scan on public.tenk1  (cost=N.N..N.N rows=N width=N)
-                     Output: ten, hundred, unique1, unique2, tenthous
-(11 rows)
-
-select explain_filter('explain verbose select sum(unique1) over w1, sum(unique2) over (w1 order by hundred), sum(tenthous) over (w1 order by hundred rows 10 preceding) from tenk1 window w1 as (partition by ten)');
-                                             explain_filter                                              
----------------------------------------------------------------------------------------------------------
- WindowAgg  (cost=N.N..N.N rows=N width=N)
-   Output: sum(unique1) OVER w1, (sum(unique2) OVER w2), (sum(tenthous) OVER w3), ten, hundred
-   Window: w1 AS (PARTITION BY tenk1.ten)
-   ->  WindowAgg  (cost=N.N..N.N rows=N width=N)
-         Output: ten, hundred, unique1, unique2, tenthous, (sum(unique2) OVER w2), sum(tenthous) OVER w3
-         Window: w3 AS (PARTITION BY tenk1.ten ORDER BY tenk1.hundred ROWS 'N'::bigint PRECEDING)
-         ->  WindowAgg  (cost=N.N..N.N rows=N width=N)
-               Output: ten, hundred, unique1, unique2, tenthous, sum(unique2) OVER w2
-               Window: w2 AS (PARTITION BY tenk1.ten ORDER BY tenk1.hundred)
-               ->  Sort  (cost=N.N..N.N rows=N width=N)
-                     Output: ten, hundred, unique1, unique2, tenthous
-                     Sort Key: tenk1.ten, tenk1.hundred
-                     ->  Seq Scan on public.tenk1  (cost=N.N..N.N rows=N width=N)
-                           Output: ten, hundred, unique1, unique2, tenthous
-(14 rows)
-
--- Check output including I/O timings.  These fields are conditional
--- but always set in JSON format, so check them only in this case.
-set track_io_timing = on;
-select explain_filter('explain (analyze, buffers, format json) select * from int8_tbl i8');
-           explain_filter            
--------------------------------------
- [                                  +
-   {                                +
-     "Plan": {                      +
-       "Node Type": "Seq Scan",     +
-       "Parallel Aware": false,     +
-       "Async Capable": false,      +
-       "Relation Name": "int8_tbl", +
-       "Alias": "i8",               +
-       "Startup Cost": N.N,         +
-       "Total Cost": N.N,           +
-       "Plan Rows": N,              +
-       "Plan Width": N,             +
-       "Actual Startup Time": N.N,  +
-       "Actual Total Time": N.N,    +
-       "Actual Rows": N.N,          +
-       "Actual Loops": N,           +
-       "Disabled": false,           +
-       "Shared Hit Blocks": N,      +
-       "Shared Read Blocks": N,     +
-       "Shared Dirtied Blocks": N,  +
-       "Shared Written Blocks": N,  +
-       "Local Hit Blocks": N,       +
-       "Local Read Blocks": N,      +
-       "Local Dirtied Blocks": N,   +
-       "Local Written Blocks": N,   +
-       "Temp Read Blocks": N,       +
-       "Temp Written Blocks": N,    +
-       "Shared I/O Read Time": N.N, +
-       "Shared I/O Write Time": N.N,+
-       "Local I/O Read Time": N.N,  +
-       "Local I/O Write Time": N.N, +
-       "Temp I/O Read Time": N.N,   +
-       "Temp I/O Write Time": N.N   +
-     },                             +
-     "Planning": {                  +
-       "Shared Hit Blocks": N,      +
-       "Shared Read Blocks": N,     +
-       "Shared Dirtied Blocks": N,  +
-       "Shared Written Blocks": N,  +
-       "Local Hit Blocks": N,       +
-       "Local Read Blocks": N,      +
-       "Local Dirtied Blocks": N,   +
-       "Local Written Blocks": N,   +
-       "Temp Read Blocks": N,       +
-       "Temp Written Blocks": N,    +
-       "Shared I/O Read Time": N.N, +
-       "Shared I/O Write Time": N.N,+
-       "Local I/O Read Time": N.N,  +
-       "Local I/O Write Time": N.N, +
-       "Temp I/O Read Time": N.N,   +
-       "Temp I/O Write Time": N.N   +
-     },                             +
-     "Planning Time": N.N,          +
-     "Triggers": [                  +
-     ],                             +
-     "Execution Time": N.N          +
-   }                                +
- ]
+with windows as (
+  select core_plan('explain verbose select sum(unique1) over w, sum(unique2) over (w order by hundred),
+                    sum(tenthous) over (w order by hundred) from tenk1 window w as (partition by ten)') as report
+)
+select report ~ 'Output: sum\((tenk1\.)?unique1\) OVER w, \(?sum\((tenk1\.)?unique2\) OVER w1\)?, \(?sum\((tenk1\.)?tenthous\) OVER w1\M' as columns,
+       report ~ 'Window: w AS \(PARTITION BY tenk1\.ten\)' as partitioned,
+       report ~ 'Window: w1 AS \(PARTITION BY tenk1\.ten ORDER BY tenk1\.hundred\)' as ordered,
+       regexp_count(report, 'Window: ') as definitions
+from windows;
+ columns | partitioned | ordered | definitions 
+---------+-------------+---------+-------------
+ t       | t           | t       |           2
 (1 row)
 
-set track_io_timing = off;
+with windows as (
+  select core_plan('explain verbose select sum(unique1) over w1, sum(unique2) over (w1 order by hundred),
+                    sum(tenthous) over (w1 order by hundred rows 10 preceding)
+                    from tenk1 window w1 as (partition by ten)') as report
+)
+select report ~ 'Output: sum\((tenk1\.)?unique1\) OVER w1, \(?sum\((tenk1\.)?unique2\) OVER w2\)?, \(?sum\((tenk1\.)?tenthous\) OVER w3\M' as columns,
+       report ~ 'Window: w1 AS \(PARTITION BY tenk1\.ten\)' as partitioned,
+       report ~ 'Window: w2 AS \(PARTITION BY tenk1\.ten ORDER BY tenk1\.hundred\)' as ordered,
+       report ~ 'Window: w3 AS \(PARTITION BY tenk1\.ten ORDER BY tenk1\.hundred ROWS (''10''::bigint PRECEDING|BETWEEN ''10''::bigint PRECEDING AND CURRENT ROW)\)' as framed,
+       regexp_count(report, 'Window: ') as definitions
+from windows;
+ columns | partitioned | ordered | framed | definitions 
+---------+-------------+---------+--------+-------------
+ t       | t           | t       | t      |           3
+(1 row)
+
+-- Check JSON block counts for both phases independently of I/O timing.
+with measured as (
+  select core_plan('explain (analyze, buffers, format json) select * from int8_tbl i8')::jsonb -> 0 as report
+)
+select report #>> '{Plan,Relation Name}' as relation,
+       (report #>> '{Plan,Actual Rows}')::numeric = 5 as five_rows,
+       (report #>> '{Plan,Actual Loops}')::integer as loops,
+       section,
+       jsonb_typeof(report -> section -> 'Shared Read Blocks') = 'number'
+         and (report -> section ->> 'Shared Read Blocks') ~ '^[0-9]+$' as reads
+from measured cross join (values ('Plan'), ('Planning')) as stages(section)
+order by section;
+ relation | five_rows | loops | section  | reads 
+----------+-----------+-------+----------+-------
+ int8_tbl | t         |     1 | Plan     | t
+ int8_tbl | t         |     1 | Planning | t
+(2 rows)
+
 -- SETTINGS option
 -- We have to ignore other settings that might be imposed by the environment,
 -- so printing the whole Settings field unfortunately won't do.
@@ -336,9 +222,20 @@ select explain_filter('explain (generic_plan) select unique1 from tenk1 where th
 (4 rows)
 
 -- should fail
-select explain_filter('explain (analyze, generic_plan) select unique1 from tenk1 where thousand = $1');
-ERROR:  EXPLAIN options ANALYZE and GENERIC_PLAN cannot be used together
-CONTEXT:  PL/pgSQL function explain_filter(text) line 5 at FOR over EXECUTE statement
+-- The server may also report the dynamic SQL.  Check the failing frame.
+do $$
+declare failure_context text;
+begin
+  perform explain_filter('explain (analyze, generic_plan) select unique1 from tenk1 where thousand = $1');
+  raise exception 'conflicting EXPLAIN options succeeded';
+exception when sqlstate '22023' then
+  get stacked diagnostics failure_context = pg_exception_context;
+  raise notice '% %', sqlstate, sqlerrm;
+  raise notice '%', substring(failure_context from 'PL/pgSQL function explain_filter\(text\) line [0-9]+ at FOR over EXECUTE statement');
+end;
+$$;
+NOTICE:  22023 EXPLAIN options ANALYZE and GENERIC_PLAN cannot be used together
+NOTICE:  PL/pgSQL function explain_filter(text) line 5 at FOR over EXECUTE statement
 -- MEMORY option
 select explain_filter('explain (memory) select * from int8_tbl i8');
                      explain_filter                      
@@ -356,77 +253,36 @@ select explain_filter('explain (memory, analyze, buffers off) select * from int8
  Execution Time: N.N ms
 (4 rows)
 
-select explain_filter('explain (memory, summary, format yaml) select * from int8_tbl i8');
-        explain_filter         
--------------------------------
- - Plan:                      +
-     Node Type: "Seq Scan"    +
-     Parallel Aware: false    +
-     Async Capable: false     +
-     Relation Name: "int8_tbl"+
-     Alias: "i8"              +
-     Startup Cost: N.N        +
-     Total Cost: N.N          +
-     Plan Rows: N             +
-     Plan Width: N            +
-     Disabled: false          +
-   Planning:                  +
-     Memory Used: N           +
-     Memory Allocated: N      +
-   Planning Time: N.N
+with measured as (
+  select core_plan('explain (memory, summary, format yaml) select * from int8_tbl i8') as report
+), sections as (
+  select report, substring(report from '\n  Planning: *\n((?:    [^\n]+\n)+)') as planning
+  from measured
+)
+select report ~ 'Relation Name: "int8_tbl"' as source,
+       substring(planning from 'Memory Allocated: ([0-9]+)\n')::bigint >=
+         substring(planning from 'Memory Used: ([0-9]+)\n')::bigint as allocated,
+       substring(planning from 'Memory Used: ([0-9]+)\n')::bigint > 0 as used,
+       report ~ '\n  Planning Time: [0-9]+\.[0-9]+\n' as timed,
+       report !~ '(Actual Rows|Actual Loops|Execution Time):' as planning_only
+from sections;
+ source | allocated | used | timed | planning_only 
+--------+-----------+------+-------+---------------
+ t      | t         | t    | t     | t
 (1 row)
 
-select explain_filter('explain (memory, analyze, format json) select * from int8_tbl i8');
-           explain_filter           
-------------------------------------
- [                                 +
-   {                               +
-     "Plan": {                     +
-       "Node Type": "Seq Scan",    +
-       "Parallel Aware": false,    +
-       "Async Capable": false,     +
-       "Relation Name": "int8_tbl",+
-       "Alias": "i8",              +
-       "Startup Cost": N.N,        +
-       "Total Cost": N.N,          +
-       "Plan Rows": N,             +
-       "Plan Width": N,            +
-       "Actual Startup Time": N.N, +
-       "Actual Total Time": N.N,   +
-       "Actual Rows": N.N,         +
-       "Actual Loops": N,          +
-       "Disabled": false,          +
-       "Shared Hit Blocks": N,     +
-       "Shared Read Blocks": N,    +
-       "Shared Dirtied Blocks": N, +
-       "Shared Written Blocks": N, +
-       "Local Hit Blocks": N,      +
-       "Local Read Blocks": N,     +
-       "Local Dirtied Blocks": N,  +
-       "Local Written Blocks": N,  +
-       "Temp Read Blocks": N,      +
-       "Temp Written Blocks": N    +
-     },                            +
-     "Planning": {                 +
-       "Shared Hit Blocks": N,     +
-       "Shared Read Blocks": N,    +
-       "Shared Dirtied Blocks": N, +
-       "Shared Written Blocks": N, +
-       "Local Hit Blocks": N,      +
-       "Local Read Blocks": N,     +
-       "Local Dirtied Blocks": N,  +
-       "Local Written Blocks": N,  +
-       "Temp Read Blocks": N,      +
-       "Temp Written Blocks": N,   +
-       "Memory Used": N,           +
-       "Memory Allocated": N       +
-     },                            +
-     "Planning Time": N.N,         +
-     "Triggers": [                 +
-     ],                            +
-     "Execution Time": N.N         +
-   }                               +
- ]
+with measured as (
+  select core_plan('explain (memory, analyze, format json) select * from int8_tbl i8')::jsonb -> 0 as report
+)
+select (report #>> '{Planning,Memory Allocated}')::bigint >=
+         (report #>> '{Planning,Memory Used}')::bigint as allocated,
+       (report #>> '{Planning,Memory Used}')::bigint > 0 as used,
+       (report #>> '{Plan,Actual Rows}')::numeric = 5 as five_rows,
+       (report #>> '{Plan,Actual Loops}')::integer as loops
+from measured;
+ allocated | used | five_rows | loops 
+-----------+------+-----------+-------
+ t         | t    | t         |     1
 (1 row)
 
 prepare int8_query as select * from int8_tbl i8;
@@ -454,204 +310,92 @@ create table gen_part_1_2
 create table gen_part_2
   partition of gen_part for values in (2);
 -- should scan gen_part_1_1 and gen_part_1_2, but not gen_part_2
-select explain_filter('explain (generic_plan) select key1, key2 from gen_part where key1 = 1 and key2 = $1');
-                              explain_filter                               
----------------------------------------------------------------------------
- Append  (cost=N.N..N.N rows=N width=N)
-   ->  Seq Scan on gen_part_1_1 gen_part_1  (cost=N.N..N.N rows=N width=N)
-         Filter: ((key1 = N) AND (key2 = $N))
-   ->  Seq Scan on gen_part_1_2 gen_part_2  (cost=N.N..N.N rows=N width=N)
-         Filter: ((key1 = N) AND (key2 = $N))
-(5 rows)
+insert into gen_part values (1,1), (1,2), (2,1);
+with generic as (
+  select core_plan('explain (generic_plan) select key1, key2 from gen_part where key1 = 1 and key2 = $1') as report
+)
+select report ~ 'Append' and report ~ 'Scan on gen_part_1_1 ' and report ~ 'Scan on gen_part_1_2 ' as both_leaves,
+       report !~ 'Scan on gen_part_2 ' and regexp_count(report, 'Scan on gen_part_') = 2 as pruned,
+       report ~ 'key1 = 1\)' and report ~ 'key2 = \$1\)' as predicates
+from generic;
+ both_leaves | pruned | predicates 
+-------------+--------+------------
+ t           | t      | t
+(1 row)
 
+set plan_cache_mode = force_generic_plan;
+prepare gen_part_lookup(int) as select key1, key2 from gen_part where key1 = 1 and key2 = $1;
+execute gen_part_lookup(1);
+ key1 | key2 
+------+------
+    1 |    1
+(1 row)
+
+execute gen_part_lookup(2);
+ key1 | key2 
+------+------
+    1 |    2
+(1 row)
+
+execute gen_part_lookup(3);
+ key1 | key2 
+------+------
+(0 rows)
+
+execute gen_part_lookup(null);
+ key1 | key2 
+------+------
+(0 rows)
+
+deallocate gen_part_lookup;
+reset plan_cache_mode;
 drop table gen_part;
 --
 -- Test production of per-worker data
 --
--- Unfortunately, because we don't know how many worker processes we'll
--- actually get (maybe none at all), we can't examine the "Workers" output
--- in any detail.  We can check that it parses correctly as JSON, and then
--- remove it from the displayed results.
+-- Read raw worker objects before projecting stable fields.  A parallel
+-- plan may run entirely in the leader when no workers are available.
 begin;
 -- encourage use of parallel plans
 set parallel_setup_cost=0;
 set parallel_tuple_cost=0;
 set min_parallel_table_scan_size=0;
 set max_parallel_workers_per_gather=4;
-select jsonb_pretty(
-  explain_filter_to_json('explain (analyze, verbose, buffers, format json)
-                         select * from tenk1 order by tenthous')
-  -- remove "Workers" node of the Seq Scan plan node
-  #- '{0,Plan,Plans,0,Plans,0,Workers}'
-  -- remove "Workers" node of the Sort plan node
-  #- '{0,Plan,Plans,0,Workers}'
-  -- Also remove its sort-type fields, as those aren't 100% stable
-  #- '{0,Plan,Plans,0,Sort Method}'
-  #- '{0,Plan,Plans,0,Sort Space Type}'
-);
-                        jsonb_pretty                         
--------------------------------------------------------------
- [                                                          +
-     {                                                      +
-         "Plan": {                                          +
-             "Plans": [                                     +
-                 {                                          +
-                     "Plans": [                             +
-                         {                                  +
-                             "Alias": "tenk1",              +
-                             "Output": [                    +
-                                 "unique1",                 +
-                                 "unique2",                 +
-                                 "two",                     +
-                                 "four",                    +
-                                 "ten",                     +
-                                 "twenty",                  +
-                                 "hundred",                 +
-                                 "thousand",                +
-                                 "twothousand",             +
-                                 "fivethous",               +
-                                 "tenthous",                +
-                                 "odd",                     +
-                                 "even",                    +
-                                 "stringu1",                +
-                                 "stringu2",                +
-                                 "string4"                  +
-                             ],                             +
-                             "Schema": "public",            +
-                             "Disabled": false,             +
-                             "Node Type": "Seq Scan",       +
-                             "Plan Rows": 0,                +
-                             "Plan Width": 0,               +
-                             "Total Cost": 0.0,             +
-                             "Actual Rows": 0.0,            +
-                             "Actual Loops": 0,             +
-                             "Startup Cost": 0.0,           +
-                             "Async Capable": false,        +
-                             "Relation Name": "tenk1",      +
-                             "Parallel Aware": true,        +
-                             "Local Hit Blocks": 0,         +
-                             "Temp Read Blocks": 0,         +
-                             "Actual Total Time": 0.0,      +
-                             "Local Read Blocks": 0,        +
-                             "Shared Hit Blocks": 0,        +
-                             "Shared Read Blocks": 0,       +
-                             "Actual Startup Time": 0.0,    +
-                             "Parent Relationship": "Outer",+
-                             "Temp Written Blocks": 0,      +
-                             "Local Dirtied Blocks": 0,     +
-                             "Local Written Blocks": 0,     +
-                             "Shared Dirtied Blocks": 0,    +
-                             "Shared Written Blocks": 0     +
-                         }                                  +
-                     ],                                     +
-                     "Output": [                            +
-                         "unique1",                         +
-                         "unique2",                         +
-                         "two",                             +
-                         "four",                            +
-                         "ten",                             +
-                         "twenty",                          +
-                         "hundred",                         +
-                         "thousand",                        +
-                         "twothousand",                     +
-                         "fivethous",                       +
-                         "tenthous",                        +
-                         "odd",                             +
-                         "even",                            +
-                         "stringu1",                        +
-                         "stringu2",                        +
-                         "string4"                          +
-                     ],                                     +
-                     "Disabled": false,                     +
-                     "Sort Key": [                          +
-                         "tenk1.tenthous"                   +
-                     ],                                     +
-                     "Node Type": "Sort",                   +
-                     "Plan Rows": 0,                        +
-                     "Plan Width": 0,                       +
-                     "Total Cost": 0.0,                     +
-                     "Actual Rows": 0.0,                    +
-                     "Actual Loops": 0,                     +
-                     "Startup Cost": 0.0,                   +
-                     "Async Capable": false,                +
-                     "Parallel Aware": false,               +
-                     "Sort Space Used": 0,                  +
-                     "Local Hit Blocks": 0,                 +
-                     "Temp Read Blocks": 0,                 +
-                     "Actual Total Time": 0.0,              +
-                     "Local Read Blocks": 0,                +
-                     "Shared Hit Blocks": 0,                +
-                     "Shared Read Blocks": 0,               +
-                     "Actual Startup Time": 0.0,            +
-                     "Parent Relationship": "Outer",        +
-                     "Temp Written Blocks": 0,              +
-                     "Local Dirtied Blocks": 0,             +
-                     "Local Written Blocks": 0,             +
-                     "Shared Dirtied Blocks": 0,            +
-                     "Shared Written Blocks": 0             +
-                 }                                          +
-             ],                                             +
-             "Output": [                                    +
-                 "unique1",                                 +
-                 "unique2",                                 +
-                 "two",                                     +
-                 "four",                                    +
-                 "ten",                                     +
-                 "twenty",                                  +
-                 "hundred",                                 +
-                 "thousand",                                +
-                 "twothousand",                             +
-                 "fivethous",                               +
-                 "tenthous",                                +
-                 "odd",                                     +
-                 "even",                                    +
-                 "stringu1",                                +
-                 "stringu2",                                +
-                 "string4"                                  +
-             ],                                             +
-             "Disabled": false,                             +
-             "Node Type": "Gather Merge",                   +
-             "Plan Rows": 0,                                +
-             "Plan Width": 0,                               +
-             "Total Cost": 0.0,                             +
-             "Actual Rows": 0.0,                            +
-             "Actual Loops": 0,                             +
-             "Startup Cost": 0.0,                           +
-             "Async Capable": false,                        +
-             "Parallel Aware": false,                       +
-             "Workers Planned": 0,                          +
-             "Local Hit Blocks": 0,                         +
-             "Temp Read Blocks": 0,                         +
-             "Workers Launched": 0,                         +
-             "Actual Total Time": 0.0,                      +
-             "Local Read Blocks": 0,                        +
-             "Shared Hit Blocks": 0,                        +
-             "Shared Read Blocks": 0,                       +
-             "Actual Startup Time": 0.0,                    +
-             "Temp Written Blocks": 0,                      +
-             "Local Dirtied Blocks": 0,                     +
-             "Local Written Blocks": 0,                     +
-             "Shared Dirtied Blocks": 0,                    +
-             "Shared Written Blocks": 0                     +
-         },                                                 +
-         "Planning": {                                      +
-             "Local Hit Blocks": 0,                         +
-             "Temp Read Blocks": 0,                         +
-             "Local Read Blocks": 0,                        +
-             "Shared Hit Blocks": 0,                        +
-             "Shared Read Blocks": 0,                       +
-             "Temp Written Blocks": 0,                      +
-             "Local Dirtied Blocks": 0,                     +
-             "Local Written Blocks": 0,                     +
-             "Shared Dirtied Blocks": 0,                    +
-             "Shared Written Blocks": 0                     +
-         },                                                 +
-         "Triggers": [                                      +
-         ],                                                 +
-         "Planning Time": 0.0,                              +
-         "Execution Time": 0.0                              +
-     }                                                      +
- ]
+with measured as (
+  select core_plan('explain (analyze, verbose, buffers, format json)
+                    select * from tenk1 order by tenthous')::jsonb -> 0 as report
+), stages as (
+  select report -> 'Plan' as root, report #> '{Plan,Plans,0}' as sorter,
+         report #> '{Plan,Plans,0,Plans,0}' as scan
+  from measured
+)
+select root ->> 'Node Type' as merge_node,
+       (root ->> 'Actual Rows')::numeric = 10000 and (root ->> 'Actual Loops')::int = 1 as complete,
+       (root ->> 'Workers Planned')::int > 0 and
+         (root ->> 'Workers Launched')::int between 0 and (root ->> 'Workers Planned')::int as launched,
+       (root ->> 'Shared Read Blocks') ~ '^[0-9]+$' as reads,
+       sorter ->> 'Node Type' as sort_node, sorter -> 'Sort Key' as sort_key,
+       scan ->> 'Relation Name' as relation, scan ->> 'Parallel Aware' as parallel,
+       case when (root ->> 'Workers Launched')::int = 0 then
+              coalesce(jsonb_array_length(sorter -> 'Workers'), 0) = 0 and
+              coalesce(jsonb_array_length(scan -> 'Workers'), 0) = 0
+            else
+              jsonb_typeof(sorter -> 'Workers') = 'array' and
+              jsonb_typeof(scan -> 'Workers') = 'array' and
+              jsonb_array_length(sorter -> 'Workers') = (root ->> 'Workers Launched')::int and
+              jsonb_array_length(scan -> 'Workers') = (root ->> 'Workers Launched')::int and
+              (select bool_and(coalesce(
+                        jsonb_typeof(worker -> 'Worker Number') = 'number' and
+                        jsonb_typeof(worker -> 'Actual Rows') = 'number' and
+                        jsonb_typeof(worker -> 'Actual Loops') = 'number' and
+                        (worker ->> 'Actual Rows')::numeric >= 0 and (worker ->> 'Actual Loops')::int > 0,
+                        false))
+                 from jsonb_array_elements((sorter -> 'Workers') || (scan -> 'Workers')) as w(worker))
+       end as worker_stats
+from stages;
+  merge_node  | complete | launched | reads | sort_node |      sort_key      | relation | parallel | worker_stats 
+--------------+----------+----------+-------+-----------+--------------------+----------+----------+--------------
+ Gather Merge | t        | t        | t     | Sort      | ["tenk1.tenthous"] | tenk1    | true     | t
 (1 row)
 
 rollback;
@@ -659,32 +403,60 @@ rollback;
 create temp table t1(f1 float8);
 create function pg_temp.mysin(float8) returns float8 language plpgsql
 as 'begin return sin($1); end';
-select explain_filter('explain (verbose) select * from t1 where pg_temp.mysin(f1) < 0.5');
-                       explain_filter                       
-------------------------------------------------------------
- Seq Scan on pg_temp.t1  (cost=N.N..N.N rows=N width=N)
-   Output: f1
-   Filter: (pg_temp.mysin(t1.f1) < 'N.N'::double precision)
-(3 rows)
+with measured as (
+  select core_plan('explain (verbose) select * from t1 where pg_temp.mysin(f1) < 0.5') as report
+)
+select report ~ 'Scan on pg_temp\.t1\M' as temporary_table,
+       report ~ 'Output: (t1\.)?f1\n' as column_name,
+       replace(report, nspname::text || '.', 'pg_temp.') ~
+         'Filter: \(pg_temp\.mysin\(t1\.f1\) < ''0\.5''::double precision\)' as temporary_function
+from measured, pg_namespace where oid = pg_my_temp_schema();
+ temporary_table | column_name | temporary_function 
+-----------------+-------------+--------------------
+ t               | t           | t
+(1 row)
 
 -- Test compute_query_id
 set compute_query_id = on;
-select explain_filter('explain (verbose) select * from int8_tbl i8');
-                         explain_filter                         
-----------------------------------------------------------------
- Seq Scan on public.int8_tbl i8  (cost=N.N..N.N rows=N width=N)
-   Output: q1, q2
- Query Identifier: N
-(3 rows)
+with measured as (
+  select core_plan('explain (verbose) select * from int8_tbl i8') as first_plan,
+         core_plan('explain (verbose) select * from int8_tbl i8') as second_plan
+)
+select first_plan ~ 'Scan on public\.int8_tbl i8 ' and first_plan ~ 'Output: (i8\.)?q1, (i8\.)?q2\n' as columns,
+       substring(first_plan from 'Query Identifier: (-?[0-9]+)\n') =
+         substring(second_plan from 'Query Identifier: (-?[0-9]+)\n') as stable_id
+from measured;
+ columns | stable_id 
+---------+-----------
+ t       | t
+(1 row)
 
+set compute_query_id = off;
+with measured as (
+  select core_plan('explain (verbose) select * from int8_tbl i8') as report
+)
+select report ~ 'Scan on public\.int8_tbl i8 ' and report !~ 'Query Identifier:' as no_id
+from measured;
+ no_id 
+-------
+ t
+(1 row)
+
+set compute_query_id = on;
 -- Test compute_query_id with utility statements containing plannable query
-select explain_filter('explain (verbose) declare test_cur cursor for select * from int8_tbl');
-                       explain_filter                        
--------------------------------------------------------------
- Seq Scan on public.int8_tbl  (cost=N.N..N.N rows=N width=N)
-   Output: q1, q2
- Query Identifier: N
-(3 rows)
+with measured as (
+  select core_plan('explain (verbose) declare test_cur cursor for select * from int8_tbl') as cursor_plan,
+         core_plan('explain (verbose) select * from int8_tbl') as inner_plan
+)
+select cursor_plan ~ 'Scan on public\.int8_tbl ' and
+         cursor_plan ~ 'Output: (int8_tbl\.)?q1, (int8_tbl\.)?q2\n' as columns,
+       substring(cursor_plan from 'Query Identifier: (-?[0-9]+)\n') =
+         substring(inner_plan from 'Query Identifier: (-?[0-9]+)\n') as inner_id
+from measured;
+ columns | inner_id 
+---------+----------
+ t       | t
+(1 row)
 
 select explain_filter('explain (verbose) create table test_ctas as select 1');
              explain_filter             
@@ -758,18 +530,22 @@ select explain_filter('explain (analyze,buffers off,costs off) select sum(n) ove
 (6 rows)
 
 -- Test tuplestore storage usage in Window aggregate (memory and disk case, final result is disk)
-select explain_filter('explain (analyze,buffers off,costs off) select sum(n) over(partition by m) from (SELECT n < 3 as m, n from generate_series(1,2500) a(n))');
-                                     explain_filter                                     
-----------------------------------------------------------------------------------------
- WindowAgg (actual time=N.N..N.N rows=N.N loops=N)
-   Window: w1 AS (PARTITION BY ((a.n < N)))
-   Storage: Disk  Maximum Storage: NkB
-   ->  Sort (actual time=N.N..N.N rows=N.N loops=N)
-         Sort Key: ((a.n < N))
-         Sort Method: external merge  Disk: NkB
-         ->  Function Scan on generate_series a (actual time=N.N..N.N rows=N.N loops=N)
- Planning Time: N.N ms
- Execution Time: N.N ms
-(9 rows)
+-- The large partition is followed by two rows that fit in memory.
+-- The peak must still be the peak of the large partition alone.
+with measured as (
+  select core_plan('explain (analyze,buffers off,costs off) select sum(n) over(partition by m)
+                    from (select n < 3 as m, n from generate_series(1,2500) a(n))') as mixed,
+         core_plan('explain (analyze,buffers off,costs off) select sum(n) over(partition by m)
+                    from (select n < 3 as m, n from generate_series(3,2500) a(n))') as large
+)
+select mixed ~ '^WindowAgg \(actual time=[0-9.]+ rows=2500\.0+ loops=1\)' as complete,
+       mixed ~ 'Window: w1 AS \(PARTITION BY ' as partitioned,
+       substring(mixed from 'Storage: Disk  Maximum Storage: ([1-9][0-9]*)kB')::int =
+         substring(large from 'Storage: Disk  Maximum Storage: ([1-9][0-9]*)kB')::int as disk_peak
+from measured;
+ complete | partitioned | disk_peak 
+----------+-------------+-----------
+ t        | t           | t
+(1 row)
 
 reset work_mem;

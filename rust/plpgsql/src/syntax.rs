@@ -320,6 +320,9 @@ peg::parser! {
                     expr:BlockExpr::new(start,end,value),
                 }
             }
+        rule case_conditions(simple: bool) -> Vec<BlockExpr>
+            = enabled(simple) values:(block_expr() ++ ("," _)) { values }
+            / enabled(!simple) condition:block_predicate() { vec![condition] }
         rule block_statements(level: usize) -> Vec<BlockStatement>
             = items:(offset:position!() action:block_action(level) end:position!() ";" _ { BlockStatement { offset, end, action } })* { items }
         rule block_action(level: usize) -> BlockAction
@@ -336,6 +339,14 @@ peg::parser! {
               other:(kw("else") body:block_statements(level+1) { body })?
               kw("end") kw("if") {
                 BlockAction::If { branches, else_body:other.unwrap_or_default() }
+            }
+            / kw("case") block_depth(level)
+              operand:(!kw("when") value:block_predicate() { value })?
+              branches:(kw("when") conditions:case_conditions(operand.is_some()) kw("then")
+                        body:block_statements(level+1) { (conditions, body) })+
+              else_body:(kw("else") body:block_statements(level+1) { body })?
+              kw("end") kw("case") {
+                BlockAction::Case { operand, branches, else_body }
             }
             / &("<<" / kw("for") / kw("foreach") / kw("while") / kw("loop")) block_depth(level)
               label:block_label()? offset:position!() kind:loop_control() kw("loop")

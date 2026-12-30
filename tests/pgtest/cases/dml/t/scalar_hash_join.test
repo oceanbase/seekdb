@@ -1,0 +1,63 @@
+--disable_query_log
+begin;
+create temp table a(k int, n int, label text);
+create temp table b(label text, n int, k int);
+insert into a values(1,3,'one'),(1,3,'two'),(2,4,'x'),(1,5,'y'),(1,null,'n');
+insert into b values('other',3,1),('one',3,1),('another',3,2),('x',4,1),('large',6,1),('n',null,1);
+explain (analyze,costs off,timing off,summary off,buffers off)
+select a.label,b.label from a,b where a.k=(select 1 where b.k=1)
+and (select a.n*2)=(select b.n*2) and (select a.n*2)<10 and (select b.n*2)<11 and a.label<>b.label;
+select a.label,b.label from a,b where a.k=(select 1 where b.k=1)
+and (select a.n*2)=(select b.n*2) and (select a.n*2)<10 and (select b.n*2)<11 and a.label<>b.label order by 1,2;
+-- A mixed-side dependency stays above the product.
+explain (costs off) select count(*) from a,b where a.k=(select b.k) and (select a.n+b.n)=6;
+select count(*) from a,b where a.k=(select b.k) and (select a.n+b.n)=6;
+-- Do not move a volatile subplan to the scan.
+create temp sequence observed;
+select count(*) from a,b where (select nextval('observed')+b.k)>0 and a.n=(select b.n);
+select currval('observed');
+set local enable_hashjoin=off;
+select a.label,b.label from a,b where a.k=(select 1 where b.k=1)
+and (select a.n*2)=(select b.n*2) and (select a.n*2)<10 and (select b.n*2)<11 and a.label<>b.label order by 1,2;
+rollback;
+-- An immutable expression can still throw. Don't evaluate either the
+-- subquery target or its predicate before an empty or disjoint join.
+begin;
+create temp table a(k int, n int);
+create temp table b(k int, n int);
+insert into b values (1,0);
+select count(*) from a,b where a.k=(select 1/b.n);
+select count(*) from b,a where a.k=(select 1 where 1/b.n>0);
+insert into a values (2,1);
+select count(*) from a join b on a.k=b.k where a.n=(select 1/b.n);
+select count(*) from a,b where a.k=b.k and a.n=(select 1 where 1/b.n>0);
+rollback;
+-- Checked integer multiplication must also skip an empty Cartesian product.
+begin;
+create temp table a(k int);
+create temp table b(k int);
+insert into b values (2147483647);
+select count(*) from a,b where a.k=(select b.k*3);
+select count(*) from b,a where a.k=(select b.k*3);
+insert into a values (1);
+select count(*) from a,b where a.k=b.k and a.k=(select b.k*3);
+-- A rejected pair must not evaluate a later checked product.
+select count(*) from a,b where a.k>b.k and a.k=(select b.k*3);
+select count(*) from a,b where a.k=(select b.k) and a.k=(select b.k*3);
+select count(*) from a,b where a.k=(select 1 where b.k=1) and a.k=(select b.k*3);
+insert into a values (2147483647);
+--error 22003
+select count(*) from a,b where a.k=(select b.k) and a.k=(select b.k*3);
+rollback;
+-- A scalar filter on the driver must retain the existing primary-key probe.
+begin;
+set local work_mem='64kB';
+create temp table a(k int);
+create temp table b(k int primary key);
+insert into a select i from generate_series(1,31) i;
+insert into b select i from generate_series(1,2500) i;
+analyze a;
+analyze b;
+explain (costs off) select count(*) from a join b on a.k=b.k where (select a.k)>0;
+select count(*) from a join b on a.k=b.k where (select a.k)>0;
+rollback;

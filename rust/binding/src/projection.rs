@@ -101,6 +101,12 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if let Some(name) = input.column_path().or_else(|| input.wildcard_path()).and_then(|path| path.last()) {
         return name.as_text();
     }
+    // These spellings share a timestamp expression after binding, but each
+    // supplies its own column name, including through a cast or a derived table.
+    let call = input.unparenthesized();
+    if call.kind() == NodeKind::CurrentTimestamp {
+        return parser::expression::call_name(call).as_bytes();
+    }
     if let Some(call) = input.function_syntax() {
         return call.name.as_bytes();
     }

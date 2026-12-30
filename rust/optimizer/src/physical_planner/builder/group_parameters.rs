@@ -124,7 +124,6 @@ impl ProjectionSpec<'_> {
                 continue;
             }
             if !row.children.is_empty()
-                || !self.group_sets.is_empty()
                 || self
                     .projection
                     .iter()

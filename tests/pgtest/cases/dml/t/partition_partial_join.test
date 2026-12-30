@@ -1,0 +1,38 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+CREATE TABLE partial_driver (k int, v text) PARTITION BY RANGE(k);
+CREATE TABLE partial_driver_hi PARTITION OF partial_driver FOR VALUES FROM (10) TO (20);
+CREATE TABLE partial_driver_lo PARTITION OF partial_driver FOR VALUES FROM (0) TO (10);
+CREATE TABLE partial_other (k int, tag text) PARTITION BY RANGE(k);
+CREATE TABLE partial_other_lo PARTITION OF partial_other FOR VALUES FROM (0) TO (12);
+CREATE TABLE partial_other_hi PARTITION OF partial_other FOR VALUES FROM (12) TO (20);
+CREATE TABLE partial_peer (label text, id int, code int) PARTITION BY RANGE(id);
+CREATE TABLE partial_peer_lo PARTITION OF partial_peer FOR VALUES FROM (0) TO (10);
+CREATE TABLE partial_peer_hi PARTITION OF partial_peer FOR VALUES FROM (10) TO (20);
+INSERT INTO partial_driver VALUES (1,'a'),(4,'b'),(6,'c'),(10,'d'),(11,'e'),(16,'f');
+INSERT INTO partial_other VALUES (1,'A'),(6,'B'),(10,'C'),(10,'D'),(13,'E'),(16,'F');
+INSERT INTO partial_peer VALUES ('x',1,10),('y',1,16),('z',10,1),('w',12,6);
+ANALYZE partial_driver;
+ANALYZE partial_other;
+ANALYZE partial_peer;
+-- Cost-based reordering puts the two aligned inputs first.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.id;
+--sorted_result
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.id;
+-- ORDER BY fixes the logical input order. The partition join must restore the output slots.
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.id ORDER BY 1,3,4;
+-- The same leaf count does not suffice for a non-partition key.
+EXPLAIN (COSTS OFF)
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.code;
+--sorted_result
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.code;
+-- The aligned prefix cannot consume the remaining join if the last input has no partitions.
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d JOIN partial_peer p ON d.k=p.id JOIN partial_other_lo o ON d.k=o.k ORDER BY 1,3,4;
+-- Additional predicates must survive a declined rewrite.
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d JOIN partial_peer p ON d.k=p.id JOIN partial_other o ON d.k=o.k WHERE o.tag <> 'C' ORDER BY 1,3,4;
+SET enable_partitionwise_join = off;
+EXPLAIN (COSTS OFF)
+SELECT d.k,d.v,o.tag,p.label FROM partial_driver d, partial_other o, partial_peer p WHERE d.k=o.k AND d.k=p.id;
+DROP TABLE partial_driver,partial_other,partial_peer;
+RESET enable_partitionwise_join;
