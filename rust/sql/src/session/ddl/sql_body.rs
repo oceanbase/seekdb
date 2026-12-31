@@ -74,14 +74,13 @@ impl Session {
 
     // EXECUTE is checked against the caller by block_function. Keep the
     // effective user confined to this invocation, including on errors.
-    pub(super) fn run_sql_body(
+    pub(super) fn with_sql_scope(
         &self,
         outer: &Access<'_>,
         block: &catalog::BlockFunction,
-        args: &[ScalarValue],
-        commands: &[parser::RoutineCommand],
         pending: Option<&mut DeferredChecks>,
         parent: &functions::AttemptSettings,
+        run: impl FnOnce(&Access<'_>, &RefCell<DeferredChecks>, &functions::AttemptSettings) -> error::Result<ScalarValue>,
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
@@ -100,9 +99,7 @@ impl Session {
         let start = self.notices.borrow().len();
         // Keep events local until the complete routine has succeeded.
         let checks = RefCell::default();
-        let result = self.with_routine_role(tx, role, block.definer, || {
-            self.run_sql_commands(&access, block, args, commands, &checks)
-        });
+        let result = self.with_routine_role(tx, role, block.definer, || run(&access, &checks, frame.changes()));
         if matches!(settings.get(variables::Key::ClientMinMessages),
             Some(variables::Value::Text(level)) if level.eq_ignore_ascii_case("error"))
         {
@@ -147,7 +144,7 @@ impl Session {
         Ok(())
     }
 
-    fn run_sql_commands(
+    pub(super) fn run_sql_commands(
         &self,
         access: &Access<'_>,
         block: &catalog::BlockFunction,
@@ -317,7 +314,7 @@ impl Session {
                     write,
                     (Parameters::Prepared(&types), args),
                 )?;
-                Ok(ScalarValue::binary(Default::default()))
+                Ok(if function.atomic { ScalarValue::NULL } else { ScalarValue::binary(Default::default()) })
             }
             crate::Statement::Ddl(command) if command.allowed_in_sql_body() => {
                 if let Some((target, arguments)) = command.procedure_call() {

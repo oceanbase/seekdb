@@ -2722,7 +2722,7 @@ peg::parser! {
             }
 
         rule trigger_security() -> bool
-            = kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
+            = kw("external")? kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
 
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }

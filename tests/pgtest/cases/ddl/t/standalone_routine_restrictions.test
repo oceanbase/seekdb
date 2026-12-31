@@ -30,6 +30,17 @@ CREATE TABLE parts_bad(n int) PARTITION BY RANGE (checked_key(n));
 --error 0A000
 CREATE TABLE check_bad(n int CHECK (wrapped_key(n) > 0));
 
+-- Index maintenance cannot invoke a session-dependent expression.
+CREATE FUNCTION ledger_key(n int) RETURNS int IMMUTABLE LANGUAGE sql RETURN n + 1;
+CREATE INDEX ledger_key_ix ON ledger (ledger_key(n));
+--error 0A000
+ALTER FUNCTION ledger_key(int) SECURITY DEFINER;
+--error 0A000
+CREATE OR REPLACE FUNCTION ledger_key(n int) RETURNS int IMMUTABLE LANGUAGE sql SECURITY DEFINER RETURN n + 1;
+INSERT INTO ledger VALUES (3);
+DROP INDEX ledger_key_ix;
+DROP FUNCTION ledger_key(int);
+
 CREATE INDEX ledger_const ON ledger (n) WHERE checked_key(2) > 0;
 DROP INDEX ledger_const;
 ALTER FUNCTION checked_key(int) VOLATILE;

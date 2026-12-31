@@ -20,20 +20,59 @@ BEGIN ATOMIC
    VALUES (log_atomic.v, log_atomic.extra);
 END
 
+void_result	current_user
+t	atomic_caller
 x	z
 4	8
+6	7
 9	10
 sync_atomic
 NULL
 id	amount	price
 1	4	0
 2	NULL	5
+invoker	result
+atomic_caller/atomic_caller	42
+proname	prosecdef
+atomic_actor	t
+atomic_read	t
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN (v + 1)
+
+actor
+atomic_owner/atomic_caller
+n
+7
+visible
+42
+84
+definer	result	nested	current_user	session_user
+atomic_owner/atomic_caller	42	atomic_owner/atomic_caller/21	atomic_caller	atomic_caller
+current_user	session_user
+atomic_caller	atomic_caller
+current_user	session_user
+atomic_caller	atomic_caller
+proname	prosecdef
+atomic_actor	f
+atomic_read	f
 pg_get_functiondef
 CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  RETURNS integer
  LANGUAGE sql
 RETURN (v + 1)
 
+actor
+atomic_caller/atomic_caller
+n
+7
+invoker	result
+atomic_caller/atomic_caller	42
+current_user	session_user
+atomic_caller	atomic_caller
 def_v1
 1
 def_v2
