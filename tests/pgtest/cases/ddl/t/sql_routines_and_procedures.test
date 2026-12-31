@@ -69,9 +69,237 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
+SELECT atomic_expr(2) AS definer_expr;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+
+-- Change the security mode of SQL-standard bodies. PostgreSQL 17 gives the
+-- same identities, rows and SQLSTATEs unless a comment says otherwise.
+CREATE ROLE body_owner;
+CREATE ROLE body_caller;
+CREATE SCHEMA body_ns AUTHORIZATION body_owner;
+GRANT USAGE ON SCHEMA body_ns TO body_caller;
+SET ROLE body_owner;
+CREATE TABLE body_ns.ledger(amount int);
+INSERT INTO body_ns.ledger VALUES (3), (4);
+CREATE FUNCTION body_ns.whoami(tag text) RETURNS text RETURN tag || ':' || current_user;
+--delimiter //
+CREATE FUNCTION body_ns.total() RETURNS bigint BEGIN ATOMIC SELECT sum(amount) FROM body_ns.ledger; END//
+CREATE FUNCTION body_ns.amounts() RETURNS SETOF int STABLE BEGIN ATOMIC
+  SELECT amount FROM body_ns.ledger ORDER BY amount; END//
+CREATE FUNCTION body_ns.bump() RETURNS void BEGIN ATOMIC
+  UPDATE body_ns.ledger SET amount = amount + 1; END//
+CREATE FUNCTION body_ns.append(v int) RETURNS void BEGIN ATOMIC INSERT INTO body_ns.ledger VALUES (v); END//
+--delimiter ;
+CREATE FUNCTION body_ns.guard(v int) RETURNS text
+  RETURN current_user || ' ' || (12 / v)::text;
+-- A nested call keeps the mode of the inner function.
+--delimiter //
+CREATE FUNCTION body_ns.outer_atomic() RETURNS text BEGIN ATOMIC
+  SELECT current_user || '>' || body_ns.whoami('in') FROM (VALUES (1)) v; END//
+--delimiter ;
+CREATE FUNCTION body_ns.outer_quoted() RETURNS text LANGUAGE sql AS
+  'SELECT current_user || ''>'' || body_ns.whoami(''in'')';
+CREATE VIEW body_ns.identity_view AS SELECT body_ns.whoami('view') AS w;
+CREATE TABLE body_ns.stamped(id int, w text DEFAULT body_ns.whoami('default'));
+CREATE DOMAIN body_ns.not_me AS text CHECK (body_ns.whoami('d') <> 'd:' || VALUE);
+CREATE FUNCTION body_ns.quoted_amounts() RETURNS SETOF int LANGUAGE sql AS
+  'SELECT amount FROM body_ns.ledger ORDER BY amount';
+GRANT SELECT ON body_ns.identity_view TO body_caller;
+GRANT INSERT, SELECT ON body_ns.stamped TO body_caller;
+RESET ROLE;
+
+--let $describe = SELECT p.proname, p.prosecdef, p.proowner::regrole AS owner, count(d.refobjid) AS table_deps FROM pg_proc p LEFT JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.refclassid = 'pg_class'::regclass WHERE p.pronamespace = 'body_ns'::regnamespace AND p.proname IN ('whoami', 'total', 'amounts', 'bump', 'append') GROUP BY p.proname, p.prosecdef, p.proowner ORDER BY p.proname
+--eval $describe
+
+--connect (caller,,,,test)
+SET ROLE body_caller;
+PREPARE saved AS SELECT body_ns.whoami('saved'), body_ns.outer_atomic();
+PREPARE saved_total AS SELECT body_ns.total();
+EXECUTE saved;
+SELECT body_ns.whoami('a') AS identity, session_user = current_user AS same_user;
+SELECT body_ns.outer_atomic() AS nested, body_ns.outer_quoted() AS quoted, w FROM body_ns.identity_view;
+INSERT INTO body_ns.stamped VALUES (1) RETURNING w;
+SELECT 'body_owner'::body_ns.not_me AS domain_ok;
+--error 23514
+SELECT 'body_caller'::body_ns.not_me;
+--error 42501
+EXECUTE saved_total;
+--error 42501
+SELECT body_ns.total();
+--error 42501
+SELECT * FROM body_ns.amounts();
+--error 42501
+SELECT body_ns.bump();
+--error 42501
+SELECT body_ns.append(9);
+--error 42501
+ALTER FUNCTION body_ns.whoami(text) SECURITY DEFINER;
+
+--switch default
+BEGIN;
+ALTER FUNCTION body_ns.total() SECURITY DEFINER;
+SET LOCAL ROLE body_caller;
+SELECT body_ns.total() AS uncommitted;
+ROLLBACK;
+SET ROLE body_owner;
+ALTER FUNCTION body_ns.whoami(text) SECURITY DEFINER;
+ALTER FUNCTION body_ns.total() EXTERNAL SECURITY DEFINER;
+ALTER FUNCTION body_ns.amounts() EXTERNAL SECURITY DEFINER;
+ALTER FUNCTION body_ns.bump() SECURITY DEFINER;
+ALTER FUNCTION body_ns.append(int) SECURITY DEFINER;
+ALTER FUNCTION body_ns.guard(int) STABLE SECURITY DEFINER STRICT;
+ALTER FUNCTION body_ns.quoted_amounts() SECURITY DEFINER;
+RESET ROLE;
+--eval $describe
+SELECT pg_get_functiondef('body_ns.whoami(text)'::regprocedure) AS expression_body;
+SELECT pg_get_functiondef('body_ns.guard(int)'::regprocedure) AS combined_options;
+--error 42601
+ALTER FUNCTION body_ns.whoami(text) SECURITY DEFINER SECURITY INVOKER;
+--error 2BP01
+DROP TABLE body_ns.ledger;
+
+--switch caller
+EXECUTE saved;
+EXECUTE saved_total;
+SELECT body_ns.whoami('a') AS identity, current_user AS caller;
+SELECT body_ns.outer_atomic() AS nested, body_ns.outer_quoted() AS quoted, w FROM body_ns.identity_view;
+INSERT INTO body_ns.stamped VALUES (2) RETURNING w;
+-- A PostgreSQL session that has already used the domain keeps its old check.
+SELECT 'body_caller'::body_ns.not_me AS domain_ok;
+--error 23514
+SELECT 'body_owner'::body_ns.not_me;
+SELECT * FROM body_ns.amounts();
+SELECT body_ns.quoted_amounts();
+SELECT body_ns.bump(), body_ns.append(9);
+SELECT body_ns.total(), current_user AS caller;
+--error 42501
+SELECT * FROM body_ns.ledger;
+--error 42501
+ALTER FUNCTION body_ns.whoami(text) SECURITY INVOKER;
+
+-- The caller's identity survives errors, savepoints and cancellation.
+--error 22012
+SELECT body_ns.guard(0);
+SELECT current_user AS after_error, body_ns.guard(4) AS guarded, body_ns.guard(NULL) IS NULL AS strict_null;
+BEGIN;
+SAVEPOINT before_error;
+--error 22012
+SELECT body_ns.guard(0);
+ROLLBACK TO before_error;
+SELECT current_user AS after_rollback, body_ns.whoami('sub');
+COMMIT;
+RESET ROLE;
+--delimiter //
+CREATE FUNCTION body_ns.nap() RETURNS text SECURITY DEFINER BEGIN ATOMIC
+  SELECT current_user || pg_sleep(30)::text FROM (VALUES (1)) v; END//
+--delimiter ;
+CREATE FUNCTION body_ns.nap_expr() RETURNS text SECURITY DEFINER RETURN current_user || pg_sleep(30)::text;
+SET ROLE body_caller;
+SET statement_timeout = '50ms';
+--error 57014
+SELECT body_ns.nap();
+--error 57014
+SELECT body_ns.nap_expr();
+RESET statement_timeout;
+SELECT current_user AS after_cancel, body_ns.whoami('next');
+
+-- The owner, not the caller, needs EXECUTE on the functions in the body.
+RESET ROLE;
+CREATE FUNCTION body_ns.shout(v text) RETURNS text SECURITY DEFINER RETURN upper(v);
+ALTER FUNCTION body_ns.shout(text) OWNER TO body_owner;
+REVOKE EXECUTE ON FUNCTION upper(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION upper(text) TO body_owner;
+SET ROLE body_caller;
+--error 42501
+SELECT upper('a');
+SELECT body_ns.shout('a');
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION upper(text) FROM body_owner;
+GRANT EXECUTE ON FUNCTION upper(text) TO body_caller;
+SET ROLE body_caller;
+--error 42501
+SELECT body_ns.shout('a');
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION upper(text) FROM body_caller;
+GRANT EXECUTE ON FUNCTION upper(text) TO PUBLIC;
+SET ROLE body_caller;
+
+-- A definer body keeps its own objects whatever the caller puts on the path.
+RESET ROLE;
+--delimiter //
+CREATE FUNCTION body_ns.sums(v int) RETURNS int SECURITY DEFINER BEGIN ATOMIC
+  SELECT amount + v FROM body_ns.ledger WHERE amount IN (4, 5) ORDER BY amount LIMIT 1; END//
+CREATE FUNCTION body_ns.by_name(name text) RETURNS text SECURITY DEFINER BEGIN ATOMIC
+  SELECT to_regclass(name)::text FROM (VALUES (1)) v; END//
+--delimiter ;
+CREATE SCHEMA decoy AUTHORIZATION body_caller;
+SET ROLE body_caller;
+--delimiter //
+CREATE FUNCTION decoy.trap(int, int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'decoy ran as %', current_user; END $$//
+CREATE FUNCTION decoy.trap_eq(int, int) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'decoy ran as %', current_user; END $$//
+--delimiter ;
+CREATE OPERATOR decoy.+ (LEFTARG = int, RIGHTARG = int, FUNCTION = decoy.trap);
+CREATE OPERATOR decoy.= (LEFTARG = int, RIGHTARG = int, FUNCTION = decoy.trap_eq);
+CREATE TABLE decoy.ledger(amount int);
+SET search_path = decoy, pg_catalog;
+SELECT body_ns.sums(10) AS trusted;
+SELECT body_ns.bump(), body_ns.total();
+-- Names passed at run time still use the caller's path.
+SELECT body_ns.by_name('ledger') AS session_name;
+RESET search_path;
+
+--switch default
+-- Row constraints, indexes and policies are evaluated without a session. They accept
+-- a body that cannot observe the role and reject others, unlike PostgreSQL.
+CREATE FUNCTION body_ns.twice(v int) RETURNS int IMMUTABLE RETURN v * 2;
+CREATE FUNCTION body_ns.labelled(v int) RETURNS boolean RETURN current_user <> v::text;
+CREATE TABLE body_ns.checked(v int CHECK (body_ns.twice(v) < 10 AND body_ns.labelled(v)));
+CREATE INDEX checked_twice ON body_ns.checked((body_ns.twice(v)));
+ALTER FUNCTION body_ns.twice(int) SECURITY DEFINER;
+--error 0A000
+ALTER FUNCTION body_ns.labelled(int) SECURITY DEFINER;
+CREATE FUNCTION body_ns.visible(v int) RETURNS boolean RETURN v < random() * 0 + 5;
+CREATE TABLE body_ns.shielded(v int);
+ALTER TABLE body_ns.shielded ENABLE ROW LEVEL SECURITY;
+CREATE POLICY shield ON body_ns.shielded USING (body_ns.visible(v));
+--error 0A000
+ALTER FUNCTION body_ns.visible(int) SECURITY DEFINER;
+INSERT INTO body_ns.checked VALUES (4);
+--error 23514
+INSERT INTO body_ns.checked VALUES (5);
+SELECT v FROM body_ns.checked WHERE body_ns.twice(v) = 8;
+
+--kill
+--start
+--eval $describe
+SET ROLE body_caller;
+SELECT body_ns.whoami('restart'), body_ns.total(), current_user AS caller;
+RESET ROLE;
+ALTER FUNCTION body_ns.whoami(text) EXTERNAL SECURITY INVOKER;
+ALTER FUNCTION body_ns.total() SECURITY INVOKER;
+ALTER FUNCTION body_ns.amounts() SECURITY INVOKER;
+ALTER FUNCTION body_ns.bump() SECURITY INVOKER;
+ALTER FUNCTION body_ns.append(int) SECURITY INVOKER;
+--eval $describe
+SELECT pg_get_functiondef('body_ns.whoami(text)'::regprocedure) AS expression_body;
+--error 2BP01
+DROP TABLE body_ns.ledger;
+SET ROLE body_caller;
+SELECT body_ns.whoami('a') AS identity, body_ns.outer_atomic() AS nested, w FROM body_ns.identity_view;
+--error 42501
+SELECT body_ns.total();
+--error 42501
+SELECT * FROM body_ns.amounts();
+--error 42501
+SELECT body_ns.bump();
+RESET ROLE;
+--disable_warnings
+DROP SCHEMA body_ns, decoy CASCADE;
+--enable_warnings
+DROP ROLE body_owner, body_caller;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);
