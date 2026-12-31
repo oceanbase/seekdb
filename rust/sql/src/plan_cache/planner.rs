@@ -15,7 +15,8 @@
 //! Choose a custom or generic scan on the current statement snapshot.
 //! A bounded index probe estimates equality fanout without reading the heap.
 
-use super::{eligibility, Mode, PlanDecision, TemplateCost};
+use super::eligibility;
+use ::plan_cache::{Mode, PlanDecision, TemplateCost};
 use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,

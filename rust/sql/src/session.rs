@@ -1436,7 +1436,7 @@ impl Session {
                     };
                     return self.emit_rows(rows, emit);
                 }
-                self.execute_prepared_read(query.into(), &statement.metadata, &values, emit)
+                self.execute_prepared_read(plan_cache::Source::Parsed(query), &statement.metadata, &values, emit)
             }
             Statement::Write(write) if let Some(output) = explain => {
                 let rows = self.explain_named_write(write, &statement.metadata, &values, output)?;

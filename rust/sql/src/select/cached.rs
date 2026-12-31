@@ -17,9 +17,39 @@
 
 use super::{AnalyzedSelect, ColumnChecks, ReadCatalog, ReadSource};
 use crate::{rows::{Access, Source}, CompileSettings, TableReference};
-use plan_cache::Dependency;
 use query::{Query, RangeTableEntry, RelationRef, SourceId, TargetEntry};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
+
+/// Re-resolve unqualified names on the executing search path. Never keep
+/// a catalog handle or a lock in the cache between executions.
+pub(crate) struct ReadDependency {
+    schema: Option<Arc<str>>,
+    table: String,
+    version: catalog::RelationVersion,
+}
+
+impl ReadDependency {
+    pub(crate) fn new(table: &catalog::Relation, qualified: bool) -> Self {
+        Self {
+            schema: qualified.then(|| table.schema_name.clone()),
+            table: table.name.clone(),
+            version: table.version(),
+        }
+    }
+
+    pub(crate) fn qualified(&self) -> bool { self.schema.is_some() }
+
+    pub(crate) fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
+        let table = access.cached_table(catalog::TableName {
+            schema: self.schema.as_deref().unwrap_or(""), table: &self.table,
+        })?;
+        let Some(table) = table.filter(|t| !t.has_descendants() && t.version() == self.version) else {
+            return Ok(false);
+        };
+        access.bind(table);
+        Ok(true)
+    }
+}
 
 pub(crate) struct CachedRead {
     projection: Vec<TargetEntry<'static>>,
@@ -80,7 +110,7 @@ impl CachedRead {
     }
 
     pub(crate) fn revalidate<'a, 'db>(
-        &self, mut catalog: &'a Access<'db>, dependency: &Dependency, settings: CompileSettings, metadata: &crate::PreparedMetadata,
+        &self, mut catalog: &'a Access<'db>, dependency: &ReadDependency, settings: CompileSettings, metadata: &crate::PreparedMetadata,
     ) -> error::Result<Option<AnalyzedSelect<'static, &'a Access<'db>>>> {
         if self.parameters != metadata.parameters { return Ok(None); }
         let name = TableReference {

@@ -14,7 +14,9 @@
 
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
-use super::{cacheable, eligibility::{direct_read, qualified}, Key, PlanCache, ReadExecution, ReadPlan};
+use super::{eligibility::{cacheable, direct_read, parameterized_key, qualified}, PlanCache, ReadExecution};
+use crate::select::{ReadDependency, ReadPlan};
+use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
 use crate::{rows::Access, CompileSettings, QuerySource};
 use parser::{BinaryOperator, NodeKind};
 use sql_types::SqlType;
@@ -83,30 +85,30 @@ impl PlanCache {
     }
 
     fn literal(&mut self, access: &Access<'_>, literal: Literal<'_>, settings: CompileSettings) -> error::Result<Option<ReadExecution>> {
-        if !self.current(access, settings) { return Ok(None); }
+        let Some(plans) = self.open(access, settings) else { return Ok(None) };
         let Literal { prefix, suffix, value } = literal;
         let ty = query::Expr::signed_integer_type(value);
-        let plan = self.sources.lookup(|key| {
+        let plan = plans.lookup(|key| {
             matches!(key, Key::Literal { prefix: p, suffix: s, max }
                 if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
         }, |dependency, prepared| {
             let Some(plan) = prepared.template() else { return Ok(None) };
             if plan.executable.parameter_type(0) != Some(&ty) { return Ok(None); }
-            super::store::rebind(access, dependency, plan)
+            Ok::<_, error::Error>(dependency.rebind(access)?.then(|| plan.executable.clone()))
         })?;
         let plan = if let Some(plan) = plan {
             plan
         } else {
             let template = [prefix, b"$1", suffix].concat();
             let Some(plan) = compile_template(access, &template, settings, &ty) else { return Ok(None) };
-            if plan.parameter_type(0) != Some(&ty) || !super::parameterized_key(&plan) { return Ok(None); }
+            if plan.parameter_type(0) != Some(&ty) || !parameterized_key(&plan) { return Ok(None); }
             let Some(table) = cacheable(access, &plan) else { return Ok(None) };
             let Some(max) = table.codec().max_primary_key() else { return Ok(None) };
             if value as u64 > max { return Ok(None); }
             let key = Key::Literal { prefix: prefix.into(), suffix: suffix.into(), max };
             let plan = std::sync::Arc::new(plan);
-            let template = super::PlanTemplate { executable: plan.clone(), cost: super::TemplateCost::Stable };
-            self.insert(key, &table, false, super::PreparedQuery::Planned { analyzed: None, template });
+            let template = PlanTemplate { executable: plan.clone(), cost: TemplateCost::Stable };
+            plans.insert(key, ReadDependency::new(&table, false), PreparedQuery::Planned { analyzed: None, template });
             plan
         };
         let value = ScalarValueView::signed_with_type(&ty, value).map_err(|_| sql_error::invalid_parameters())?;

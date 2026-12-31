@@ -21,5 +21,5 @@ mod source;
 mod store;
 
 pub use policy::{Mode, PlanDecision, PlanStatistics, TemplateCost};
-pub use source::{Dependency, Key, PlanTemplate, PreparedQuery};
-pub use store::PlanCache;
+pub use source::{Key, PlanTemplate, PreparedQuery};
+pub use store::PlanStore;

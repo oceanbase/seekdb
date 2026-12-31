@@ -19,17 +19,16 @@
 mod eligibility;
 mod literal;
 mod planner;
-mod store;
+mod prepared;
 
 pub(crate) use planner::plan;
 pub(crate) use ::plan_cache::{Mode, PlanDecision, PlanStatistics};
-pub(crate) use store::PlanCache;
+pub(crate) use prepared::Source;
 
-use crate::{rows::Access, select::{self, CachedRead, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
-use eligibility::{cacheable, candidate, parameterized_key, qualified};
+use crate::{rows::Access, select::{self, CachedRead, ReadDependency, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
+use eligibility::candidate;
 use std::sync::Arc;
-use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
-use store::Hit;
+use ::plan_cache::{Key, PlanStore};
 use values::ScalarValue;
 
 pub(crate) fn mode(settings: &variables::SessionSettings) -> Mode {
@@ -69,21 +68,6 @@ impl ReadExecution {
     }
 }
 
-// A source hit only identifies an already parsed read. It grants no
-// permission to run the plan before checking the executing snapshot.
-#[derive(Clone, Copy)]
-pub(crate) struct Source<'a> {
-    sql: &'a [u8],
-    settings: CompileSettings,
-    node: Option<&'a parser::Node>,
-}
-
-impl<'a> From<QuerySource<'a>> for Source<'a> {
-    fn from(query: QuerySource<'a>) -> Self {
-        Self { sql: query.source, settings: query.settings, node: Some(query.node) }
-    }
-}
-
 // Protocol statements outside the prepared read path count their use at
 // dispatch. Prepared reads count only the chosen plan after any retries.
 pub(crate) fn record_dispatch(
@@ -95,14 +79,68 @@ pub(crate) fn record_dispatch(
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
 }
 
+type ReadPlans = PlanStore<ReadDependency, CachedRead, ReadPlan>;
+
+#[derive(Default)]
+pub(crate) struct PlanCache {
+    scope: Option<Box<Scope>>,
+}
+
+// All entries use the same settings. Keep one lazy copy per session.
+struct Scope {
+    plans: ReadPlans,
+    generation: u64,
+    role: u32,
+    random_page_cost: f64,
+    path: Vec<String>,
+    settings: CompileSettings,
+}
+
 impl PlanCache {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn keys(&self, settings: CompileSettings) -> Option<impl Iterator<Item = &Key>> {
+        let scope = self.scope.as_ref()?;
+        (scope.settings == settings).then(|| scope.plans.keys())
+    }
+
+    pub(crate) fn forget(&mut self, metadata: &PreparedMetadata) {
+        let Some(scope) = self.scope.as_mut() else { return };
+        scope.plans.forget(&metadata.usage);
+        if scope.plans.is_empty() { self.clear(); }
+    }
+
+    fn open(&mut self, access: &Access<'_>, settings: CompileSettings) -> Option<&mut ReadPlans> {
+        // Changes to functions and operators need not change the table version.
+        // Never publish or import bindings from private or old snapshots.
+        let generation = access.snapshot.catalog_generation()?;
+        let (_, session) = access.settings?;
+        if !access.bindings.borrow().is_empty() || !access.common.is_empty() || !access.transition_tables.is_empty() {
+            return None;
+        }
+        let role = session.current_role();
+        let path = session.search_path();
+        let random_page_cost = session.random_page_cost();
+        if !self.scope.as_ref().is_some_and(|scope| scope.generation == generation
+            && scope.role == role && scope.path == path && scope.settings == settings
+            && scope.random_page_cost == random_page_cost)
+        {
+            self.scope = Some(Box::new(Scope {
+                generation, role, random_page_cost, path: path.to_vec(), settings, plans: ReadPlans::default(),
+            }));
+        }
+        Some(&mut self.scope.as_mut()?.plans)
+    }
+
     pub(crate) fn read(
         &mut self, access: &Access<'_>, query: QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<ReadExecution> {
         let (types, values) = if let Some((metadata, values)) = prepared {
             if candidate(query, metadata) {
-                return self.prepared(access, query.into(), metadata, values);
+                return self.prepared(access, Source::Parsed(query), metadata, values);
             }
             metadata.validate_records(access.resolver()?)?;
             (metadata.binding_parameters(), values)
@@ -118,73 +156,5 @@ impl PlanCache {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Ordinary(plan, values))
-    }
-
-    pub(crate) fn known_statement<'a>(&self, sql: &'a [u8], settings: CompileSettings,
-        metadata: &PreparedMetadata) -> Option<Source<'a>>
-    {
-        let sql = sql.trim_ascii();
-        self.keys(settings)?.any(|key| key.matches(&metadata.usage, sql))
-            .then_some(Source { sql, settings, node: None })
-    }
-
-    pub(crate) fn prepared(
-        &mut self, access: &Access<'_>, request: Source<'_>,
-        metadata: &PreparedMetadata, values: &[ScalarValue],
-    ) -> error::Result<ReadExecution> {
-        let usage = &metadata.usage;
-        let candidate = request.node.is_none_or(|node| candidate(QuerySource {
-            node, settings: request.settings, source: request.sql,
-        }, metadata));
-        let reusable = candidate && self.current(access, request.settings);
-        let hit = if reusable { self.revalidate(access, request, metadata)? } else { None };
-        let parsed;
-        let fresh = hit.is_none();
-        let (analyzed, saved, qualified) = match hit {
-            Some(Hit::Generic(plan)) => {
-                metadata.validate_result(plan.columns())?;
-                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(PlanDecision::generic(usage))));
-            }
-            Some(Hit::Query { analyzed, saved, qualified }) => (analyzed, Some(saved), qualified),
-            None => {
-                let source = if let Some(node) = request.node {
-                    QuerySource { node, settings: request.settings, source: request.sql }
-                } else {
-                    // The lookup may have identified the SQL before a DDL or lock retry.
-                    parsed = crate::statement::parse(request.sql, request.settings)?;
-                    let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
-                        return Err(sql_error::invalid_row());
-                    };
-                    query
-                };
-                let analyzed = planner::analyze(access, source, metadata)?;
-                let saved = if reusable { CachedRead::capture(&analyzed, metadata).map(Arc::new) } else { None };
-                (analyzed, saved, qualified(source))
-            }
-        };
-        let (mut plan, choice) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
-        let runtime_key = parameterized_key(&plan);
-        if reusable {
-            let key = || Key::Statement { owner: Arc::downgrade(usage), sql: request.sql.into() };
-            if let Some(cost) = choice.template_cost(values.is_empty() || runtime_key) {
-                if let Some(table) = cacheable(access, &plan) {
-                    let plan = Arc::new(plan);
-                    let template = PlanTemplate { executable: plan.clone(), cost };
-                    self.insert(key(), &table, qualified, PreparedQuery::Planned { analyzed: saved, template });
-                    return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(choice)));
-                }
-            }
-            // A custom plan can embed the bound key. Retain only its input.
-            if let Some(query) = saved.filter(|_| fresh) {
-                if let Some(table) = eligibility::dependency(access) {
-                    self.insert(key(), &table, qualified, PreparedQuery::Analyzed(query));
-                }
-            }
-        }
-        let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
-        if !choice.is_generic() && runtime_key {
-            plan.specialize_primary_key(&values);
-        }
-        Ok(ReadExecution::Prepared(plan, values, choice))
     }
 }

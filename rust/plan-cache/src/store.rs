@@ -14,7 +14,7 @@
 
 //! Bounded, session-local sources. Statement counters survive LRU eviction.
 
-use crate::{Dependency, Key, PlanStatistics, PreparedQuery};
+use crate::{Key, PlanStatistics, PreparedQuery};
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -22,17 +22,19 @@ use std::{
 
 const MAX_SOURCES: usize = 16;
 
-struct Entry<Q, P> {
+struct Entry<D, Q, P> {
     key: Key,
-    dependency: Dependency,
+    dependency: D,
     query: PreparedQuery<Q, P>,
 }
 
-pub struct PlanCache<Q, P> {
-    entries: VecDeque<Entry<Q, P>>,
+/// The caller owns the dependency format and validates it on the current
+/// snapshot. The store only controls entry lifetime and recency.
+pub struct PlanStore<D, Q, P> {
+    entries: VecDeque<Entry<D, Q, P>>,
 }
 
-impl<Q, P> Default for PlanCache<Q, P> {
+impl<D, Q, P> Default for PlanStore<D, Q, P> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
@@ -40,7 +42,7 @@ impl<Q, P> Default for PlanCache<Q, P> {
     }
 }
 
-impl<Q, P> PlanCache<Q, P> {
+impl<D, Q, P> PlanStore<D, Q, P> {
     pub fn keys(&self) -> impl Iterator<Item = &Key> {
         self.entries.iter().rev().map(|entry| &entry.key)
     }
@@ -56,7 +58,7 @@ impl<Q, P> PlanCache<Q, P> {
         self.entries.is_empty()
     }
 
-    pub fn insert(&mut self, key: Key, dependency: Dependency, query: PreparedQuery<Q, P>) {
+    pub fn insert(&mut self, key: Key, dependency: D, query: PreparedQuery<Q, P>) {
         self.entries.retain(|entry| match (&entry.key, &key) {
             (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
                 owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)
@@ -79,7 +81,7 @@ impl<Q, P> PlanCache<Q, P> {
     pub fn lookup<T, E>(
         &mut self,
         matches: impl Fn(&Key) -> bool,
-        validate: impl FnOnce(&Dependency, &PreparedQuery<Q, P>) -> Result<Option<T>, E>,
+        validate: impl FnOnce(&D, &PreparedQuery<Q, P>) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let Some(index) = self.entries.iter().rposition(|entry| matches(&entry.key)) else {
             return Ok(None);

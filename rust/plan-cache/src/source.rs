@@ -16,7 +16,6 @@
 //! must build a fresh execution plan for every set of parameters.
 
 use crate::{Mode, PlanStatistics, TemplateCost};
-use catalog_types::change::RelationVersion;
 use std::sync::{Arc, Weak};
 
 pub enum Key {
@@ -32,17 +31,17 @@ pub enum Key {
 }
 
 impl Key {
+    pub fn statement(usage: &Arc<PlanStatistics>, sql: &[u8]) -> Self {
+        Self::Statement {
+            owner: Arc::downgrade(usage),
+            sql: sql.into(),
+        }
+    }
+
     pub fn matches(&self, usage: &Arc<PlanStatistics>, sql: &[u8]) -> bool {
         matches!(self, Self::Statement { owner, sql: saved }
             if owner.as_ptr() == Arc::as_ptr(usage) && saved.as_ref() == sql)
     }
-}
-
-/// The name must still resolve to this revision under the current search path.
-pub struct Dependency {
-    pub schema: Option<Arc<str>>,
-    pub table: String,
-    pub version: RelationVersion,
 }
 
 /// Execution keeps its own reference, so invalidation cannot free an active plan.
