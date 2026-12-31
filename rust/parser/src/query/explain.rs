@@ -151,10 +151,6 @@ impl Node {
             }
         }
         let output = output?;
-        let costs = Costs.get(self);
-        if output == PgExplainOutput::Json && costs == Some(true) {
-            return Err(ExplainOptionError::UnsupportedFormat);
-        }
         let analyze = Analyze.get(self).unwrap_or(false);
         if io {
             return Err(if analyze {
@@ -172,7 +168,7 @@ impl Node {
             settings: Settings.get(self).unwrap_or(false),
             generic_plan: GenericPlan.get(self).unwrap_or(false),
             memory: Memory.get(self).unwrap_or(false),
-            costs: costs.unwrap_or(!compact),
+            costs: Costs.get(self).unwrap_or(!compact),
             buffers: Buffers.get(self).unwrap_or(statistics),
             serialize,
             output,

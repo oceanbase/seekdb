@@ -32,6 +32,44 @@ Seq Scan on int8_tbl (actual rows=N.N loops=N)
 count
 6
 QUERY PLAN
+[{"Plan":{"Node Type":"Result","Startup Cost":0.0,"Total Cost":0.01,"Plan Rows":1,"Plan Width":4}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 QUERY PLAN
 Result  (cost=0.00..0.01 rows=1 width=4)
+node	startup	total	plan_rows	width
+Result	number	number	number	number
+node	startup	total	plan_rows	width
+Limit	NULL	NULL	NULL	NULL
+Sort	number	number	number	number
+Seq Scan	number	number	number	number
+node	startup	total	plan_rows	width
+Limit	NULL	NULL	NULL	NULL
+Sort	NULL	NULL	NULL	NULL
+Seq Scan	NULL	NULL	NULL	NULL
+node	startup	total	plan_rows	width
+Hash Join	NULL	NULL	NULL	NULL
+Seq Scan	number	number	number	number
+Hash	NULL	NULL	NULL	NULL
+Seq Scan	NULL	NULL	NULL	NULL
+node	startup	total	plan_rows	width
+ModifyTable	NULL	NULL	NULL	NULL
+Seq Scan	NULL	NULL	NULL	NULL
+node	startup	total	plan_rows	width
+Seq Scan	number	number	number	number
+node	startup	total	plan_rows	width
+Seq Scan	NULL	NULL	NULL	NULL
+node	startup	total	plan_rows	width
+Sort	number	number	number	number
+Seq Scan	number	number	number	number
+q	matches_text
+select 1	t
+select * from int8_tbl order by q1 limit 1	t
+select * from int8_tbl a join int8_tbl b using (q1)	t
+select q2, count(*) from int8_tbl group by q2	t
+select q1, (select max(q2) from int8_tbl) from int8_tbl	t
+select q1 from int8_tbl union all select q2 from int8_tbl	t
+insert into int8_tbl select * from int8_tbl	t
+execute sorted	t

@@ -27,7 +27,46 @@ pub(super) fn output(
     settings: Option<&[(&str, String)]>,
     memory: Option<(usize, usize)>,
 ) -> error::Result<QueryRows> {
-    encode(output.options.output, &Value::Array(vec![document(output, main, summary, settings, memory)]))
+    let options = output.options;
+    let documents = Value::Array(vec![document(output, main, summary, settings, memory)]);
+    // Only an explicit COSTS ON selects PostgreSQL's property order here.
+    // Compact JSON and JSON with SERIALIZE keep their sorted keys.
+    if options.output == PgExplainOutput::Json && options.costs && options.serialize.is_none() {
+        let mut text = String::new();
+        write_ordered(&mut text, &documents);
+        return rows(&text);
+    }
+    encode(options.output, &documents)
+}
+
+fn write_ordered(output: &mut String, value: &Value) {
+    match value {
+        Value::Object(fields) => {
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(key, _)| super::yaml::field_order(Some(key)));
+            output.push('{');
+            for (index, (key, child)) in fields.into_iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                output.push_str(&json!(key).to_string());
+                output.push(':');
+                write_ordered(output, child);
+            }
+            output.push('}');
+        }
+        Value::Array(items) => {
+            output.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_ordered(output, item);
+            }
+            output.push(']');
+        }
+        scalar => output.push_str(&scalar.to_string()),
+    }
 }
 
 fn document(
@@ -70,7 +109,10 @@ pub(in crate::session) fn encode(format: PgExplainOutput, documents: &Value) -> 
         PgExplainOutput::Text => return Err(sql_error::invalid_row()),
         PgExplainOutput::Json => {}
     }
-    let text = documents.to_string();
+    rows(&documents.to_string())
+}
+
+fn rows(text: &str) -> error::Result<QueryRows> {
     let result = values::ScalarValue::from_bytes(&Oid::JSON.sql_type(), text.as_bytes())
         .map_err(|_| sql_error::invalid_row())?;
     Ok((json_columns(), vec![vec![result]]))

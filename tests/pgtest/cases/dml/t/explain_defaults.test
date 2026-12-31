@@ -27,10 +27,73 @@ EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE pp;
 SELECT count(*) FROM int8_tbl;
 SELECT explain_filter('explain (analyze, costs off, timing off, buffers off, summary off) create table test_ctas as select * from int8_tbl');
 SELECT count(*) FROM test_ctas;
---error 0A000
 EXPLAIN (COSTS, FORMAT JSON) SELECT 1;
+EXPLAIN (FORMAT JSON) SELECT 1;
 EXPLAIN (COSTS ON, FORMAT JSON, COSTS OFF) SELECT 1;
 EXPLAIN (FORMAT JSON, COSTS ON, FORMAT TEXT) SELECT 1;
+--delimiter //
+CREATE FUNCTION plan_estimates(options text, query text)
+RETURNS TABLE(node text, startup text, total text, plan_rows text, width text) LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  EXECUTE 'explain (' || options || ') ' || query INTO STRICT doc;
+  RETURN QUERY WITH RECURSIVE nodes(path, plan) AS (
+    SELECT '0'::text, doc #> '{0,Plan}'
+    UNION ALL
+    SELECT n.path || '.' || c.position::text, c.plan
+    FROM nodes n CROSS JOIN LATERAL jsonb_array_elements(n.plan->'Plans') WITH ORDINALITY AS c(plan, position)
+  ) SELECT plan->>'Node Type', jsonb_typeof(plan->'Startup Cost'), jsonb_typeof(plan->'Total Cost'),
+           jsonb_typeof(plan->'Plan Rows'), jsonb_typeof(plan->'Plan Width')
+    FROM nodes ORDER BY path;
+END;
+$$//
+CREATE FUNCTION matches_text(query text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+  doc jsonb;
+  line text;
+  from_text text := '';
+  from_json text;
+BEGIN
+  FOR line IN EXECUTE 'explain ' || query LOOP
+    IF line ~ '(->|^[A-Z])' THEN
+      from_text := from_text || '|' || coalesce(substring(line from 'cost=[0-9.]+ rows=[0-9]+ width=[0-9]+'), '');
+    END IF;
+  END LOOP;
+  EXECUTE 'explain (format json, costs) ' || query INTO STRICT doc;
+  WITH RECURSIVE nodes(path, plan) AS (
+    SELECT '0'::text, doc #> '{0,Plan}'
+    UNION ALL
+    SELECT n.path || '.' || c.position::text, c.plan
+    FROM nodes n CROSS JOIN LATERAL jsonb_array_elements(n.plan->'Plans') WITH ORDINALITY AS c(plan, position)
+  ) SELECT string_agg('|' || coalesce('cost=' || (plan->>'Startup Cost')::numeric(20,2)::text
+           || '..' || (plan->>'Total Cost')::numeric(20,2)::text
+           || ' rows=' || (plan->>'Plan Rows') || ' width=' || (plan->>'Plan Width'), ''), '' ORDER BY path)
+    INTO from_json FROM nodes;
+  RETURN from_text = from_json;
+END;
+$$//
+--delimiter ;
+SELECT * FROM plan_estimates('format json, costs on', 'select 1');
+SELECT * FROM plan_estimates('costs true, format json', 'select * from int8_tbl order by q1 limit 1');
+SELECT * FROM plan_estimates('format json, costs off', 'select * from int8_tbl order by q1 limit 1');
+SELECT * FROM plan_estimates('format json, costs off, costs 1', 'select * from int8_tbl a join int8_tbl b using (q1)');
+SELECT * FROM plan_estimates('format json, costs on', 'insert into int8_tbl select * from int8_tbl');
+SELECT * FROM plan_estimates('format json, analyze, costs on', 'select * from int8_tbl');
+SELECT * FROM plan_estimates('format json, analyze', 'select * from int8_tbl');
+PREPARE sorted AS SELECT * FROM int8_tbl ORDER BY q1;
+SELECT * FROM plan_estimates('format json, costs on', 'execute sorted');
+SELECT q, matches_text(q) FROM (VALUES
+  ('select 1'),
+  ('select * from int8_tbl order by q1 limit 1'),
+  ('select * from int8_tbl a join int8_tbl b using (q1)'),
+  ('select q2, count(*) from int8_tbl group by q2'),
+  ('select q1, (select max(q2) from int8_tbl) from int8_tbl'),
+  ('select q1 from int8_tbl union all select q2 from int8_tbl'),
+  ('insert into int8_tbl select * from int8_tbl'),
+  ('execute sorted')) AS queries(q);
+DEALLOCATE sorted;
+DROP FUNCTION matches_text(text);
+DROP FUNCTION plan_estimates(text, text);
 --error 22023
 EXPLAIN (TIMING ON) SELECT 1;
 DEALLOCATE pp;

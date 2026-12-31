@@ -100,7 +100,7 @@ fn write_scalar(output: &mut String, value: &Value) {
 
 // serde_json sorts keys alphabetically. Keep the plan header first and
 // subplans after the details of their parent, as in PostgreSQL.
-fn field_order(key: Option<&str>) -> u8 {
+pub(super) fn field_order(key: Option<&str>) -> u8 {
     match key {
         Some("Plan" | "Node Type") => 0,
         Some("Strategy" | "Operation" | "Settings") => 1,
