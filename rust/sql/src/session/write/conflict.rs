@@ -589,7 +589,8 @@ impl Conflict {
         let Some(update) = &self.update else {
             return Ok(inserted);
         };
-        let mut image = table.route(&candidate)?.parent_values(&excluded)?;
+        let leaf = table.route(&candidate)?;
+        let mut image = leaf.parent_values(&excluded)?;
         if !table.policy_allows(&image, false)? {
             return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"new row violates row-level security policy for table "{}""#, table.name)).into());
@@ -623,7 +624,7 @@ impl Conflict {
                 &combined
             };
             let mut found = false;
-            writer.probing_conflict = true;
+            writer.conflict_leaf = Some(leaf.oid());
             let mut check = |writer: &mut crate::rows::write::StatementRows<'_, '_>, before: &values::Row| -> error::Result<bool> {
                 // The conflicting version can come from an earlier input,
                 // a different arbiter key or a nested trigger. A plain DO
@@ -685,7 +686,7 @@ impl Conflict {
                     return Err(sql_error::invalid_row());
                 };
                 let result = executor::read_images(scan, writer, table, values, eval, control);
-                writer.probing_conflict = false;
+                writer.conflict_leaf = None;
                 let mut rows = result?;
                 let Some(before) = rows.pop() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
@@ -711,7 +712,7 @@ impl Conflict {
                     return Err(sql_error::invalid_row());
                 };
                 let candidates = executor::read_images(rows, writer, table, values, eval, control);
-                writer.probing_conflict = false;
+                writer.conflict_leaf = None;
                 let candidates = candidates?;
                 let [before] = candidates.as_slice() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
@@ -719,6 +720,7 @@ impl Conflict {
                 if !check(writer, before)? { return Ok(false); }
                 let mut args = values.to_vec();
                 args.extend(query.project(before, values, access, eval, control, demand(super::commands::Demand::Assignment)?)?.ok_or_else(sql_error::invalid_row)?);
+                writer.conflict_leaf = Some(leaf.oid());
                 executor::WriteState {
                     operation: &update.operation, writer, storage: table, eval, control,
                 }.execute(&args, executor::WriteBatch::Image(0, before))
@@ -726,7 +728,7 @@ impl Conflict {
                 executor::WriteState { operation: &update.operation, writer, storage: table, eval, control }
                     .execute_checked(values, executor::WriteBatch::All, check)
             };
-            writer.probing_conflict = false;
+            writer.conflict_leaf = None;
             let (matched, _) = result?;
             if !found {
                 // A concurrent transaction committed after the statement snapshot.

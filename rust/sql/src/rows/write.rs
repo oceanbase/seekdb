@@ -91,13 +91,7 @@ impl Writer<'_> {
         // the final tuple against the originally selected partition, even
         // if another child would accept it.
         if let Some(image) = candidate.as_deref().filter(|_| table.oid() != leaf.oid() && leaf.has_triggers()) {
-            let moved = match table.route(image) {
-                Ok(dest) => dest.oid() != leaf.oid(),
-                Err(e) if matches!(e.downcast_ref::<catalog::Error>(),
-                    Some(catalog::Error::NoPartition { .. } | catalog::Error::PartitionViolation)) => true,
-                Err(e) => return Err(e),
-            };
-            if moved {
+            if !remains_in(table, leaf, image)? {
                 return Err(crate::diagnostic::check_failure(&self.details, self.date_style,
                     catalog::Error::PartitionViolation.into(), leaf, &leaf.leaf_values(image)?));
             }
@@ -422,7 +416,9 @@ pub(crate) fn scan_leaves<'a>(
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) terms: Option<&'w crate::write::WriteTerms>,
-    pub(crate) probing_conflict: bool,
+    /// The leaf whose arbiter reported a conflict, while its action runs. The
+    /// action reads the latest committed row of this leaf and keeps it there.
+    pub(crate) conflict_leaf: Option<catalog::Oid>,
     pub(crate) scan_slots: Option<&'w [usize]>,
     pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
@@ -440,7 +436,7 @@ impl<'a> Writer<'a> {
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, terms: None, probing_conflict: false, scan_slots: None, source_leaf: None, delete_key: None, statement_checks: None }
+        StatementRows { writer: self, terms: None, conflict_leaf: None, scan_slots: None, source_leaf: None, delete_key: None, statement_checks: None }
     }
 }
 
@@ -630,7 +626,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
         let current;
-        let snapshot = if self.probing_conflict {
+        let snapshot = if self.conflict_leaf.is_some() {
             current = self.writer.engine.statement_current_snapshot(self.writer.tx, self.writer.statement)?;
             &current
         } else {
@@ -668,7 +664,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let leaf_count = leaves.len();
         let mut append = clocks.filter(|_| leaf_count > 1).map(|_| Interval::start());
         for (slot, leaf) in leaves.enumerate() {
-            if self.source_leaf.is_some_and(|id| id != leaf.oid()) { continue; }
+            if self.source_leaf.or(self.conflict_leaf).is_some_and(|id| id != leaf.oid()) { continue; }
             let timing = clocks.map(|(counts, times)| {
                 (counts, times, probe_start.take().unwrap_or_else(Interval::start))
             });
@@ -680,7 +676,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             if let Some((counts, times, mut scan)) = timing {
                 let before = counts.get().rows;
                 let mut pending = true;
-                rows.visit(self.probing_conflict, |row| {
+                rows.visit(self.conflict_leaf.is_some(), |row| {
                     consume(row)?;
                     // Filtering precedes delivery of the first qualifying image.
                     if pending && counts.get().rows != before {
@@ -697,7 +693,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 times.leaves.resize_with(leaf_count, Default::default);
                 times.leaves[slot].record(elapsed);
             } else {
-                rows.visit(self.probing_conflict, &mut consume)?;
+                rows.visit(self.conflict_leaf.is_some(), &mut consume)?;
             }
             if let (Some((counts, before)), Some(terms)) = (start, self.terms) {
                 let mut members = terms.leaf_images.borrow_mut();
@@ -843,6 +839,14 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = candidate.as_ref();
         let target_columns = assigned;
         let old = before;
+        // An ordinary UPDATE moves the row. A conflict action must change the
+        // row its arbiter found, even if a BEFORE trigger set the new key.
+        if self.conflict_leaf.is_some() && !remains_in(storage, source, after)? {
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "invalid ON UPDATE specification");
+            report.detail = Some("The result tuple would appear in a different partition than the original tuple.".into());
+            return Err(report.into());
+        }
         let dest = self.writer.route(storage, after)?;
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
@@ -949,6 +953,15 @@ impl StatementWriter for StatementRows<'_, '_> {
             });
         }
         Ok(true)
+    }
+}
+
+fn remains_in(table: &Relation, leaf: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+    match table.route(row) {
+        Ok(dest) => Ok(dest.oid() == leaf.oid()),
+        Err(e) if matches!(e.downcast_ref::<catalog::Error>(),
+            Some(catalog::Error::NoPartition { .. } | catalog::Error::PartitionViolation)) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
