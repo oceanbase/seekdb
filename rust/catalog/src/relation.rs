@@ -348,6 +348,7 @@ impl Table {
                 column: index.column,
                 unique: index.unique && index.timing == crate::ConstraintTiming::Immediate,
                 nulls_not_distinct: index.nulls_not_distinct,
+                building: !index.valid,
                 encoding,
             });
         }

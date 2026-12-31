@@ -223,7 +223,7 @@ fn index_keys<'a>(
         let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
             // A bad historical row may itself be the reason for REINDEX.
             // Allow deletes and repairs even if the old key cannot be computed.
-            Err(_) if write_only && (old || writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
+            Err(_) if write_only && (old || index.building && writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
                 Ok(storage_row::IndexRows::new()),
             result => result,
         };

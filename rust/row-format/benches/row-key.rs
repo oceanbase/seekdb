@@ -122,6 +122,7 @@ fn secondary() {
             parts,
             unique: true,
             nulls_not_distinct: false,
+            building: false,
             predicate: None,
         };
         let row = [ScalarValue::bigint(1), value];

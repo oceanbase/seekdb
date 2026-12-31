@@ -424,6 +424,7 @@ pub(crate) fn create(
                 column,
                 unique,
                 nulls_not_distinct,
+                building: false,
                 encoding: method.projected_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
                 parts: compiler.parts(&parts)?,
             };

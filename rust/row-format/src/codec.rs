@@ -370,7 +370,7 @@ impl RowCodec {
         let (encoding, parts) = self.column_key(column)?;
         let index = crate::IndexTarget {
             tablet: storage_row::TabletId(0), column, encoding, parts, unique,
-            predicate: None, nulls_not_distinct: false,
+            predicate: None, nulls_not_distinct: false, building: false,
         };
         Ok(index.entries(self, primary, row.values())?.pop())
     }
