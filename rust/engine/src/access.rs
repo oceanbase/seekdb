@@ -206,6 +206,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn for_paged_scan(&self) -> Self {
+        Self { view: self.view.for_paged_scan(), tablets: self.tablets.clone() }
+    }
+
     pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool, TransactionError> {
         self.view.owns_current_tablet(tablet).map_err(TransactionError::classify)
     }

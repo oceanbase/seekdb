@@ -558,6 +558,8 @@ impl Deref for SnapshotHandles {
 #[derive(Clone)]
 pub struct Snapshot {
     handles: SnapshotHandles,
+    // Only clones used to reopen one logical scan share its predicate slot.
+    scan: Option<Arc<OnceLock<(TabletId, usize)>>>,
     view: ReadView,
     statement: Option<u64>,
     branch: Option<Arc<BranchRead>>,
@@ -853,6 +855,12 @@ impl Snapshot {
         Ok(Some(read))
     }
 
+    /// Reopening pages must not count as starting independent serializable reads.
+    /// Give each scan its own slot, including scans interleaved on one tablet.
+    pub fn for_paged_scan(&self) -> Self {
+        Self { scan: self.serial().map(|_| Arc::new(OnceLock::new())), ..self.clone() }
+    }
+
     fn serial(&self) -> Option<&serializable::Tracking> {
         self.handles.transaction.as_ref()?.serial.as_deref()
     }
@@ -925,7 +933,7 @@ impl PhysicalReadLease {
 
     fn observe_range(&self, range: &ScanRange<'_>) {
         if let Some(serial) = self.snapshot.serial() {
-            serial.scan(self.tablet, range);
+            serial.scan(self.tablet, range, self.snapshot.scan.as_deref());
         }
     }
 
@@ -2540,6 +2548,7 @@ impl Reader {
         debug_assert_eq!(view.version, pin.version);
         debug_assert_eq!(view.transaction.is_some(), transaction.is_some());
         Snapshot {
+            scan: None,
             handles: SnapshotHandles::Owned(SnapshotAccess {
                 reader: Arc::clone(self),
                 transaction: transaction.map(|entry| SnapshotTransaction {
@@ -3933,6 +3942,7 @@ impl Engine {
                 if self.reader.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
                 if let Some(pin) = reservation.upgrade().filter(|pin| pin.current.load(Ordering::Acquire)) {
                     return Ok(Snapshot {
+                        scan: None,
                         handles: SnapshotHandles::Shared(Arc::clone(access)),
                         view: ReadView { version: pin.version, transaction: Some(OwnWrites {
                             tx: tx.id, sequence: 0, view_clock: 0,

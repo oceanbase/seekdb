@@ -306,7 +306,7 @@ impl storage_row::RowRead for Resumable {
 
     fn scan(&self, range: engine::ScanRange<'_>) -> error::Result<Self::Rows> {
         use std::ops::Bound::Excluded;
-        let read = self.clone();
+        let read = Self { snapshot: self.snapshot.for_paged_scan(), ..self.clone() };
         let mut lower = range.lower.map(<[u8]>::to_vec);
         let mut upper = range.upper.map(<[u8]>::to_vec);
         let reverse = range.reverse;

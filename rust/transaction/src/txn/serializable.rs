@@ -21,7 +21,7 @@
 use super::{Outcome, ScanRange, TabletId, TxFailure, TxId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, RangeBounds};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // Escalating an oversized predicate to the whole tablet can introduce a
 // conservative serialization failure, but cannot miss a conflicting write.
@@ -59,7 +59,7 @@ impl Reads {
         }
     }
 
-    fn range(&mut self, range: &ScanRange<'_>) {
+    fn range(&mut self, range: &ScanRange<'_>, prior: Option<usize>) {
         use Bound::{Included, Unbounded};
         if self.all || range.limit == 0 {
             return;
@@ -72,9 +72,8 @@ impl Reads {
         if matches!((range.lower, range.upper), (Unbounded, Unbounded)) {
             return self.escalate();
         }
-        // Every physical page of a forward (or reverse) scan is contained
-        // in the original predicate. Counting the same range once per
-        // restart can promote two disjoint cursors to whole-table reads.
+        // Only the original predicate of this scan can cover a restart.
+        // An inclusive endpoint may extend a previously exclusive range.
         let covers = |outer: &Bound<Vec<u8>>, inner: Bound<&[u8]>, lower: bool| {
             use Bound::Excluded;
             match (outer, inner) {
@@ -89,7 +88,7 @@ impl Reads {
                 }
             }
         };
-        if self.ranges.iter().rev().any(|(lo, hi)| {
+        if prior.and_then(|slot| self.ranges.get(slot)).is_some_and(|(lo, hi)| {
             covers(lo, range.lower, true) && covers(hi, range.upper, false)
         }) {
             return;
@@ -375,14 +374,16 @@ impl Tracking {
         }
     }
 
-    pub(super) fn scan(&self, tablet: TabletId, range: &ScanRange<'_>) {
-        self.access
-            .lock()
-            .unwrap()
-            .reads
-            .entry(tablet)
-            .or_default()
-            .range(range);
+    pub(super) fn scan(&self, tablet: TabletId, range: &ScanRange<'_>, scan: Option<&OnceLock<(TabletId, usize)>>) {
+        let mut access = self.access.lock().unwrap();
+        let reads = access.reads.entry(tablet).or_default();
+        let prior = scan.and_then(OnceLock::get).filter(|(id, _)| *id == tablet).map(|(_, slot)| *slot);
+        // Ranges only append until escalation discards the entire set.
+        let next = reads.ranges.len();
+        reads.range(range, prior);
+        if let Some(scan) = scan.filter(|_| reads.ranges.len() > next) {
+            let _ = scan.set((tablet, next));
+        }
     }
 
     pub(super) fn table(&self, tablet: TabletId) {
