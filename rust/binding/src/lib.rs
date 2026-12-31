@@ -44,6 +44,7 @@ pub mod partition_expression;
 mod predicate;
 mod projection;
 mod scalar;
+mod sql_json;
 mod set;
 mod sources;
 pub mod srf;
@@ -100,10 +101,6 @@ pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use query::{Window, WindowSpec};
 
-fn source_range(node: &Node) -> std::ops::Range<usize> {
-    let span = node.span();
-    span.start..span.end
-}
 
 // All recursive binding uses the same catalog and parameter snapshot. Keep
 // concrete providers at the statement boundary.

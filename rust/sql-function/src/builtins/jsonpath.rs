@@ -33,6 +33,7 @@ use values::{Decimal, ScalarValue};
 mod datetime;
 mod methods;
 mod predicate;
+pub(crate) mod sql_json;
 mod walk;
 
 type Result<T> = std::result::Result<T, Error>;

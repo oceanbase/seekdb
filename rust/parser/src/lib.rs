@@ -29,6 +29,7 @@ mod grammar;
 mod lex;
 mod unicode;
 mod node;
+mod sql_json;
 pub mod numeric;
 mod parser;
 pub mod query;

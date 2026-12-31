@@ -87,6 +87,7 @@ pub(crate) enum Operator {
     Unary(ast::UnaryOperator),
     Binary(ast::BinaryOperator),
     Membership(usize),
+    SqlJson(sql_types::postgres::sql_json::Options),
 }
 
 pub(crate) const MAX_DEPTH: usize = 1024;

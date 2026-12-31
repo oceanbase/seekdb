@@ -547,6 +547,10 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
+        if let PhysicalExprKind::SessionCall {function:SessionFunction::SqlJson(opt), arguments,..}=self.kind() {
+            return crate::sql_json::table(*opt,arguments,self.result_type(),context,reserve,
+                &|a|a.evaluate_with_values(inputs,parameters,context));
+        }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,
             _ => &[],
@@ -747,6 +751,8 @@ impl PhysicalExpr {
                         Error::Function(Box::new(report))
                     })
                 }),
+            PhysicalExprKind::SessionCall { function:SessionFunction::SqlJson(opt), arguments, .. } =>
+                crate::sql_json::scalar(*opt, arguments, self.result_type(), context, &child),
             PhysicalExprKind::SessionCall { function, arguments, .. } =>
                 evaluation.invoke(arguments, child, context, |values| {
                     if function.strict() && values.iter().any(ScalarValue::is_null) {

@@ -1,0 +1,166 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Lower scalar paths and JSON_TABLE columns to the same typed operations.
+use crate::{catalog::Builtins, Expr};
+use parser::Node;
+use sql_error::{Diagnostic, SqlState};
+use sql_types::{
+    postgres::{
+        routines::Coercion,
+        sql_json::{Behavior, Operation, Options, Wrapper},
+    },
+    Oid, SqlType,
+};
+
+fn call(opt: Options, values: Vec<Expr>, return_type: SqlType) -> Expr {
+    Expr::Call {
+        function: query::Function::SqlJson(opt),
+        operands: values.into(),
+        return_type,
+        sql: None,
+        nullable: true,
+    }
+}
+
+fn input(catalog: &dyn Builtins, value: &mut Expr, target: Oid) -> error::Result<()> {
+    if value.sql_type().and_then(|t| t.builtin()) != Some(target) {
+        *value = crate::overload::coerce(
+            catalog,
+            std::mem::replace(value, Expr::Null),
+            target.sql_type(),
+            Coercion::Explicit,
+        )?;
+    }
+    Ok(())
+}
+
+fn context(catalog: &dyn Builtins, values: &mut [Expr]) -> error::Result<()> {
+    let [doc, path, vars, ..] = values else {
+        return Err(sql_error::syntax());
+    };
+    input(catalog, doc, Oid::JSONB)?;
+    input(catalog, path, Oid::JSONPATH)?;
+    input(catalog, vars, Oid::JSONB)
+}
+
+type Fields = Vec<(String, SqlType)>;
+
+fn columns(layout: &[Node], values: &[Expr]) -> error::Result<Fields> {
+    let mut fields = vec![];
+    for (node, value) in layout.iter().zip(values) {
+        let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
+        if matches!(
+            node.sql_json(),
+            Some((
+                Options {
+                    op: Operation::Nested,
+                    ..
+                },
+                ..
+            ))
+        ) {
+            fields.extend_from_slice(ty.record_fields().ok_or_else(sql_error::unsupported)?);
+        } else {
+            let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
+            fields.push((name.to_owned(), ty));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (name, _) in &fields {
+        if !seen.insert(name) {
+            return Err(Diagnostic::error(
+                SqlState::DUPLICATE_COLUMN,
+                format!("duplicate JSON_TABLE column name \"{name}\""),
+            )
+            .into());
+        }
+    }
+    Ok(fields)
+}
+
+pub(crate) fn table(
+    catalog: &dyn Builtins,
+    mut values: Vec<Expr>,
+    layout: &[Node],
+    strict: bool,
+) -> error::Result<(Expr, Fields)> {
+    context(catalog, &mut values)?;
+    let fields = columns(layout, &values[3..])?;
+    let result = SqlType::anonymous_record(fields.clone()).ok_or_else(sql_error::unsupported)?;
+    let mut opt = Options::new(Operation::Table);
+    if strict {
+        opt.error = Behavior::Error;
+    }
+    Ok((call(opt, values, result), fields))
+}
+
+pub(crate) fn bind(
+    catalog: &dyn Builtins,
+    node: &Node,
+    mut values: Vec<Expr>,
+) -> error::Result<Expr> {
+    let (mut opt, target, syntax) = node.sql_json().ok_or_else(sql_error::syntax)?;
+    let ty = target
+        .map(|target| crate::declaration::input::record_column(catalog, target))
+        .transpose()?;
+    let result = match opt.op {
+        Operation::Ordinality => Oid::INT8.sql_type(),
+        Operation::Nested => {
+            input(catalog, &mut values[0], Oid::JSONPATH)?;
+            SqlType::anonymous_record(columns(&syntax[1..], &values[1..])?)
+                .ok_or_else(sql_error::unsupported)?
+        }
+        Operation::Value | Operation::Query | Operation::Exists => {
+            let first = if opt.column {
+                input(catalog, &mut values[0], Oid::JSONPATH)?;
+                1
+            } else {
+                context(catalog, &mut values)?;
+                3
+            };
+            let result = ty.unwrap_or_else(|| {
+                match opt.op {
+                    Operation::Exists => Oid::BOOL,
+                    Operation::Value => Oid::TEXT,
+                    _ => Oid::JSONB,
+                }
+                .sql_type()
+            });
+            if opt.column
+                && opt.op == Operation::Value
+                && (opt.format_json
+                    || opt.wrapper != Wrapper::Without
+                    || opt.omit_quotes
+                    || matches!(result.oid(), Oid::JSON | Oid::JSONB))
+            {
+                opt.op = Operation::Query;
+            }
+            for v in &values[first..] {
+                if v.depends_on_row() || v.contains_aggregate() || v.contains_set_returning_call() {
+                    return Err(Diagnostic::error(
+                        SqlState::FEATURE_NOT_SUPPORTED,
+                        "DEFAULT expression must not contain column references",
+                    )
+                    .into());
+                }
+            }
+            result
+        }
+        Operation::IsJson => Oid::BOOL.sql_type(),
+        Operation::Serialize => ty.unwrap_or_else(|| Oid::TEXT.sql_type()),
+        _ => ty.unwrap_or_else(|| Oid::JSON.sql_type()),
+    };
+    Ok(call(opt, values, result))
+}
