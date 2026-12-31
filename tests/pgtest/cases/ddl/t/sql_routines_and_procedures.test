@@ -252,30 +252,67 @@ SELECT body_ns.by_name('ledger') AS session_name;
 RESET search_path;
 
 --switch default
--- Row constraints, indexes and policies are evaluated without a session. They accept
--- a body that cannot observe the role and reject others, unlike PostgreSQL.
+-- An INSERT or UPDATE evaluates a CHECK in its session, so the function runs as
+-- its owner. Indexes, generated columns and policies have no session. Unlike
+-- PostgreSQL, they reject a body that can observe the role.
 CREATE FUNCTION body_ns.twice(v int) RETURNS int IMMUTABLE RETURN v * 2;
-CREATE FUNCTION body_ns.labelled(v int) RETURNS boolean RETURN current_user <> v::text;
-CREATE TABLE body_ns.checked(v int CHECK (body_ns.twice(v) < 10 AND body_ns.labelled(v)));
+CREATE FUNCTION body_ns.by_owner(v int) RETURNS boolean RETURN current_user = 'body_owner' OR v = 1;
+ALTER FUNCTION body_ns.by_owner(int) OWNER TO body_owner;
+CREATE TABLE body_ns.checked(v int CHECK (body_ns.twice(v) < 10 AND body_ns.by_owner(v)));
 CREATE INDEX checked_twice ON body_ns.checked((body_ns.twice(v)));
+GRANT ALL ON body_ns.checked TO body_caller;
 ALTER FUNCTION body_ns.twice(int) SECURITY DEFINER;
+SET ROLE body_caller;
+INSERT INTO body_ns.checked VALUES (1);
+--error 23514
+INSERT INTO body_ns.checked VALUES (4);
+RESET ROLE;
+ALTER FUNCTION body_ns.by_owner(int) SECURITY DEFINER;
+SET ROLE body_caller;
+INSERT INTO body_ns.checked VALUES (4);
+--error 23514
+INSERT INTO body_ns.checked VALUES (5);
+UPDATE body_ns.checked SET v = 3 WHERE v = 1;
+SELECT v, current_user AS caller FROM body_ns.checked WHERE body_ns.twice(v) = 8;
+RESET ROLE;
+CREATE FUNCTION body_ns.tagged(v int) RETURNS text IMMUTABLE RETURN current_user || v::text;
+CREATE INDEX checked_tag ON body_ns.checked((body_ns.tagged(v)));
 --error 0A000
-ALTER FUNCTION body_ns.labelled(int) SECURITY DEFINER;
-CREATE FUNCTION body_ns.visible(v int) RETURNS boolean RETURN v < random() * 0 + 5;
+ALTER FUNCTION body_ns.tagged(int) SECURITY DEFINER;
+DROP INDEX body_ns.checked_tag;
+CREATE TABLE body_ns.spans(v int, r int4range, EXCLUDE USING gist (r WITH &&) WHERE (body_ns.tagged(v) <> ''));
+--error 0A000
+ALTER FUNCTION body_ns.tagged(int) SECURITY DEFINER;
+DROP TABLE body_ns.spans;
+ALTER FUNCTION body_ns.tagged(int) SECURITY DEFINER;
+--error 0A000
+CREATE INDEX checked_tag ON body_ns.checked((body_ns.tagged(v)));
+--error 0A000
+CREATE TABLE body_ns.derived(v int, tag text GENERATED ALWAYS AS (body_ns.tagged(v)) STORED);
+CREATE FUNCTION body_ns.visible(v int) RETURNS boolean RETURN v < random() * 0 + 5 AND current_user IS NOT NULL;
 CREATE TABLE body_ns.shielded(v int);
+INSERT INTO body_ns.shielded VALUES (1);
+GRANT SELECT ON body_ns.shielded TO body_caller;
 ALTER TABLE body_ns.shielded ENABLE ROW LEVEL SECURITY;
 CREATE POLICY shield ON body_ns.shielded USING (body_ns.visible(v));
 --error 0A000
 ALTER FUNCTION body_ns.visible(int) SECURITY DEFINER;
-INSERT INTO body_ns.checked VALUES (4);
---error 23514
-INSERT INTO body_ns.checked VALUES (5);
-SELECT v FROM body_ns.checked WHERE body_ns.twice(v) = 8;
+DROP POLICY shield ON body_ns.shielded;
+ALTER FUNCTION body_ns.visible(int) SECURITY DEFINER;
+-- A policy that cannot run as the owner fails instead of using the caller.
+CREATE POLICY shield ON body_ns.shielded USING (body_ns.visible(v));
+SET ROLE body_caller;
+--error 0A000
+SELECT * FROM body_ns.shielded;
+RESET ROLE;
+SELECT * FROM body_ns.shielded;
+SELECT v FROM body_ns.checked ORDER BY v;
 
 --kill
 --start
 --eval $describe
 SET ROLE body_caller;
+UPDATE body_ns.checked SET v = 2 WHERE v = 3;
 SELECT body_ns.whoami('restart'), body_ns.total(), current_user AS caller;
 RESET ROLE;
 ALTER FUNCTION body_ns.whoami(text) EXTERNAL SECURITY INVOKER;

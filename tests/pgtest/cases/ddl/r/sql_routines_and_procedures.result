@@ -112,7 +112,12 @@ bump	total
 	21
 session_name
 ledger
+v	caller
+4	body_caller
 v
+1
+v
+3
 4
 proname	prosecdef	owner	table_deps
 amounts	t	body_owner	1
