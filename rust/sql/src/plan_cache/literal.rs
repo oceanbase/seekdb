@@ -52,8 +52,10 @@ impl PlanCache {
     // Only skip parsing for an exact match outside a previously parsed
     // integer token. Never infer SQL grammar from the incoming bytes.
     pub(crate) fn known_literal<'a>(&self, sql: &'a [u8], settings: CompileSettings) -> Option<Literal<'a>> {
+        let mut keys = self.keys(settings)?;
+        let sql = crate::statement::normalized_source(sql);
         if sql.len() > MAX_SOURCE { return None; }
-        self.keys(settings)?.find_map(|key| {
+        keys.find_map(|key| {
             let Key::Literal { prefix, suffix, parameter_oid, max } = key else { return None };
             let digits = sql.strip_prefix(prefix.as_ref())?.strip_suffix(suffix.as_ref())?;
             let value = integer(digits)?;

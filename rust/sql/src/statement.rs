@@ -109,9 +109,14 @@ fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<us
     Some(leading + prefix.chars().count() + 1)
 }
 
+// Cache keys and parser spans must refer to the same slice of the original SQL.
+pub(crate) fn normalized_source(sql: &[u8]) -> &[u8] {
+    sql[..parser::normalized_sql_length(sql)].trim_ascii()
+}
+
 pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
     let leading = sql.len() - sql.trim_ascii_start().len();
-    let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
+    let source = normalized_source(sql);
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
