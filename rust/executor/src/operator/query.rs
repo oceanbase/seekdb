@@ -24,7 +24,15 @@ pub(super) fn column_cache(memory: &MemoryBudget) -> VectorCache {
 // A small selection can otherwise pin every input buffer until the
 // last scroll or inner-table probe. Contiguous Arrow slices also pin it.
 fn sparse_for_retention(chunk: &DataChunk) -> bool {
-    chunk.logical_len() * 4 < chunk.physical_len()
+    if chunk.logical_len() == chunk.physical_len() {
+        return false;
+    }
+    let (selected, total) = chunk.variable_bytes();
+    if total == 0 {
+        chunk.logical_len() * 4 < chunk.physical_len()
+    } else {
+        selected.saturating_mul(4) < total
+    }
 }
 
 use std::num::NonZeroUsize;

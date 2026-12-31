@@ -615,6 +615,46 @@ impl<'a> ColumnWriter<'a> {
     }
 }
 
+impl DataChunk {
+    /// Selected and physical variable-width bytes, without decoding any values.
+    /// Constant vectors stay shared and cannot benefit from compaction.
+    pub fn variable_bytes(&self) -> (usize, usize) {
+        fn sizes<O: arrow_array::OffsetSizeTrait>(
+            values: &arrow_array::GenericBinaryArray<O>,
+            rows: &RowSet,
+        ) -> (usize, usize) {
+            let offsets = values.value_offsets();
+            let bytes = |start: usize, end: usize| (offsets[end] - offsets[start]).as_usize();
+            let selected = match rows.contiguous(values.len()) {
+                Some(range) => bytes(range.start, range.end),
+                None => rows.iter(values.len()).map(|i| bytes(i, i + 1)).sum(),
+            };
+            (selected, bytes(0, values.len()))
+        }
+
+        let mut selected = 0usize;
+        let mut total = 0usize;
+        for (slot, vector) in self.columns.iter().enumerate() {
+            let Vector::Array(array) = vector else { continue };
+            if self.aliases.get(slot).is_some_and(|owner| *owner != slot) {
+                continue;
+            }
+            // Text and bytea store their payload beside the storage width.
+            let value = array.as_any().downcast_ref::<StructArray>().map_or(array, |a| a.column(0));
+            let (visible, physical) = if let Some(values) = value.as_any().downcast_ref::<BinaryArray>() {
+                sizes(values, &self.rows)
+            } else if let Some(values) = value.as_any().downcast_ref::<LargeBinaryArray>() {
+                sizes(values, &self.rows)
+            } else {
+                continue;
+            };
+            selected = selected.saturating_add(visible);
+            total = total.saturating_add(physical);
+        }
+        (selected, total)
+    }
+}
+
 fn signed(value: &ScalarValue) -> Result<i64, Error> {
     value.as_i64()?.ok_or(Error::TypeMismatch)
 }
