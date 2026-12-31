@@ -31,6 +31,17 @@ def check_trigram_upgrade(base, binary, root):
     version = "SELECT oid, extversion FROM pg_extension WHERE extname='pg_trgm'"
     update = "ALTER EXTENSION pg_trgm UPDATE"
 
+    # A database without pg_trgm must also open without a new pg_proc seed.
+    plain = root / "without-trigram"
+    with server(base, plain, "", log, stop=signal.SIGTERM) as port, closing(connect(port, "")) as db:
+        db.execute("CREATE TABLE sentinel AS SELECT 42 AS id")
+    with server(binary, plain, "", log) as port, closing(connect(port, "")) as db:
+        assert db.execute("SELECT id FROM sentinel").fetchall() == [(42,)]
+        assert db.execute(version).fetchone() is None
+        assert db.execute("SELECT oid FROM pg_proc WHERE proname='pg_trgm_similarity'").fetchone() is None
+        db.execute("CREATE EXTENSION pg_trgm")
+        assert db.execute("SELECT similarity('ocean','Ocean')").fetchone() == (1,)
+
     def check_index(db):
         db.execute("SET enable_seqscan=off")
         query = "SELECT id FROM shops WHERE title LIKE '%ocean%'"

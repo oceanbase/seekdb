@@ -10,6 +10,8 @@ granted_score
 1
 punctuation	digits	separated	short_word
 0	1	1	0.25
+c_score	unicode_score	separated_words
+0.16666667	0.16666667	1
 long_word	long_gap	split_utf8
 1	1	0.42857143
 identical	unrelated	folded	boundary
@@ -74,6 +76,8 @@ id
 id
 4
 6
+moved_score
+1
 id	score
 2	0.5
 3	0.6666667

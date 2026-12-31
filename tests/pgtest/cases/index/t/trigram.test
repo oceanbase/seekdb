@@ -43,6 +43,10 @@ RESET ROLE;
 SET search_path TO trig, public;
 SELECT similarity('###','-') AS punctuation, similarity('42A','42a') AS digits,
        similarity('x😀y','x y') AS separated, similarity('a','ab') AS short_word;
+-- Word boundaries use database LC_CTYPE even with an explicit expression collation.
+SELECT similarity('a海洋b' COLLATE "C",'ab') AS c_score,
+       similarity('a海洋b' COLLATE pg_unicode_fast,'ab') AS unicode_score,
+       similarity('a海洋b','a b' COLLATE pg_unicode_fast) AS separated_words;
 SELECT similarity(repeat('a',4096) || 'bc','aaabc') AS long_word,
        similarity('x' || repeat('-',8192) || 'y','x y') AS long_gap,
        similarity('a b',repeat('a',4095) || 'éB') AS split_utf8;
@@ -104,8 +108,15 @@ UPDATE text_items SET title=NULL WHERE id=4;
 UPDATE text_items SET title='abcABC' WHERE id=3;
 DELETE FROM text_items WHERE id=6;
 REINDEX INDEX test_gin;
+ALTER FUNCTION trig.similarity(text,text) RENAME TO shop_score;
+ALTER FUNCTION trig.shop_score(text,text) SET SCHEMA public;
+ALTER FUNCTION public.shop_score(text,text) STABLE;
 --kill
 --start
+SELECT public.shop_score('abc','ABC') AS moved_score;
+ALTER FUNCTION public.shop_score(text,text) SET SCHEMA trig;
+ALTER FUNCTION trig.shop_score(text,text) RENAME TO similarity;
+ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
 SELECT id, trig.similarity(title,'abc') AS score FROM text_items WHERE id IN (2,3) ORDER BY id;
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
