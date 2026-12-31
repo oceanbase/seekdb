@@ -39,6 +39,7 @@ pub struct ProcedureSignature {
     pub comparison: Option<Comparison>,
     pub executable: bool,
     pub support_only: bool,
+    pub extension_only: bool,
 }
 
 impl ProcedureSignature {

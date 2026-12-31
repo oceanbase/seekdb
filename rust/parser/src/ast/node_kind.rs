@@ -239,6 +239,7 @@ pub enum NodeKind {
     DropForeignDataWrapper,
     DropServer,
     CreateExtension,
+    AlterExtension,
     DropExtension,
     CreateSchema,
     DropSchema,

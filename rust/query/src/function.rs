@@ -18,7 +18,7 @@
 use crate::{CollationCoercibility, Expr};
 use ::sql_types::SqlType;
 use ::sql_types::postgres::{
-    builtins::procedure,
+    builtins::{procedure, ProcedureSignature},
     routines::{routine, Cast, Coercion, Implementation, NullBehavior, Routine, Volatility},
     Comparison, Oid,
 };
@@ -301,6 +301,7 @@ impl SqlFunction {
         }
         if !self.assertions.is_empty() || self.strict || !self.notices.is_empty() || self.returns_set
             || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len()
+            || expr.extension_procedure().is_some()
         {
             return None;
         }
@@ -386,6 +387,11 @@ impl From<Routine> for Function {
 }
 
 impl crate::Expr {
+    pub(crate) fn extension_procedure(&self) -> Option<&'static ProcedureSignature> {
+        let Self::Call { function: Function::Procedure(proc), .. } = self else { return None };
+        procedure::signature(proc.oid).filter(|p| p.extension_only)
+    }
+
     pub fn scan_record_fields(&self) -> Option<&[(String, SqlType)]> {
         if let Self::Call { sql: Some(def), .. } = self {
             if !def.result_fields.is_empty() { return Some(&def.result_fields); }

@@ -2280,6 +2280,7 @@ peg::parser! {
                 / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate }
                 / kw("locale_provider") { Kind::PgLocaleProvider } / (kw("locale") / kw("builtin_locale")) { Kind::PgLocale })
                 ("=" _)? value:(string() / name:ident() { Node::name(name) }) { value.with_kind(kind) }
+        rule extension_version() -> Node = string() / name:ident() { Node::name(name) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
             = start:position!() expression:(
@@ -3409,8 +3410,19 @@ peg::parser! {
                 Node::new(Kind::CreateServer, vec![Node::name(wrapper)]).text(name.text)
             }
             / kw("extension") absent:if_not_exists()? name:ident()
-              ns:(kw("with")? kw("schema") ns:ident() { Node::name(ns) })? {
-                Node::new(Kind::CreateExtension, vec![Node::optional(ns)]).text(name.text).value(absent.is_some() as u64)
+              options:(kw("with")? options:(
+                  kw("schema") ns:ident() { (false, Node::name(ns)) }
+                  / kw("version") version:extension_version() { (true, version) }
+              )+ { options })? {?
+                let (mut schema, mut version) = (None, None);
+                for (is_version, value) in options.unwrap_or_default() {
+                    let slot = if is_version { &mut version } else { &mut schema };
+                    if slot.replace(value).is_some() {
+                        return Err("conflicting or redundant options");
+                    }
+                }
+                Ok(Node::new(Kind::CreateExtension, vec![Node::optional(schema), Node::optional(version)])
+                    .text(name.text).value(absent.is_some() as u64))
             }
             / kw("schema") absent:if_not_exists()? spec:(
                 owner:schema_authorization() { (Node::missing(),owner) }
@@ -3606,6 +3618,9 @@ peg::parser! {
                 let mut children=vec![Node::relation(name)?];
                 children.extend(action.1);
                 Ok(Node::new(Kind::AlterView,children).value(action.0))
+            }
+            / kw("extension") name:ident() kw("update") version:(kw("to") version:extension_version() { version })? {
+                Node::new(Kind::AlterExtension, vec![Node::missing(), Node::optional(version)]).text(name.text)
             }
             / kw("schema") name:ident() kw("owner") kw("to") dest:ident() {
                 Node::new(Kind::PgSchemaOwner, vec![Node::name(name),Node::name(dest)])

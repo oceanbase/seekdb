@@ -92,7 +92,7 @@ impl Expr {
     fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
         if let Self::Predicate(p) = self {
             calls.extend(p.operator_calls());
-        } else if let Some(oid) = self.called_function() {
+        } else if let Some(oid) = self.called_function().filter(|_| self.extension_procedure().is_none()) {
             calls.insert(oid);
         }
         if let Self::Call { sql: Some(def), .. } = self {

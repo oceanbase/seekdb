@@ -17,6 +17,7 @@ use crate::host::{Execution, Package, Routines};
 use crate::notices::{Notices, report_dropped};
 use crate::command::Operation;
 use crate::{Ddl, DropBehavior};
+use catalog::ExtensionUpdate;
 use catalog_storage::SchemaChange;
 use sql_error::{Diagnostic, SqlState};
 
@@ -26,12 +27,14 @@ pub(crate) struct Installation<'a> {
     pub module: Option<&'a str>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create(
     ddl: &Ddl<'_, impl SchemaChange>,
     runtime: &(impl Routines + Execution),
     notices: &mut Notices,
     name: &str,
     schema: Option<&str>,
+    version: Option<&str>,
     if_absent: bool,
     superuser: bool,
 ) -> error::Result<()> {
@@ -47,9 +50,13 @@ pub(crate) fn create(
     let installed = if exists {
         false
     } else if let Some(def) = catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name) {
-        ddl.execute(|catalog| Ok(catalog.install_extension(def, schema)?))?
+        let version = version.unwrap_or(def.version);
+        if !def.has_version(version) {
+            return Err(unknown_version(name, version));
+        }
+        ddl.execute(|catalog| Ok(catalog.install_extension(def, schema, version)?))?
     } else {
-        install(ddl, runtime, notices, name, schema, superuser)?
+        install(ddl, runtime, notices, name, schema, version, superuser)?
     };
     if !installed {
         if !if_absent {
@@ -73,9 +80,13 @@ fn install(
     notices: &mut Notices,
     name: &str,
     schema: &str,
+    version: Option<&str>,
     superuser: bool,
 ) -> error::Result<bool> {
     let package = runtime.package(name)?;
+    if let Some(version) = version.filter(|&v| v != package.version()) {
+        return Err(unknown_version(name, version));
+    }
     let registration = ddl.execute(|catalog| {
         Ok(catalog.register_extension(name, schema, package.version(), package.relocatable())?)
     })?;
@@ -116,6 +127,46 @@ fn install(
         Ok(())
     })?;
     Ok(true)
+}
+
+pub(crate) fn update(
+    ddl: &Ddl<'_, impl SchemaChange>,
+    runtime: &impl Routines,
+    notices: &mut Notices,
+    name: &str,
+    version: Option<&str>,
+) -> error::Result<()> {
+    let target = match (version, catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name)) {
+        (Some(version), _) => Some(version.to_owned()),
+        (None, Some(def)) => Some(def.version.to_owned()),
+        (None, None) => runtime.package(name).ok().map(|package| package.version().to_owned()),
+    };
+    let message = match ddl.execute(|catalog| Ok(catalog.update_extension(name, target.as_deref())?))? {
+        ExtensionUpdate::Updated => return Ok(()),
+        ExtensionUpdate::Current(version) => {
+            notices.push((
+                SqlState::SUCCESSFUL_COMPLETION,
+                format!(r#"version "{version}" of extension "{name}" is already installed"#),
+            ));
+            return Ok(());
+        }
+        ExtensionUpdate::Missing => {
+            return Err(Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!(r#"extension "{name}" does not exist"#)).into());
+        }
+        ExtensionUpdate::NoPath(from) => match target {
+            Some(to) => format!(r#"extension "{name}" has no update path from version "{from}" to version "{to}""#),
+            None => format!(r#"extension "{name}" has no update path from version "{from}""#),
+        },
+    };
+    Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, message).into())
+}
+
+fn unknown_version(name: &str, version: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_PARAMETER_VALUE,
+        format!(r#"extension "{name}" has no installation script nor update path for version "{version}""#),
+    )
+    .into()
 }
 
 pub(crate) fn drop(

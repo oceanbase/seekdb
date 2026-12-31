@@ -39,6 +39,8 @@ macro_rules! procedures {
     (@support final_function) => { true };
     (@support support) => { true };
     (@support $entry:ident) => { false };
+    (@extension extension_scalar) => { true };
+    (@extension $entry:ident) => { false };
     (@text $operation:ident) => { "" };
     (@text $symbol:literal) => { $symbol };
     (@operator $offset:ident $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
@@ -83,6 +85,7 @@ macro_rules! procedures {
                     comparison: procedures!(@comparison $($symbol)*),
                     executable: procedures!(@executable $entry),
                     support_only: procedures!(@support $entry),
+                    extension_only: procedures!(@extension $entry),
                 },)+
             ];
             let (mut names, mut args) = (0usize, 0usize);
@@ -362,6 +365,7 @@ macro_rules! builtin_procedures {
             RPAD_TEXT_INT4 = 880: rpad(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Rpad);
             LEFT = 3060: left(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(left_text);
             RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(right_text);
+            SIMILARITY = 16382: similarity(TEXT, TEXT) -> FLOAT4, null Strict, Immutable, Propagate, extension_scalar(similarity);
             REGEXP_COUNT_TEXT_TEXT = 6254: regexp_count(TEXT, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4 = 6255: regexp_count(TEXT, TEXT, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4_TEXT = 6256: regexp_count(TEXT, TEXT, INT4, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);

@@ -201,6 +201,7 @@ struct Context<'a, C> {
     catalog: &'a C,
     direction: Direction,
     row_expression: bool,
+    extension_body: Option<&'static sql_types::postgres::builtins::ProcedureSignature>,
     trigger_type: Option<Oid>,
     column_map: Option<&'a BTreeMap<u64, u64>>,
     relations: BTreeMap<Oid, Relation>,
@@ -215,6 +216,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             catalog,
             direction,
             row_expression: false,
+            extension_body: None,
             parameters: Vec::new(),
             trigger_type: None,
             column_map: None,
@@ -719,7 +721,10 @@ impl<C: Catalog> Context<'_, C> {
         args: &[SqlType],
     ) -> Result<References, Error<C::Error>> {
         match &mut value.result {
-            FunctionBody::Expression(expr) => self.body(expr, args),
+            FunctionBody::Expression(expr) => {
+                self.extension_body = expr.extension_procedure();
+                self.body(expr, args)
+            }
             FunctionBody::SqlQuery {
                 insert: Some(insert),
                 select,

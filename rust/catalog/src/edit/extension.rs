@@ -16,18 +16,28 @@
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
+use sql_types::postgres::{builtins::procedure, routines::{ProcedureKind, ResultNullability}};
 use std::collections::BTreeSet;
 
 pub struct NativeExtension {
     pub name: &'static str,
+    /// The default version, which is the last entry of `versions`.
     pub version: &'static str,
     pub description: &'static str,
-    members: Members,
+    /// Ordered oldest first. Each version keeps every function of the one before it.
+    versions: &'static [(&'static str, Members)],
 }
 
 enum Members {
     Functions(&'static [Oid]),
-    Trigram,
+    Trigram(&'static [Oid]),
+}
+
+pub enum ExtensionUpdate {
+    Updated,
+    Current(String),
+    NoPath(String),
+    Missing,
 }
 
 pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
@@ -35,27 +45,73 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
         name: "pgcrypto",
         version: "native-uuid-1",
         description: "Native cryptographic UUID generation (gen_random_uuid)",
-        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+        versions: &[("native-uuid-1", Members::Functions(&[Oid(3432)]))], // gen_random_uuid()
     },
     NativeExtension {
         name: "pg_trgm",
-        version: "native-gin-1",
-        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
-        members: Members::Trigram,
+        version: "native-gin-2",
+        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops) and similarity",
+        versions: &[
+            ("native-gin-1", Members::Trigram(&[])),
+            ("native-gin-2", Members::Trigram(&[procedure::SIMILARITY])),
+        ],
     },
 ];
 
+impl NativeExtension {
+    fn position(&self, version: &str) -> Option<usize> {
+        self.versions.iter().position(|(name, _)| *name == version)
+    }
+
+    fn members(&self, version: &str) -> Option<&Members> {
+        self.position(version).map(|index| &self.versions[index].1)
+    }
+
+    pub fn has_version(&self, version: &str) -> bool {
+        self.position(version).is_some()
+    }
+
+    /// Functions to add when updating between two versions, or `None` without a forward path.
+    fn update_path(&self, from: &str, to: &str) -> Option<Vec<Oid>> {
+        let (from, to) = (self.position(from)?, self.position(to)?);
+        let ((Members::Functions(before), Members::Functions(after))
+        | (Members::Trigram(before), Members::Trigram(after))) = (&self.versions[from].1, &self.versions[to].1)
+        else {
+            return None;
+        };
+        (from < to && before.iter().all(|oid| after.contains(oid)))
+            .then(|| after.iter().copied().filter(|oid| !before.contains(oid)).collect())
+    }
+}
+
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
-    let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
-    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
+    let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
+    let proc = signature.routine().ok_or(Error::InvalidCatalog)?;
+    if !proc.executable || proc.kind != ProcedureKind::Function || proc.returns_set()
+        || proc.variadic != Oid::INVALID
+    {
         return Err(Error::InvalidCatalog);
     }
+    let internal = signature.extension_only;
+    let args: Vec<_> = proc.args.iter().map(|ty| ty.sql_type()).collect();
     let result = proc.result.sql_type();
     let body = query::Expr::Call {
         sql: None,
         function: proc.into(),
-        operands: Box::default(),
-        nullable: false,
+        operands: args.iter().enumerate().map(|(index, ty)| {
+            query::Expr::Column(query::ColumnRef::Column(query::Var {
+                relation: query::RelationIndex(0),
+                identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(index as u64 + 1)),
+                column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+                width: catalog_types::ColumnWidth::Default,
+                generated: false,
+            }))
+        }).collect(),
+        nullable: match proc.nullability {
+            ResultNullability::Never => false,
+            ResultNullability::Propagate => !args.is_empty(),
+            ResultNullability::Always => true,
+        },
         return_type: result.clone(),
     };
     Ok((
@@ -65,23 +121,25 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             config: Vec::new(),
             assertions: Vec::new(),
             variadic: Oid::INVALID,
-            leakproof: false, cost: 100.0, parallel: "u",
-            kind: sql_types::postgres::routines::ProcedureKind::Function,
+            leakproof: false,
+            cost: if internal { 1.0 } else { 100.0 },
+            parallel: if internal { "s" } else { "u" },
+            kind: proc.kind,
             defaults: vec![],
             replace: false,
             standard: false,
             atomic: false,
-            args: vec![],
-            names: vec![],
+            names: vec![String::new(); args.len()],
+            args,
             outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
-            internal: false,
-            strict: false,
+            internal,
+            strict: internal && proc.null_behavior.is_strict(),
             notices: vec![],
             returns_set: false,
             volatility: proc.volatility,
-            source: format!("SELECT pg_catalog.{}()", proc.name),
+            source: if internal { proc.name.into() } else { format!("SELECT pg_catalog.{}()", proc.name) },
             body: query::FunctionBody::Expression(Box::new(body)),
         },
     ))
@@ -122,19 +180,25 @@ impl CatalogEdit<'_> {
         Ok(Some((oid, ns.oid)))
     }
 
-    pub fn install_extension(&self, module: &NativeExtension, schema: &str) -> Result<bool, Error> {
-        let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
+    pub fn install_extension(&self, module: &NativeExtension, schema: &str, version: &str) -> Result<bool, Error> {
+        let members = module.members(version).ok_or(Error::InvalidCatalog)?;
+        let Some((oid, namespace)) = self.register_extension(module.name, schema, version, true)? else {
             return Ok(false);
         };
-        let w = self.writer();
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
-        let functions = match module.members {
-            Members::Trigram => {
+        let functions = match *members {
+            Members::Trigram(functions) => {
                 self.install_trigram(namespace, owner)?;
-                return Ok(true);
+                functions
             }
             Members::Functions(functions) => functions,
         };
+        self.install_extension_functions(schema, owner, functions)?;
+        Ok(true)
+    }
+
+    fn install_extension_functions(&self, schema: &str, owner: ObjectAddress, functions: &[Oid]) -> Result<(), Error> {
+        let w = self.writer();
         for &function in functions {
             let (table, def) = exported_function(function)?;
             let (member, _) = self.insert_function(TableName { schema, table }, def)?;
@@ -144,7 +208,33 @@ impl CatalogEdit<'_> {
                 DependencyKind::Extension,
             )?;
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// Adds the members a native version introduces in the extension's schema.
+    /// Existing members, including operator classes and the indexes using them, stay in place.
+    pub fn update_extension(&self, name: &str, target: Option<&str>) -> Result<ExtensionUpdate, Error> {
+        let Some(old) = self.owned_extension(name)? else {
+            return Ok(ExtensionUpdate::Missing);
+        };
+        let Some(target) = target else {
+            return Ok(ExtensionUpdate::NoPath(old.extversion));
+        };
+        if old.extversion == target {
+            return Ok(ExtensionUpdate::Current(old.extversion));
+        }
+        let Some(functions) = NATIVE_EXTENSIONS
+            .iter()
+            .find(|m| m.name == old.extname)
+            .and_then(|m| m.update_path(&old.extversion, target))
+        else {
+            return Ok(ExtensionUpdate::NoPath(old.extversion));
+        };
+        let w = self.writer();
+        let schema = w.read.require::<Namespace>(old.extnamespace)?.nspname;
+        self.install_extension_functions(&schema, ObjectAddress::whole(Extension::DEF.oid, old.oid), &functions)?;
+        w.change_owned(Some(&old), Some(&Extension { extversion: target.into(), ..old.clone() }))?;
+        Ok(ExtensionUpdate::Updated)
     }
 
     pub(super) fn lock_extension(&self, row: &Extension) -> Result<(), Error> {
@@ -155,7 +245,7 @@ impl CatalogEdit<'_> {
         )
     }
 
-    pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+    fn owned_extension(&self, name: &str) -> Result<Option<Extension>, Error> {
         let Some(row) = self
             .writer()
             .read
@@ -167,22 +257,45 @@ impl CatalogEdit<'_> {
             return Err(Error::NotOwner("extension", name.into()));
         }
         self.lock_extension(&row)?;
-        Ok(Some(ObjectAddress::whole(Extension::DEF.oid, row.oid)))
+        Ok(Some(row))
+    }
+
+    pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+        Ok(self.owned_extension(name)?.map(|row| ObjectAddress::whole(Extension::DEF.oid, row.oid)))
     }
 }
 
 impl Reader<'_> {
+    fn extension_implementation(self, proc: &Proc) -> Result<Oid, Error> {
+        if proc.prolang != Oid(12) || proc.prokind != ProcedureKind::Function
+            || proc.proretset != 0 || proc.provariadic != Oid::INVALID
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        let function = self.resolver().function_program(proc)?.0;
+        let query::FunctionBody::Expression(body) = &function.body else {
+            return Err(Error::InvalidCatalog);
+        };
+        let query::Expr::Call { function: query::Function::Procedure(p), .. } = body.as_ref() else {
+            return Err(Error::InvalidCatalog);
+        };
+        let signature = procedure::signature(p.oid).ok_or(Error::InvalidCatalog)?;
+        if !signature.extension_only || proc.prosrc != signature.name() {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(p.oid)
+    }
+
     pub(crate) fn verify_extensions(
         self,
         edges: &mut BTreeSet<DependencyEdge>,
     ) -> Result<(), Error> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
-            let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
-            if module.is_some_and(|m| m.version != row.extversion) {
-                return Err(Error::InvalidCatalog);
-            }
-            let members = module.map(|m| &m.members);
+            let members = match NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname) {
+                Some(module) => Some(module.members(&row.extversion).ok_or(Error::InvalidCatalog)?),
+                None => None,
+            };
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);
@@ -194,6 +307,7 @@ impl Reader<'_> {
                 return Err(Error::InvalidCatalog);
             }
             let mut functions = 0;
+            let mut implementations = BTreeSet::new();
             let mut class = None;
             let mut family = None;
             for dep in self.incoming(group)? {
@@ -212,10 +326,16 @@ impl Reader<'_> {
                         }
                         functions += 1;
                     }
-                    (Some(Members::Trigram), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                    (Some(Members::Trigram(declared)), ty) if ty == Proc::DEF.oid => {
+                        let implementation = self.extension_implementation(&self.require::<Proc>(id)?)?;
+                        if !declared.contains(&implementation) || !implementations.insert(implementation) {
+                            return Err(Error::InvalidCatalog);
+                        }
+                    }
+                    (Some(Members::Trigram(_)), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
                     }
-                    (Some(Members::Trigram), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                    (Some(Members::Trigram(_)), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
                         family = Some(self.require::<OperatorFamily>(id)?);
                     }
                     _ => return Err(Error::InvalidCatalog),
@@ -224,7 +344,7 @@ impl Reader<'_> {
             match members {
                 None => {}
                 Some(Members::Functions(declared)) if functions == declared.len() => {}
-                Some(Members::Trigram) => {
+                Some(Members::Trigram(declared)) if implementations.len() == declared.len() => {
                     let class = class.ok_or(Error::InvalidCatalog)?;
                     let family = family.ok_or(Error::InvalidCatalog)?;
                     if !class.is_trigram()

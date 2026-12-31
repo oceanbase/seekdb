@@ -162,9 +162,13 @@ impl<'sql> Command<'sql> {
                 alter_table::execute(ddl, runtime, table, actions, notices)?;
                 tag
             }
-            CreateExtension { name, schema, if_absent } => {
-                extension::create(ddl, runtime, notices, name, schema, if_absent, env.superuser)?;
+            CreateExtension { name, schema, version, if_absent } => {
+                extension::create(ddl, runtime, notices, name, schema, version, if_absent, env.superuser)?;
                 "CREATE EXTENSION"
+            }
+            AlterExtension { name, version } => {
+                extension::update(ddl, runtime, notices, name, version)?;
+                "ALTER EXTENSION"
             }
             DropExtension { name, if_exists, behavior } => {
                 extension::drop(ddl, name, if_exists, behavior, notices)?;

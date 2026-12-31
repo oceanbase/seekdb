@@ -1,0 +1,73 @@
+name	default_version	installed_version
+pg_trgm	native-gin-2	NULL
+name	default_version	installed_version
+pg_trgm	native-gin-2	native-gin-2
+ALTER EXTENSION
+Warnings:
+NOTICE	00000	version "native-gin-2" of extension "pg_trgm" is already installed
+ALTER EXTENSION
+Warnings:
+NOTICE	00000	version "native-gin-2" of extension "pg_trgm" is already installed
+extversion	nspname
+native-gin-1	trig
+functions
+0
+QUERY PLAN
+Bitmap Heap Scan on docs
+  Recheck Cond: (body ~~ '%Seek%'::text)
+  ->  Bitmap Index Scan on docs_body_trgm
+        Index Cond: (body ~~ '%Seek%'::text)
+id
+1
+id
+1
+3
+6
+extversion	user_score
+native-gin-1	0.5
+extversion	score
+native-gin-2	1
+extversion
+native-gin-1
+ALTER EXTENSION
+name	default_version	installed_version
+pg_trgm	native-gin-2	native-gin-2
+nspname	proname	deptype
+trig	similarity	e
+same	missing
+1	NULL
+unchanged
+t
+QUERY PLAN
+Bitmap Heap Scan on docs
+  Recheck Cond: (body ~~* '%seekdb%'::text)
+  ->  Bitmap Index Scan on docs_body_trgm
+        Index Cond: (body ~~* '%seekdb%'::text)
+id
+1
+3
+6
+7
+extversion	score
+native-gin-2	1
+unchanged
+t
+QUERY PLAN
+Bitmap Heap Scan on docs
+  Recheck Cond: (body ~~ '%Seek%'::text)
+  ->  Bitmap Index Scan on docs_body_trgm
+        Index Cond: (body ~~ '%Seek%'::text)
+id
+1
+7
+id
+1
+3
+6
+7
+Warnings:
+NOTICE	00000	drop cascades to index docs_body_trgm
+extensions
+0
+indexes
+0

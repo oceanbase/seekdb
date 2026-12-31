@@ -733,9 +733,10 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     if oid == Oid::INVALID {
         return Borrowed("-");
     }
-    let Some(name) = procedure::signature(oid).map(|p| p.name()) else {
+    let Some(signature) = procedure::signature(oid).filter(|p| !p.extension_only) else {
         return Owned(oid.to_string());
     };
+    let name = signature.name();
     let label = if super::identifier::unquoted(name) {
         Borrowed(name)
     } else {
@@ -744,7 +745,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     // Some names have additional PostgreSQL overloads outside the local seed.
     if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
         | "pow" | "power" | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
-        || procedure::PROCEDURES.iter().filter(|p| p.name() == name).nth(1).is_some()
+        || procedure::PROCEDURES.iter().filter(|p| !p.extension_only && p.name() == name).nth(1).is_some()
     {
         Owned(format!("pg_catalog.{label}"))
     } else {
