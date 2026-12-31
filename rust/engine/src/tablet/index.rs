@@ -204,13 +204,20 @@ impl<'a> IndexRuns<'a> {
             backfill_log::encode_row(&mut payload, &key, &value);
         }
         self.previous = None;
-        self.storage.tablets.commit_storage_effect(
+        // A single snapshot emits each primary key once. Non-unique entries
+        // include that locator and inverted terms are deduplicated per row.
+        // For unique keys append() checked all prior runs before staging.
+        let tablets = &self.storage.tablets;
+        tablets.commit_effect_with(
             &self.storage.engine,
             self.tx.statement_deadline(),
             StorageEffect {
                 kind: if last { effects::COMPLETE_BACKFILL } else { effects::STAGE_BACKFILL },
                 payload: &payload,
             },
+            |commit| tablets.apply_backfill_record(
+                &payload, commit.version(), last, super::publication::RunSource::Builder,
+            ),
         )?;
         if !last {
             self.previous = Some(self.storage.tablets.pin(self.base.tablet)?);

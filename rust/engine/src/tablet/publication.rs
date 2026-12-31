@@ -27,6 +27,11 @@ use super::{
     backfill_log,
 };
 
+pub(super) enum RunSource {
+    Builder,
+    Replay,
+}
+
 /// Check the SCN interval and WAL position of a publication replacing the pinned root.
 fn extends_publication(
     previous: Option<TabletPublication>,
@@ -288,7 +293,7 @@ impl TabletStore {
     /// rows and WAL coverage belong to the incremental stream, even when
     /// the redo precedes the snapshot and the commit follows it.
     pub(super) fn apply_backfill_record(
-        &self, payload: &[u8], commit: u64, last: bool,
+        &self, payload: &[u8], commit: u64, last: bool, source: RunSource,
     ) -> Result<(), Error> {
         let (base, payload) = backfill_log::Baseline::decode(payload, commit)?;
         let rows = backfill_log::decode_rows(payload)?;
@@ -302,11 +307,15 @@ impl TabletStore {
         }
         let mut writer = self.row_writer(base.tablet)?;
         for (key, value) in rows {
-            if let Some(previous) = old.baseline_value(key, base.version)? {
-                if previous.as_ref() != value {
-                    return Err(Error::Corrupt);
+            // Replay can revisit a published run before the completion marker.
+            // A fresh builder already established disjoint keys across runs.
+            if matches!(source, RunSource::Replay) {
+                if let Some(previous) = old.baseline_value(key, base.version)? {
+                    if previous.as_ref() != value {
+                        return Err(Error::Corrupt);
+                    }
+                    continue;
                 }
-                continue;
             }
             writer.append(&PhysicalRow {
                 key: key.to_vec(),
