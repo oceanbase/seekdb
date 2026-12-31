@@ -127,6 +127,81 @@ def check_binary(db):
     db.execute("RESET client_encoding")
 
 
+def check_binary_uuid(db):
+    header = b"PGCOPY\n\xff\r\n\0" + bytes(8)
+
+    def encode(*rows):
+        # Each row holds an int4 key and the raw uuid payload, or None for NULL.
+        return b"".join(struct.pack("!hii", 2, 4, key)
+                        + (struct.pack("!i", -1) if raw is None else struct.pack("!i", len(raw)) + raw)
+                        for key, raw in rows)
+
+    # Payload bytes are invalid in UTF-8 and must bypass client_encoding.
+    mixed = "00ff80aa-1122-3344-8877-6655deadbeef"
+    nil, ones = "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    values = [(1, mixed), (2, None), (3, nil), (4, ones)]
+    rows = [(key, text and bytes.fromhex(text.replace("-", ""))) for key, text in values]
+    payload = header + encode(*rows) + struct.pack("!h", -1)
+    contents = "SELECT k,id::text FROM uuid_rows ORDER BY k"
+    load = "COPY uuid_rows FROM STDIN (FORMAT binary)"
+    export = "COPY (SELECT k,id FROM uuid_rows ORDER BY k) TO STDOUT (FORMAT binary)"
+    db.execute("CREATE TEMP TABLE uuid_rows(k int PRIMARY KEY, id uuid UNIQUE)")
+    db.execute("SET client_encoding='LATIN1'")
+    # One byte per message splits every length prefix and value.
+    assert send(db, load, *(payload[i:i + 1] for i in range(len(payload)))) == 4
+    assert db.execute(contents).fetchall() == values
+    assert db.execute("SELECT k FROM uuid_rows WHERE id=%s::uuid", (mixed,)).fetchall() == [(1,)]
+    assert read(db, export, 4) == payload
+    db.execute("CREATE TEMP TABLE uuid_reloaded(k int, id uuid)")
+    assert send(db, "COPY uuid_reloaded FROM STDIN (FORMAT binary)",
+                read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 4)) == 4
+    assert db.execute("SELECT k,id::text FROM uuid_reloaded ORDER BY k").fetchall() == values
+    db.execute("RESET client_encoding")
+    assert read(db, "COPY (SELECT id FROM uuid_rows ORDER BY k) TO STDOUT", 4) == (
+        f"{mixed}\n\\N\n{nil}\n{ones}\n".encode())
+
+    # Every malformed field follows valid rows with new keys.
+    valid = header + encode((10, bytes(15) + b"\1"), (11, None))
+    end = struct.pack("!h", -1)
+    for tail, state, message in (
+        (encode((12, b"")) + end, "08P01", "insufficient data left in message"),
+        (encode((12, bytes(15))) + end, "08P01", "insufficient data left in message"),
+        (encode((12, bytes(17))) + end, "22P03", "incorrect binary data format"),
+        (struct.pack("!hiii", 2, 4, 12, -2) + end, "22P04", "invalid field size"),
+        (encode((12, bytes(16)))[:-1], "22P04", "unexpected EOF in COPY data"),
+    ):
+        diag = rejected(db, load, valid + tail, state)
+        assert diag.message_primary == message, diag.message_primary
+        assert db.execute(contents).fetchall() == values
+        db.execute("BEGIN; INSERT INTO uuid_rows VALUES (5,NULL); SAVEPOINT before_load")
+        rejected(db, load, valid + tail, state)
+        db.execute("ROLLBACK TO before_load")
+        assert db.execute(contents).fetchall() == [*values, (5, None)]
+        db.execute("ROLLBACK")
+        assert db.execute(contents).fetchall() == values
+
+    # Domains, reordered columns, generated columns and partitions share the same encoding.
+    db.execute("""
+        BEGIN;
+        CREATE DOMAIN present_id AS uuid CHECK (value <> '00000000-0000-0000-0000-000000000000');
+        CREATE TABLE uuid_parts(id present_id, twin uuid GENERATED ALWAYS AS (id) STORED, k int, PRIMARY KEY (id,k))
+          PARTITION BY RANGE (k);
+        CREATE TABLE uuid_low PARTITION OF uuid_parts FOR VALUES FROM (1) TO (4);
+        CREATE TABLE uuid_high PARTITION OF uuid_parts FOR VALUES FROM (4) TO (8);
+    """)
+    load = "COPY uuid_parts(k,id) FROM STDIN (FORMAT binary)"
+    keyed = header + encode(rows[0], rows[3]) + end
+    assert send(db, load, keyed) == 2
+    assert db.execute("SELECT tableoid::regclass::text,k,id::text,twin::text FROM uuid_parts ORDER BY k").fetchall() == [
+        ("uuid_low", 1, mixed, mixed), ("uuid_high", 4, ones, ones)]
+    assert read(db, "COPY (SELECT k,id FROM uuid_parts ORDER BY k) TO STDOUT (FORMAT binary)", 2) == keyed
+    db.execute("SAVEPOINT before_load")
+    rejected(db, load, header + encode((6, bytes(15) + b"\1"), rows[2]) + end, "23514")
+    db.execute("ROLLBACK TO before_load")
+    assert db.execute("SELECT count(*) FROM uuid_parts").fetchone() == (2,)
+    db.execute("ROLLBACK")
+
+
 def check_defaults(db):
     db.execute("CREATE TEMP TABLE markers (i int, v text DEFAULT 'fallback', w int DEFAULT 7)")
     db.execute("CREATE TEMP TABLE sized (v varchar(2) DEFAULT 'long', i int)")
@@ -364,6 +439,7 @@ def check_copy_protocol(db):
     check_options(db)
     check_encoding(db)
     check_binary(db)
+    check_binary_uuid(db)
     check_defaults(db)
     check_types(db)
     check_conversion_errors(db)
