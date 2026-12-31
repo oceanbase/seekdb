@@ -50,5 +50,11 @@ expression	predicate
 exists (1 + 2)	($ == 1) is unknown
 prefix	regex
 t	t
+field	escaped
+$."a"."*"."b"	strict $[last]
+field	wildcard
+[1]	[1, 2]
+precedence
+(1 + 2 * 3 == 7 && 4 < 5 || 6 == 7)
 recovered
 1

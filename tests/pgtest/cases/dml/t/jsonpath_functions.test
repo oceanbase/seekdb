@@ -48,6 +48,26 @@ SELECT 'exists($.v) is unknown'::jsonpath;
 SELECT 'exists(1+2)'::jsonpath AS expression, '($ == 1) is unknown'::jsonpath AS predicate;
 SELECT jsonb_path_match('"abc"', '$ starts with $1abc', '{"1abc":"ab"}') AS prefix,
        jsonb_path_match('"abc"', '$ like_regex "^a"') AS regex;
+SELECT '$.a.\*.b'::jsonpath AS field, 'stri\ct $[l\ast]'::jsonpath AS escaped;
+SELECT jsonb_path_query_array('{"*":1,"other":2}', '$.\*') AS field,
+       jsonb_path_query_array('{"*":1,"other":2}', '$.*') AS wildcard;
+--error 42601
+SELECT '$[\*]'::jsonpath;
+--error 42601
+SELECT '$[*]\? (@ == 1)'::jsonpath;
+SELECT '1 + 2 * 3 == 7 && 4 < 5 || 6 == 7'::jsonpath AS precedence;
+--error 22P02
+SELECT '/* x */'::jsonpath;
+--error 22P02
+SELECT '@\ude04X"'::jsonpath;
+--error 42601
+SELECT '$.x /*'::jsonpath;
+--error 54000
+SELECT (repeat('(', 64) || '$' || repeat(')', 64))::jsonpath;
+--error 54000
+SELECT ('$' || repeat(' + 1', 257))::jsonpath;
+--error 54000
+SELECT ('$' || repeat('.x', 1025))::jsonpath;
 -- The replacement would expand to 100 MB. Silent mode must not hide a memory error.
 --error 53200
 SELECT length(jsonb_path_query_array(to_jsonb(repeat('a',10000)),
