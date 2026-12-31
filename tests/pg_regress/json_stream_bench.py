@@ -28,11 +28,13 @@ def main():
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
-        "--workload", choices=("filters", "ranges", "members", "nested", "selectivity"), default="filters"
+        "--workload", choices=("filters", "ranges", "members", "nested", "selectivity", "wide"), default="filters"
     )
-    parser.add_argument("--items", type=int, default=100000)
+    parser.add_argument("--items", type=int, help="default 256 for wide, 100000 otherwise")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
+    if args.items is None:
+        args.items = 256 if args.workload == "wide" else 100000
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
@@ -42,7 +44,27 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload == "selectivity":
+    if args.workload == "wide":
+        # Keep the output and number of visited nodes constant. Only the
+        # unselected string grows, by 4 MiB at the default size.
+        setup = "BEGIN;\n"
+        queries = {}
+        for name, width in (("small", 0), ("wide", 16384)):
+            source = f"json_stream_{name}"
+            setup += f"""CREATE TABLE {source}(doc jsonb);
+INSERT INTO {source}
+SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', repeat('x', {width}),
+                                    'children', jsonb_build_array(jsonb_build_object('n', i))) ORDER BY i)
+FROM generate_series(1,{args.items}) s(i);
+"""
+            scan = (
+                f"FROM {source} s, LATERAL JSON_TABLE(s.doc, '$[*]' "
+                "COLUMNS(id int, NESTED '$.children[*]' COLUMNS(n int))) jt"
+            )
+            queries[name + "_length"] = (f"SELECT jsonb_array_length(doc) FROM {source}", args.items)
+            queries[name + "_first"] = ("SELECT id, n " + scan + " LIMIT 1", "1|1")
+            queries[name + "_sum"] = ("SELECT sum(id + n) " + scan, args.items * (args.items + 1))
+    elif args.workload == "selectivity":
         # Reverse the matching end to measure the cost of a long run
         # of rejected items before or after the first match.
         few = max(1, args.items // 100)

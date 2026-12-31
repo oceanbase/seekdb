@@ -396,6 +396,65 @@ repeated the isolated workload in the same order. Its medians were
 nearest-rank P95 values were 2.23, 4.00 and 4.52 ms. The repeat and the
 interleaved run leave the tail latency of wide documents unresolved.
 
+#### Lateral function tuple assembly
+
+Build 3bdb601b5a lets the function scan append columns directly to the
+joined tuple and filters that batch in place. JSON_TABLE publishes leaf
+columns as soon as they are available. A parent keeps its context for
+its remaining nested paths. The join still evaluates ON before deciding
+whether to emit a null-extended row.
+
+The [raw timings](json-join-samples.csv) use the same single-client
+psql setup and work_mem as above. Run the workloads in the table with
+100,000 items on logical CPU 3, once in column order and once in reverse
+order. The server for 2eda5e8eb2 was built at 1e19c79450. Only tests,
+benchmarks and documentation changed between those revisions.
+After one warmup per query per run, take seven samples for each query
+in `filters`, `members` and `ranges`, and 101 in `nested`. Values are
+pooled medians in milliseconds unless marked P95 (nearest rank).
+
+| Workload and query | PG 19.0 | 2eda5e8eb2 | 3bdb601b5a |
+| --- | ---: | ---: | ---: |
+| filters, path count | 54.73 | 81.53 | 62.09 |
+| filters, JSON_TABLE count | 149.40 | 176.08 | 149.82 |
+| members, path with ordinality | 53.88 | 77.19 | 66.51 |
+| members, paired functions | 55.62 | 80.57 | 70.62 |
+| ranges, path count | 41.84 | 68.64 | 53.86 |
+| ranges, JSON_TABLE count | 123.23 | 160.32 | 144.04 |
+| ranges, JSON_TABLE first row | 114.79 | 3.90 | 3.92 |
+| ranges, nested sum | 2.41 | 5.06 | 4.22 |
+| nested, sum alone | 1.59 | 2.64 | 2.76 |
+| nested, sum alone P95 | 2.20 | 3.65 | 3.86 |
+
+The full path and JSON_TABLE filter scans took 23.8% and 14.9% less
+time respectively than the starting build. The path count still took
+13% longer than PostgreSQL. On this shared host the nested sum improved
+in the mixed workload and regressed in isolation, including at P95.
+
+Use `--workload wide --samples 51` to vary document size without changing
+the number of rows or projected fields. The default 256 parents have
+one child each. The control has empty padding strings and the wide
+document has 16 KiB per parent (4 MiB total). Each query checks its
+result, respectively 256, the pair (1, 1), and 65,792. The two runs
+give 102 samples per cell.
+
+| Median ms | PG 19.0 | 2eda5e8eb2 | 3bdb601b5a |
+| --- | ---: | ---: | ---: |
+| Empty padding, array length | 0.14 | 0.45 | 0.45 |
+| Empty padding, nested first row | 0.31 | 0.58 | 0.58 |
+| Empty padding, nested sum | 0.34 | 1.76 | 1.82 |
+| Wide, array length | 0.95 | 1.23 | 1.25 |
+| Wide, nested first row | 1.54 | 1.42 | 1.44 |
+| Wide, nested sum | 1.57 | 2.71 | 2.59 |
+
+The larger input added about 0.80 ms even for array length, which
+reads the packed root count without expanding rows. In separate CPU
+profiles of 180 wide queries each, `memmove` accounted for 75.4% of
+user-mode samples for array length and 33.4% for nested sum. These
+samples do not identify which copies could be avoided. The empty
+padding control also shows a substantial cost for expanding 256 rows.
+Both input copying and nested path evaluation need further work.
+
 ### SQL/JSON response handling
 
 The [response cases](../../../tests/pgtest/cases/dml/t/sql_json_behavior.test)
