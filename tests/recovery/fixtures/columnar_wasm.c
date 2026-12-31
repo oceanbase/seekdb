@@ -37,9 +37,24 @@ _Static_assert(sizeof(Frame) == 32 && sizeof(Column) == 32, "column ABI layout")
 __attribute__((import_module("env"), import_name("emit")))
 extern void emit(const unsigned char *bytes, uint32_t length);
 
+#ifdef SECOND_EMIT
+__attribute__((import_module("env"), import_name("echo")))
+extern void second_emit(const unsigned char *bytes, uint32_t length);
+#endif
+
+#ifdef BAD_ARITY
+EXPORT("bad-arity")
+void bad_arity(void)
+{
+}
+#endif
+
 EXPORT("batch-width")
 uint32_t batch_width(uint32_t rows, Frame *frame)
 {
+#ifdef SECOND_EMIT
+    second_emit(0, 0);
+#endif
     Column output = frame->columns[1];
     for (uint32_t row = 0; row < rows; ++row) {
         ((double *)output.values)[row] = rows;

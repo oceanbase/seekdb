@@ -22,6 +22,15 @@ from native_server import connect, server
 MEMORY_FLAGS = ("--import-memory", "-z", "stack-size=16384", "--initial-memory=131072", "--max-memory=16777216")
 
 
+INVALID_MODULES = {
+    "invalid_column_limit": "invalid column ABI function",
+    "duplicate_signature": "duplicate column ABI signature",
+    "duplicate_emit": "duplicate emit import",
+    "wrong_arity": "incorrect machine signature for bad-arity",
+    "missing_signature": "missing column ABI signature for bad-arity",
+}
+
+
 def install_scalar_component(package):
     # A valid component lifting and exporting add(a: f64, b: f64) -> f64.
     # Embed the 100-byte fixture so this rejection test needs no WIT toolchain.
@@ -54,15 +63,22 @@ def unsigned_leb128(value):
     return encoded
 
 
-def install_fixture(package, invalid_limit=False):
+def install_fixture(package, fault=None):
     package.mkdir()
     module = package / f"{package.name}.wasm"
     subprocess.run([
         "clang", "--target=wasm32", "-O2", "-nostdlib",
+        *(["-DSECOND_EMIT"] if fault == "duplicate_emit" else []),
+        *(["-DBAD_ARITY"] if fault in ("wrong_arity", "missing_signature") else []),
         "-Wl,--no-entry", "-Wl," + ",".join(MEMORY_FLAGS),
         str(Path(__file__).with_name("fixtures") / "columnar_wasm.c"),
         "-o", str(module),
     ], check=True)
+    if fault == "duplicate_emit":
+        # wasm-ld merges identical imports. Rename the second one after linking.
+        data = module.read_bytes().replace(b"\x03env\x04echo", b"\x03env\x04emit")
+        assert data.count(b"\x03env\x04emit") == 2
+        module.write_bytes(data)
     functions = {
         name: {
             "arguments": args, "result": result, "output_limit": limit,
@@ -95,12 +111,17 @@ def install_fixture(package, invalid_limit=False):
     functions["report-single"]["independent"] = False
     functions["wide"].update(max_rows=1, independent=False)
     functions["ordered-repeat"]["independent"] = False
-    if invalid_limit:
+    if fault == "invalid_column_limit":
         functions["batch-width"]["output_limit"] = 2000000
+    if fault == "wrong_arity":
+        functions["bad-arity"] = functions["batch-width"]
     functions["limited"]["max_rows"] = 1
     manifest = json.dumps({
         "version": 1, "base_bytes": 65536, "max_pages": 8, "functions": functions,
     }).encode()
+    if fault == "duplicate_signature":
+        extra = json.dumps(dict(functions["batch-width"], independent=False)).encode()
+        manifest = manifest.replace(b'"batch-width":', b'"batch-width":' + extra + b',"batch-width":', 1)
     name = b"sql-column-abi"
     section = unsigned_leb128(len(name)) + name + manifest
     with module.open("ab") as output:
@@ -138,10 +159,11 @@ def check(client):
         assert error.sqlstate == "23514", error
     else:
         raise AssertionError("domain skipped its WASM check")
-    expect_guest_error(client, """
-        CREATE FUNCTION invalid_limit(float8) RETURNS float8
-        AS '$libdir/invalid_column_limit', 'batch-width' LANGUAGE WASM IMMUTABLE STRICT
-    """, "invalid column ABI function")
+    for package, detail in INVALID_MODULES.items():
+        expect_guest_error(client, f"""
+            CREATE FUNCTION invalid_limit(float8) RETURNS float8
+            AS '$libdir/{package}', 'batch-width' LANGUAGE WASM IMMUTABLE STRICT
+        """, detail)
     client.execute("""
         CREATE FUNCTION batch_width(float8) RETURNS float8
         AS '$libdir/columnar_fixture', 'batch-width' LANGUAGE WASM IMMUTABLE STRICT;
@@ -744,7 +766,8 @@ def main():
         install_math(packages / "math", directory / "target")
         install_scalar_component(packages / "scalar_component")
         install_fixture(packages / "columnar_fixture")
-        install_fixture(packages / "invalid_column_limit", invalid_limit=True)
+        for package in INVALID_MODULES:
+            install_fixture(packages / package, package)
         password = secrets.token_hex(20)
         with packages_at(packages):
             with server(args.server, directory / "data", password, directory / "server.log", stop=signal.SIGTERM) as port:

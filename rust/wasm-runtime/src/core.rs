@@ -111,7 +111,38 @@ struct Manifest {
     version: u32,
     base_bytes: usize,
     max_pages: usize,
+    #[serde(deserialize_with = "signatures")]
     functions: BTreeMap<String, Signature>,
+}
+
+// A duplicate key must not silently replace a function's ordering contract.
+fn signatures<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<BTreeMap<String, Signature>, D::Error> {
+    struct Signatures;
+
+    impl<'de> serde::de::Visitor<'de> for Signatures {
+        type Value = BTreeMap<String, Signature>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a map of unique column ABI signatures")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut functions = BTreeMap::new();
+            while let Some((name, signature)) = map.next_entry()? {
+                if functions.insert(name, signature).is_some() {
+                    return Err(serde::de::Error::custom("duplicate column ABI signature"));
+                }
+            }
+            Ok(functions)
+        }
+    }
+
+    decoder.deserialize_map(Signatures)
 }
 
 #[derive(Clone)]
@@ -164,18 +195,6 @@ impl Runtime {
             signature.arguments == args && signature.result == result,
             "column ABI signature mismatch for {export}"
         );
-        let ty = compiled
-            .module
-            .get_export(export)
-            .context("missing export")?;
-        let ExternType::Func(ty) = ty else {
-            bail!("export is not a function")
-        };
-        ensure!(
-            ty.params().map(|ty| ty.is_i32()).eq([true, true])
-                && ty.results().map(|ty| ty.is_i32()).eq([true]),
-            "incorrect machine signature for {export}"
-        );
         Ok(BatchExecution {
             compiled,
             export: export.to_owned(),
@@ -216,7 +235,28 @@ impl Compiled {
                 && f.arguments.iter().all(|t| *t != ColumnType::Bool)),
             "invalid column ABI function"
         );
+        for export in metadata.functions.keys() {
+            let ty = module.get_export(export).context("missing export")?;
+            let ExternType::Func(ty) = ty else {
+                bail!("export is not a function")
+            };
+            ensure!(
+                ty.params().map(|ty| ty.is_i32()).eq([true, true])
+                    && ty.results().map(|ty| ty.is_i32()).eq([true]),
+                "incorrect machine signature for {export}"
+            );
+        }
+        for export in module.exports() {
+            if matches!(export.ty(), ExternType::Func(_)) {
+                ensure!(
+                    metadata.functions.contains_key(export.name()),
+                    "missing column ABI signature for {}",
+                    export.name()
+                );
+            }
+        }
         let mut limits = None;
+        let mut emits = false;
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {
                 ("env", "memory", ExternType::Memory(ty)) => {
@@ -238,6 +278,8 @@ impl Compiled {
                     limits = Some(ty.minimum() as usize..max_pages + 1);
                 }
                 ("env", "emit", ExternType::Func(ty)) => {
+                    ensure!(!emits, "duplicate emit import");
+                    emits = true;
                     ensure!(
                         ty.params().map(|ty| ty.is_i32()).eq([true, true])
                             && ty.results().len() == 0,
