@@ -648,3 +648,43 @@ END $$//
 SELECT * FROM vr_set_ddl();
 DROP FUNCTION vr_cached(), vr_poly_ddl(anyelement), vr_set_ddl();
 DROP SCHEMA vr_sc CASCADE;
+
+CREATE TYPE nested_shop AS (id int, title text);
+--delimiter //
+DO $$ DECLARE r record; result text; BEGIN
+  SELECT 1 AS k, ROW(7, 'Ocean')::nested_shop AS item INTO r;
+  SELECT row_to_json(r)::text INTO result;
+  RAISE NOTICE 'payload %', result;
+END $$//
+--delimiter ;
+--delimiter //
+DO $$ DECLARE r record; result text; BEGIN
+  SELECT 1 AS k, ROW(8,NULL)::nested_shop AS item INTO r;
+  SELECT row_to_json(r)::text INTO result;
+  RAISE NOTICE 'payload %', result;
+END $$//
+--delimiter ;
+--delimiter //
+DO $$ DECLARE r record; result text; BEGIN
+  SELECT 1 AS k, NULL::nested_shop AS item INTO r;
+  SELECT row_to_json(r)::text INTO result;
+  RAISE NOTICE 'payload %', result;
+END $$//
+--delimiter ;
+ALTER TYPE nested_shop ADD ATTRIBUTE active boolean;
+--delimiter //
+DO $$ DECLARE r record; result text; BEGIN
+  SELECT 1 AS k, ROW(7,'Ocean',true)::nested_shop AS item INTO r;
+  SELECT row_to_json(r)::text INTO result;
+  RAISE NOTICE 'payload %', result;
+END $$//
+--delimiter ;
+ALTER TYPE nested_shop DROP ATTRIBUTE title;
+--delimiter //
+DO $$ DECLARE r record; result text; BEGIN
+  SELECT 1 AS k, ROW(7,true)::nested_shop AS item INTO r;
+  SELECT row_to_json(r)::text INTO result;
+  RAISE NOTICE 'payload %', result;
+END $$//
+--delimiter ;
+DROP TYPE nested_shop;
