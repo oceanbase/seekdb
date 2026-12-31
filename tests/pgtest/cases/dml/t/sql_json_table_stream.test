@@ -25,3 +25,9 @@ SELECT * FROM JSON_TABLE('[{"k":1,"z":[{"k":11,"a":[100,101]}]},{"k":2,"z":[{"k"
 SELECT * FROM JSON_TABLE('[{"x":[1,2]},{"x":[3,4]}]', '$[*]' COLUMNS (NESTED '$.x[1,0]' COLUMNS (n int PATH '$'))) jt;
 SELECT * FROM JSON_TABLE('{"items":[{"id":1},{"id":2}]}','$.items[*]' PASSING '{"id":55}'::jsonb AS other
  COLUMNS (i int PATH '$.id', NESTED '$other' COLUMNS (j int PATH '$.id'))) jt;
+SELECT * FROM JSON_TABLE('[[1,2,3],[],4,{"x":5}]', '$[*][last,0 to last,1,1]'
+ COLUMNS(i FOR ORDINALITY, v jsonb FORMAT JSON PATH '$')) jt;
+SELECT v FROM jsonb_path_query('[7,8,9]', '$[last,2 to 0,0 to 1,1,0]') p(v);
+--error 42704
+SELECT * FROM JSON_TABLE('[7,8,9]', '$[0,$missing]'
+ COLUMNS(i FOR ORDINALITY, n int PATH '$')) jt LIMIT 1;

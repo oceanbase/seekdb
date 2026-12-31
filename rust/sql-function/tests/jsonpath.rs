@@ -168,10 +168,10 @@ fn nested_row_contexts_outlive_the_parent_scan_under_a_small_budget() {
             .unwrap()
         };
         let document = format!(
-            r#"[{{"pad":"{}","child":[{{"id":17}}]}}]"#,
+            r#"{{"child":[{{"id":99}}],"rows":[{{"pad":"{}","child":[{{"id":17}}]}}]}}"#,
             "x".repeat(32768)
         );
-        for expr in ["strict $[0]", "$[*]"] {
+        for expr in ["strict $.rows[0]", "$.rows[*]"] {
             let parent = {
                 let doc = ScalarValue::from_json_storage(
                     Oid::JSONB,
@@ -192,5 +192,32 @@ fn nested_row_contexts_outlive_the_parent_scan_under_a_small_budget() {
             assert!(children.next_document(&vars, ctx).unwrap().is_some());
             assert!(children.next_document(&vars, ctx).unwrap().is_none());
         }
+    });
+}
+
+#[test]
+fn ranges_resume_in_source_order_including_overlaps_and_duplicates() {
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let mut args = query_arguments();
+        args[1] = ScalarValue::from_json_storage(
+            Oid::JSONPATH,
+            json::postgres::jsonpath::parse("$.items[last, 1 to 0, 0 to last, 0, 0 to 1]").unwrap(),
+        )
+        .unwrap();
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        for expected in [2]
+            .into_iter()
+            .chain((0..3).cycle().take(12288))
+            .chain([0, 0, 1])
+        {
+            let row = rows.next_row(ctx).unwrap().unwrap();
+            assert_eq!(row[0].as_bytes().unwrap().unwrap(), &[b'0' + expected]);
+        }
+        assert!(rows.next_row(ctx).unwrap().is_none());
     });
 }

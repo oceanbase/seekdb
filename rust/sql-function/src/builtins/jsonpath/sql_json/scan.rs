@@ -15,7 +15,10 @@
 //! Resume a JSON path at the next sibling. Only branching steps
 //! need a frame. All positions refer to the two immutable input images.
 use super::*;
-use pg::{jsonb::Position, jsonpath::program::StepPosition};
+use pg::{
+    jsonb::Position,
+    jsonpath::program::{RangePosition, StepPosition},
+};
 
 pub(super) struct Scan {
     doc: ScalarValue,
@@ -28,9 +31,42 @@ pub(super) struct Scan {
 
 struct Branch {
     container: Position,
-    index: usize,
+    indices: std::ops::Range<usize>,
+    remaining: Option<RangePosition>,
     steps: StepPosition,
     unwrap: bool,
+    singleton: bool,
+}
+
+impl Branch {
+    fn next_child<'a>(
+        &mut self,
+        parent: Document<'a>,
+        code: &[u8],
+        exec: &Execution<'_>,
+    ) -> Result<Option<Document<'a>>> {
+        while self.indices.is_empty() {
+            let Some(pos) = self.remaining else {
+                return Ok(None);
+            };
+            exec.check()?;
+            let mut ranges = pos.resume(code).map_err(invalid)?;
+            let (start, end) = ranges
+                .next()
+                .ok_or(Error::InvalidProgram)?
+                .map_err(invalid)?;
+            let len = if self.singleton { 1 } else { parent.count() };
+            self.indices = exec.selection(start, end, len, Scope::default())?;
+            self.remaining = ranges.position(code).map_err(invalid)?;
+        }
+        let index = self.indices.next().ok_or(Error::InvalidProgram)?;
+        // A lax subscript treats a non-array as a one-element array.
+        if self.singleton {
+            Ok(Some(parent))
+        } else {
+            Ok(Some(parent.child(index).map_err(invalid)?))
+        }
+    }
 }
 
 fn packed(value: &ScalarValue, oid: Oid, data: Cow<'_, [u8]>) -> Result<ScalarValue> {
@@ -83,6 +119,23 @@ fn bound(expr: Node<'_>, input: JsonPathInput<'_>, depth: usize) -> Result<bool>
     })
 }
 
+// Only accept bounds known to be numeric and in range before the first
+// pull. A later error in a dynamic bound must still be visible under LIMIT.
+fn static_ranges(ranges: Ranges<'_>, ctx: FunctionContext<'_>) -> Result<bool> {
+    for range in ranges {
+        ctx.control.check()?;
+        let (start, end) = range.map_err(invalid)?;
+        for bound in std::iter::once(start).chain(end) {
+            match bound.read().map_err(invalid)? {
+                Op::Last => {}
+                Op::Literal(s) if s.parse::<i32>().is_ok() => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
 impl Scan {
     pub(super) fn open(
         input: JsonPathInput<'_>,
@@ -118,6 +171,7 @@ impl Scan {
                 }
                 Access::Field(_) | Access::Fields | Access::Elements => {}
                 Access::Filter(test) if bound(test, input, 0)? => {}
+                Access::Index(ranges) if path.lax && static_ranges(ranges, ctx)? => {}
                 _ => return Ok(None),
             }
             depth += 1;
@@ -194,12 +248,10 @@ impl Scan {
                     return Ok(None);
                 };
                 let parent = branch.container.resume(data).map_err(invalid)?;
-                if branch.index == parent.count() {
+                let Some(child) = branch.next_child(parent, code, &exec)? else {
                     self.branches.pop();
                     continue;
-                }
-                let child = parent.child(branch.index).map_err(invalid)?;
-                branch.index += 1;
+                };
                 (
                     child,
                     branch.steps.resume(code).map_err(invalid)?,
@@ -210,25 +262,43 @@ impl Scan {
                 return Ok(Some((&self.doc, node)));
             };
             let implicit = exec.unwrap_step(node.kind(), &step, unwrap);
+            let ranges = match step {
+                Access::Index(ranges) => ranges.position(code).map_err(invalid)?,
+                _ => None,
+            };
             if implicit
+                || ranges.is_some()
                 || matches!(
                     (&step, node.kind()),
                     (Access::Elements, "array") | (Access::Fields, "object")
                 )
             {
-                if self.branches.len() == self.branches.capacity() {
-                    let extra = self.branches.capacity().max(1);
-                    held.add(extra * size_of::<Branch>())?;
-                    self.branches.reserve_exact(extra);
-                }
-                self.branches.push(Branch {
+                let next_steps = if implicit { steps } else { tail };
+                let mut branch = Branch {
                     container: node.position(data).map_err(invalid)?,
-                    index: 0,
-                    steps: if implicit { steps } else { tail }
-                        .position(code)
-                        .map_err(invalid)?,
+                    indices: if ranges.is_some() {
+                        0..0
+                    } else {
+                        0..node.count()
+                    },
+                    remaining: ranges,
+                    singleton: ranges.is_some() && node.kind() != "array",
+                    steps: next_steps.position(code).map_err(invalid)?,
                     unwrap: !implicit,
-                });
+                };
+                let Some(child) = branch.next_child(node, code, &exec)? else {
+                    continue;
+                };
+                current = Some((child, next_steps, branch.unwrap));
+                // A single index needs no continuation, even in deep chains.
+                if !branch.indices.is_empty() || branch.remaining.is_some() {
+                    if self.branches.len() == self.branches.capacity() {
+                        let extra = self.branches.capacity().max(1);
+                        held.add(extra * size_of::<Branch>())?;
+                        self.branches.reserve_exact(extra);
+                    }
+                    self.branches.push(branch);
+                }
                 continue;
             }
             let child = match step {

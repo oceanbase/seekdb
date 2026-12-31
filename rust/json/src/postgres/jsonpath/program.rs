@@ -126,6 +126,34 @@ impl StepPosition {
 #[derive(Clone, Copy)]
 pub struct Ranges<'a>(&'a [u8]);
 
+/// Unconsumed subscripts in a comma-separated array accessor.
+#[derive(Clone, Copy)]
+pub struct RangePosition {
+    start: usize,
+    end: usize,
+}
+
+impl RangePosition {
+    pub fn resume(self, program: &[u8]) -> Result<Ranges<'_>> {
+        Ok(Ranges(
+            program.get(self.start..self.end).ok_or(Error::Syntax)?,
+        ))
+    }
+}
+
+impl Ranges<'_> {
+    pub fn position(self, program: &[u8]) -> Result<Option<RangePosition>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let span = program.subslice_range(self.0).ok_or(Error::Syntax)?;
+        Ok(Some(RangePosition {
+            start: span.start,
+            end: span.end,
+        }))
+    }
+}
+
 pub enum Op<'a> {
     Root,
     Current,

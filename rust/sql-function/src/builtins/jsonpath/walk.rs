@@ -222,6 +222,34 @@ impl<'d> Execution<'d> {
         Ok(i64::from(n))
     }
 
+    // A range is normalized once, before the consumer sees its first
+    // item. Both the visitor and the resumable scan use half-open bounds.
+    pub(super) fn selection(
+        &self,
+        start: Node<'d>,
+        end: Option<Node<'d>>,
+        length: usize,
+        scope: Scope<'_, 'd>,
+    ) -> Result<std::ops::Range<usize>> {
+        let length = length as i64;
+        let scope = Scope {
+            last: Some(length - 1),
+            ..scope
+        };
+        let lo = self.subscript(start, scope)?;
+        let hi = end
+            .map(|e| self.subscript(e, scope))
+            .transpose()?
+            .unwrap_or(lo);
+        if !self.lax && (lo < 0 || hi >= length || lo > hi) {
+            return Err(fail(
+                SqlState::INVALID_SQL_JSON_SUBSCRIPT,
+                "jsonpath array subscript is out of bounds",
+            ));
+        }
+        Ok(lo.max(0) as usize..(hi + 1).clamp(0, length) as usize)
+    }
+
     fn select(
         &self,
         v: &Item<'d>,
@@ -236,30 +264,11 @@ impl<'d> Execution<'d> {
                 "jsonpath array accessor can only be applied to an array",
             ));
         }
-        let length = if array {
-            self.child_count(v)? as i64
-        } else {
-            1
-        };
-        let scope = Scope {
-            last: Some(length - 1),
-            ..scope
-        };
+        let length = if array { self.child_count(v)? } else { 1 };
         for index in indexes {
             let (start, end) = index.map_err(invalid)?;
-            let lo = self.subscript(start, scope)?;
-            let hi = if let Some(e) = end {
-                self.subscript(e, scope)?
-            } else {
-                lo
-            };
-            if !self.lax && (lo < 0 || hi >= length || lo > hi) {
-                return Err(fail(
-                    SqlState::INVALID_SQL_JSON_SUBSCRIPT,
-                    "jsonpath array subscript is out of bounds",
-                ));
-            }
-            if hi < 0 || lo >= length || lo > hi {
+            let range = self.selection(start, end, length, scope)?;
+            if range.is_empty() {
                 continue;
             }
             if !array {
@@ -272,9 +281,9 @@ impl<'d> Execution<'d> {
                 let Content::Container(node) = v.value else {
                     return Err(Error::InvalidProgram);
                 };
-                for i in lo.max(0)..=hi.min(node.count() as i64 - 1) {
+                for i in range {
                     self.check()?;
-                    if emit(Item::from_node(node.child(i as usize).map_err(invalid)?)?)? {
+                    if emit(Item::from_node(node.child(i).map_err(invalid)?)?)? {
                         return Ok(true);
                     }
                 }
@@ -283,11 +292,11 @@ impl<'d> Execution<'d> {
             let mut i = 0;
             let mut stop = false;
             self.each(v, &mut |_, child| {
-                if i >= lo {
+                if i >= range.start {
                     stop = emit(child)?;
                 }
                 i += 1;
-                Ok(stop || i > hi)
+                Ok(stop || i == range.end)
             })?;
             if stop {
                 return Ok(true);
