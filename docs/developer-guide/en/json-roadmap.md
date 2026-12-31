@@ -806,6 +806,82 @@ The [cursor](../../../tests/pgtest/cases/dml/t/json_storage_hold.test),
 and [restart](../../../tests/pgtest/cases/recovery/t/json_storage.test)
 cases cover rollback, snapshot visibility and an interrupted update.
 
+## Million-row JSONB GIN measurements
+
+[The benchmark](../../../tests/pg_regress/json_gin_bench.py) uses a primary key
+and a JSONB document containing the same ID, a four-way status, a tag array
+and a nested number. Numeric values repeat across fields, so key and value
+postings alone cannot prove a match. The benchmark compares every returned
+ID including duplicates with the generated sequence. It checks plans for
+both the ID query and the aggregate and checks every count.
+
+Run in a dedicated, empty database on each server. Load and build leave
+objects in that database. The write phase rolls back all its changes.
+For the second class drop only the benchmark index `ix` in the test
+database and repeat the last three commands with `--opclass jsonb_ops`.
+
+```bash
+bench=(python3 tests/pg_regress/json_gin_bench.py --psql "$PG_BIN/psql" --database "$DSN")
+"${bench[@]}" load
+"${bench[@]}" scan
+"${bench[@]}" build --opclass jsonb_path_ops
+"${bench[@]}" read
+"${bench[@]}" write
+```
+
+[Plans and samples](json-gin-samples.json) cover one million rows on
+local storage with the pinned PostgreSQL 19 server and client, 128 MiB
+work_mem and logical CPUs 2–5. PostgreSQL parallel maintenance, parallel
+gather and autovacuum were off. SeekDB used Release builds. The server
+with product changes through bf97c233fa built the indexes. The query
+measurements include fec9857d04, which changes only posting intersection
+and its tests. Each class was the only JSONB index on its table.
+Builds and write batches are single observations. The host was shared
+and some build and profiling work overlapped. Use these numbers to
+locate bottlenecks. A controlled repeat is still needed for acceptance.
+
+| Operator class | Server | Build (s) | Reported index bytes | Insert (ms) | Update (ms) | Delete (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| jsonb_path_ops | PG19 | 5.894 | 57,647,104 | 3.765 | 7.266 | 0.725 |
+| jsonb_path_ops | SeekDB | 73.261 | 52,332,526 | 11.380 | 44.742 | 9.148 |
+| jsonb_ops | PG19 | 11.193 | 73,023,488 | 8.641 | 12.307 | 1.024 |
+| jsonb_ops | SeekDB | 208.041 | 86,364,614 | 14.813 | 55.580 | 14.057 |
+
+Each DML statement affects 1,000 rows inside one transaction. These are
+statement latencies. They exclude commit and later maintenance. Index
+size comes from `pg_relation_size`. Storage accounting differs between
+servers. Device write amplification and WAL volume remain unmeasured.
+
+Count latency below is the median of five psql samples in milliseconds,
+after fetching all matching IDs and warming up the count once. Index
+scans were requested with `enable_seqscan=off` and verified in EXPLAIN.
+The high-match case measures forced index execution. It does not tell
+us which plan the optimizer prefers by default.
+
+| Predicate | Hits | PG19 path_ops | SeekDB path_ops | PG19 ops | SeekDB ops |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ID 8 or 17 | 2 | 0.153 | 1.899 | 57.373 | 738.917 |
+| Nested number and status | 1,000 | 3.456 | 54.387 | 35.442 | 662.509 |
+| Nested number filter | 1,000 | 2.288 | 43.643 | 30.268 | 498.971 |
+| Status 3 | 250,000 | 218.339 | 5,549.562 | 196.314 | 8,473.809 |
+| Absent ID | 0 | 0.080 | 0.877 | 0.159 | 2.876 |
+
+The initial path_ops build exceeded 300 seconds before cancellation was
+requested. Profiling found repeated decompression during exact-version
+lookups. The point reader now uses the existing row-prefix Bloom filter
+while preserving the exact version bound. The [recovery test](../../../tests/pgtest/cases/recovery/t/jsonb_gin_backfill.test)
+exercises GIN builds across multiple runs, updates, deletes and restart.
+
+The path_ops nested conjunction fell from 399.654 to 54.387 ms. The
+first two direct terms advance in batches of 64. For larger candidate
+sets the scan allows four additional posting reads per candidate before
+leaving a broad term for heap recheck. These are initial tuning choices.
+A partial posting list must never eliminate a candidate. The
+[late-match test](../../../tests/pgtest/cases/index/t/jsonb_gin_tail.test)
+places all valid IDs beyond the early part of the longer list.
+Both classes remain well below the throughput target. Large result sets
+still spend substantial time decompressing blocks during heap fetches.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
