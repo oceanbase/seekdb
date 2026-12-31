@@ -218,12 +218,14 @@ def run_password_login(binary, work):
     log = work / "password-login.log"
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         check_parameter_status(port, password)
-        try:
-            connect(port, "wrong-password").close()
-        except psycopg.OperationalError as error:
-            assert "authentication failed" in str(error), error
-        else:
-            raise AssertionError("invalid PostgreSQL password was accepted")
+        # Nothing about the database is disclosed before the password is verified.
+        for database in ("test", "missing"):
+            try:
+                connect(port, "wrong-password", database).close()
+            except psycopg.OperationalError as error:
+                assert "authentication failed" in str(error), error
+            else:
+                raise AssertionError("invalid PostgreSQL password was accepted")
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT 1")
             assert cursor.fetchone() == (1,)

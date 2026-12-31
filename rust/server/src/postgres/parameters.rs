@@ -56,7 +56,7 @@ impl Login {
     }
 }
 
-fn fatal(error: error::Error) -> PgWireError {
+pub(super) fn fatal(error: error::Error) -> PgWireError {
     match sql::into_diagnostic(error) {
         Ok(mut diagnostic) => {
             diagnostic.severity = sql_error::Severity::Fatal;
