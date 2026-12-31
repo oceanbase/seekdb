@@ -24,6 +24,27 @@ numeric, text, regex and date operations where their semantics fit. Avoid
 introducing a second JSONPath evaluator. Choose internal representations
 using measurements on new deployments.
 
+## JSON input
+
+The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
+document with an explicit stack. Each frame records the opening delimiter's
+offset and child count. SQL input charges this stack against the session's
+stack budget. The lexer reports the byte position and grammar expectation
+for diagnostics. Consumers choose whether to decode strings.
+
+- For `json`, validate the spelling of escapes and numbers and keep the
+  original document. A lone escaped UTF-16 surrogate is valid at this stage.
+- For `jsonb`, decode keys and strings, validate surrogate pairs, reject
+  U+0000 and normalize numeric tokens with decimal arithmetic. Every value
+  is checked, including an earlier occurrence of a duplicate key.
+- On each closing delimiter, the [binary builder](../../../rust/json/src/postgres/jsonb/builder.rs)
+  knows the child count. It writes the directory and links it to encoded
+  child fragments in output order. One final copy produces the storage
+  image. Input construction needs no recursive value tree.
+- Text operators can borrow each child's original source span. Comparisons,
+  containment and updates have their own traversal limits. The input stack
+  budget does not determine those limits.
+
 ## Document and path storage
 
 On a new deployment a scalar `json` column stores its original text. A
