@@ -29,6 +29,10 @@ impl TableEdit {
         &self.table
     }
 
+    pub fn is_clustered_primary(&self, index: Oid) -> bool {
+        self.table.primary_index_oid == Some(index)
+    }
+
     pub fn require_identity(&self, expected: RelationVersion) -> Result<(), Error> {
         if self.table.version() != expected {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));

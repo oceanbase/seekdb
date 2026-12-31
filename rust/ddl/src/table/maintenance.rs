@@ -137,18 +137,25 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
         self.execute(|catalog| {
-            let mut edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
-            let source = edit.table().clone().into_descriptor()?;
-            let schema = edit.table().schema().clone();
-            let action = crate::table::layout::StorageAction::Rewrite;
-            let retired = self.stage_altered_layout(&catalog, &mut edit, &schema, action)?;
-            let target = edit.table().clone().into_descriptor()?;
-            catalog.stage_table(edit, TableChange::Storage)?;
-            self.apply_rows(crate::rewrite::RowWork {
-                source, target, schema, action, retired,
-                checks: Vec::new(), transforms: Default::default(),
-                generated: Vec::new(), identities: Vec::new(),
-            })
+            let edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            self.rewrite_table_storage(&catalog, edit)
+        })
+    }
+
+    // 聚簇主键与表共用存储，重建时必须在同一事务中更新相关索引。
+    pub(crate) fn rewrite_table_storage(
+        &self, catalog: &catalog::CatalogEdit<'_>, mut edit: catalog::TableEdit,
+    ) -> error::Result<()> {
+        let source = edit.table().clone().into_descriptor()?;
+        let schema = edit.table().schema().clone();
+        let action = crate::table::layout::StorageAction::Rewrite;
+        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
+        let target = edit.table().clone().into_descriptor()?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.apply_rows(crate::rewrite::RowWork {
+            source, target, schema, action, retired,
+            checks: Vec::new(), transforms: Default::default(),
+            generated: Vec::new(), identities: Vec::new(),
         })
     }
 }
