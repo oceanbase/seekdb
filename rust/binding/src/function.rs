@@ -367,14 +367,14 @@ impl<'sql> CallInput<'sql> {
                             return Err(crate::diagnostic::grouping());
                         }
                         let condition = crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?;
-                        if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
+                        use sql_types::postgres::builtins::procedure::*;
+                        if signature(function.oid).is_none() || json_aggregate(function.oid).is_some() {
                             // A non-strict transition must distinguish an excluded row from NULL.
                             return window.bind_call(function, true, None, arguments, result_type, nullable, Some(Box::new(condition)), false,
                                 self.offset, scope, context, location, catalog);
                         }
                         // COUNT and SUM skip NULL inputs. Guard the argument so
                         // excluded rows never evaluate its expression.
-                        use sql_types::postgres::builtins::procedure::*;
                         let value = match (function.oid, arguments.len()) {
                             (COUNT_STAR, 0) => Expr::Boolean(true),
                             (COUNT_ANY | SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8, 1) => arguments.pop().unwrap(),
