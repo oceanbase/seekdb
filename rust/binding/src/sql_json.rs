@@ -435,12 +435,15 @@ pub(crate) fn bind(
         }
         Operation::IsJson | Operation::Serialize | Operation::Parse => {
             let declared = values[0].sql_type();
-            let source = declared.as_ref().map_or(Oid::UNKNOWN, |ty| ty.base_type().oid());
+            let source = declared
+                .as_ref()
+                .map_or(Oid::UNKNOWN, |ty| ty.base_type().oid());
             // A user-defined base type shares its storage codec with a built-in
             // type, but its SQL category and implicit casts are independent.
-            let custom = declared.as_ref().filter(|ty| ty.is_domain()).map(SqlType::oid);
-            let custom = match custom {
-                Some(oid) if catalog.is_base_definition(oid)? => Some(oid),
+            let custom = match declared.as_ref() {
+                Some(ty) if ty.is_domain() && catalog.is_base_definition(ty.oid())? => {
+                    Some(ty.oid())
+                }
                 _ => None,
             };
             let string_input = match custom {
@@ -449,8 +452,13 @@ pub(crate) fn bind(
             };
             if custom.is_some() && string_input && (opt.op == Operation::IsJson || opt.unique) {
                 let value = std::mem::replace(&mut values[0], Expr::Null);
-                values[0] = crate::overload::coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Implicit)
-                    .map_err(|e| crate::diagnostic::locate(e, Some(syntax[0].span().start)))?;
+                values[0] = crate::overload::coerce(
+                    catalog,
+                    value,
+                    Oid::TEXT.sql_type(),
+                    Coercion::Implicit,
+                )
+                .map_err(|e| crate::diagnostic::locate(e, Some(syntax[0].span().start)))?;
             }
             if opt.op == Operation::Parse {
                 if opt.encoding != Encoding::Unspecified && source != Oid::BYTEA {
@@ -484,7 +492,7 @@ pub(crate) fn bind(
             }
             if !string_input && !matches!(source, Oid::JSON | Oid::JSONB) {
                 if opt.op == Operation::IsJson {
-                    let declared = values[0].sql_type().map_or(source, |ty| ty.oid());
+                    let declared = declared.as_ref().map_or(source, SqlType::oid);
                     let label = catalog.type_label(declared)?;
                     return Err(Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,
@@ -514,7 +522,10 @@ pub(crate) fn bind(
                     };
                     (
                         SqlState::CANNOT_COERCE,
-                        format!("cannot cast type {} to {target}", catalog.type_label(custom.unwrap_or(source))?),
+                        format!(
+                            "cannot cast type {} to {target}",
+                            catalog.type_label(custom.unwrap_or(source))?
+                        ),
                         start,
                     )
                 };

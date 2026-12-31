@@ -66,7 +66,9 @@ pub(super) fn create(
             let input = function(input, Oid::CSTRING)?;
             let output = function(output, id)?;
             let storage = binding::declaration::signature_type(resolver, storage)?.oid();
-            ddl.execute(|catalog| Ok(catalog.complete_base_type(id, input, output, storage, collatable, category)?))
+            ddl.execute(|catalog| {
+                Ok(catalog.complete_base_type(id, input, output, storage, collatable, category)?)
+            })
         }
         _ => Err(sql_error::syntax()),
     }
