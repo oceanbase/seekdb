@@ -267,6 +267,7 @@ pub fn bind_row_expression(
     } else {
         value
     };
+    let index_key = matches!(usage, Index);
     let standalone = matches!(usage, Index | Generated { .. } | PartitionKey)
         || matches!(usage, IndexPredicate) && value.depends_on_row();
     let value = match usage {
@@ -326,7 +327,19 @@ pub fn bind_row_expression(
         _ => Ok(value),
     }?;
     if standalone && value.requires_session_routine() {
-        return Err(::catalog::Error::UnsupportedConstraint.into());
+        // Only a whole index key can be a procedural call. Its arguments and
+        // every other stored expression still run without a session.
+        match value.procedural_call().filter(|_| index_key) {
+            Some(oid) => catalog.check_index_routine(oid)?,
+            None => {
+                let mut error = Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    "procedural functions are not supported in this stored expression",
+                );
+                error.hint = Some("Call an eligible PL/pgSQL function as the whole key of an index.".into());
+                return Err(error.into());
+            }
+        }
     }
     Ok(value)
 }

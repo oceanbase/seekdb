@@ -360,6 +360,10 @@ pub(crate) fn create(
             } else {
                 let expr =
                     crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                // A deferred exclusion check recomputes the key after the statement.
+                if exclusion && expr.requires_session_routine() {
+                    return Err(catalog::Error::UnsupportedConstraint.into());
+                }
                 if expr
                     .sql_type()
                     .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))
