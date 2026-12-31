@@ -24,6 +24,40 @@ numeric, text, regex and date operations where their semantics fit. Avoid
 introducing a second JSONPath evaluator. Choose internal representations
 using measurements on new deployments.
 
+## Document and path storage
+
+On a new deployment a scalar `json` column stores its original text. A
+`jsonb` or `jsonpath` column stores a versioned byte sequence. Both formats
+use little-endian 32-bit lengths or offsets. All references are relative to
+the containing record. Values can move between rows without pointer fixups.
+
+- A JSONB value starts with a version byte and a tagged node. A container
+  stores a count and a directory of end offsets into its payload. An array
+  has one entry per element. An object stores decoded keys first, followed
+  by their values in the same order. Ordering by UTF-8 byte length and then
+  bytes permits binary search. String values keep JSON quoting. Decimal
+  values retain their normalized spelling and scale.
+- A JSONPath value starts with a version and flags for lax mode and object
+  IDs. The PEG parser constructs a temporary expression tree at input.
+  Validation precedes encoding. Length-delimited operands let execution
+  skip a branch, walk a chain or revisit a predicate without rebuilding
+  the tree. Method arguments and literals borrow the original bytes.
+- A successful literal cast can be folded into a shared plan constant.
+  Stored paths and documents feed the evaluator directly. A computed value
+  supplied as text still needs encoding. The evaluator derives PostgreSQL
+  object offsets only when a path uses `.keyvalue()`.
+- Text casts and display share a lazy rendering. When a blocking operator
+  retains a scalar, it also fixes the size of this cache. A later comparison
+  must not change the number of bytes released by a sort or aggregate.
+  The PostgreSQL binary protocol for these two types keeps its version byte
+  and text payload. The private row layout does not cross that boundary.
+  An existing cluster containing text in those columns needs a reload.
+
+To check reuse, count calls to path parsing, document encoding and text
+rendering while doubling the row count for the same filter. Check a literal,
+a bound parameter and a stored path separately. Measure text export separately
+as it requires rendering the selected values.
+
 ## P1 completion criteria
 
 - Exercise members, variables, wildcard and recursive traversal, subscript
