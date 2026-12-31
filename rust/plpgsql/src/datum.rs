@@ -50,7 +50,7 @@ fn with_layouts(
 
 // A dropped domain can still be the declared element type of a NULL
 // field. Reading an actual element reports the missing type later.
-fn layouts_of<'a>(
+pub(crate) fn layouts_of<'a>(
     resolver: Resolver<'_>,
     types: impl IntoIterator<Item = &'a SqlType>,
     slots: impl FnMut(Oid) -> error::Result<Vec<sql_spi::Slot>>,
@@ -151,7 +151,7 @@ impl Datum {
                     Self::Container(Oid::RECORD, value, saved)
                 }
             } else {
-                Self::read(resolver, ty.clone(), value)?
+                Self::read_with(resolver, ty.clone(), value, layouts)?
             };
             fields.push(Field { name: column.0.clone(), ty, value: datum });
         }
@@ -181,6 +181,17 @@ impl Datum {
         ty: SqlType,
         value: ScalarValue,
     ) -> error::Result<Self> {
+        Self::read_with(resolver, ty, value, &Default::default())
+    }
+
+    // The type can change between reading a query's rows. Its values keep
+    // the layouts recorded when the query started.
+    fn read_with(
+        resolver: Resolver<'_>,
+        ty: SqlType,
+        value: ScalarValue,
+        prior: &sql_spi::RecordLayouts,
+    ) -> error::Result<Self> {
         if value.is_null() {
             return Ok(Self::Null);
         }
@@ -204,14 +215,14 @@ impl Datum {
             return Ok(Self::Scalar(ty, value));
         }
         if ty.record_element().is_some() {
-            let layouts = layouts_of(resolver, [&ty], |oid| resolver.composite_slots(oid))?;
+            let layouts = capture_layouts(resolver, &ty, prior, &value)?;
             return Ok(Self::Container(ty.oid(), value, layouts));
         }
         if ty.is_named_enum() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
         }
         let text = resolver.output(&value, Oid::TEXT)?;
-        Self::decode(resolver, ty, text, 0)
+        Self::decode_record(resolver, ty, text, 0, &projection::Layout::new(prior, &[]))
     }
 
     pub(crate) fn decode(
@@ -220,7 +231,17 @@ impl Datum {
         text: String,
         depth: usize,
     ) -> error::Result<Self> {
-        Self::decode_record(resolver, ty, text, depth, &projection::Layout::new(&Default::default(), &[]))
+        Self::decode_with(resolver, ty, text, depth, &Default::default())
+    }
+
+    pub(crate) fn decode_with(
+        resolver: Resolver<'_>,
+        ty: SqlType,
+        text: String,
+        depth: usize,
+        prior: &sql_spi::RecordLayouts,
+    ) -> error::Result<Self> {
+        Self::decode_record(resolver, ty, text, depth, &projection::Layout::new(prior, &[]))
     }
 
     fn decode_record(

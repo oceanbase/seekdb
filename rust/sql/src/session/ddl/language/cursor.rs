@@ -17,6 +17,9 @@ use sql_spi::{Column, Cursors, Row};
 
 impl Cursors for Invocation<'_, '_> {
     fn layouts(&self, name: &str) -> sql_spi::RecordLayouts {
+        if self.session.portals.contains(name) {
+            return self.session.portals.layouts(name);
+        }
         self.session.activity.cursors.borrow().layouts(name)
     }
     fn available(&self, name: &str) -> error::Result<()> {

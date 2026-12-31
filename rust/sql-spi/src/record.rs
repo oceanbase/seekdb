@@ -109,6 +109,10 @@ impl RecordLayouts {
         }
     }
 
+    pub fn conflicts(&self, other: &Self) -> bool {
+        self.0.iter().any(|(&oid, layout)| other.slots(oid).is_some_and(|slots| slots != layout.as_slice()))
+    }
+
     pub fn slots(&self, oid: Oid) -> Option<&[Slot]> {
         self.0.get(&oid).map(Vec::as_slice)
     }

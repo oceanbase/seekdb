@@ -429,6 +429,19 @@ impl View<'_> {
     }
 }
 
+// Rows fetched after an ALTER TYPE still have the layouts of the cursor's
+// own query.
+pub(super) fn column_layouts(
+    resolver: catalog::Resolver<'_, '_>,
+    columns: &[crate::SelectColumn],
+) -> error::Result<sql_spi::RecordLayouts> {
+    sql_spi::RecordLayouts::capture_with_domains(
+        columns.iter().map(|c| &c.descriptor.sql_type),
+        |oid| Ok(resolver.composite_slots(oid)?),
+        |oid| Ok(resolver.domain_type(oid)?),
+    )
+}
+
 fn missing(name: &str) -> error::Error {
     Diagnostic::error(SqlState::INVALID_CURSOR_NAME, format!(r#"cursor "{name}" does not exist"#)).into()
 }
@@ -853,10 +866,7 @@ impl Session {
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
         let resolver = access.resolver()?;
-        let layouts = sql_spi::RecordLayouts::capture(
-            columns.iter().map(|c| &c.descriptor.sql_type),
-            |oid| Ok(resolver.composite_slots(oid)?),
-        )?;
+        let layouts = column_layouts(resolver, &columns)?;
         let casts = pending.as_ref().map(|read| super::record::RecordCasts::capture(resolver, &read.plan, true))
             .transpose()?.unwrap_or_default();
         Ok(Cursor {
@@ -990,7 +1000,7 @@ impl Session {
             let mut view = access.with_common(&[]);
             view.snapshot = read.snapshot;
             view.bindings.replace(read.bindings);
-            let mut functions = super::functions::Calls::new(self, &view);
+            let mut functions = super::functions::Calls::new(self, &view).with_output(&cursor.layouts);
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
             let limit = super::output_batch_size(&read.plan, &view)?;
             functions.evaluate(|eval| {

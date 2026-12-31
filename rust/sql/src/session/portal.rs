@@ -33,6 +33,8 @@ struct Entry {
     id: u64,
     info: super::cursor::Info,
     pinned: bool,
+    // The rows keep the shape their types had when the query started.
+    layouts: sql_spi::RecordLayouts,
     data: Option<Rows>,
 }
 
@@ -75,6 +77,10 @@ impl Portals {
         rows.extend(self.entries.borrow().iter().map(|(name, entry)| {
             entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll), false, false)
         }));
+    }
+
+    pub(super) fn layouts(&self, name: &str) -> sql_spi::RecordLayouts {
+        self.entries.borrow().get(name).map(|entry| entry.layouts.clone()).unwrap_or_default()
     }
 
     pub(super) fn contains(&self, name: &str) -> bool { self.entries.borrow().contains_key(name) }
@@ -122,6 +128,7 @@ impl Portals {
         name: &str,
         source: &[u8],
         columns: &[SelectColumn],
+        layouts: sql_spi::RecordLayouts,
         locator: Option<catalog::RelationVersion>,
         scroll: bool,
         pinned: bool,
@@ -162,6 +169,7 @@ impl Portals {
                 id,
                 info,
                 pinned,
+                layouts,
                 data: Some(data),
             },
         );
