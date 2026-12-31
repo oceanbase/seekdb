@@ -90,6 +90,8 @@ pub struct SqlFunction {
     pub parallel: ParallelSafety,
     pub cost: f32,
     pub leakproof: bool,
+    /// Runs as its owner. Only a session can establish that identity.
+    pub definer: bool,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
@@ -256,11 +258,15 @@ impl SqlFunction {
 
     /// Expression bodies can run in a standalone evaluator. Source bodies
     /// need the session's language handler and the caller's transaction.
+    /// A SECURITY DEFINER body also needs the session to become its owner.
     pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
         use sql_types::postgres::routines::RoutineCall;
-        if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
-            return None;
-        }
+        let session = match self.body {
+            FunctionBody::Expression(_) => self.definer || self.uses_block(),
+            FunctionBody::SqlQuery { .. } | FunctionBody::Block { .. } => true,
+            FunctionBody::Window { .. } | FunctionBody::Wasm { .. } => false,
+        };
+        if !session { return None; }
         Some(RoutineCall {
             oid: self.oid,
             language: self.language,
@@ -272,6 +278,19 @@ impl SqlFunction {
 
     pub fn uses_block(&self) -> bool {
         self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+    }
+
+    /// Index keys and row constraints are evaluated without a session, so
+    /// they cannot switch roles. A SECURITY DEFINER body qualifies only if
+    /// no effective user could make its result differ.
+    pub fn standalone_body(&self) -> Option<&crate::Expr> {
+        let FunctionBody::Expression(body) = &self.body else { return None };
+        let messages = self.assertions.iter().filter_map(|check| check.message.as_ref());
+        let independent = || {
+            std::iter::once(body.as_ref()).chain(self.assertions.iter().map(|check| &check.condition))
+                .chain(messages).all(crate::Expr::ignores_role)
+        };
+        (!self.definer || independent()).then_some(body)
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the
@@ -291,8 +310,10 @@ impl SqlFunction {
     /// Inline only scalar SQL expressions. Keep a separate evaluation
     /// scope for repeated nontrivial arguments, particularly volatile ones.
     /// The original call remains in the catalog for dependency tracking.
+    /// A SECURITY DEFINER body never becomes part of the caller's query.
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
+        if self.definer { return None; }
         let FunctionBody::Expression(expr) = &self.body else { return None };
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.
@@ -451,11 +472,19 @@ impl crate::Expr {
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
                 FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
+                FunctionBody::Expression(_) if def.standalone_body().is_none() => return true,
                 FunctionBody::Expression(body) if body.requires_session_routine() => return true,
                 _ => {}
             }
         }
         self.any_child(Self::requires_session_routine)
+    }
+
+    /// Immutable built-in operations read neither the session nor any
+    /// object whose privileges depend on the effective user.
+    fn ignores_role(&self) -> bool {
+        !self.exceeds_volatility(Volatility::Immutable)
+            && self.called_functions().into_iter().all(|oid| oid < Oid::FIRST_USER)
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

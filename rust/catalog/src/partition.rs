@@ -62,9 +62,7 @@ impl KeyOrder {
             if def.args.iter().map(|t| t.builtin()).ne([Some(input); 2]) || def.result.oid() != Oid::INT4 || def.returns_set {
                 return Err(Error::InvalidCatalog);
             }
-            let query::FunctionBody::Expression(expr) = &def.body else {
-                return Err(Error::UnsupportedConstraint);
-            };
+            let expr = def.standalone_body().ok_or(Error::UnsupportedConstraint)?;
             let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
             return Ok(Self::Sql(std::sync::Arc::new(code)));
         }

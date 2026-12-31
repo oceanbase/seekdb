@@ -266,7 +266,7 @@ impl CatalogEdit<'_> {
             }
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
-            if needs_session {
+            if needs_session || (def.security_definer && self.needs_role_switch(&row)?) {
                 self.check_session_dependencies(oid, row.prolang)?;
             }
             // Calls stored with omitted arguments load the new defaults.
@@ -370,9 +370,37 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    /// The standalone evaluator can neither open a session nor switch to
+    /// the owner of a SECURITY DEFINER function.
+    fn needs_role_switch(&self, row: &Proc) -> Result<bool, Error> {
+        Ok(row.prokind == sql_types::postgres::routines::ProcedureKind::Function
+            && row.prorettype != Oid::TRIGGER
+            && self.resolver().load_function(row.clone())?.standalone_body().is_none())
+    }
+
+    /// Stored objects that evaluate this function. An expression can reach
+    /// it through the body of another function, an operator or a cast.
+    fn function_users(&self, oid: Oid) -> Result<Vec<crate::records::Dependency>, Error> {
+        let read = self.writer().read;
+        let mut users = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![(Proc::DEF.oid, oid)];
+        while let Some((class, id)) = pending.pop() {
+            if !seen.insert((class, id)) { continue; }
+            for dep in read.incoming(ObjectAddress::whole(class, id))? {
+                if [Proc::DEF.oid, Operator::DEF.oid, Cast::DEF.oid].contains(&dep.classid) {
+                    pending.push((dep.classid, dep.objid));
+                } else {
+                    users.push(dep);
+                }
+            }
+        }
+        Ok(users)
+    }
+
     fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
         let w = self.writer();
-        for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+        for dep in self.function_users(oid)? {
             // Domain CHECKs rebind SQL functions through the row-call
             // service. Other stored expressions can run without it.
             if dep.classid == Constraint::DEF.oid && language == Proc::SQL
@@ -380,7 +408,18 @@ impl CatalogEdit<'_> {
             {
                 continue;
             }
-            if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
+            // INSERT evaluates an ordinary column default in its session.
+            if dep.classid == DefaultExpr::DEF.oid {
+                let expr = w.read.require::<DefaultExpr>(dep.objid)?;
+                let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
+                if w.read.require::<Attribute>(key)?.attgenerated.is_empty() { continue; }
+            }
+            // A policy can enter a procedural block, but not a SQL body.
+            if dep.classid == Policy::DEF.oid && language == Proc::SQL {
+                return Err(Error::UnsupportedConstraint);
+            }
+            if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid,
+                OperatorClass::DEF.oid, AccessProcedure::DEF.oid]
                 .contains(&dep.classid)
             {
                 return Err(Error::UnsupportedConstraint);
@@ -511,9 +550,6 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
-                    return Err(Error::UnsupportedRoutineSecurity);
-                }
                 if old.prorettype != Oid::TRIGGER
                     && old.prolang != Proc::SQL
                     && old.prolang != Proc::PLPGSQL
@@ -522,6 +558,14 @@ impl CatalogEdit<'_> {
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
                 next.prosecdef = definer.into();
+                // An index key or row constraint accepted while the function
+                // ran as its caller could no longer be evaluated.
+                if definer && self.needs_role_switch(&next)? && !self.needs_role_switch(&old)? {
+                    self.check_session_dependencies(oid, old.prolang).map_err(|error| match error {
+                        Error::UnsupportedConstraint => Error::UnsupportedRoutineSecurity,
+                        error => error,
+                    })?;
+                }
                 w.change(Some(&old), Some(&next))?;
             }
         }
@@ -532,7 +576,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         // Stored expressions retain the function OID. Descriptors may also
         // hold a compiled program containing the previous invocation policy.
-        for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+        for dep in self.function_users(oid)? {
             let object = dep.edge()?.dependent;
             let id = object.object_id;
             let relation = match object.class_id {

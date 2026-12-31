@@ -227,10 +227,11 @@ impl CatalogEdit<'_> {
             if !def.method.accepts_support(input, &function) {
                 return Err(Error::UnsupportedConstraint);
             }
-            // Partition comparison cannot enter a procedural block.
-            if def.method == IndexMethod::Btree && function.prolang == Proc::PLPGSQL {
+            // Partition comparison can neither enter a procedural block nor
+            // switch to the owner of a SECURITY DEFINER function.
+            if def.method == IndexMethod::Btree && (function.prolang == Proc::PLPGSQL || function.prosecdef != 0) {
                 let routine = w.read.resolver().load_function(function)?;
-                if !routine.notices.is_empty() || !matches!(routine.body, query::FunctionBody::Expression(_)) {
+                if !routine.notices.is_empty() || routine.standalone_body().is_none() {
                     return Err(Error::UnsupportedConstraint);
                 }
             }
