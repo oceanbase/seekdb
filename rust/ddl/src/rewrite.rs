@@ -82,7 +82,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
             let writer = statement.map(|statement| {
-                let writer = row_store::RowWriter::new(statement).with_calls(self.calls);
+                let writer = row_store::RowWriter::new(statement);
                 if preserve_locator {
                     writer.preserving_locator()
                 } else {
@@ -116,12 +116,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
-                            writer.insert_rewritten_with_notice(leaf, row, self.notice)
+                            writer.insert_rewritten_with_notice(leaf, row, self.notice, self.calls)
                                 .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }
                         (Some(writer), StorageAction::Backfill { first }) => {
-                            writer.backfill_indexes(leaf, first, row)
+                            writer.backfill_indexes(leaf, first, row, self.calls)
                                 .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("backfill");
                         }

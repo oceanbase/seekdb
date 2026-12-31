@@ -287,7 +287,7 @@ SELECT id, n FROM ledger WHERE checked_key(n) = 50;
 RESET enable_seqscan;
 
 -- 5. Ineligible PL/pgSQL functions rejected with PostgreSQL-aligned SQLSTATEs
-CREATE TABLE reject_tbl(n int, d date, ts timestamp, tstz timestamptz, iv interval, ba bytea, s text);
+CREATE TABLE reject_tbl(n int, d date, ts timestamp, tstz timestamptz, iv interval, ba bytea, s text, ds date[]);
 CREATE TYPE comp_ret AS (a int, b int);
 CREATE DOMAIN pos_dom AS int CHECK (VALUE > 0);
 CREATE FUNCTION helper_user(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT x + 1';
@@ -473,7 +473,7 @@ CREATE INDEX bad_ix ON reject_tbl (bad_text_date(s));
 --error 0A000
 CREATE INDEX bad_ix ON reject_tbl (bad_user_callee(n));
 
--- Partial index predicates, generated columns, partition keys, CHECK constraints remain restricted
+-- Partial index predicates, generated columns, partition keys, CHECK, and EXCLUDE constraints remain restricted
 --error 0A000
 CREATE INDEX bad_partial ON reject_tbl (n) WHERE checked_key(n) > 0;
 --error 0A000
@@ -482,14 +482,228 @@ CREATE TABLE bad_gen(n int, m int GENERATED ALWAYS AS (checked_key(n)) STORED);
 CREATE TABLE bad_part(n int) PARTITION BY RANGE (checked_key(n));
 --error 0A000
 CREATE TABLE bad_chk(n int CHECK (checked_key(n) > 0));
+--error 0A000
+CREATE TABLE bad_excl(n int, EXCLUDE USING btree (checked_key(n) WITH =) DEFERRABLE INITIALLY DEFERRED);
+--error 0A000
+CREATE TABLE bad_excl_imm(n int, EXCLUDE USING btree (checked_key(n) WITH =));
+
+-- 6. Audit hardening: search_path hijacking, set-op/DISTINCT ON smuggling, implicit conversions,
+-- single-RETURN FunctionBody::Expression, ON CONFLICT arbiter, timetz/time/date[]/DEFAULT casts,
+-- SELECT INTO arity mismatch, and unqualified domain array locals
+CREATE SCHEMA hijack;
+CREATE TABLE hijack_tbl(id int PRIMARY KEY, code text);
+--delimiter //
+CREATE FUNCTION sp_norm(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN lower(btrim(s));
+END $$//
+CREATE FUNCTION hijack.lower(s text) RETURNS text VOLATILE LANGUAGE sql AS $$ SELECT 'hijacked'::text $$//
+--delimiter ;
+CREATE INDEX hijack_tbl_ix ON hijack_tbl (sp_norm(code));
+SET search_path = hijack, public;
+INSERT INTO hijack_tbl VALUES (1, '  AbC  '), (2, '  DeF  ');
+RESET search_path;
+SET enable_seqscan = off;
+SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'def';
+SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'hijacked';
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'def';
+SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'hijacked';
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+
+-- ON CONFLICT arbiter with PL/pgSQL expression index
+CREATE TABLE oc_items(id int PRIMARY KEY, code text, qty int);
+--delimiter //
+CREATE FUNCTION oc_norm(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN lower(btrim(s));
+END $$//
+--delimiter ;
+CREATE UNIQUE INDEX oc_items_code_ux ON oc_items (oc_norm(code));
+INSERT INTO oc_items VALUES (1, '  AbC  ', 10);
+INSERT INTO oc_items VALUES (2, 'abc', 25) ON CONFLICT (oc_norm(code)) DO UPDATE SET qty = EXCLUDED.qty;
+SET enable_seqscan = off;
+SELECT id, qty FROM oc_items WHERE oc_norm(code) = 'abc';
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT id, qty FROM oc_items WHERE oc_norm(code) = 'abc';
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+
+-- Single-RETURN FunctionBody::Expression validation on CREATE INDEX and CREATE OR REPLACE
+CREATE TABLE expr_repl(id int PRIMARY KEY, d date);
+INSERT INTO expr_repl VALUES (1, DATE '2026-01-02');
+--delimiter //
+CREATE FUNCTION expr_key(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN (d - make_date(2000, 1, 1))::text;
+END $$//
+--delimiter ;
+CREATE INDEX expr_repl_ix ON expr_repl (expr_key(d));
+--delimiter //
+--error 0A000
+CREATE OR REPLACE FUNCTION expr_key(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN d::text;
+END $$//
+--error 0A000
+CREATE OR REPLACE FUNCTION expr_key(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN (random() * 10)::int::text;
+END $$//
+--delimiter ;
+SET enable_seqscan = off;
+SELECT id FROM expr_repl WHERE expr_key(d) = '9498';
+RESET enable_seqscan;
+
+-- Additional ineligible functions rejected with 0A000
+--delimiter //
+CREATE FUNCTION bad_union(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int;
+BEGIN
+  SELECT n INTO r UNION ALL SELECT count(*)::int FROM reject_tbl;
+  RETURN r;
+END $$//
+CREATE FUNCTION bad_distinct_on(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int;
+BEGIN
+  SELECT DISTINCT ON (n) n INTO r;
+  RETURN r;
+END $$//
+CREATE FUNCTION bad_imp_return(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN d;
+END $$//
+CREATE FUNCTION bad_imp_declare(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE t text := d;
+BEGIN
+  RETURN t;
+END $$//
+CREATE FUNCTION bad_imp_assign(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE t text;
+BEGIN
+  t := d;
+  RETURN t;
+END $$//
+CREATE FUNCTION bad_imp_into(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE t text;
+BEGIN
+  SELECT d INTO t;
+  RETURN t;
+END $$//
+CREATE FUNCTION bad_imp_foreach(ds date[]) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ds LOOP
+    RETURN t;
+  END LOOP;
+  RETURN '';
+END $$//
+CREATE FUNCTION bad_random_short(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN n + (random() * 10)::int;
+END $$//
+CREATE FUNCTION bad_assert_vol_short(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  ASSERT random() > 0;
+  RETURN n;
+END $$//
+CREATE FUNCTION bad_assert_cast_short(d date) RETURNS date IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  ASSERT d::text <> '';
+  RETURN d;
+END $$//
+CREATE FUNCTION bad_text_timetz(s text) RETURNS timetz IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN s::timetz;
+END $$//
+CREATE FUNCTION bad_text_time(s text) RETURNS time IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN s::time;
+END $$//
+CREATE FUNCTION bad_date_arr_cast(ds date[]) RETURNS text[] IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN ds::text[];
+END $$//
+CREATE FUNCTION bad_default_cast(n int, s text DEFAULT ('2026-01-02'::date)::text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM n;
+  RETURN s;
+END $$//
+CREATE FUNCTION bad_into_mismatch(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int;
+BEGIN
+  SELECT n, n + 1 INTO r;
+  RETURN r;
+END $$//
+CREATE FUNCTION bad_dom_arr_local(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE arr pos_dom[];
+BEGIN
+  PERFORM n;
+  RETURN n;
+END $$//
+--delimiter ;
+
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_union(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_distinct_on(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_imp_return(d));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_imp_declare(d));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_imp_assign(d));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_imp_into(d));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_imp_foreach(ds));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_random_short(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_assert_vol_short(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_assert_cast_short(d));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_text_timetz(s));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_text_time(s));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_date_arr_cast(ds));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_default_cast(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_into_mismatch(n));
+--error 0A000
+CREATE INDEX bad_ix ON reject_tbl (bad_dom_arr_local(n));
 
 -- DROP FUNCTION CASCADE drops dependent indexes cleanly
 DROP FUNCTION checked_key(int) CASCADE;
 SELECT count(*) AS remaining_ledger_indexes FROM pg_indexes WHERE tablename = 'ledger' AND indexname IN ('ledger_ix', 'ledger_expr_ix');
 
 -- Cleanup
-DROP TABLE reject_tbl, null_keys, guarded, norm_items, ledger;
-DROP FUNCTION norm_code(text), bucket_key(int), positive_key(int), null_to_zero(int),
+DROP TABLE expr_repl, oc_items, hijack_tbl, reject_tbl, null_keys, guarded, norm_items, ledger;
+DROP SCHEMA hijack CASCADE;
+DROP FUNCTION sp_norm(text), oc_norm(text), expr_key(date),
+              bad_union(int), bad_distinct_on(int), bad_imp_return(date),
+              bad_imp_declare(date), bad_imp_assign(date), bad_imp_into(date),
+              bad_imp_foreach(date[]), bad_random_short(int), bad_assert_vol_short(int),
+              bad_assert_cast_short(date), bad_text_timetz(text), bad_text_time(text),
+              bad_date_arr_cast(date[]), bad_default_cast(int, text),
+              bad_into_mismatch(int), bad_dom_arr_local(int),
+              norm_code(text), bucket_key(int), positive_key(int), null_to_zero(int),
               helper_user(int), bad_volatile(int), bad_stable(int), bad_srf(int),
               bad_table(int), bad_out(int), bad_inout(int), bad_two_out(int),
               bad_void(int), bad_comp(int), bad_dom(int), bad_read(int),

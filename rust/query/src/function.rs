@@ -462,7 +462,12 @@ impl crate::Expr {
     /// Simple IMMUTABLE PL/pgSQL scalar block functions pass here and have
     /// their bodies validated separately by the language host.
     pub fn requires_unsupported_index_routine(&self) -> bool {
-        if let Self::Call { sql: Some(def), .. } = self {
+        if let Self::Call {
+            sql: Some(def),
+            operands,
+            ..
+        } = self
+        {
             match &def.body {
                 FunctionBody::Block { outputs, bindings, .. } => {
                     if def.language
@@ -476,13 +481,16 @@ impl crate::Expr {
                         || def.result.is_composite()
                         || def.result.is_domain()
                         || def.result.record_element().is_some()
+                        || operands.iter().any(Self::has_setting_sensitive_cast)
                     {
                         return true;
                     }
                 }
                 FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
                 FunctionBody::Expression(body)
-                    if (def.language.is_procedural() && body.has_setting_sensitive_cast())
+                    if (def.language.is_procedural()
+                        && (is_unsupported_index_procedural_expression(body, &def.assertions)
+                            || operands.iter().any(Self::has_setting_sensitive_cast)))
                         || body.requires_unsupported_index_routine() =>
                 {
                     return true;
@@ -516,6 +524,28 @@ impl crate::Expr {
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::Session(f)) if f.returns_set()))
     }
+}
+
+/// Single-source-of-truth check for procedural `FunctionBody::Expression`
+/// routines used in expression indexes (both `CREATE INDEX` and
+/// `CREATE OR REPLACE FUNCTION`).
+pub fn is_unsupported_index_procedural_expression(
+    body: &Expr,
+    assertions: &[FunctionAssertion],
+) -> bool {
+    body.exceeds_volatility(Volatility::Immutable)
+        || body.has_setting_sensitive_cast()
+        || body.requires_unsupported_index_routine()
+        || assertions.iter().any(|check| {
+            check.condition.is_volatile()
+                || check.condition.has_setting_sensitive_cast()
+                || check.condition.requires_unsupported_index_routine()
+                || check.message.as_ref().is_some_and(|msg| {
+                    msg.is_volatile()
+                        || msg.has_setting_sensitive_cast()
+                        || msg.requires_unsupported_index_routine()
+                })
+        })
 }
 
 impl Function {

@@ -41,6 +41,9 @@ pub(crate) fn bind_row(
     let lookup = binding::state::Binder::simple(resolver);
     let expr = binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)?;
     if is_index && expr.requires_session_routine() {
+        if expr.has_setting_sensitive_cast() {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        }
         runtime.validate_index_expression(resolver, &expr)?;
     }
     Ok(expr)

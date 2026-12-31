@@ -211,9 +211,10 @@ pub use sql_type::common as common_result_type;
 
 mod function;
 pub use function::{
-    input_collation, AtomicInsert, AtomicSelect, AtomicUpdate, Candidate, ComparisonOperator, ComparisonProcedure,
-    Function, FunctionAssertion, FunctionBody, FunctionNotice, ParallelSafety, PlOutput,
-    ProcedureRef, SqlFunction, SubjectComparison,
+    input_collation, is_unsupported_index_procedural_expression, AtomicInsert, AtomicSelect,
+    AtomicUpdate, Candidate, ComparisonOperator, ComparisonProcedure, Function, FunctionAssertion,
+    FunctionBody, FunctionNotice, ParallelSafety, PlOutput, ProcedureRef, SqlFunction,
+    SubjectComparison,
 };
 
 mod generated;

@@ -82,7 +82,21 @@ id
 1
 id	n
 2	5
+id
+2
+id
+id
+2
+id
+id	qty
+1	25
+id	qty
+1	25
+id
+1
 Warnings:
 NOTICE	00000	drop cascades to 2 other objects
 remaining_ledger_indexes
 0
+Warnings:
+NOTICE	00000	drop cascades to function hijack.lower(text)

@@ -46,12 +46,24 @@ pub struct IndexBody {
     pub statements: Vec<IndexStatement>,
 }
 
+/// Assignment/conversion target constraint on an extracted PL/pgSQL statement.
+pub enum IndexTarget {
+    /// No destination conversion (e.g. `PERFORM`, `RAISE`, bare `SELECT`).
+    None,
+    /// Single scalar expression assigned or coerced to this target type.
+    Scalar(SqlType),
+    /// `SELECT ... INTO` destination types; projection count must match exactly.
+    Into(Vec<SqlType>),
+}
+
 pub struct IndexStatement {
     pub sql: Vec<u8>,
     /// Visible lexical bindings in scope order: `(optional_label, name, slot)`.
     pub bindings: Vec<(Option<String>, String, usize)>,
     /// Synthetic CASE-operand slot whose type is defined by this statement.
     pub defines_slot: Option<usize>,
+    /// Destination type(s) receiving this statement's projection(s).
+    pub target: IndexTarget,
 }
 
 /// A language may offer SQL projections for use without a live session

@@ -167,7 +167,11 @@ pub(crate) fn create(
         let expression_type = if key.plain_name.is_none()
             && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin)
         {
-            crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
+            let expr = crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+            if matches!(kind, IndexKind::Exclusion(_)) && expr.requires_session_routine() {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
+            expr.sql_type()
         } else {
             None
         };
@@ -286,9 +290,11 @@ pub(crate) fn create(
                 let ty = if let Some(field) = key.plain_name {
                     column(field, key.expression)?.column_type.sql_type.builtin()
                 } else {
-                    crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
-                        .sql_type()
-                        .and_then(|t| t.builtin())
+                    let expr = crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                    if expr.requires_session_routine() {
+                        return Err(catalog::Error::UnsupportedConstraint.into());
+                    }
+                    expr.sql_type().and_then(|t| t.builtin())
                 };
                 operators.push(match (ty, key.exclusion_operator) {
                     (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
@@ -360,6 +366,9 @@ pub(crate) fn create(
             } else {
                 let expr =
                     crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                if exclusion && expr.requires_session_routine() {
+                    return Err(catalog::Error::UnsupportedConstraint.into());
+                }
                 if expr
                     .sql_type()
                     .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))

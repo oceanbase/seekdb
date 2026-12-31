@@ -21,7 +21,6 @@ use values::ScalarValue;
 /// All base and index changes, including rewrites, share the caller's statement.
 pub struct RowWriter<'a, W> {
     actor: Option<&'a str>,
-    calls: Option<&'a crate::RowCall<'a>>,
     writes: W,
     preserve_locator: bool,
     // An unconsumed suffix belongs to this statement. Never clone a lease.
@@ -58,7 +57,6 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
         Self {
             writes,
             actor: None,
-            calls: None,
             preserve_locator: false,
             reserved: std::cell::Cell::default(),
         }
@@ -72,11 +70,6 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
     // Normal DML runs as the invoking role. DDL backfills use the table owner.
     pub fn as_role(mut self, actor: &'a str) -> Self {
         self.actor = Some(actor);
-        self
-    }
-
-    pub fn with_calls(mut self, calls: Option<&'a crate::RowCall<'a>>) -> Self {
-        self.calls = calls;
         self
     }
 
@@ -262,10 +255,11 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         table: &LeafStorage,
         first: usize,
         row: &[ScalarValue],
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            let entries = index.entries_as(&table.codec, &primary, row, None, self.actor, self.calls)?;
+            let entries = index.entries_as(&table.codec, &primary, row, None, self.actor, calls)?;
             self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
             for entry in entries {
                 let value = entry.value_or(&primary);
@@ -306,13 +300,17 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_rewritten_with_notice(table, row, None)
+        self.insert_rewritten_with_notice(table, row, None, None)
     }
 
     pub fn insert_rewritten_with_notice(
-        &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<(), Error> {
-        self.insert_row(table, row, InsertOptions { rewrite: true, notice, ..Default::default() }).map(drop)
+        self.insert_row(table, row, InsertOptions { rewrite: true, notice, calls, ..Default::default() }).map(drop)
     }
 
     fn insert_row(
@@ -352,7 +350,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(&self.writes, self.actor, calls.or(self.calls), table, &key, None, Some(row), notice, arbiters, None),
+            index_keys(&self.writes, self.actor, calls, table, &key, None, Some(row), notice, arbiters, None),
         )?;
         Ok(key)
     }
@@ -371,7 +369,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(&self.writes, self.actor, calls.or(self.calls), table, &key, Some(row), None, None, &[], None),
+            index_keys(&self.writes, self.actor, calls, table, &key, Some(row), None, None, &[], None),
         )
     }
 
@@ -405,7 +403,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(&self.writes, self.actor, calls.or(self.calls), table, &key, Some(before), Some(after), None, &[], Some(assigned)),
+            index_keys(&self.writes, self.actor, calls, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
         )?;
         Ok(key)
     }

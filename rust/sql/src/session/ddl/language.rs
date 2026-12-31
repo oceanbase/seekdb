@@ -249,7 +249,7 @@ impl Session {
                 snapshot,
                 ..self.access_for(Some(tx), None)?
             };
-            let attempt = functions::AttemptSettings::default();
+            let attempt = RefCell::new(Some(Box::new(settings.clone())));
             self.invoke_language(
                 call.language,
                 &access,
@@ -317,8 +317,16 @@ impl Session {
         let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
         settings.assign(variables::Key::SearchPath, Some(path), true, true);
         let restricted = resolver.with_search_path(self.path_for(&settings));
-        let Some(mut body) = handler.index_expressions(&Schema(restricted), definition)? else {
-            return Ok(false);
+        let mut body = match handler.index_expressions(&Schema(restricted), definition) {
+            Ok(Some(body)) => body,
+            Ok(None) => return Ok(false),
+            Err(error)
+                if error.is::<sql_error::Diagnostic>()
+                    || error.is::<sql_error::LocatedDiagnostic>() =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
         };
         let compile = Session::compile_settings_for(&settings);
         let context = compile.binding(b"", false);
@@ -391,15 +399,15 @@ impl Session {
             let Some(select) = query.node.as_query() else {
                 return Ok(false);
             };
-            if select.contains_with_clause()
+            if !select.has_only_projection_source_filter()
+                || select.values_list()
                 || !select.sources().is_empty()
-                || select.lock().is_some()
-                || select.limit().is_some()
-                || select.grouping().is_some()
-                || select.having().is_some()
-                || select.order().next().is_some()
-                || select.projections().any(|item| item.expression().as_node().contains_subquery())
-                || select.filter().is_some_and(|filter| filter.as_node().contains_subquery())
+                || select
+                    .projections()
+                    .any(|item| item.expression().as_node().contains_subquery())
+                || select
+                    .filter()
+                    .is_some_and(|filter| filter.as_node().contains_subquery())
             {
                 return Ok(false);
             }
@@ -407,8 +415,7 @@ impl Session {
                 restricted,
                 binding::state::Parameters::Prepared(&param_types),
             );
-            let mut first_type = None;
-            let mut count = 0usize;
+            let mut projected: Vec<(bool, Option<SqlType>)> = Vec::new();
             for item in select.projections() {
                 let node = item.expression().as_node();
                 if node.wildcard_path().is_some() {
@@ -429,10 +436,10 @@ impl Session {
                 {
                     return Ok(false);
                 }
-                if count == 0 {
-                    first_type = expr.try_return_type().cloned();
-                }
-                count += 1;
+                projected.push((
+                    matches!(expr, query::Expr::Null),
+                    expr.try_return_type().cloned(),
+                ));
             }
             if let Some(filter) = select.filter() {
                 let Ok(expr) = binding::bind_scalar_expression(
@@ -451,11 +458,44 @@ impl Session {
                     return Ok(false);
                 }
             }
+            let check_conversion = |(is_null, src): &(bool, Option<SqlType>), dst: &SqlType| {
+                if *is_null {
+                    return true;
+                }
+                match (
+                    src.as_ref().and_then(|ty| ty.base_type().builtin()),
+                    dst.base_type().builtin(),
+                ) {
+                    (Some(src), Some(dst)) => !query::is_setting_sensitive_type_pair(src, dst),
+                    _ => true,
+                }
+            };
+            match &stmt.target {
+                sql_spi::IndexTarget::None => {}
+                sql_spi::IndexTarget::Scalar(dst) => {
+                    let [item] = projected.as_slice() else {
+                        return Ok(false);
+                    };
+                    if !check_conversion(item, dst) {
+                        return Ok(false);
+                    }
+                }
+                sql_spi::IndexTarget::Into(dsts) => {
+                    if projected.len() != dsts.len() {
+                        return Ok(false);
+                    }
+                    for (item, dst) in projected.iter().zip(dsts) {
+                        if !check_conversion(item, dst) {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
             if let Some(slot) = stmt.defines_slot {
-                let Some(ty) = first_type.filter(|_| count == 1) else {
+                let [(_, Some(ty))] = projected.as_slice() else {
                     return Ok(false);
                 };
-                body.types[slot] = Some(ty);
+                body.types[slot] = Some(ty.clone());
             }
         }
         Ok(true)

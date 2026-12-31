@@ -475,6 +475,51 @@ fn result_text_coercibility<'a>(
         .unwrap_or(CollationCoercibility::Implicit)
 }
 
+/// Return true when converting between `src` and `dst` (scalar or array)
+/// depends on mutable session GUCs (`DateStyle`, `TimeZone`, `IntervalStyle`,
+/// `bytea_output`, `lc_monetary`, `search_path`).
+pub fn is_setting_sensitive_type_pair(src: Oid, dst: Oid) -> bool {
+    let unwrap = |oid: Oid| oid.array_element().unwrap_or(oid);
+    let (src, dst) = (unwrap(src), unwrap(dst));
+    let is_text = |oid: Oid| {
+        matches!(
+            oid,
+            Oid::TEXT
+                | Oid::VARCHAR
+                | Oid::BPCHAR
+                | Oid::NAME
+                | Oid::CSTRING
+                | Oid::UNKNOWN
+        )
+    };
+    let is_setting_type = |oid: Oid| {
+        oid.is_reg_type()
+            || matches!(
+                oid,
+                Oid::DATE
+                    | Oid::TIME
+                    | Oid::TIME_WITH_TIME_ZONE
+                    | Oid::TIMESTAMP
+                    | Oid::TIMESTAMPTZ
+                    | Oid::INTERVAL
+                    | Oid::BYTEA
+                    | Oid::MONEY
+            )
+    };
+    (is_text(src) && is_setting_type(dst))
+        || (is_setting_type(src) && is_text(dst))
+        || matches!(
+            (src, dst),
+            (
+                Oid::TIMESTAMPTZ,
+                Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE
+            ) | (
+                Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE,
+                Oid::TIMESTAMPTZ
+            )
+        )
+}
+
 impl Expr {
     pub fn is_null_literal(&self) -> bool {
         matches!(self, Self::Null)
@@ -549,7 +594,7 @@ impl Expr {
     }
 
     /// Detect casts whose output or parsing depends on mutable session GUCs
-    /// (DateStyle, TimeZone, IntervalStyle, bytea_output, search_path).
+    /// (DateStyle, TimeZone, IntervalStyle, bytea_output, lc_monetary, search_path).
     pub fn has_setting_sensitive_cast(&self) -> bool {
         if let Self::Call {
             function:
@@ -561,55 +606,16 @@ impl Expr {
             ..
         } = self
         {
-            let source = operands
-                .first()
-                .and_then(Self::try_return_type)
-                .and_then(|ty| ty.base_type().builtin());
-            let target = return_type.base_type().builtin();
-            let is_text = |oid: Oid| {
-                matches!(
-                    oid,
-                    Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::CSTRING
-                )
-            };
-            let is_setting_type = |oid: Oid| {
-                matches!(
-                    oid,
-                    Oid::DATE
-                        | Oid::TIMESTAMP
-                        | Oid::TIMESTAMPTZ
-                        | Oid::INTERVAL
-                        | Oid::BYTEA
-                        | Oid::MONEY
-                        | Oid::DATE_ARRAY
-                        | Oid::TIMESTAMP_ARRAY
-                        | Oid::TIMESTAMPTZ_ARRAY
-                        | Oid::INTERVAL_ARRAY
-                        | Oid::BYTEA_ARRAY
-                        | Oid::REGCLASS
-                        | Oid::REGPROC
-                        | Oid::REGPROCEDURE
-                        | Oid::REGOPER
-                        | Oid::REGOPERATOR
-                        | Oid::REGTYPE
-                        | Oid::REGNAMESPACE
-                        | Oid::REGROLE
-                        | Oid::REGCONFIG
-                        | Oid::REGDICTIONARY
-                        | Oid::REGCOLLATION
-                        | Oid::REGDATABASE
-                )
-            };
-            if let (Some(src), Some(dst)) = (source, target) {
-                if (is_text(src) && is_setting_type(dst))
-                    || (is_setting_type(src) && is_text(dst))
-                    || matches!(
-                        (src, dst),
-                        (Oid::TIMESTAMPTZ, Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
-                            | (Oid::TIMESTAMP | Oid::DATE | Oid::TIME, Oid::TIMESTAMPTZ)
-                    )
-                {
-                    return true;
+            if !matches!(operands.first(), Some(Self::Null)) {
+                let source = operands
+                    .first()
+                    .and_then(Self::try_return_type)
+                    .and_then(|ty| ty.base_type().builtin());
+                let target = return_type.base_type().builtin();
+                if let (Some(src), Some(dst)) = (source, target) {
+                    if is_setting_sensitive_type_pair(src, dst) {
+                        return true;
+                    }
                 }
             }
         }

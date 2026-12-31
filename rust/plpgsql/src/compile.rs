@@ -490,10 +490,14 @@ impl Program {
                 if default.row.is_some() {
                     return false;
                 }
+                let Some(target) = types.get(local.slot).and_then(Option::as_ref).cloned() else {
+                    return false;
+                };
                 statements.push(sql_spi::IndexStatement {
                     sql: default.sql.clone(),
                     bindings: self.visible_bindings(local.scope),
                     defines_slot: None,
+                    target: sql_spi::IndexTarget::Scalar(target),
                 });
             }
         }
@@ -510,7 +514,8 @@ impl Program {
             let push = |statements: &mut Vec<sql_spi::IndexStatement>,
                         sql: &[u8],
                         extra: Option<(String, usize)>,
-                        defines_slot: Option<usize>| {
+                        defines_slot: Option<usize>,
+                        target: sql_spi::IndexTarget| {
                 let mut bindings = self.visible_bindings(stmt.scope);
                 if let Some((name, slot)) = extra {
                     bindings.insert(0, (None, name, slot));
@@ -519,6 +524,7 @@ impl Program {
                     sql: sql.to_vec(),
                     bindings,
                     defines_slot,
+                    target,
                 });
             };
             match &stmt.action {
@@ -526,12 +532,21 @@ impl Program {
                     if expr.row.is_some() {
                         return false;
                     }
-                    push(statements, &expr.sql, None, None);
+                    push(
+                        statements,
+                        &expr.sql,
+                        None,
+                        None,
+                        sql_spi::IndexTarget::Scalar(self.result.clone()),
+                    );
                 }
-                Action::Assign { path, value, .. } => {
+                Action::Assign { slot, path, value } => {
                     if value.row.is_some() {
                         return false;
                     }
+                    let Some(target) = types.get(*slot).and_then(Option::as_ref).cloned() else {
+                        return false;
+                    };
                     if let Some(path) = path {
                         if path.field.is_some() {
                             return false;
@@ -540,23 +555,57 @@ impl Program {
                             if index.expr.row.is_some() {
                                 return false;
                             }
-                            push(statements, &index.expr.sql, None, None);
+                            push(
+                                statements,
+                                &index.expr.sql,
+                                None,
+                                None,
+                                sql_spi::IndexTarget::Scalar(Oid::INT4.sql_type()),
+                            );
                         }
                     }
-                    push(statements, &value.sql, None, None);
+                    push(
+                        statements,
+                        &value.sql,
+                        None,
+                        None,
+                        sql_spi::IndexTarget::Scalar(target),
+                    );
                 }
                 Action::Perform(sql) => {
-                    push(statements, sql, None, None);
+                    push(statements, sql, None, None, sql_spi::IndexTarget::None);
                 }
-                Action::Sql { source, .. } => {
-                    push(statements, source, None, None);
+                Action::Sql { into, source } => {
+                    let target = if let Some(into) = into {
+                        let mut targets = Vec::with_capacity(into.slots.len());
+                        for dest in &into.slots {
+                            if dest.field.is_some() {
+                                return false;
+                            }
+                            let Some(ty) = types.get(dest.slot).and_then(Option::as_ref).cloned()
+                            else {
+                                return false;
+                            };
+                            targets.push(ty);
+                        }
+                        sql_spi::IndexTarget::Into(targets)
+                    } else {
+                        sql_spi::IndexTarget::None
+                    };
+                    push(statements, source, None, None, target);
                 }
                 Action::If { branches, else_body } => {
                     for (cond, then_body) in branches {
                         if cond.row.is_some() {
                             return false;
                         }
-                        push(statements, &cond.sql, None, None);
+                        push(
+                            statements,
+                            &cond.sql,
+                            None,
+                            None,
+                            sql_spi::IndexTarget::Scalar(Oid::BOOL.sql_type()),
+                        );
                         if !self.collect_index_statements(then_body, types, statements) {
                             return false;
                         }
@@ -576,7 +625,13 @@ impl Program {
                         }
                         let slot = types.len();
                         types.push(None);
-                        push(statements, &expr.sql, None, Some(slot));
+                        push(
+                            statements,
+                            &expr.sql,
+                            None,
+                            Some(slot),
+                            sql_spi::IndexTarget::None,
+                        );
                         Some((name.clone(), slot))
                     } else {
                         None
@@ -585,7 +640,13 @@ impl Program {
                         if cond.row.is_some() {
                             return false;
                         }
-                        push(statements, &cond.sql, extra.clone(), None);
+                        push(
+                            statements,
+                            &cond.sql,
+                            extra.clone(),
+                            None,
+                            sql_spi::IndexTarget::Scalar(Oid::BOOL.sql_type()),
+                        );
                         if !self.collect_index_statements(then_body, types, statements) {
                             return false;
                         }
@@ -608,7 +669,13 @@ impl Program {
                             if cond.row.is_some() {
                                 return false;
                             }
-                            push(statements, &cond.sql, None, None);
+                            push(
+                                statements,
+                                &cond.sql,
+                                None,
+                                None,
+                                sql_spi::IndexTarget::Scalar(Oid::BOOL.sql_type()),
+                            );
                         }
                         LoopKind::Integer(int_loop) => {
                             if int_loop.lower.row.is_some()
@@ -617,17 +684,57 @@ impl Program {
                             {
                                 return false;
                             }
-                            push(statements, &int_loop.lower.sql, None, None);
-                            push(statements, &int_loop.upper.sql, None, None);
+                            let bound = types
+                                .get(int_loop.slot)
+                                .and_then(Option::as_ref)
+                                .cloned()
+                                .unwrap_or_else(|| Oid::INT4.sql_type());
+                            push(
+                                statements,
+                                &int_loop.lower.sql,
+                                None,
+                                None,
+                                sql_spi::IndexTarget::Scalar(bound.clone()),
+                            );
+                            push(
+                                statements,
+                                &int_loop.upper.sql,
+                                None,
+                                None,
+                                sql_spi::IndexTarget::Scalar(bound.clone()),
+                            );
                             if let Some(step) = &int_loop.step {
-                                push(statements, &step.sql, None, None);
+                                push(
+                                    statements,
+                                    &step.sql,
+                                    None,
+                                    None,
+                                    sql_spi::IndexTarget::Scalar(bound),
+                                );
                             }
                         }
                         LoopKind::Foreach(foreach) => {
                             if foreach.array.row.is_some() {
                                 return false;
                             }
-                            push(statements, &foreach.array.sql, None, None);
+                            let [dest] = foreach.target.slots.as_slice() else {
+                                return false;
+                            };
+                            if dest.field.is_some() {
+                                return false;
+                            }
+                            let Some(target) =
+                                types.get(dest.slot).and_then(Option::as_ref).cloned()
+                            else {
+                                return false;
+                            };
+                            push(
+                                statements,
+                                &foreach.array.sql,
+                                None,
+                                None,
+                                sql_spi::IndexTarget::Scalar(target),
+                            );
                         }
                         LoopKind::Query(..) | LoopKind::Cursor(..) => return false,
                     }
@@ -640,7 +747,13 @@ impl Program {
                         if cond.row.is_some() {
                             return false;
                         }
-                        push(statements, &cond.sql, None, None);
+                        push(
+                            statements,
+                            &cond.sql,
+                            None,
+                            None,
+                            sql_spi::IndexTarget::Scalar(Oid::BOOL.sql_type()),
+                        );
                     }
                 }
                 Action::Raise(raise) => {
@@ -648,7 +761,13 @@ impl Program {
                         if expr.row.is_some() {
                             return false;
                         }
-                        push(statements, &expr.sql, None, None);
+                        push(
+                            statements,
+                            &expr.sql,
+                            None,
+                            None,
+                            sql_spi::IndexTarget::None,
+                        );
                     }
                 }
                 Action::Null => {}

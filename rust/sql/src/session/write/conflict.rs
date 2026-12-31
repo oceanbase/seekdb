@@ -617,7 +617,11 @@ impl Conflict {
                 row
             } else {
                 let args = external.get(..self.parameters.len()).ok_or_else(sql_error::unsupported)?;
-                let expressions = self.expressions.iter().map(|expr| expr.evaluate(image.as_ref()))
+                let calls = writer.writer.index_calls();
+                let expressions = self
+                    .expressions
+                    .iter()
+                    .map(|expr| expr.evaluate_as(image.as_ref(), None, None, Some(&calls)))
                     .collect::<Result<Vec<_>, _>>()?;
                 combined = [row, &expressions, args].concat();
                 &combined

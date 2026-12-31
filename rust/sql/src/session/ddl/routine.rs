@@ -384,6 +384,10 @@ impl ::ddl::routine::Compiler for super::runtime::Runtime<'_, '_> {
             || !definition.config.is_empty()
             || definition.language
                 != RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
+            || definition
+                .defaults
+                .iter()
+                .any(query::Expr::has_setting_sensitive_cast)
         {
             return Err(catalog::Error::UnsupportedConstraint.into());
         }
