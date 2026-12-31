@@ -55,19 +55,15 @@ fn context(
     let [doc, path, vars, ..] = values else {
         return Err(sql_error::syntax());
     };
-    input(catalog, doc, Oid::JSONB)
-        .map_err(|error| crate::diagnostic::locate(error, Some(document_node.span().start)))?;
+    input(catalog, doc, Oid::JSONB).map_err(|error| {
+        crate::diagnostic::locate(error, Some(crate::boolean::offset(document_node)))
+    })?;
     let source = path.sql_type();
     if let Err(error) = input(catalog, path, Oid::JSONPATH) {
         if let Some(source) = source {
             if Diagnostic::from_error(&error).is_some_and(|d| d.state == SqlState::CANNOT_COERCE) {
                 let label = catalog.type_label(source.oid())?;
-                // A type-prefixed literal points at its string token.
-                let path = path_node.unparenthesized();
-                let position = path
-                    .cast_parts()
-                    .filter(|_| path.cast_type_offset() == Some(path.span().start))
-                    .map_or(path.span().start, |(value, _)| value.span().start);
+                let position = crate::boolean::offset(path_node);
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     format!("JSON path expression must be of type jsonpath, not of type {label}"),
