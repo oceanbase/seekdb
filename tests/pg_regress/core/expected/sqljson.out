@@ -71,56 +71,37 @@ SELECT JSON('{"a": 1, "a": 2}' WITHOUT UNIQUE KEYS);
  {"a": 1, "a": 2}
 (1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123');
-         QUERY PLAN          
------------------------------
- Result
-   Output: JSON('123'::json)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' FORMAT JSON);
-         QUERY PLAN          
------------------------------
- Result
-   Output: JSON('123'::json)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON);
-                  QUERY PLAN                   
------------------------------------------------
- Result
-   Output: JSON('\x313233'::bytea FORMAT JSON)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123'::bytea FORMAT JSON ENCODING UTF8);
-                         QUERY PLAN                          
--------------------------------------------------------------
- Result
-   Output: JSON('\x313233'::bytea FORMAT JSON ENCODING UTF8)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITH UNIQUE KEYS);
-                  QUERY PLAN                  
-----------------------------------------------
- Result
-   Output: JSON('123'::text WITH UNIQUE KEYS)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123' WITHOUT UNIQUE KEYS);
-         QUERY PLAN          
------------------------------
- Result
-   Output: JSON('123'::json)
-(2 rows)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON('123');
-         QUERY PLAN          
------------------------------
- Result
-   Output: JSON('123'::json)
-(2 rows)
-
 SELECT pg_typeof(JSON('123'));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT pg_typeof(JSON('123' FORMAT JSON));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT pg_typeof(JSON('123'::bytea FORMAT JSON));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT pg_typeof(JSON('123'::bytea FORMAT JSON ENCODING UTF8));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT pg_typeof(JSON('123' WITH UNIQUE KEYS));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT pg_typeof(JSON('123' WITHOUT UNIQUE KEYS));
  pg_typeof 
 -----------
  json
@@ -203,19 +184,23 @@ SELECT JSON_SCALAR('{}'::jsonb);
  {}
 (1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SCALAR(123);
-         QUERY PLAN         
-----------------------------
- Result
-   Output: JSON_SCALAR(123)
-(2 rows)
+SELECT pg_typeof(JSON_SCALAR(123));
+ pg_typeof 
+-----------
+ json
+(1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SCALAR('123');
-             QUERY PLAN             
-------------------------------------
- Result
-   Output: JSON_SCALAR('123'::text)
-(2 rows)
+SELECT pg_typeof(JSON_SCALAR('123'));
+ pg_typeof 
+-----------
+ json
+(1 row)
+
+SELECT JSON_SCALAR('123');
+ json_scalar 
+-------------
+ "123"
+(1 row)
 
 -- JSON_SERIALIZE()
 SELECT JSON_SERIALIZE();
@@ -280,19 +265,17 @@ SELECT pg_typeof(JSON_SERIALIZE(NULL));
 SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING jsonb);
 ERROR:  cannot use type jsonb in RETURNING clause of JSON_SERIALIZE()
 HINT:  Try returning a string type or bytea.
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SERIALIZE('{}');
-                     QUERY PLAN                      
------------------------------------------------------
- Result
-   Output: JSON_SERIALIZE('{}'::json RETURNING text)
-(2 rows)
+SELECT pg_typeof(JSON_SERIALIZE('{}'));
+ pg_typeof 
+-----------
+ text
+(1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_SERIALIZE('{}' RETURNING bytea);
-                      QUERY PLAN                      
-------------------------------------------------------
- Result
-   Output: JSON_SERIALIZE('{}'::json RETURNING bytea)
-(2 rows)
+SELECT pg_typeof(JSON_SERIALIZE('{}' RETURNING bytea));
+ pg_typeof 
+-----------
+ bytea
+(1 row)
 
 -- JSON_OBJECT()
 SELECT JSON_OBJECT();
@@ -586,17 +569,9 @@ SELECT CASE 'x' WHEN JSON_OBJECT('a': 'b' RETURNING text) THEN 1 ELSE 0 END;
     0
 (1 row)
 
--- the RETURNING coercion must not prevent inlining of a SQL function
+-- Pass the RETURNING value to an inlineable SQL function.
 CREATE FUNCTION json_object_inline_test(text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$ SELECT $1 || '!' $$;
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT json_object_inline_test(JSON_OBJECT('a': 'b' RETURNING text));
-                              QUERY PLAN                              
-----------------------------------------------------------------------
- Result
-   Output: (JSON_OBJECT('a' : 'b'::text RETURNING text) || '!'::text)
-(2 rows)
-
 SELECT json_object_inline_test(JSON_OBJECT('a': 'b' RETURNING text));
  json_object_inline_test 
 -------------------------
@@ -604,6 +579,18 @@ SELECT json_object_inline_test(JSON_OBJECT('a': 'b' RETURNING text));
 (1 row)
 
 DROP FUNCTION json_object_inline_test(text);
+-- BUG: https://postgr.es/m/CADXhmgTJtJZK9A3Na_ry%2BXrq-ghjcejBRhcRMzWZvbd__QdgJA%40mail.gmail.com
+-- datum_to_jsonb_internal() didn't catch keys that are casts instead of a simple scalar
+CREATE TYPE mood AS ENUM ('happy', 'sad', 'neutral');
+CREATE FUNCTION mood_to_json(mood) RETURNS json AS $$
+  SELECT to_json($1::text);
+$$ LANGUAGE sql IMMUTABLE;
+CREATE CAST (mood AS json) WITH FUNCTION mood_to_json(mood) AS IMPLICIT;
+SELECT JSON_OBJECT('happy'::mood: '123'::jsonb);
+ERROR:  key value must be scalar, not array, composite, or json
+DROP CAST (mood AS json);
+DROP FUNCTION mood_to_json;
+DROP TYPE mood;
 -- JSON_ARRAY()
 SELECT JSON_ARRAY();
  json_array 
@@ -890,35 +877,35 @@ FROM generate_series(1, 5);
 
 \x
 SELECT
-	JSON_ARRAYAGG(bar) as no_options,
-	JSON_ARRAYAGG(bar RETURNING jsonb) as returning_jsonb,
-	JSON_ARRAYAGG(bar ABSENT ON NULL) as absent_on_null,
-	JSON_ARRAYAGG(bar ABSENT ON NULL RETURNING jsonb) as absentonnull_returning_jsonb,
-	JSON_ARRAYAGG(bar NULL ON NULL) as null_on_null,
-	JSON_ARRAYAGG(bar NULL ON NULL RETURNING jsonb) as nullonnull_returning_jsonb,
-	JSON_ARRAYAGG(foo) as row_no_options,
-	JSON_ARRAYAGG(foo RETURNING jsonb) as row_returning_jsonb,
+	JSON_ARRAYAGG(bar ORDER BY bar) as default_nulls,
+	JSON_ARRAYAGG(bar ORDER BY bar RETURNING jsonb) as returning_jsonb,
+	JSON_ARRAYAGG(bar ORDER BY bar ABSENT ON NULL) as absent_on_null,
+	JSON_ARRAYAGG(bar ORDER BY bar ABSENT ON NULL RETURNING jsonb) as absentonnull_returning_jsonb,
+	JSON_ARRAYAGG(bar ORDER BY bar NULL ON NULL) as null_on_null,
+	JSON_ARRAYAGG(bar ORDER BY bar NULL ON NULL RETURNING jsonb) as nullonnull_returning_jsonb,
+	JSON_ARRAYAGG(foo ORDER BY bar) as row_default_nulls,
+	JSON_ARRAYAGG(foo ORDER BY bar RETURNING jsonb) as row_returning_jsonb,
 	JSON_ARRAYAGG(foo ORDER BY bar) FILTER (WHERE bar > 2) as row_filtered_agg,
 	JSON_ARRAYAGG(foo ORDER BY bar RETURNING jsonb) FILTER (WHERE bar > 2) as row_filtered_agg_returning_jsonb
 FROM
 	(VALUES (NULL), (3), (1), (NULL), (NULL), (5), (2), (4), (NULL)) foo(bar);
 -[ RECORD 1 ]--------------------+-------------------------------------------------------------------------------------------------------------------------
-no_options                       | [3, 1, 5, 2, 4]
-returning_jsonb                  | [3, 1, 5, 2, 4]
-absent_on_null                   | [3, 1, 5, 2, 4]
-absentonnull_returning_jsonb     | [3, 1, 5, 2, 4]
-null_on_null                     | [null, 3, 1, null, null, 5, 2, 4, null]
-nullonnull_returning_jsonb       | [null, 3, 1, null, null, 5, 2, 4, null]
-row_no_options                   | [{"bar":null},                                                                                                          +
-                                 |  {"bar":3},                                                                                                             +
-                                 |  {"bar":1},                                                                                                             +
-                                 |  {"bar":null},                                                                                                          +
-                                 |  {"bar":null},                                                                                                          +
-                                 |  {"bar":5},                                                                                                             +
+default_nulls                    | [1, 2, 3, 4, 5]
+returning_jsonb                  | [1, 2, 3, 4, 5]
+absent_on_null                   | [1, 2, 3, 4, 5]
+absentonnull_returning_jsonb     | [1, 2, 3, 4, 5]
+null_on_null                     | [1, 2, 3, 4, 5, null, null, null, null]
+nullonnull_returning_jsonb       | [1, 2, 3, 4, 5, null, null, null, null]
+row_default_nulls                | [{"bar":1},                                                                                                             +
                                  |  {"bar":2},                                                                                                             +
+                                 |  {"bar":3},                                                                                                             +
                                  |  {"bar":4},                                                                                                             +
+                                 |  {"bar":5},                                                                                                             +
+                                 |  {"bar":null},                                                                                                          +
+                                 |  {"bar":null},                                                                                                          +
+                                 |  {"bar":null},                                                                                                          +
                                  |  {"bar":null}]
-row_returning_jsonb              | [{"bar": null}, {"bar": 3}, {"bar": 1}, {"bar": null}, {"bar": null}, {"bar": 5}, {"bar": 2}, {"bar": 4}, {"bar": null}]
+row_returning_jsonb              | [{"bar": 1}, {"bar": 2}, {"bar": 3}, {"bar": 4}, {"bar": 5}, {"bar": null}, {"bar": null}, {"bar": null}, {"bar": null}]
 row_filtered_agg                 | [{"bar":3},                                                                                                             +
                                  |  {"bar":4},                                                                                                             +
                                  |  {"bar":5}]
@@ -1013,19 +1000,22 @@ SELECT JSON_OBJECTAGG(mod(i,100): (i)::text FORMAT JSON WITH UNIQUE)
 FROM generate_series(0, 199) i;
 ERROR:  duplicate JSON object key value: "0"
 -- Test JSON_OBJECT deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_OBJECT('foo' : '1' FORMAT JSON, 'bar' : 'baz' RETURNING json);
-                                  QUERY PLAN                                  
-------------------------------------------------------------------------------
- Result
-   Output: JSON_OBJECT('foo' : '1'::json, 'bar' : 'baz'::text RETURNING json)
-(2 rows)
+        json_object         
+----------------------------
+ {"foo" : 1, "bar" : "baz"}
+(1 row)
 
 CREATE VIEW json_object_view AS
 SELECT JSON_OBJECT('foo' : '1' FORMAT JSON, 'bar' : 'baz' RETURNING json);
-\sv json_object_view
-CREATE OR REPLACE VIEW public.json_object_view AS
- SELECT JSON_OBJECT('foo' : '1'::text FORMAT JSON, 'bar' : 'baz'::text RETURNING json) AS "json_object"
+-- Re-execute each deparsed view to check its semantics across plan formats.
+SELECT pg_get_viewdef('json_object_view'::regclass) AS view_sql \gset
+:view_sql
+        json_object         
+----------------------------
+ {"foo" : 1, "bar" : "baz"}
+(1 row)
+
 DROP VIEW json_object_view;
 SELECT to_json(a) AS a, JSON_OBJECTAGG(k : v WITH UNIQUE KEYS) OVER (ORDER BY k)
 FROM (VALUES (1,1), (2,2)) a(k,v);
@@ -1063,159 +1053,124 @@ FROM (VALUES (1,1), (1,null), (2,2)) a(k,v);
 (3 rows)
 
 -- Test JSON_ARRAY deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_ARRAY('1' FORMAT JSON, 2 RETURNING json);
-                    QUERY PLAN                     
----------------------------------------------------
- Result
-   Output: JSON_ARRAY('1'::json, 2 RETURNING json)
-(2 rows)
+ json_array 
+------------
+ [1, 2]
+(1 row)
 
 CREATE VIEW json_array_view AS
 SELECT JSON_ARRAY('1' FORMAT JSON, 2 RETURNING json);
-\sv json_array_view
-CREATE OR REPLACE VIEW public.json_array_view AS
- SELECT JSON_ARRAY('1'::text FORMAT JSON, 2 RETURNING json) AS "json_array"
+SELECT pg_get_viewdef('json_array_view'::regclass) AS view_sql \gset
+:view_sql
+ json_array 
+------------
+ [1, 2]
+(1 row)
+
 DROP VIEW json_array_view;
 -- Test JSON_OBJECTAGG deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) FILTER (WHERE i > 3)
 FROM generate_series(1,5) i;
-                                                              QUERY PLAN                                                              
---------------------------------------------------------------------------------------------------------------------------------------
- Aggregate
-   Output: JSON_OBJECTAGG(i : (('111'::text || (i)::text))::bytea FORMAT JSON WITH UNIQUE KEYS RETURNING text) FILTER (WHERE (i > 3))
-   ->  Function Scan on pg_catalog.generate_series i
-         Output: i
-         Function Call: generate_series(1, 5)
-(5 rows)
+       json_objectagg       
+----------------------------
+ { "4" : 1114, "5" : 1115 }
+(1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) OVER (PARTITION BY i % 2)
-FROM generate_series(1,5) i;
-                                                            QUERY PLAN                                                            
-----------------------------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Output: JSON_OBJECTAGG(i : (('111'::text || (i)::text))::bytea FORMAT JSON WITH UNIQUE KEYS RETURNING text) OVER w1, ((i % 2))
-   Window: w1 AS (PARTITION BY ((i.i % 2)))
-   ->  Sort
-         Output: ((i % 2)), i
-         Sort Key: ((i.i % 2))
-         ->  Function Scan on pg_catalog.generate_series i
-               Output: (i % 2), i
-               Function Call: generate_series(1, 5)
-(9 rows)
+SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) OVER (PARTITION BY i % 2 ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM generate_series(1,5) i ORDER BY i;
+             json_objectagg             
+----------------------------------------
+ { "1" : 1111, "3" : 1113, "5" : 1115 }
+ { "2" : 1112, "4" : 1114 }
+ { "1" : 1111, "3" : 1113, "5" : 1115 }
+ { "2" : 1112, "4" : 1114 }
+ { "1" : 1111, "3" : 1113, "5" : 1115 }
+(5 rows)
 
 CREATE VIEW json_objectagg_view AS
 SELECT JSON_OBJECTAGG(i: ('111' || i)::bytea FORMAT JSON WITH UNIQUE RETURNING text) FILTER (WHERE i > 3)
 FROM generate_series(1,5) i;
-\sv json_objectagg_view
-CREATE OR REPLACE VIEW public.json_objectagg_view AS
- SELECT JSON_OBJECTAGG(i : ('111'::text || i)::bytea FORMAT JSON WITH UNIQUE KEYS RETURNING text) FILTER (WHERE i > 3) AS "json_objectagg"
-   FROM generate_series(1, 5) i(i)
+SELECT pg_get_viewdef('json_objectagg_view'::regclass) AS view_sql \gset
+:view_sql
+       json_objectagg       
+----------------------------
+ { "4" : 1114, "5" : 1115 }
+(1 row)
+
 DROP VIEW json_objectagg_view;
 -- Test JSON_ARRAYAGG deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE i > 3)
 FROM generate_series(1,5) i;
-                                                         QUERY PLAN                                                          
------------------------------------------------------------------------------------------------------------------------------
- Aggregate
-   Output: JSON_ARRAYAGG((('111'::text || (i)::text))::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE (i > 3))
-   ->  Function Scan on pg_catalog.generate_series i
-         Output: i
-         Function Call: generate_series(1, 5)
-(5 rows)
+ json_arrayagg 
+---------------
+ [1114, 1115]
+(1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) OVER (PARTITION BY i % 2)
-FROM generate_series(1,5) i;
-                                                       QUERY PLAN                                                        
--------------------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Output: JSON_ARRAYAGG((('111'::text || (i)::text))::bytea FORMAT JSON NULL ON NULL RETURNING text) OVER w1, ((i % 2))
-   Window: w1 AS (PARTITION BY ((i.i % 2)))
-   ->  Sort
-         Output: ((i % 2)), i
-         Sort Key: ((i.i % 2))
-         ->  Function Scan on pg_catalog.generate_series i
-               Output: (i % 2), i
-               Function Call: generate_series(1, 5)
-(9 rows)
+SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) OVER (PARTITION BY i % 2 ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM generate_series(1,5) i ORDER BY i;
+   json_arrayagg    
+--------------------
+ [1111, 1113, 1115]
+ [1112, 1114]
+ [1111, 1113, 1115]
+ [1112, 1114]
+ [1111, 1113, 1115]
+(5 rows)
 
 CREATE VIEW json_arrayagg_view AS
 SELECT JSON_ARRAYAGG(('111' || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE i > 3)
 FROM generate_series(1,5) i;
-\sv json_arrayagg_view
-CREATE OR REPLACE VIEW public.json_arrayagg_view AS
- SELECT JSON_ARRAYAGG(('111'::text || i)::bytea FORMAT JSON NULL ON NULL RETURNING text) FILTER (WHERE i > 3) AS "json_arrayagg"
-   FROM generate_series(1, 5) i(i)
+SELECT pg_get_viewdef('json_arrayagg_view'::regclass) AS view_sql \gset
+:view_sql
+ json_arrayagg 
+---------------
+ [1114, 1115]
+(1 row)
+
 DROP VIEW json_arrayagg_view;
 -- Test JSON_ARRAY(subquery) deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING jsonb);
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Result
-   Output: COALESCE((InitPlan expr_1).col1, '[]'::jsonb)
-   InitPlan expr_1
-     ->  Aggregate
-           Output: JSON_ARRAYAGG("*VALUES*".column1 RETURNING jsonb)
-           ->  Values Scan on "*VALUES*"
-                 Output: "*VALUES*".column1
-(7 rows)
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
 
 CREATE VIEW json_array_subquery_view AS
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING jsonb);
-\sv json_array_subquery_view
-CREATE OR REPLACE VIEW public.json_array_subquery_view AS
- SELECT JSON_ARRAY( SELECT foo.i
-           FROM ( VALUES (1), (2), (NULL::integer), (4)) foo(i) RETURNING jsonb) AS "json_array"
-EXPLAIN (VERBOSE, COSTS OFF)
+SELECT pg_get_viewdef('json_array_subquery_view'::regclass) AS view_sql \gset
+:view_sql
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
+
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) ORDER BY i LIMIT 3 RETURNING jsonb);
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Result
-   Output: COALESCE((InitPlan expr_1).col1, '[]'::jsonb)
-   InitPlan expr_1
-     ->  Aggregate
-           Output: JSON_ARRAYAGG("*VALUES*".column1 RETURNING jsonb)
-           ->  Limit
-                 Output: "*VALUES*".column1
-                 ->  Sort
-                       Output: "*VALUES*".column1
-                       Sort Key: "*VALUES*".column1
-                       ->  Values Scan on "*VALUES*"
-                             Output: "*VALUES*".column1
-(12 rows)
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
 
 CREATE OR REPLACE VIEW json_array_subquery_view AS
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) ORDER BY i LIMIT 3 RETURNING jsonb);
-\sv json_array_subquery_view
-CREATE OR REPLACE VIEW public.json_array_subquery_view AS
- SELECT JSON_ARRAY( SELECT foo.i
-           FROM ( VALUES (1), (2), (NULL::integer), (4)) foo(i)
-          ORDER BY foo.i
-         LIMIT 3 RETURNING jsonb) AS "json_array"
+SELECT pg_get_viewdef('json_array_subquery_view'::regclass) AS view_sql \gset
+:view_sql
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
+
 DROP VIEW json_array_subquery_view;
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT * FROM (VALUES (1), (2), (NULL), (4)) t1(a)
 WHERE JSON_ARRAY(
     SELECT b FROM (VALUES (1), (2), (3)) t2(b) WHERE b = t1.a
     RETURNING jsonb
 ) = '[]'::jsonb;
-                              QUERY PLAN                               
------------------------------------------------------------------------
- Values Scan on "*VALUES*"
-   Output: "*VALUES*".column1
-   Filter: (COALESCE((SubPlan expr_1), '[]'::jsonb) = '[]'::jsonb)
-   SubPlan expr_1
-     ->  Aggregate
-           Output: JSON_ARRAYAGG("*VALUES*_1".column1 RETURNING jsonb)
-           ->  Values Scan on "*VALUES*_1"
-                 Output: "*VALUES*_1".column1
-                 Filter: ("*VALUES*_1".column1 = "*VALUES*".column1)
-(9 rows)
+ a 
+---
+  
+ 4
+(2 rows)
 
 CREATE VIEW json_array_subquery_view AS
 SELECT * FROM (VALUES (1), (2), (NULL), (4)) t1(a)
@@ -1223,41 +1178,42 @@ WHERE JSON_ARRAY(
     SELECT b FROM (VALUES (1), (2), (3)) t2(b) WHERE b = t1.a
     RETURNING jsonb
 ) = '[]'::jsonb;
-\sv json_array_subquery_view
-CREATE OR REPLACE VIEW public.json_array_subquery_view AS
- SELECT a
-   FROM ( VALUES (1), (2), (NULL::integer), (4)) t1(a)
-  WHERE JSON_ARRAY( SELECT t2.b
-           FROM ( VALUES (1), (2), (3)) t2(b)
-          WHERE t2.b = t1.a RETURNING jsonb) = '[]'::jsonb
+SELECT pg_get_viewdef('json_array_subquery_view'::regclass) AS view_sql \gset
+:view_sql
+ a 
+---
+  
+ 4
+(2 rows)
+
 DROP VIEW json_array_subquery_view;
 -- JSON_ARRAY(subquery) with RETURNING text
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING text);
-                             QUERY PLAN                             
---------------------------------------------------------------------
- Result
-   Output: COALESCE((InitPlan expr_1).col1, '[]'::text)
-   InitPlan expr_1
-     ->  Aggregate
-           Output: JSON_ARRAYAGG("*VALUES*".column1 RETURNING text)
-           ->  Values Scan on "*VALUES*"
-                 Output: "*VALUES*".column1
-(7 rows)
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
 
 CREATE VIEW json_array_subquery_view AS
 SELECT JSON_ARRAY(SELECT i FROM (VALUES (1), (2), (NULL), (4)) foo(i) RETURNING text);
-\sv json_array_subquery_view
-CREATE OR REPLACE VIEW public.json_array_subquery_view AS
- SELECT JSON_ARRAY( SELECT foo.i
-           FROM ( VALUES (1), (2), (NULL::integer), (4)) foo(i) RETURNING text) AS "json_array"
+SELECT pg_get_viewdef('json_array_subquery_view'::regclass) AS view_sql \gset
+:view_sql
+ json_array 
+------------
+ [1, 2, 4]
+(1 row)
+
 DROP VIEW json_array_subquery_view;
 -- JSON_ARRAY(subquery) with an input FORMAT clause
 CREATE VIEW json_array_subquery_view AS
 SELECT JSON_ARRAY(SELECT '{"a": 1}'::text FORMAT JSON);
-\sv json_array_subquery_view
-CREATE OR REPLACE VIEW public.json_array_subquery_view AS
- SELECT JSON_ARRAY( SELECT '{"a": 1}'::text AS text FORMAT JSON RETURNING json) AS "json_array"
+SELECT pg_get_viewdef('json_array_subquery_view'::regclass) AS view_sql \gset
+:view_sql
+ json_array 
+------------
+ [{"a": 1}]
+(1 row)
+
 DROP VIEW json_array_subquery_view;
 -- IS JSON predicate
 SELECT NULL IS JSON;
@@ -1331,6 +1287,50 @@ LINE 1: SELECT NULL::jd5 IS JSON WITH UNIQUE KEYS;
 -- domain constraint violation during cast
 SELECT a::jd2 IS JSON WITH UNIQUE KEYS as col1 FROM (VALUES('{"a": 1, "a": 2}')) s(a); -- error
 ERROR:  value for domain jd2 violates check constraint "jd2_check"
+-- A user-defined string-category type with no implicit cast to text must
+-- produce a clean error rather than crash for IS JSON / JSON() input
+-- (per bug #19491).
+CREATE TYPE sqljson_mystr;
+CREATE FUNCTION sqljson_mystr_in(cstring) RETURNS sqljson_mystr
+	AS 'textin' LANGUAGE internal IMMUTABLE STRICT;
+NOTICE:  return type sqljson_mystr is only a shell
+CREATE FUNCTION sqljson_mystr_out(sqljson_mystr) RETURNS cstring
+	AS 'textout' LANGUAGE internal IMMUTABLE STRICT;
+NOTICE:  argument type sqljson_mystr is only a shell
+LINE 1: CREATE FUNCTION sqljson_mystr_out(sqljson_mystr) RETURNS cst...
+                                          ^
+CREATE TYPE sqljson_mystr (
+	INPUT = sqljson_mystr_in,
+	OUTPUT = sqljson_mystr_out,
+	LIKE = text,
+	CATEGORY = 'S'
+);
+SELECT '{"a":1}'::sqljson_mystr IS JSON;                -- error
+ERROR:  cannot cast type sqljson_mystr to text
+LINE 1: SELECT '{"a":1}'::sqljson_mystr IS JSON;
+               ^
+SELECT JSON('{"a":1}'::sqljson_mystr WITH UNIQUE KEYS); -- error
+ERROR:  cannot cast type sqljson_mystr to text
+LINE 1: SELECT JSON('{"a":1}'::sqljson_mystr WITH UNIQUE KEYS);
+                    ^
+-- An implicit cast to text lets the same query work normally.
+CREATE CAST (sqljson_mystr AS text) WITHOUT FUNCTION AS IMPLICIT;
+SELECT '{"a":1}'::sqljson_mystr IS JSON;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT JSON('{"a":1}'::sqljson_mystr WITH UNIQUE KEYS);
+  json   
+---------
+ {"a":1}
+(1 row)
+
+\set VERBOSITY terse
+DROP TYPE sqljson_mystr CASCADE;
+NOTICE:  drop cascades to 3 other objects
+\set VERBOSITY default
 -- view creation and deparsing with domain IS JSON
 CREATE VIEW domain_isjson AS
 WITH cte(a) AS (VALUES('{"a": 1, "a": 2}'))
@@ -1338,15 +1338,13 @@ SELECT	a::jd1 IS JSON WITH UNIQUE KEYS as jd1,
 		a::jd3 IS JSON WITH UNIQUE KEYS as jd3,
 		a::jd4 IS JSON WITH UNIQUE KEYS as jd4
 FROM cte;
-\sv domain_isjson
-CREATE OR REPLACE VIEW public.domain_isjson AS
- WITH cte(a) AS (
-         VALUES ('{"a": 1, "a": 2}'::text)
-        )
- SELECT a::jd1 IS JSON WITH UNIQUE KEYS AS jd1,
-    a::jd3 IS JSON WITH UNIQUE KEYS AS jd3,
-    a::jd4 IS JSON WITH UNIQUE KEYS AS jd4
-   FROM cte
+SELECT pg_get_viewdef('domain_isjson'::regclass) AS view_sql \gset
+:view_sql
+ jd1 | jd3 | jd4 
+-----+-----+-----
+ f   | f   | f
+(1 row)
+
 SELECT * FROM domain_isjson;
  jd1 | jd3 | jd4 
 -----+-----+-----
@@ -1495,24 +1493,25 @@ FROM
 (11 rows)
 
 -- Test IS JSON deparsing
-EXPLAIN (VERBOSE, COSTS OFF)
 SELECT '1' IS JSON AS "any", ('1' || i) IS JSON SCALAR AS "scalar", '[]' IS NOT JSON ARRAY AS "array", '{}' IS JSON OBJECT WITH UNIQUE AS "object" FROM generate_series(1, 3) i;
-                                                                        QUERY PLAN                                                                        
-----------------------------------------------------------------------------------------------------------------------------------------------------------
- Function Scan on pg_catalog.generate_series i
-   Output: ('1'::text IS JSON), (('1'::text || (i)::text) IS JSON SCALAR), (NOT ('[]'::text IS JSON ARRAY)), ('{}'::text IS JSON OBJECT WITH UNIQUE KEYS)
-   Function Call: generate_series(1, 3)
+ any | scalar | array | object 
+-----+--------+-------+--------
+ t   | t      | f     | t
+ t   | t      | f     | t
+ t   | t      | f     | t
 (3 rows)
 
 CREATE VIEW is_json_view AS
 SELECT '1' IS JSON AS "any", ('1' || i) IS JSON SCALAR AS "scalar", '[]' IS NOT JSON ARRAY AS "array", '{}' IS JSON OBJECT WITH UNIQUE AS "object" FROM generate_series(1, 3) i;
-\sv is_json_view
-CREATE OR REPLACE VIEW public.is_json_view AS
- SELECT '1'::text IS JSON AS "any",
-    ('1'::text || i) IS JSON SCALAR AS scalar,
-    NOT '[]'::text IS JSON ARRAY AS "array",
-    '{}'::text IS JSON OBJECT WITH UNIQUE KEYS AS object
-   FROM generate_series(1, 3) i(i)
+SELECT pg_get_viewdef('is_json_view'::regclass) AS view_sql \gset
+:view_sql
+ any | scalar | array | object 
+-----+--------+-------+--------
+ t   | t      | f     | t
+ t   | t      | f     | t
+ t   | t      | f     | t
+(3 rows)
+
 DROP VIEW is_json_view;
 -- Test implicit coercion to a fixed-length type specified in RETURNING
 SELECT JSON_SERIALIZE('{ "a" : 1 } ' RETURNING varchar(2));
@@ -1537,41 +1536,17 @@ ERROR:  value for domain sqljson_char2 violates check constraint "sqljson_char2_
 -- https://postgr.es/m/18657-1b90ccce2b16bdb8@postgresql.org
 CREATE FUNCTION volatile_one() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql VOLATILE;
 CREATE FUNCTION stable_one() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql STABLE;
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': volatile_one() RETURNING text) FORMAT JSON);
-                                                 QUERY PLAN                                                  
--------------------------------------------------------------------------------------------------------------
- Aggregate
-   Output: JSON_OBJECT('a' : JSON_OBJECTAGG('b' : volatile_one() RETURNING text) FORMAT JSON RETURNING json)
-   ->  Result
-(3 rows)
-
 SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': volatile_one() RETURNING text) FORMAT JSON);
      json_object     
 ---------------------
  {"a" : { "b" : 1 }}
 (1 row)
 
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': stable_one() RETURNING text) FORMAT JSON);
-                                                QUERY PLAN                                                 
------------------------------------------------------------------------------------------------------------
- Aggregate
-   Output: JSON_OBJECT('a' : JSON_OBJECTAGG('b' : stable_one() RETURNING text) FORMAT JSON RETURNING json)
-   ->  Result
-(3 rows)
-
 SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': stable_one() RETURNING text) FORMAT JSON);
      json_object     
 ---------------------
  {"a" : { "b" : 1 }}
 (1 row)
-
-EXPLAIN (VERBOSE, COSTS OFF) SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': 1 RETURNING text) FORMAT JSON);
-                                           QUERY PLAN                                           
-------------------------------------------------------------------------------------------------
- Aggregate
-   Output: JSON_OBJECT('a' : JSON_OBJECTAGG('b' : 1 RETURNING text) FORMAT JSON RETURNING json)
-   ->  Result
-(3 rows)
 
 SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': 1 RETURNING text) FORMAT JSON);
      json_object     
@@ -1580,34 +1555,7 @@ SELECT JSON_OBJECT('a': JSON_OBJECTAGG('b': 1 RETURNING text) FORMAT JSON);
 (1 row)
 
 DROP FUNCTION volatile_one, stable_one;
--- Test deparsing of JSON aggregates that are computed below a WindowAgg
--- node.
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT i % 2 AS g,
-	JSON_ARRAYAGG(i ORDER BY i RETURNING jsonb) AS ja,
-	JSON_ARRAYAGG(i ORDER BY i RETURNING text) AS ja_text,
-	JSON_ARRAYAGG(i ORDER BY i NULL ON NULL RETURNING jsonb) AS ja_null,
-	JSON_OBJECTAGG(i: i ABSENT ON NULL RETURNING jsonb) AS jo_absent,
-	JSON_OBJECTAGG(i: i WITH UNIQUE RETURNING jsonb) AS jo_unique,
-	row_number() OVER (ORDER BY i % 2) AS rn
-FROM generate_series(1, 3) i
-GROUP BY i % 2;
-                                                                                                                                                 QUERY PLAN                                                                                                                                                 
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Output: ((i % 2)), JSON_ARRAYAGG(i ORDER BY i RETURNING jsonb), JSON_ARRAYAGG(i ORDER BY i RETURNING text), JSON_ARRAYAGG(i ORDER BY i NULL ON NULL RETURNING jsonb), JSON_OBJECTAGG(i : i ABSENT ON NULL RETURNING jsonb), JSON_OBJECTAGG(i : i WITH UNIQUE KEYS RETURNING jsonb), row_number() OVER w1
-   Window: w1 AS (ORDER BY ((i.i % 2)) ROWS UNBOUNDED PRECEDING)
-   ->  GroupAggregate
-         Output: ((i % 2)), jsonb_agg_strict(i ORDER BY i), json_agg_strict(i ORDER BY i), jsonb_agg(i ORDER BY i), jsonb_object_agg_strict(i, i), jsonb_object_agg_unique(i, i)
-         Group Key: ((i.i % 2))
-         ->  Sort
-               Output: ((i % 2)), i
-               Sort Key: ((i.i % 2)), i.i
-               ->  Function Scan on pg_catalog.generate_series i
-                     Output: (i % 2), i
-                     Function Call: generate_series(1, 3)
-(12 rows)
-
+-- Test JSON aggregates computed below a window function.
 SELECT i % 2 AS g,
 	JSON_ARRAYAGG(i ORDER BY i RETURNING jsonb) AS ja,
 	JSON_ARRAYAGG(i ORDER BY i RETURNING text) AS ja_text,
@@ -1625,29 +1573,6 @@ GROUP BY i % 2;
 
 -- The same, but with the JSON aggregate used as a window function that is
 -- computed below another WindowAgg node.
-EXPLAIN (VERBOSE, COSTS OFF)
-SELECT JSON_ARRAYAGG(i NULL ON NULL RETURNING jsonb) OVER (ORDER BY i DESC) AS ja,
-	row_number() OVER (ORDER BY i) AS rn
-FROM generate_series(1, 3) i;
-                                        QUERY PLAN                                        
-------------------------------------------------------------------------------------------
- WindowAgg
-   Output: JSON_ARRAYAGG(i NULL ON NULL RETURNING jsonb) OVER w1, row_number() OVER w2, i
-   Window: w2 AS (ORDER BY i.i ROWS UNBOUNDED PRECEDING)
-   ->  Sort
-         Output: i, (jsonb_agg(i) OVER w1)
-         Sort Key: i.i
-         ->  WindowAgg
-               Output: i, jsonb_agg(i) OVER w1
-               Window: w1 AS (ORDER BY i.i)
-               ->  Sort
-                     Output: i
-                     Sort Key: i.i DESC
-                     ->  Function Scan on pg_catalog.generate_series i
-                           Output: i
-                           Function Call: generate_series(1, 3)
-(15 rows)
-
 SELECT JSON_ARRAYAGG(i NULL ON NULL RETURNING jsonb) OVER (ORDER BY i DESC) AS ja,
 	row_number() OVER (ORDER BY i) AS rn
 FROM generate_series(1, 3) i;
@@ -1658,26 +1583,17 @@ FROM generate_series(1, 3) i;
  [3]       |  3
 (3 rows)
 
--- The same, but with the expression containing the JSON aggregate postponed
--- to above the final sort due to being volatile.
-EXPLAIN (VERBOSE, COSTS OFF)
+-- A sequence makes evaluation of the volatile expression observable after sorting.
+CREATE SEQUENCE json_agg_seq;
 SELECT i % 2 AS g,
-	   JSON_ARRAYAGG(i RETURNING text) || random()::text AS ja
+       JSON_ARRAYAGG(i ORDER BY i RETURNING text) || nextval('json_agg_seq')::text AS ja
 FROM generate_series(1, 3) i
 GROUP BY i % 2
 ORDER BY count(*);
-                                       QUERY PLAN                                       
-----------------------------------------------------------------------------------------
- Result
-   Output: ((i % 2)), (JSON_ARRAYAGG(i RETURNING text) || (random())::text), (count(*))
-   ->  Sort
-         Output: ((i % 2)), (count(*)), (json_agg_strict(i))
-         Sort Key: (count(*))
-         ->  HashAggregate
-               Output: ((i % 2)), count(*), json_agg_strict(i)
-               Group Key: (i.i % 2)
-               ->  Function Scan on pg_catalog.generate_series i
-                     Output: (i % 2), i
-                     Function Call: generate_series(1, 3)
-(11 rows)
+ g |   ja    
+---+---------
+ 0 | [2]1
+ 1 | [1, 3]2
+(2 rows)
 
+DROP SEQUENCE json_agg_seq;

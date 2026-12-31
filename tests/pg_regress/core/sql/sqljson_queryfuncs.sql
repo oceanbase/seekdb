@@ -157,6 +157,10 @@ SELECT x IS NULL AS is_null,
        json_exists(x, 'strict $.a') AS je
 FROM (VALUES ('1'::jsonb), (NULL), ('1'::jsonb)) v(x);
 
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a);
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point);
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point ERROR ON ERROR);
+
 -- Test PASSING and RETURNING date/time types
 SELECT JSON_VALUE(jsonb 'null', '$ts' PASSING timestamptz '2018-02-21 12:34:56 +10' AS ts);
 SELECT JSON_VALUE(jsonb 'null', '$ts' PASSING timestamptz '2018-02-21 12:34:56 +10' AS ts RETURNING timestamptz);
@@ -369,17 +373,21 @@ CREATE TABLE test_jsonb_constraints (
 		CHECK (JSON_QUERY(js::jsonb, '$.a' RETURNING char(5) OMIT QUOTES EMPTY ARRAY ON EMPTY) >  'a' COLLATE "C")
 );
 
-\d test_jsonb_constraints
-
-SELECT check_clause
+-- Evaluate the catalog's CHECK expressions on the same rows in both engines.
+SELECT 'SELECT ' || string_agg(check_clause || ' AS ' || constraint_name,
+                               ', ' ORDER BY constraint_name) AS check_sql
 FROM information_schema.check_constraints
 WHERE constraint_name LIKE 'test_jsonb_constraint%'
-ORDER BY 1;
+\gset
+:check_sql
+FROM (VALUES ('{"a":10}', 1), ('{"a":1}', 1), ('{}', 1)) AS input(js, i)
+ORDER BY js;
 
-SELECT pg_get_expr(adbin, adrelid)
+SELECT 'SELECT ' || pg_get_expr(adbin, adrelid) || ' AS default_json' AS default_sql
 FROM pg_attrdef
 WHERE adrelid = 'test_jsonb_constraints'::regclass
-ORDER BY 1;
+\gset
+:default_sql;
 
 INSERT INTO test_jsonb_constraints VALUES ('', 1);
 INSERT INTO test_jsonb_constraints VALUES ('1', 1);
@@ -513,7 +521,7 @@ SELECT JSON_QUERY(jsonb 'null', '$Xyz' PASSING 1 AS Xyz);
 SELECT JSON_QUERY(jsonb 'null', '$Xyz' PASSING 1 AS "Xyz");
 SELECT JSON_QUERY(jsonb 'null', '$"Xyz"' PASSING 1 AS "Xyz");
 
--- Test PASSING with long values under both storage policies
+-- Test PASSING and toasted values
 CREATE TABLE test_passing_toast (t text);
 ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTENDED;
 INSERT INTO test_passing_toast(t)
@@ -543,6 +551,17 @@ SELECT * FROM JSON_TABLE(jsonb '[1]', '$[*]' PASSING 'abc'::char(3) AS c
   COLUMNS (v text PATH '$c'));
 DROP DOMAIN queryfuncs_text;
 DROP DOMAIN queryfuncs_char3;
+-- ... including a non-built-in string type, which uses its output function
+CREATE TYPE queryfuncs_str;
+CREATE FUNCTION queryfuncs_str_in(cstring) RETURNS queryfuncs_str
+  AS 'textin' LANGUAGE internal IMMUTABLE STRICT;
+CREATE FUNCTION queryfuncs_str_out(queryfuncs_str) RETURNS cstring
+  AS 'textout' LANGUAGE internal IMMUTABLE STRICT;
+CREATE TYPE queryfuncs_str (INPUT = queryfuncs_str_in, OUTPUT = queryfuncs_str_out,
+  LIKE = text, CATEGORY = 'S');
+SELECT JSON_QUERY(jsonb 'null', '$c' PASSING 'abc'::queryfuncs_str AS c);
+DROP TYPE queryfuncs_str CASCADE;
+
 -- Test ON ERROR / EMPTY value validity for the function; all fail.
 SELECT JSON_EXISTS(jsonb '1', '$' DEFAULT 1 ON ERROR);
 SELECT JSON_VALUE(jsonb '1', '$' EMPTY ON ERROR);

@@ -83,7 +83,14 @@ window
 functional_deps
 advisory_lock
 json
+jsonb
 json_encoding
+jsonpath
+jsonpath_encoding
+jsonb_jsonpath
+sqljson
+sqljson_queryfuncs
+sqljson_jsontable
 plancache
 limit
 plpgsql

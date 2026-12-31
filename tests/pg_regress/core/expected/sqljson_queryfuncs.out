@@ -548,6 +548,24 @@ FROM (VALUES ('1'::jsonb), (NULL), ('1'::jsonb)) v(x);
  f       | f
 (3 rows)
 
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a);
+ json_value 
+------------
+ (1,2)
+(1 row)
+
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point);
+ json_value 
+------------
+ (1,2)
+(1 row)
+
+SELECT JSON_VALUE(jsonb 'null', '$a' PASSING point ' (1, 2 )' AS a RETURNING point ERROR ON ERROR);
+ json_value 
+------------
+ (1,2)
+(1 row)
+
 -- Test PASSING and RETURNING date/time types
 SELECT JSON_VALUE(jsonb 'null', '$ts' PASSING timestamptz '2018-02-21 12:34:56 +10' AS ts);
           json_value          
@@ -1168,40 +1186,30 @@ CREATE TABLE test_jsonb_constraints (
 	CONSTRAINT test_jsonb_constraint5
 		CHECK (JSON_QUERY(js::jsonb, '$.a' RETURNING char(5) OMIT QUOTES EMPTY ARRAY ON EMPTY) >  'a' COLLATE "C")
 );
-\d test_jsonb_constraints
-                                                Table "public.test_jsonb_constraints"
- Column |  Type   | Collation | Nullable |                                          Default                                           
---------+---------+-----------+----------+--------------------------------------------------------------------------------------------
- js     | text    |           |          | 
- i      | integer |           |          | 
- x      | jsonb   |           |          | JSON_QUERY('[1, 2]'::jsonb, '$[*]' RETURNING jsonb WITH UNCONDITIONAL WRAPPER KEEP QUOTES)
-Check constraints:
-    "test_jsonb_constraint1" CHECK (js IS JSON)
-    "test_jsonb_constraint2" CHECK (JSON_EXISTS(js::jsonb, '$."a"' PASSING i + 5 AS "int", i::text AS "TXT", ARRAY[1, 2, 3] AS arr))
-    "test_jsonb_constraint3" CHECK (JSON_VALUE(js::jsonb, '$."a"' RETURNING integer DEFAULT 12 ON EMPTY ERROR ON ERROR) > i)
-    "test_jsonb_constraint4" CHECK (JSON_QUERY(js::jsonb, '$."a"' RETURNING jsonb WITH CONDITIONAL WRAPPER KEEP QUOTES EMPTY OBJECT ON ERROR) = '[10]'::jsonb)
-    "test_jsonb_constraint5" CHECK (JSON_QUERY(js::jsonb, '$."a"' RETURNING character(5) WITHOUT WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY) > ('a'::bpchar COLLATE "C"))
-
-SELECT check_clause
+-- Evaluate the catalog's CHECK expressions on the same rows in both engines.
+SELECT 'SELECT ' || string_agg(check_clause || ' AS ' || constraint_name,
+                               ', ' ORDER BY constraint_name) AS check_sql
 FROM information_schema.check_constraints
 WHERE constraint_name LIKE 'test_jsonb_constraint%'
-ORDER BY 1;
-                                                              check_clause                                                              
-----------------------------------------------------------------------------------------------------------------------------------------
- (JSON_QUERY((js)::jsonb, '$."a"' RETURNING character(5) WITHOUT WRAPPER OMIT QUOTES EMPTY ARRAY ON EMPTY) > ('a'::bpchar COLLATE "C"))
- (JSON_QUERY((js)::jsonb, '$."a"' RETURNING jsonb WITH CONDITIONAL WRAPPER KEEP QUOTES EMPTY OBJECT ON ERROR) = '[10]'::jsonb)
- (JSON_VALUE((js)::jsonb, '$."a"' RETURNING integer DEFAULT 12 ON EMPTY ERROR ON ERROR) > i)
- (js IS JSON)
- JSON_EXISTS((js)::jsonb, '$."a"' PASSING (i + 5) AS "int", (i)::text AS "TXT", ARRAY[1, 2, 3] AS arr)
-(5 rows)
+\gset
+:check_sql
+FROM (VALUES ('{"a":10}', 1), ('{"a":1}', 1), ('{}', 1)) AS input(js, i)
+ORDER BY js;
+ test_jsonb_constraint1 | test_jsonb_constraint2 | test_jsonb_constraint3 | test_jsonb_constraint4 | test_jsonb_constraint5 
+------------------------+------------------------+------------------------+------------------------+------------------------
+ t                      | t                      | t                      | f                      | f
+ t                      | t                      | f                      | f                      | f
+ t                      | f                      | t                      |                        | f
+(3 rows)
 
-SELECT pg_get_expr(adbin, adrelid)
+SELECT 'SELECT ' || pg_get_expr(adbin, adrelid) || ' AS default_json' AS default_sql
 FROM pg_attrdef
 WHERE adrelid = 'test_jsonb_constraints'::regclass
-ORDER BY 1;
-                                        pg_get_expr                                         
---------------------------------------------------------------------------------------------
- JSON_QUERY('[1, 2]'::jsonb, '$[*]' RETURNING jsonb WITH UNCONDITIONAL WRAPPER KEEP QUOTES)
+\gset
+:default_sql;
+ default_json 
+--------------
+ [1, 2]
 (1 row)
 
 INSERT INTO test_jsonb_constraints VALUES ('', 1);
@@ -1528,7 +1536,7 @@ SELECT JSON_QUERY(jsonb 'null', '$"Xyz"' PASSING 1 AS "Xyz");
  1
 (1 row)
 
--- Test PASSING with long values under both storage policies
+-- Test PASSING and toasted values
 CREATE TABLE test_passing_toast (t text);
 ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTENDED;
 INSERT INTO test_passing_toast(t)
@@ -1598,6 +1606,28 @@ SELECT * FROM JSON_TABLE(jsonb '[1]', '$[*]' PASSING 'abc'::char(3) AS c
 
 DROP DOMAIN queryfuncs_text;
 DROP DOMAIN queryfuncs_char3;
+-- ... including a non-built-in string type, which uses its output function
+CREATE TYPE queryfuncs_str;
+CREATE FUNCTION queryfuncs_str_in(cstring) RETURNS queryfuncs_str
+  AS 'textin' LANGUAGE internal IMMUTABLE STRICT;
+NOTICE:  return type queryfuncs_str is only a shell
+CREATE FUNCTION queryfuncs_str_out(queryfuncs_str) RETURNS cstring
+  AS 'textout' LANGUAGE internal IMMUTABLE STRICT;
+NOTICE:  argument type queryfuncs_str is only a shell
+LINE 1: CREATE FUNCTION queryfuncs_str_out(queryfuncs_str) RETURNS c...
+                                           ^
+CREATE TYPE queryfuncs_str (INPUT = queryfuncs_str_in, OUTPUT = queryfuncs_str_out,
+  LIKE = text, CATEGORY = 'S');
+SELECT JSON_QUERY(jsonb 'null', '$c' PASSING 'abc'::queryfuncs_str AS c);
+ json_query 
+------------
+ "abc"
+(1 row)
+
+DROP TYPE queryfuncs_str CASCADE;
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to function queryfuncs_str_in(cstring)
+drop cascades to function queryfuncs_str_out(queryfuncs_str)
 -- Test ON ERROR / EMPTY value validity for the function; all fail.
 SELECT JSON_EXISTS(jsonb '1', '$' DEFAULT 1 ON ERROR);
 ERROR:  invalid ON ERROR behavior

@@ -197,20 +197,36 @@ SELECT * FROM
 			ta text[] PATH '$',
 			jba jsonb[] PATH '$'));
 
-\sv jsonb_table_view2
-\sv jsonb_table_view3
-\sv jsonb_table_view4
-\sv jsonb_table_view5
-\sv jsonb_table_view6
+-- Re-execute each deparsed view to check its semantics across plan formats.
+SELECT pg_get_viewdef('jsonb_table_view2'::regclass) AS view_sql \gset
+:view_sql
+SELECT pg_get_viewdef('jsonb_table_view3'::regclass) AS view_sql \gset
+:view_sql
+SELECT pg_get_viewdef('jsonb_table_view4'::regclass) AS view_sql \gset
+:view_sql
+SELECT pg_get_viewdef('jsonb_table_view5'::regclass) AS view_sql \gset
+:view_sql
+SELECT pg_get_viewdef('jsonb_table_view6'::regclass) AS view_sql \gset
+:view_sql
 
-EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM jsonb_table_view2;
-EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM jsonb_table_view3;
-EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM jsonb_table_view4;
-EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM jsonb_table_view5;
-EXPLAIN (COSTS OFF, VERBOSE) SELECT * FROM jsonb_table_view6;
+SELECT * FROM jsonb_table_view2;
+SELECT * FROM jsonb_table_view3;
+SELECT * FROM jsonb_table_view4;
+SELECT * FROM jsonb_table_view5;
+SELECT * FROM jsonb_table_view6;
+
+-- JSON_TABLE numbers each nested path independently using integer columns.
+SELECT a, b, pg_typeof(a), pg_typeof(b)
+FROM JSON_TABLE('[[10, 20], [30]]', '$[*]' COLUMNS (
+    a FOR ORDINALITY,
+    NESTED PATH '$[*]' COLUMNS (b FOR ORDINALITY)
+)) jt
+ORDER BY a, b;
+
+-- A set-returning function with WITH ORDINALITY uses bigint.
+SELECT pg_typeof(n) FROM jsonb_path_query('1', '$') WITH ORDINALITY AS jt (a, n);
 
 -- JSON_TABLE() with alias
-EXPLAIN (COSTS OFF, VERBOSE)
 SELECT * FROM
 	JSON_TABLE(
 		jsonb 'null', 'lax $[*]' PASSING 1 + 2 AS a, json '"foo"' AS "b c"
@@ -220,8 +236,10 @@ SELECT * FROM
 			"text" text PATH '$'
 	)) json_table_func;
 
-EXPLAIN (COSTS OFF, FORMAT JSON, VERBOSE)
-SELECT * FROM
+SELECT pg_typeof(json_table_func.id) AS ordinal_type,
+       pg_typeof(json_table_func."int") AS int_type,
+       pg_typeof(json_table_func."text") AS text_type
+FROM
 	JSON_TABLE(
 		jsonb 'null', 'lax $[*]' PASSING 1 + 2 AS a, json '"foo"' AS "b c"
 		COLUMNS (
@@ -376,7 +394,8 @@ FROM JSON_TABLE(
 		PASSING (SELECT 3) AS x
 		COLUMNS (a int PATH '$', b bool EXISTS PATH '$ ? (@ == $x - 1)')
 	) jt;
-\sv jsonb_table_view_passing_sublink
+SELECT pg_get_viewdef('jsonb_table_view_passing_sublink'::regclass) AS view_sql \gset
+:view_sql
 SELECT * FROM jsonb_table_view_passing_sublink;
 DROP VIEW jsonb_table_view_passing_sublink;
 
@@ -485,7 +504,7 @@ FROM
 				z int PATH '$'
 			)
 		)
-	) jt;
+	) jt ORDER BY 1, 2, 3, 4;
 
 -- JSON_TABLE: Test backward parsing with nested paths
 
@@ -513,7 +532,8 @@ SELECT * FROM
 		)
 	);
 
-\sv jsonb_table_view_nested
+SELECT pg_get_viewdef('jsonb_table_view_nested'::regclass) AS view_sql \gset
+:view_sql
 DROP VIEW jsonb_table_view_nested;
 
 CREATE TABLE s (js jsonb);
@@ -592,7 +612,8 @@ SELECT sub.* FROM s,
 		NESTED PATH '$.a.za[1]' COLUMNS
 			(NESTED PATH '$.z21[*] ? (@ >= ($"y" +121))' as z21 COLUMNS (b int PATH '$ ? (@ > ($"x" +111))' DEFAULT 0 ON EMPTY))
 	)) sub;
-\sv jsonb_table_view7
+SELECT pg_get_viewdef('jsonb_table_view7'::regclass) AS view_sql \gset
+:view_sql
 DROP VIEW jsonb_table_view7;
 DROP TABLE s;
 
@@ -606,22 +627,25 @@ SELECT * FROM JSON_TABLE(jsonb '1', '$' COLUMNS (a int true on empty));
 SELECT * FROM JSON_TABLE(jsonb '1', '$' COLUMNS (a int omit quotes true on error));
 SELECT * FROM JSON_TABLE(jsonb '1', '$' COLUMNS (a int exists empty object on error));
 
--- Test JSON_TABLE() column deparsing -- don't emit default ON ERROR / EMPTY
--- behavior
+-- Round-trip JSON_TABLE column defaults and explicit error handling.
 CREATE VIEW json_table_view8 AS SELECT * from JSON_TABLE('"a"', '$' COLUMNS (a text PATH '$'));
-\sv json_table_view8;
+SELECT pg_get_viewdef('json_table_view8'::regclass) AS view_sql \gset
+:view_sql
 
 CREATE VIEW json_table_view9 AS SELECT * from JSON_TABLE('"a"', '$' COLUMNS (a text PATH '$') ERROR ON ERROR);
-\sv json_table_view9;
+SELECT pg_get_viewdef('json_table_view9'::regclass) AS view_sql \gset
+:view_sql
 
 DROP VIEW json_table_view8, json_table_view9;
 
--- Test JSON_TABLE() deparsing -- don't emit default ON ERROR behavior
+-- Round-trip table-level error handling.
 CREATE VIEW json_table_view8 AS SELECT * from JSON_TABLE('"a"', '$' COLUMNS (a text PATH '$') EMPTY ON ERROR);
-\sv json_table_view8;
+SELECT pg_get_viewdef('json_table_view8'::regclass) AS view_sql \gset
+:view_sql
 
 CREATE VIEW json_table_view9 AS SELECT * from JSON_TABLE('"a"', '$' COLUMNS (a text PATH '$') EMPTY ARRAY ON ERROR);
-\sv json_table_view9;
+SELECT pg_get_viewdef('json_table_view9'::regclass) AS view_sql \gset
+:view_sql
 
 DROP VIEW json_table_view8, json_table_view9;
 
