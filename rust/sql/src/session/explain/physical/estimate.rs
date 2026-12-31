@@ -336,6 +336,14 @@ impl Step {
     }
 }
 
+// 此量级的浮点数已没有小数位，乘以 100 反而可能把有限成本变为无穷大。
+fn round_cost(cost: f64) -> f64 {
+    if cost.abs() >= f64::MAX / 100.0 {
+        return cost;
+    }
+    (cost * 100.0).round() / 100.0
+}
+
 impl Description<'_> {
     pub(in crate::session) fn estimate(&mut self, access: &Access<'_>, plan: &ReadPlan) {
         let count = self.steps.len();
@@ -359,8 +367,8 @@ impl Description<'_> {
             .iter_mut()
             .filter_map(|step| step.estimate.as_mut())
         {
-            estimate.startup = (estimate.startup * 100.0).round() / 100.0;
-            estimate.total = (estimate.total * 100.0).round() / 100.0;
+            estimate.startup = round_cost(estimate.startup);
+            estimate.total = round_cost(estimate.total);
         }
     }
 }

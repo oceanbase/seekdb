@@ -654,8 +654,12 @@ impl Plan {
             }
             plan["Node Type"] = Value::from(step.label());
             if let Some(estimate) = step.estimate.filter(|_| options.costs) {
-                plan["Startup Cost"] = json!(estimate.startup);
-                plan["Total Cost"] = json!(estimate.total);
+                if estimate.startup.is_finite() {
+                    plan["Startup Cost"] = json!(estimate.startup);
+                }
+                if estimate.total.is_finite() {
+                    plan["Total Cost"] = json!(estimate.total);
+                }
                 plan["Plan Rows"] = json!(estimate.rows);
                 plan["Plan Width"] = json!(estimate.width);
             }

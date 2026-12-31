@@ -70,7 +70,6 @@ SET compute_query_id = regress;
 SET synchronous_commit = remote_apply;
 --error 22023
 SET synchronous_commit = remote_write;
---error 0A000
 EXPLAIN (FORMAT JSON, COSTS ON) SELECT 1;
 --error 25000
 SELECT gather_insert();
