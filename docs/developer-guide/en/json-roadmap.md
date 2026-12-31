@@ -33,7 +33,8 @@ milestone. Close the goal only when all of the following have evidence.
   unchanged. Include related index, type and protocol tests. Reproduce and
   resolve semantic and diagnostic differences including error positions,
   details and hints. Document any inherently incomparable output separately
-  and retain the actual test verdict.
+  and retain the actual test verdict. Save a minimal reproducer, root cause
+  and resolution for each difference. Keep original expectations intact.
 - [ ] Verify SQL/JSON construction, serialization, predicates and aggregates
   with null handling, unique keys and output encoding. Check PASSING,
   RETURNING, wrappers, quotes and lazy ON EMPTY and ON ERROR policies for
@@ -48,14 +49,18 @@ milestone. Close the goal only when all of the following have evidence.
 - [ ] Verify B-tree, hash, expression and partial indexes and both JSONB GIN
   classes. Check selectivity estimates, statistics, access costs, combined
   bitmaps and prepared probes. Never discard possible matches. Recheck
-  lossy hits and verify plans, row counts and residual filters.
+  lossy hits and verify plans, row counts and residual filters. Check both
+  generic and custom plans, including EXPLAIN ANALYZE, against actual
+  execution. Include MVCC snapshots, commit, rollback and recovery.
 - [ ] Compare release builds with PostgreSQL 19 on the same hardware, data
   and settings. Vary size, depth, array length, selectivity and concurrency.
   Measure compilation separately from repeated execution. Include document
   input, writes, storage, field access, updates, filters, SQL/JSON and
   JSON_TABLE. Measure index build, maintenance and queries on at least a
-  million rows. Record throughput, latency, memory and allocations. Aim for
-  parity or better on hot paths and profile and address material regressions.
+  million rows. Record throughput, p95 and p99 latency, peak memory,
+  allocations, index size and write amplification. Require parity or better
+  on core workloads. Profile material regressions and retest after fixing
+  them. Publish the data generator, SQL, build flags and measurements.
 - [ ] Enforce statement memory limits, cancellation and timeouts during
   traversal, row expansion and index scans. Exercise malformed and extreme
   inputs, error recovery and suspended execution. Check bounded allocations
