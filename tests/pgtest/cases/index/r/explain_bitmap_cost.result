@@ -13,3 +13,9 @@ Bitmap Heap Scan on bitmap_items  (cost=N..N rows=10 width=12)
   Recheck Cond: (k = $1)
   ->  Bitmap Index Scan on bitmap_keys  (cost=N..N rows=10 width=0)
         Index Cond: (k = $1)
+node	startup	total	plan_rows
+Bitmap Heap Scan	number	number	number
+Bitmap Index Scan	number	number	number
+node	startup	total	plan_rows
+Bitmap Heap Scan	number	NULL	number
+Bitmap Index Scan	number	number	number

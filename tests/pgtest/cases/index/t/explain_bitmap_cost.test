@@ -21,4 +21,31 @@ SELECT cost_lines('EXPLAIN EXECUTE bitmap_query(42)');
 DEALLOCATE bitmap_query;
 RESET plan_cache_mode;
 DROP FUNCTION cost_lines(text);
+CREATE TABLE single_item(k int, suffix int);
+CREATE INDEX single_keys ON single_item(k, suffix);
+INSERT INTO single_item VALUES(1, 1);
+ANALYZE single_item;
+--delimiter //
+CREATE FUNCTION estimate_types() RETURNS TABLE(node text, startup text, total text, plan_rows text) LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  EXECUTE 'explain (format json, costs on, generic_plan) select * from single_item where k = $1' INTO STRICT doc;
+  RETURN QUERY SELECT plan->>'Node Type', jsonb_typeof(plan->'Startup Cost'), jsonb_typeof(plan->'Total Cost'),
+    jsonb_typeof(plan->'Plan Rows')
+    FROM (VALUES (1, doc #> '{0,Plan}'), (2, doc #> '{0,Plan,Plans,0}')) AS nodes(depth, plan) ORDER BY depth;
+END;
+$$//
+--delimiter ;
+SET enable_seqscan = off;
+SET enable_indexscan = off;
+SET random_page_cost = '1e307';
+SELECT * FROM estimate_types();
+-- One index page and one heap page exceed the range of a double.
+SET random_page_cost = '1e308';
+SELECT * FROM estimate_types();
+RESET random_page_cost;
+RESET enable_indexscan;
+RESET enable_seqscan;
+DROP FUNCTION estimate_types();
+DROP TABLE single_item;
 DROP TABLE bitmap_items;
