@@ -23,6 +23,17 @@ SELECT similarity('abc','abc');
 --error 2BP01
 DROP FUNCTION trig.similarity(text,text);
 SELECT count(*) AS exposed_kernels FROM pg_proc WHERE proname='pg_trgm_similarity';
+CREATE ROLE trgm_reader;
+GRANT USAGE ON SCHEMA trig TO trgm_reader;
+REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM PUBLIC;
+SET ROLE trgm_reader;
+--error 42501
+SELECT trig.similarity('abc','abc');
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION trig.similarity(text,text) TO trgm_reader;
+SET ROLE trgm_reader;
+SELECT trig.similarity('abc','ABC') AS granted_score;
+RESET ROLE;
 SET search_path TO trig, public;
 SELECT similarity('###','-') AS punctuation, similarity('42A','42a') AS digits,
        similarity('x😀y','x y') AS separated, similarity('a','ab') AS short_word;
@@ -105,3 +116,4 @@ INSERT INTO text_items VALUES (9,'abc',NULL);
 SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;
 DROP TABLE text_items;
 DROP SCHEMA trig;
+DROP ROLE trgm_reader;

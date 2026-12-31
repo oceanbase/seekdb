@@ -4,6 +4,8 @@ installed
 0
 exposed_kernels
 0
+granted_score
+1
 punctuation	digits	separated	short_word
 0	1	1	0.25
 long_word	long_gap	split_utf8
