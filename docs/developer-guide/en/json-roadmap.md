@@ -18,11 +18,77 @@ and the [pinned regression suite](../../../tests/pg_regress/UPSTREAM_VERSION).
 | P3 | SQL/JSON constructors, aggregates, predicates, JSON_EXISTS, JSON_VALUE and JSON_QUERY support variables, output types and empty/error policies. | Run sqljson and sqljson_queryfuncs. |
 | P4 | JSON_TABLE exposes typed columns and nested row patterns using the same path and conversion rules. | Run sqljson_jsontable and check lateral references and nesting. |
 
-The first delivery covers P1 and its P0 prerequisites. Implement PostgreSQL
-path syntax and execution here. Reuse general-purpose codecs and existing
-numeric, text, regex and date operations where their semantics fit. Avoid
-introducing a second JSONPath evaluator. Choose internal representations
-using measurements on new deployments.
+## Active goal and completion criteria
+
+Deliver a native JSON subsystem covering every stage above on new clusters.
+Use PostgreSQL 19 as the reference for observable behavior. Internal encodings
+can evolve independently. A passing feature test or a faster query is a
+milestone. Close the goal only when all of the following have evidence.
+
+- [ ] Check text and binary protocol input, bound values, storage, restart,
+  large documents and type metadata. Cover records, arrays, domains, numeric
+  precision, Unicode and all supported encodings. Exercise casts, updates,
+  subscripts, comparison, sorting, hashing and aggregation.
+- [ ] Run the [nine upstream suites](../../../tests/pg_regress/schedules/json.schedule)
+  unchanged. Include related index, type and protocol tests. Reproduce and
+  resolve semantic and diagnostic differences including error positions,
+  details and hints. Document any inherently incomparable output separately
+  and retain the actual test verdict.
+- [ ] Verify SQL/JSON construction, serialization, predicates and aggregates
+  with null handling, unique keys and output encoding. Check PASSING,
+  RETURNING, wrappers, quotes and lazy ON EMPTY and ON ERROR policies for
+  scalar expressions and table columns.
+- [ ] Check JSON_TABLE ordinality, nested parent and sibling rows, lateral
+  joins, views, CTEs, prepared statements, rescan, early stop and EXPLAIN.
+  Stream ordinary row expansion and bound any necessary buffering.
+- [ ] Differentially test valid and invalid generated documents, paths,
+  options and nested tables. Preserve failing seeds and reduce failures.
+  Compare indexed and sequential results across insert, update, delete,
+  rollback, concurrent transactions, index rebuild and crash recovery.
+- [ ] Verify B-tree, hash, expression and partial indexes and both JSONB GIN
+  classes. Check selectivity estimates, statistics, access costs, combined
+  bitmaps and prepared probes. Never discard possible matches. Recheck
+  lossy hits and verify plans, row counts and residual filters.
+- [ ] Compare release builds with PostgreSQL 19 on the same hardware, data
+  and settings. Vary size, depth, array length, selectivity and concurrency.
+  Measure compilation separately from repeated execution. Include document
+  input, writes, storage, field access, updates, filters, SQL/JSON and
+  JSON_TABLE. Measure index build, maintenance and queries on at least a
+  million rows. Record throughput, latency, memory and allocations. Aim for
+  parity or better on hot paths and profile and address material regressions.
+- [ ] Enforce statement memory limits, cancellation and timeouts during
+  traversal, row expansion and index scans. Exercise malformed and extreme
+  inputs, error recovery and suspended execution. Check bounded allocations
+  and stack use, resource release and absence of panics.
+- [ ] Keep a single native Rust document parser and a PEG path compiler
+  producing relocatable binary programs. Share path evaluation across SQL
+  entry points and use the same program for index analysis. Verify reuse of
+  constants and stored images, direct field access and early exits. Remove
+  obsolete implementations, dependencies and unnecessary conversions.
+- [ ] Run project integration and downstream regressions, build and
+  architecture checks, Clippy and focused mutation tests. Record tested
+  revisions, commands, remaining gaps and reproducible results. Commit and
+  push independently verified changes in dependency order.
+
+### Reproduce the compatibility baseline
+
+Run from the repository root with a built server and PostgreSQL 19 client
+tools. Set `PG_BIN` to a directory containing `psql` and `pg_regress`.
+Use a fresh run directory and preserve the diff for each revision.
+
+```sh
+export SEEKDB_COPY_ROOT="$(realpath tests/pg_regress/upstream/regress/data)"
+python3 tests/pg_regress/run.py --pg-bin-dir "$PG_BIN" \
+  --seekdb "$PWD/target/debug/seekdb" --run-dir "$(mktemp -d)" \
+  --schedule tests/pg_regress/schedules/json.schedule \
+  --user root --maintenance-db test --output-dir "$PWD/target/json-pg19"
+```
+
+At `9bc25d8a3f` five of nine suites passed. The document suite differed on
+the order of two rows without ORDER BY. All three SQL/JSON suites had
+differences. Start with result and error semantics shared by scalar queries
+and JSON_TABLE, then verify constructions, view definitions and diagnostics.
+Keep the remaining acceptance criteria open until measured.
 
 ## JSON input
 
