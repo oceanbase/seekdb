@@ -24,6 +24,9 @@ pub(super) struct ScalarPlan {
     pub(super) columns: Vec<Column>,
     pub(super) scope: Option<Arc<ReadScope>>,
     constant: bool,
+    // A live execution can outlast its cache entry. Only charged programs
+    // may remain in a caller's frame after the first evaluation.
+    pub(super) charge: Option<executor::Reservation>,
 }
 
 impl ScalarPlan {
@@ -60,11 +63,14 @@ impl ScalarPlan {
             columns: columns(query.columns())?,
             scope,
             constant: info.constant,
+            charge: None,
         }))
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.expression.retained_bytes()
+        size_of::<Self>() + 2 * size_of::<usize>() + self.expression.retained_bytes()
+            + self.columns.capacity() * size_of::<Column>()
+            + self.columns.iter().map(|(name, _)| name.capacity()).sum::<usize>()
             + self.ids.capacity() * size_of::<usize>()
             + self.scope.as_deref().map_or(0, size_of_val)
     }
@@ -86,7 +92,7 @@ impl ScalarPlan {
             };
             Box::new(ScalarExecution {
                 plan: self,
-                initial,
+                initial: Cell::new(Some(initial)),
                 services,
             })
         } else {
@@ -127,13 +133,13 @@ impl ScalarPlan {
     ) -> Box<dyn Plan + 'a> {
         debug_assert!(self.scope.is_none());
         let services = Immutable::new(host);
-        Box::new(ScalarExecution { plan: self, initial, services })
+        Box::new(ScalarExecution { plan: self, initial: Cell::new(Some(initial)), services })
     }
 }
 
 struct ScalarExecution<S> {
     plan: Arc<ScalarPlan>,
-    initial: Row,
+    initial: Cell<Option<Row>>,
     services: S,
 }
 
@@ -324,7 +330,7 @@ impl<S: Services> Plan for ScalarExecution<S> {
     }
 
     fn parameterized(&self) -> bool {
-        !self.initial.is_empty()
+        !self.plan.ids.is_empty()
     }
 
     fn constant(&self) -> bool {
@@ -332,7 +338,7 @@ impl<S: Services> Plan for ScalarExecution<S> {
     }
 
     fn expression_parameters(&self) -> Option<&[usize]> {
-        Some(&self.plan.ids)
+        self.plan.charge.as_ref().map(|_| self.plan.ids.as_slice())
     }
 
     fn try_evaluate_with<'a>(
@@ -345,7 +351,8 @@ impl<S: Services> Plan for ScalarExecution<S> {
     }
 
     fn read_scalar(&self) -> error::Result<ScalarValue> {
-        self.services.first(|ctx| self.plan.expression.evaluate(&self.initial, ctx))
+        let initial = self.initial.take().ok_or_else(sql_error::invalid_row)?;
+        self.services.first(|ctx| self.plan.expression.evaluate(&initial, ctx))
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {

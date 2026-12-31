@@ -30,6 +30,11 @@ while ($n != 0) {
   --dec $n
 }
 
+--let $steps = `SELECT string_agg('x := x + ' || i || ';', ' ' ORDER BY i) FROM generate_series(1, 400) g(i)`
+--eval CREATE FUNCTION distinct_steps(x int) RETURNS int LANGUAGE plpgsql AS 'BEGIN FOR i IN 1..2 LOOP $steps END LOOP; RETURN x; END'
+SELECT distinct_steps(1) AS result;
+DROP FUNCTION distinct_steps(int);
+
 --let $body = `SELECT repeat('x := x + 1; ', 2048)`
 --eval CREATE FUNCTION increment(x int) RETURNS int LANGUAGE plpgsql AS 'BEGIN $body RETURN x; END'
 SELECT increment(1) AS result;

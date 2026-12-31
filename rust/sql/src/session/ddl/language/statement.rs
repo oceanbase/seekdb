@@ -703,11 +703,10 @@ impl Invocation<'_, '_> {
             None
         };
         if let Some(scalar) = scalar {
-            let plan = Arc::new(scalar);
-            if let Some(cache) = cache {
-                let source = site.cloned().unwrap_or_else(|| ExpressionSite::new(input));
-                self.save_expression(cache, source, args.types, resolution, &plan);
-            }
+            let entry = cache.map(|scope| {
+                (scope, site.cloned().unwrap_or_else(|| ExpressionSite::new(input)))
+            });
+            let plan = self.save_expression(entry, args.types, resolution, scalar);
             let snapshot = access.snapshot;
             return Ok(plan.bind(self, args.values, env, snapshot));
         }

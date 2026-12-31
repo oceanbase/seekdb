@@ -52,7 +52,7 @@ enum Entry {
 impl Entry {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Scalar(_, plan) => plan.charge.bytes(),
+            Self::Scalar(_, saved) => saved.plan.charge.as_ref().expect("cached scalar reservation").bytes(),
             Self::Cast(_, plan) => plan.charge.bytes(),
         }
     }
@@ -96,7 +96,6 @@ impl BoundCasts {
 
 struct SavedScalar {
     routine: (Oid, Oid),
-    charge: executor::Reservation,
     parameters: Vec<Option<SqlType>>,
     resolution: Resolution,
     plan: Arc<ScalarPlan>,
@@ -154,18 +153,27 @@ impl Invocation<'_, '_> {
     }
 
     pub(super) fn save_expression(
-        &self, scope: Scope<'_>, sql: ExpressionSite, parameters: Vec<Option<SqlType>>,
-        resolution: Resolution, plan: &Arc<ScalarPlan>,
-    ) {
+        &self, entry: Option<(Scope<'_>, ExpressionSite)>, parameters: Vec<Option<SqlType>>,
+        resolution: Resolution, mut plan: ScalarPlan,
+    ) -> Arc<ScalarPlan> {
         // A stored call may only enter the statement, even at top level.
-        let target = if plan.scope.is_some() {
-            let Some(plans) = self.statement_plans() else { return };
-            Scope { plans, ..scope }
-        } else {
-            scope
-        };
-        let Some(mut set) = target.writable() else { return };
-        set.save(&target, sql, parameters, resolution, plan);
+        let target = entry.and_then(|(mut scope, sql)| {
+            if plan.scope.is_some() {
+                scope.plans = self.statement_plans()?;
+            }
+            Some((scope, sql))
+        });
+        if let Some((scope, sql)) = target {
+            if let Some(mut set) = scope.writable() {
+                return set.save(&scope, sql, parameters, resolution, plan);
+            }
+        }
+        // Private expressions (e.g. anonymous blocks) have no session entry.
+        let mut charge = self.session.memory.for_optional_cache(self.run.control).reserve();
+        if charge.grow(plan.retained_bytes()).is_ok() {
+            plan.charge = Some(charge);
+        }
+        Arc::new(plan)
     }
 
     // Built-in immutable expressions need the current catalog but read no
@@ -347,25 +355,26 @@ impl PlanSet {
 
     fn save(
         &mut self, scope: &Scope<'_>, sql: ExpressionSite, parameters: Vec<Option<SqlType>>,
-        resolution: Resolution, plan: &Arc<ScalarPlan>,
-    ) {
+        resolution: Resolution, mut plan: ScalarPlan,
+    ) -> Arc<ScalarPlan> {
         let routine = (scope.routine, scope.role);
         self.entries.retain(|entry| {
             !matches!(entry, Entry::Scalar(source, p) if p.routine == routine && source[..] == sql[..])
         });
-        // The entry retains three Arc allocations (site, saved binding and plan).
-        let bytes = size_of::<Entry>() + size_of::<SavedScalar>() + size_of::<ScalarPlan>()
-            + 6 * size_of::<usize>() + sql.len() + resolution.heap_bytes()
-            + plan.retained_bytes()
-            + plan.columns.capacity() * size_of::<sql_spi::Column>()
-            + plan.columns.iter().map(|(name, _)| name.capacity()).sum::<usize>()
+        // The site and binding each add an Arc allocation to the shared plan.
+        let bytes = size_of::<Entry>() + size_of::<SavedScalar>() + 4 * size_of::<usize>()
+            + sql.len() + resolution.heap_bytes() + plan.retained_bytes()
             + parameters.capacity() * size_of::<Option<SqlType>>();
-        if let Some(charge) = self.reserve(&scope.plans.memory, bytes) {
-            let saved = Arc::new(SavedScalar {
-                routine, charge, parameters, resolution, plan: plan.clone(),
-            });
-            self.entries.push(Entry::Scalar(sql, saved));
-        }
+        let Some(charge) = self.reserve(&scope.plans.memory, bytes) else {
+            return Arc::new(plan);
+        };
+        plan.charge = Some(charge);
+        let plan = Arc::new(plan);
+        let saved = Arc::new(SavedScalar {
+            routine, parameters, resolution, plan: plan.clone(),
+        });
+        self.entries.push(Entry::Scalar(sql, saved));
+        plan
     }
 }
 
