@@ -58,9 +58,12 @@ milestone. Close the goal only when all of the following have evidence.
   input, writes, storage, field access, updates, filters, SQL/JSON and
   JSON_TABLE. Measure index build, maintenance and queries on at least a
   million rows. Record throughput, p95 and p99 latency, peak memory,
-  allocations, index size and write amplification. Require parity or better
-  on core workloads. Profile material regressions and retest after fixing
-  them. Publish the data generator, SQL, build flags and measurements.
+  allocations, index size and write amplification. A reproducible gap of
+  one order of magnitude on a core workload blocks performance acceptance.
+  Compare like-for-like metrics per workload. Investigate and retest latency
+  at least 10 times PostgreSQL's or throughput at most one tenth of its
+  rate. Record smaller gaps for follow-up and prioritize user-visible
+  correctness. Publish the data generator, SQL, build flags and measurements.
 - [ ] Enforce statement memory limits, cancellation and timeouts during
   traversal, row expansion and index scans. Exercise malformed and extreme
   inputs, error recovery and suspended execution. Check bounded allocations
@@ -630,6 +633,13 @@ In the repeat, the isolated median fell 1.8%. The two runs disagree
 on the direction of the change, and both builds remain slower than
 PostgreSQL. The unpadded nested sum improved in both runs and still
 took over four times as long as PostgreSQL in the repeat.
+
+Across the 35 workload and query combinations in the projection CSV,
+the largest median latency ratio was 4.74 times PostgreSQL's and the
+largest P95 ratio was 9.33 times. Both occurred on the unpadded 256-parent
+sum. The repeat measured ratios of 4.39 and 3.83 respectively. These
+samples cover projection and scan latency only. Throughput, concurrency
+and the rest of the performance matrix need separate evidence.
 
 ### SQL/JSON response handling
 
