@@ -226,6 +226,10 @@ fn check_responses(node: &Node, opt: Options) -> error::Result<()> {
     Ok(())
 }
 
+fn json_string_type(oid: Oid) -> bool {
+    oid.category() == "S" || oid == Oid::BYTEA
+}
+
 pub(crate) fn bind(
     catalog: &dyn Builtins,
     node: &Node,
@@ -264,7 +268,7 @@ pub(crate) fn bind(
     if opt.format_json && (opt.column || opt.op == Operation::Query) {
         if let Some(target) = &ty {
             let oid = target.base_type().oid();
-            if oid.category() != "S" && !matches!(oid, Oid::JSON | Oid::JSONB | Oid::BYTEA) {
+            if !json_string_type(oid) && !matches!(oid, Oid::JSON | Oid::JSONB) {
                 return Err(Diagnostic::error(
                     SqlState::FEATURE_NOT_SUPPORTED,
                     "cannot use JSON format with non-string output types",
@@ -306,20 +310,18 @@ pub(crate) fn bind(
     ) {
         if let Some(target) = &ty {
             let oid = target.base_type().oid();
-            if opt.op == Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB) {
+            if opt.op == Operation::Serialize && !json_string_type(oid) {
                 let mut report = Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     format!(
                         "cannot use type {} in RETURNING clause of JSON_SERIALIZE()",
-                        oid.display_name()
+                        catalog.type_label(target.oid())?
                     ),
                 );
                 report.hint = Some("Try returning a string type or bytea.".into());
                 return Err(report.into());
             }
-            if !(matches!(oid, Oid::TEXT | Oid::BYTEA | Oid::VARCHAR | Oid::BPCHAR)
-                || opt.op != Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB))
-            {
+            if !json_string_type(oid) && !matches!(oid, Oid::JSON | Oid::JSONB) {
                 return Err(Diagnostic::error(
                     SqlState::CANNOT_COERCE,
                     format!("cannot cast type json to {}", oid.display_name()),
@@ -445,12 +447,8 @@ pub(crate) fn bind(
                     .at_offset(position)
                     .into());
                 }
-                if opt.unique
-                    && !matches!(
-                        source,
-                        Oid::UNKNOWN | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA
-                    )
-                {
+                let string_input = source == Oid::UNKNOWN || json_string_type(source);
+                if opt.unique && !string_input {
                     return Err(Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,
                         "cannot use non-string types with WITH UNIQUE KEYS clause",
@@ -460,10 +458,7 @@ pub(crate) fn bind(
                 }
                 // PASSING parses formatted strings, but native SQL values
                 // still go through the typed variable conversion.
-                if node.json_input() == parser::JsonInput::Passing
-                    && source.category() != "S"
-                    && !matches!(source, Oid::UNKNOWN | Oid::BYTEA)
-                {
+                if node.json_input() == parser::JsonInput::Passing && !string_input {
                     return Ok(values.remove(0));
                 }
                 // FORMAT on an already structured argument preserves its type.
@@ -474,16 +469,7 @@ pub(crate) fn bind(
                     return Ok(values.remove(0));
                 }
             }
-            if !matches!(
-                source,
-                Oid::UNKNOWN
-                    | Oid::TEXT
-                    | Oid::VARCHAR
-                    | Oid::BPCHAR
-                    | Oid::JSON
-                    | Oid::JSONB
-                    | Oid::BYTEA
-            ) {
+            if !json_string_type(source) && !matches!(source, Oid::UNKNOWN | Oid::JSON | Oid::JSONB) {
                 if opt.op == Operation::IsJson {
                     let declared = values[0].sql_type().map_or(source, |ty| ty.oid());
                     let label = catalog.type_label(declared)?;
