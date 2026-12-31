@@ -1,4 +1,12 @@
 --disable_query_log
+create temp table raw_docs(j json);
+--error 42704
+create index raw_gin on raw_docs using gin(j);
+--error 42704
+create index raw_expr on raw_docs using gin((j->'x'));
+--error 42804
+create index raw_typed on raw_docs using gin(j jsonb_ops);
+drop table raw_docs;
 set enable_seqscan = off;
 set enable_indexscan = off;
 create temp table docs (id int, k text, j jsonb, primary key(k, id));

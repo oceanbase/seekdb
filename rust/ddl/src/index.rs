@@ -171,11 +171,20 @@ pub(crate) fn create(
         } else {
             None
         };
-        if index.method == IndexMethod::Gin
-            && key.class.is_none()
-            && expression_type.as_ref().and_then(|ty| ty.builtin()) == Some(sql_types::Oid::JSONB)
-        {
-            gin = Some(catalog::IndexAccess::GinJsonb);
+        if index.method == IndexMethod::Gin && key.class.is_none() {
+            let input = match key.plain_name {
+                Some(name) => column(name, key.expression)?.column_type.sql_type.builtin(),
+                None => expression_type.as_ref().and_then(|ty| ty.builtin()),
+            };
+            match input {
+                Some(sql_types::Oid::JSON) => {
+                    return Err(catalog::Error::NoOperatorClass("json", "gin").into());
+                }
+                Some(sql_types::Oid::JSONB) if key.plain_name.is_none() => {
+                    gin = Some(catalog::IndexAccess::GinJsonb);
+                }
+                _ => {}
+            }
         }
         if let Some(clause) = key.collation {
             if index.method != IndexMethod::Default {
