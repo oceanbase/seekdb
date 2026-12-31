@@ -19,7 +19,7 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{
     postgres::{
         routines::Coercion,
-        sql_json::{Behavior, Operation, Options, Wrapper},
+        sql_json::{Behavior, Encoding, Operation, Options, Wrapper},
     },
     Oid, SqlType,
 };
@@ -141,6 +141,35 @@ pub(crate) fn bind(
     let ty = target
         .map(|target| crate::declaration::input::record_column(catalog, target))
         .transpose()?;
+    match opt.encoding {
+        Encoding::Unsupported => {
+            return Err(Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "unsupported JSON encoding",
+            )
+            .into())
+        }
+        Encoding::Invalid => {
+            return Err(Diagnostic::error(
+                SqlState::INVALID_PARAMETER_VALUE,
+                "unrecognized JSON encoding",
+            )
+            .into())
+        }
+        Encoding::Utf8
+            if opt.op != Operation::Parse
+                && ty
+                    .as_ref()
+                    .is_none_or(|t| t.base_type().oid() != Oid::BYTEA) =>
+        {
+            return Err(Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "cannot set JSON encoding for non-bytea output types",
+            )
+            .into())
+        }
+        _ => {}
+    }
     if ty.as_ref().is_some_and(|t| t.oid().pseudo()) {
         return Err(Diagnostic::error(
             SqlState::FEATURE_NOT_SUPPORTED,
@@ -154,6 +183,16 @@ pub(crate) fn bind(
     ) {
         if let Some(target) = &ty {
             let oid = target.base_type().oid();
+            if opt.op == Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB) {
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!(
+                        "cannot use type {} in RETURNING clause of JSON_SERIALIZE()",
+                        oid.display_name()
+                    ),
+                )
+                .into());
+            }
             if !(matches!(oid, Oid::TEXT | Oid::BYTEA | Oid::VARCHAR | Oid::BPCHAR)
                 || opt.op != Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB))
             {
@@ -227,6 +266,22 @@ pub(crate) fn bind(
                 .sql_type()
                 .map(|ty| ty.base_type().oid())
                 .unwrap_or(Oid::UNKNOWN);
+            if opt.op == Operation::Parse {
+                if opt.encoding == Encoding::Utf8 && source != Oid::BYTEA {
+                    return Err(Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,
+                        "JSON ENCODING clause is only allowed for bytea input type",
+                    )
+                    .into());
+                }
+                if opt.unique && matches!(source, Oid::JSON | Oid::JSONB) {
+                    return Err(Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,
+                        "cannot use non-string types with WITH UNIQUE KEYS clause",
+                    )
+                    .into());
+                }
+            }
             if !matches!(
                 source,
                 Oid::UNKNOWN

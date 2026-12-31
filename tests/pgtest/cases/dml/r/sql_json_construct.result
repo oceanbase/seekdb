@@ -12,3 +12,5 @@ arr	empty_arr
 [4, 2, 1]	[]
 json_arrayagg	json_objectagg
 []	{  }
+decoded	scalar_text
+1	1

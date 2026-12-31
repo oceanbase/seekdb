@@ -191,7 +191,18 @@ fn construct<'a>(
             return Ok(value);
         }
         let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
-        let text = charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)?;
+        let text = charset::decode_utf8(bytes).map_err(|_| {
+            fail(
+                SqlState::CHARACTER_NOT_IN_REPERTOIRE,
+                "invalid byte sequence for encoding UTF8",
+            )
+        })?;
+        if text.as_bytes().contains(&0) {
+            return Err(fail(
+                SqlState::CHARACTER_NOT_IN_REPERTOIRE,
+                "invalid byte sequence for encoding UTF8: 0x00",
+            ));
+        }
         if opt.op == Operation::IsJson {
             let first = text.trim_start().as_bytes().first();
             let shape = match opt.shape {

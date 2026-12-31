@@ -55,6 +55,15 @@ pub enum Wrapper {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Encoding {
+    #[default]
+    Unspecified,
+    Utf8,
+    Unsupported,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     #[default]
     Value,
@@ -71,6 +80,7 @@ pub struct Options {
     pub wrapper: Wrapper,
     pub omit_quotes: bool,
     pub format_json: bool,
+    pub encoding: Encoding,
     pub column: bool,
     pub immutable: bool,
     pub unique: bool,
@@ -87,6 +97,7 @@ impl Options {
             wrapper: Wrapper::Without,
             omit_quotes: false,
             format_json: false,
+            encoding: Encoding::Unspecified,
             column: false,
             immutable: false,
             unique: false,
