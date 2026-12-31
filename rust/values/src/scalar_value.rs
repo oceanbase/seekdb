@@ -19,7 +19,7 @@ use crate::scalar_value_view::ByteStorage;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 const INLINE_BYTE_CAPACITY: usize = 14;
 
@@ -80,12 +80,21 @@ impl ForwardedRecord {
             .saturating_add(size_of_val(&*self.nested));
         for field in &self.nested {
             bytes = bytes.saturating_add(field.path.capacity().saturating_mul(size_of::<usize>()));
-            let descriptor = &field.descriptor;
-            bytes = bytes.saturating_add(2 * size_of::<usize>())
-                .saturating_add(size_of_val(&*descriptor.slots));
-            for (name, ty) in descriptor.slots.iter().flatten() {
-                bytes = bytes.saturating_add(name.capacity())
-                    .saturating_add(ty.record_heap_bytes());
+            bytes = bytes.saturating_add(2 * size_of::<usize>());
+            match &field.layout {
+                crate::record::FieldLayout::Row(descriptor) => {
+                    bytes = bytes.saturating_add(size_of_val(&*descriptor.slots));
+                    for (name, ty) in descriptor.slots.iter().flatten() {
+                        bytes = bytes.saturating_add(name.capacity())
+                            .saturating_add(ty.record_heap_bytes());
+                    }
+                }
+                crate::record::FieldLayout::Array(types) => {
+                    bytes = bytes.saturating_add(size_of_val(&**types));
+                    for ty in types.iter() {
+                        bytes = bytes.saturating_add(ty.record_heap_bytes());
+                    }
+                }
             }
         }
         bytes
@@ -325,8 +334,16 @@ impl ScalarValue {
         ty: Option<SqlType>,
         nested: Box<[crate::record::FieldDescriptor]>,
     ) -> Result<Self, Error> {
+        Ok(Self::record_bytes(self.into_bytes()?, ty, nested))
+    }
+
+    fn record_bytes(
+        bytes: Arc<[u8]>,
+        ty: Option<SqlType>,
+        nested: Box<[crate::record::FieldDescriptor]>,
+    ) -> Self {
         let layout = ValueLayout::ForwardedRecord(Box::new(ForwardedRecord { ty, nested }));
-        Ok(Self(Repr::TypedBytes(Arc::new((layout, self.into_bytes()?)))))
+        Self(Repr::TypedBytes(Arc::new((layout, bytes))))
     }
 
     /// Output and comparison consume row contents. Plain forwarding,
@@ -388,10 +405,40 @@ impl ScalarValue {
         Self(Repr::TypedBytes(Arc::new((ValueLayout::RecordArray(layouts), bytes))))
     }
 
+    fn array_descriptor(types: Arc<[SqlType]>) -> crate::record::FieldDescriptor {
+        crate::record::FieldDescriptor {
+            path: Vec::new(),
+            layout: crate::record::FieldLayout::Array(types),
+            version_mismatch: false,
+        }
+    }
+
+    pub fn nested_record_array(
+        bytes: Arc<[u8]>, layouts: Vec<SqlType>, mut nested: Vec<crate::record::FieldDescriptor>,
+    ) -> Self {
+        if nested.is_empty() {
+            return Self::record_array(bytes, layouts);
+        }
+        nested.push(Self::array_descriptor(layouts.into()));
+        Self::record_bytes(bytes, None, nested.into_boxed_slice())
+    }
+
+    /// Standalone arrays, including recursive traversal keys, only retain
+    /// their element types. Materialize the root path when visiting fields.
+    pub fn record_layouts(&self) -> Cow<'_, [crate::record::FieldDescriptor]> {
+        if let Repr::TypedBytes(data) = &self.0 {
+            if let ValueLayout::RecordArray(types) = &data.0 {
+                return Cow::Owned(vec![Self::array_descriptor(types.as_slice().into())]);
+            }
+        }
+        Cow::Borrowed(self.nested_records())
+    }
+
     pub fn record_array_types(&self) -> Option<&[SqlType]> {
         let Repr::TypedBytes(data) = &self.0 else { return None };
         match &data.0 {
             ValueLayout::RecordArray(types) => Some(types),
+            ValueLayout::ForwardedRecord(record) => crate::record::FieldDescriptor::array_at(&record.nested, &[]),
             _ => None,
         }
     }

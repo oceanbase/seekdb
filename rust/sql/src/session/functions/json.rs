@@ -15,6 +15,8 @@
 //! to_json uses type output for scalar values and the live row descriptor for records.
 use super::{text_arg, Calls, Diagnostic, ScalarValue, SqlState};
 use sql_types::{postgres::Array, Oid, SqlType};
+use std::borrow::Cow;
+use values::record::FieldDescriptor;
 
 fn quote(value: &str) -> error::Result<String> {
     serde_json::to_string(value).map_err(|_| sql_error::invalid_row())
@@ -115,6 +117,13 @@ impl Calls<'_> {
     }
 }
 
+fn json_type(access: Option<&super::Access<'_>>, oid: Oid) -> error::Result<SqlType> {
+    match oid.as_builtin() {
+        Some(ty) => Ok(ty.sql_type()),
+        None => Ok(access.ok_or_else(sql_error::unsupported)?.resolver()?.function_type(oid)?),
+    }
+}
+
 pub(in crate::session) fn json_value(
     access: Option<&super::Access<'_>>, clock: &crate::StatementClock, value: &ScalarValue, ty: Oid,
 ) -> error::Result<String> {
@@ -123,29 +132,14 @@ pub(in crate::session) fn json_value(
     }
     value.check_record_output().map_err(physical_expr::Error::from)?;
     let ty = if ty == Oid::ANYARRAY { value.array_type().unwrap_or(ty) } else { ty };
-    if !ty.is_builtin() {
-        if let Some(access) = access {
-            let resolver = access.resolver()?;
-            if let Some(array) = resolver.array_type(ty)? {
-                if array.enum_element().is_some() {
-                    let labels = array.enum_array_text(text_arg(value)?).ok_or_else(sql_error::invalid_row)?;
-                    return json_field(Some(access), clock, Oid::TEXT_ARRAY.sql_type(), &labels);
-                }
-                if let Some(storage) = array.domain_array_storage() {
-                    return json_field(Some(access), clock, storage.sql_type(), text_arg(value)?);
-                }
-            }
-            if resolver.is_enum(ty)? {
-                let declaration = resolver.resolve_type(ty, -1, Oid::INVALID)?;
-                return quote(value.view(&declaration).and_then(|v| v.named_enum_label()).map_err(|_| sql_error::invalid_row())?);
-            }
-        }
-    }
     if ty == Oid::RECORD {
         if let Some(layout) = value.record_type() {
-            return json_field(access, clock, layout.clone(), text_arg(value)?);
+            return json_field(access, clock, layout, text_arg(value)?, value.nested_records());
         }
     }
+    let declaration = json_type(access, ty)?;
+    let base = declaration.base_type();
+    let ty = base.oid();
     if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         use values::{Temporal, TimestampTimeZone};
         let micros = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -163,29 +157,97 @@ pub(in crate::session) fn json_value(
         if let Some(at) = text.find(' ') { text.replace_range(at..at + 1, "T"); }
         return quote(&text);
     }
-    let text = physical_expr::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
-        .map_err(|_| sql_error::invalid_row())?;
-    if let Some(layouts) = value.record_array_types().filter(|_| ty == Oid::RECORD_ARRAY) {
-        let array = Array::parse(&text, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
-        if array.elements.len() != layouts.len() { return Err(sql_error::invalid_row()); }
-        let fields = array.elements.iter().zip(layouts).map(|(item, layout)| {
-            match item {
-                Some(item) => json_field(access, clock, layout.clone(), item),
-                None => Ok("null".to_owned()),
-            }
-        }).collect::<error::Result<Vec<_>>>()?;
-        return Ok(format!("[{}]", fields.join(",")));
-    }
-    json_field(access, clock,
-        ty.as_builtin()
-            .map(Oid::sql_type)
-            .or_else(|| SqlType::opaque(ty, -1, Oid::INVALID))
-            .ok_or_else(sql_error::invalid_row)?,
-        &text,
-    )
+    let text = values::record::field_text(value, base).map_err(|_| sql_error::invalid_row())?;
+    json_field(access, clock, base, &text, &value.record_layouts())
 }
 
-fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: SqlType, text: &str) -> error::Result<String> {
+type Columns = [(String, SqlType)];
+
+fn json_columns<'a>(
+    access: Option<&super::Access<'_>>, ty: &'a SqlType,
+) -> error::Result<Option<Cow<'a, Columns>>> {
+    let ty = ty.base_type();
+    if let Some(fields) = ty.record_fields() {
+        return Ok(Some(Cow::Borrowed(fields)));
+    }
+    if ty.is_composite() {
+        let fields = access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.oid())?;
+        return Ok(Some(Cow::Owned(fields)));
+    }
+    Ok(None)
+}
+
+fn json_record(
+    access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
+    columns: &Columns, text: &str, nested: &[FieldDescriptor],
+) -> error::Result<String> {
+    let mut values = values::record::parse(text.as_bytes())
+        .map_err(|_| sql_error::invalid_row())?;
+    if columns.is_empty() && text == "()" {
+        values.clear();
+    }
+    if columns.len() != values.len() {
+        return Err(sql_error::invalid_row());
+    }
+    let fields = columns
+        .iter()
+        .zip(values)
+        .enumerate()
+        .map(|(index, ((name, ty), value))| {
+            let output = match value {
+                None => "null".to_owned(),
+                Some(bytes) => json_field(access, clock,
+                    ty,
+                    std::str::from_utf8(&bytes)
+                        .map_err(|_| sql_error::invalid_row())?,
+                    &FieldDescriptor::select(nested, &[index]),
+                )?,
+            };
+            Ok(format!("{}:{output}", quote(name)?))
+        })
+        .collect::<error::Result<Vec<_>>>()?;
+    Ok(format!("{{{}}}", fields.join(",")))
+}
+
+fn json_field(
+    access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: &SqlType,
+    text: &str, nested: &[FieldDescriptor],
+) -> error::Result<String> {
+    let ty = ty.base_type();
+    if let Some(oid) = ty.array_element_oid() {
+        let element = match ty.enum_element() {
+            Some(element) => element.clone(),
+            None => json_type(access, oid)?,
+        };
+        let storage = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
+        let items = Array::parse(text, storage).ok_or_else(sql_error::invalid_row)?;
+        let layouts = FieldDescriptor::array_at(nested, &[]).filter(|_| ty.oid() == Oid::RECORD_ARRAY);
+        if layouts.is_some_and(|types| types.len() != items.elements.len()) {
+            return Err(sql_error::invalid_row());
+        }
+        // A named array has one live descriptor for every element.
+        // Anonymous record[] can instead carry a distinct layout per value.
+        let columns = json_columns(access, &element)?;
+        let fields = items.elements.iter().enumerate().map(|(i, item)| {
+            let Some(value) = item else { return Ok("null".to_owned()) };
+            if let Some(columns) = &columns {
+                return json_record(access, clock, columns, value, &[]);
+            }
+            let Some(types) = layouts else {
+                return json_field(access, clock, &element, value, &[]);
+            };
+            json_field(access, clock, &types[i], value, &FieldDescriptor::select(nested, &[i]))
+        }).collect::<error::Result<Vec<_>>>()?;
+        // Dims are stored separately from the row-major element list.
+        // Fold successive axes inward first, retaining nested arrays.
+        let mut level = fields;
+        for axis in items.dimensions.iter().rev() {
+            let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
+            if width == 0 { return Ok("[]".to_owned()); }
+            level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
+        }
+        return Ok(level.pop().unwrap_or_else(|| "[]".to_owned()));
+    }
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
@@ -208,59 +270,11 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
             let micros = values::array::timestamp_micros(text).ok_or_else(sql_error::invalid_row)?;
             json_value(access, clock, &ScalarValue::bigint(micros), kind)
         }
-        Some(array) if array.array_element().is_some() => {
-            let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
-            let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
-            let fields = items
-                .elements
-                .iter()
-                .map(|v| match v {
-                    None => Ok("null".to_owned()),
-                    Some(value) => json_field(access, clock, element.sql_type(), value),
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            // Dims are stored separately from the row-major element list.
-            // Fold successive axes inward first, retaining nested arrays.
-            let mut level = fields;
-            for axis in items.dimensions.iter().rev() {
-                let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
-                if width == 0 { return Ok("[]".to_owned()); }
-                level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
-            }
-            Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
-        }
-        Some(_) => quote(text),
-        None => {
-            let columns = if let Some(fields) = ty.record_fields() {
-                fields.to_vec()
-            } else {
-                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.base_type().oid())?
-            };
-            let mut values = values::record::parse(text.as_bytes())
-                .map_err(|_| sql_error::invalid_row())?;
-            if columns.is_empty() && text == "()" {
-                values.clear();
-            }
-            if columns.len() != values.len() {
-                return Err(sql_error::invalid_row());
-            }
-            let fields = columns
-                .into_iter()
-                .zip(values)
-                .map(|((name, ty), value)| {
-                    let output = match value {
-                        None => "null".to_owned(),
-                        Some(bytes) => json_field(access, clock,
-                            ty,
-                            std::str::from_utf8(&bytes)
-                                .map_err(|_| sql_error::invalid_row())?,
-                        )?,
-                    };
-                    Ok(format!("{}:{output}", quote(&name)?))
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            Ok(format!("{{{}}}", fields.join(",")))
-        }
+        None => match json_columns(access, ty)? {
+            Some(columns) => json_record(access, clock, &columns, text, nested),
+            None => quote(text),
+        },
+        _ => quote(text),
     }
 }
 

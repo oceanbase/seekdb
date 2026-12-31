@@ -13,8 +13,38 @@
 // limitations under the License.
 
 //! Split a PostgreSQL record without losing quoted empty strings or escapes.
-use super::Error;
-use sql_types::{postgres::DateStyle, Oid};
+use super::{text_output::OutputError, Error, ScalarValue};
+use sql_types::{postgres::DateStyle, Oid, SqlType};
+use std::borrow::Cow;
+
+/// Record fields contain labels, whereas stored enums and enum arrays
+/// contain member identities. Convert once, before applying record quoting.
+pub fn field_text<'a>(value: &'a ScalarValue, ty: &'a SqlType) -> Result<Cow<'a, str>, OutputError> {
+    let ty = ty.base_type();
+    if ty.is_named_enum() {
+        return Ok(Cow::Borrowed(value.view(ty)?.named_enum_label()?));
+    }
+    if ty.enum_element().is_some() {
+        let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+        let raw = std::str::from_utf8(bytes).map_err(|_| OutputError::InvalidText)?;
+        return ty.enum_array_text(raw).map(Cow::Owned).ok_or(OutputError::InvalidText);
+    }
+    crate::text_output::type_output(value, ty.builtin().unwrap_or(Oid::TEXT)).map(Cow::Owned)
+}
+
+/// Reverse the label conversion when extracting a field for SQL evaluation.
+pub fn enum_field(ty: &SqlType, text: &str) -> Result<Option<ScalarValue>, Error> {
+    let ty = ty.base_type();
+    if let Some(members) = ty.enum_members() {
+        return ScalarValue::named_enum(ty, members.oid(text).ok_or(Error::InvalidRow)?).map(Some);
+    }
+    let Some(members) = ty.enum_array_members() else { return Ok(None) };
+    let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+    for item in array.elements.iter_mut().flatten() {
+        *item = members.oid(item).ok_or(Error::InvalidRow)?.0.to_string();
+    }
+    Ok(Some(ScalarValue::binary(array.to_string().into_bytes().into())))
+}
 
 /// Render canonical record fields only when session formatting can affect
 /// the result. SQL casts, variadic output and the wire share this path.
@@ -78,15 +108,61 @@ pub struct Descriptor {
     pub slots: std::sync::Arc<[Option<(String, sql_types::SqlType)>]>,
 }
 
-/// Original descriptor for a value nested under a sequence of ROW fields.
+/// Named rows have catalog slots. Anonymous record arrays instead carry
+/// a concrete declaration for each element, which can differ within an array.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldLayout {
+    Row(Descriptor),
+    Array(std::sync::Arc<[SqlType]>),
+}
+
+/// Original descriptor under ROW fields or row-major array elements.
 /// Two fields can refer to different versions of the same named row type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDescriptor {
     pub path: Vec<usize>,
-    pub descriptor: Descriptor,
+    pub layout: FieldLayout,
     /// A non-NULL child failed its version check. The record may still
     /// be forwarded or tested for NULL until a consumer requests output.
     pub version_mismatch: bool,
+}
+
+impl FieldDescriptor {
+    pub fn row(&self) -> Option<&Descriptor> {
+        match &self.layout {
+            FieldLayout::Row(row) => Some(row),
+            FieldLayout::Array(_) => None,
+        }
+    }
+
+    pub fn array(&self) -> Option<&[SqlType]> {
+        match &self.layout {
+            FieldLayout::Array(types) => Some(types),
+            FieldLayout::Row(_) => None,
+        }
+    }
+
+    pub fn array_at<'a>(fields: &'a [Self], path: &[usize]) -> Option<&'a [SqlType]> {
+        fields.iter().filter(|field| field.path == path).find_map(Self::array)
+    }
+
+    pub fn under(&self, slot: usize) -> Self {
+        let path = std::iter::once(slot).chain(self.path.iter().copied()).collect();
+        Self { path, layout: self.layout.clone(), version_mismatch: self.version_mismatch }
+    }
+
+    // A saved catalog layout applies to its whole subtree. Array element
+    // declarations belong only to the array at the exact path.
+    pub fn select(fields: &[Self], prefix: &[usize]) -> Vec<Self> {
+        fields.iter().filter_map(|field| {
+            let path = match field.path.strip_prefix(prefix) {
+                Some(tail) => tail.to_vec(),
+                None if field.row().is_some() && prefix.starts_with(&field.path) => Vec::new(),
+                None => return None,
+            };
+            Some(Self { path, layout: field.layout.clone(), version_mismatch: field.version_mismatch })
+        }).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

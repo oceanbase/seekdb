@@ -568,6 +568,75 @@ END $$//
 --delimiter ;
 DROP TYPE vr_json_item;
 
+-- A record parameter keeps its descriptor when read through a field.
+CREATE TYPE vr_json_part AS (n int);
+CREATE TYPE vr_json_group AS (part vr_json_part);
+--delimiter //
+DO $$
+DECLARE x record; r record; y record; z record; a vr_json_group[];
+BEGIN
+  SELECT ROW(7)::vr_json_part AS item INTO x;
+  r := (SELECT ROW(x));
+  RAISE NOTICE 'field % %', row_to_json(x), row_to_json(r.f1);
+  SELECT ROW(7)::vr_json_part AS item, ARRAY[ROW(8)::vr_json_part, NULL] AS items INTO x;
+  RAISE NOTICE 'array %', row_to_json(x);
+  a := ARRAY[ROW(ROW(3)::vr_json_part)];
+  SELECT a AS batch INTO y;
+  RAISE NOTICE 'assigned %', row_to_json(y);
+  SELECT ROW(9)::vr_json_part AS item,
+         ARRAY[ROW(ROW(10)::vr_json_part, 1), ROW(NULL::vr_json_part, 2)] AS batch INTO y;
+  RAISE NOTICE 'wrapped % %', row_to_json(y), to_json((ROW(y.batch)).f1);
+  y := (SELECT ROW(y));
+  SELECT ARRAY[[ROW(ARRAY[ROW(ROW(12)::vr_json_part)])],
+               [ROW(ARRAY[ROW(NULL::vr_json_part)])]] AS grid INTO z;
+  z := (SELECT ROW(z));
+  ALTER TYPE vr_json_part ADD ATTRIBUTE tag text;
+  RAISE NOTICE 'grid %', row_to_json(z.f1);
+  RAISE NOTICE 'field added %', row_to_json(r.f1);
+  RAISE NOTICE 'array added %', row_to_json(x);
+  RAISE NOTICE 'wrapped added %', row_to_json(y.f1);
+  SELECT ARRAY[[ROW(9, 'kept')::vr_json_part, NULL],
+               [ROW(10, NULL)::vr_json_part, ROW(11, 'last')::vr_json_part]] AS items INTO x;
+  ALTER TYPE vr_json_part DROP ATTRIBUTE n;
+  RAISE NOTICE 'array dropped %', row_to_json(x);
+  RAISE NOTICE 'elements % %', to_json(x.items), to_jsonb(x.items);
+  SELECT 1 AS k, x.items AS items INTO y;
+  SELECT 2 AS k, x.items AS items INTO r;
+  ALTER TYPE vr_json_part ALTER ATTRIBUTE tag TYPE int;
+  ASSERT y <> r;
+  BEGIN
+    PERFORM row_to_json(x);
+    RAISE EXCEPTION 'expected JSON to check the old array elements';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+END $$//
+--delimiter ;
+DROP TYPE vr_json_group, vr_json_part;
+
+-- Non-composite fields use the same JSON representations at either depth.
+CREATE TYPE vr_json_mood AS ENUM ('ok', 'a,b', '42');
+CREATE DOMAIN vr_json_qty AS int CHECK (VALUE > 0);
+CREATE TYPE vr_json_span AS RANGE (subtype = int);
+CREATE TYPE vr_json_detail AS (mood vr_json_mood, qty vr_json_qty, span vr_json_span);
+--delimiter //
+DO $$
+DECLARE x record; r record;
+BEGIN
+  SELECT ROW('a,b', 6, vr_json_span(1, 5))::vr_json_detail AS item,
+         'ok'::vr_json_mood AS mood, 5::vr_json_qty AS qty, vr_json_span(2, 8) AS span,
+         ARRAY['42', NULL, 'a,b']::vr_json_mood[] AS moods INTO x;
+  RAISE NOTICE 'typed %', row_to_json(x);
+  r := (SELECT ROW(x));
+  RAISE NOTICE 'typed field %', row_to_json(r.f1);
+  RAISE NOTICE 'range field %', to_json((ROW(x.span)).f1);
+END $$//
+--delimiter ;
+DROP TYPE vr_json_detail;
+DROP TYPE vr_json_span;
+DROP DOMAIN vr_json_qty;
+DROP TYPE vr_json_mood;
+
 CREATE TYPE vr_prep AS (i int);
 CREATE TYPE vr_prep_h AS (v vr_prep);
 CREATE DOMAIN vr_prep_d AS vr_prep;

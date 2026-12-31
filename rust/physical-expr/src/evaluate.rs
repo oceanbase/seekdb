@@ -841,6 +841,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
             PhysicalExprKind::Array { inputs, element } => {
+                let target = self.result_type().oid();
+                let mut layouts = (target == Oid::RECORD_ARRAY).then(|| Vec::with_capacity(inputs.len()));
+                let mut nested = Vec::new();
                 if element.is_true_array() {
                     use sql_types::postgres::{Array, ArrayDimension};
                     let mut elements = Vec::new();
@@ -858,13 +861,31 @@ impl PhysicalExpr {
                                 "multidimensional arrays must have array expressions with matching dimensions",
                             ))));
                         }
+                        if let Some(layouts) = &mut layouts {
+                            // Flatten descriptors in the same row-major order
+                            // as the data, shifting each subarray's child paths.
+                            if let Some(types) = value.record_array_types() {
+                                layouts.extend_from_slice(types);
+                            } else {
+                                layouts.resize(elements.len() + part.elements.len(), Oid::RECORD.sql_type());
+                            }
+                            for field in value.nested_records().iter().filter(|f| !f.path.is_empty()) {
+                                let mut field = field.clone();
+                                field.path[0] += elements.len();
+                                nested.push(field);
+                            }
+                        }
                         elements.extend(part.elements);
                     }
                     if dimensions.len() >= Array::MAX_DIMENSIONS { return Err(Error::ProgramLimit); }
                     if !elements.is_empty() {
                         dimensions.insert(0, ArrayDimension { lower: 1, len: inputs.len() as i32 });
                     }
-                    return Ok(postgres::text(Array { dimensions, elements }.to_string()));
+                    let text = Array { dimensions, elements }.to_string();
+                    if let Some(layouts) = layouts {
+                        return Ok(ScalarValue::nested_record_array(text.into_bytes().into(), layouts, nested));
+                    }
+                    return Ok(postgres::text(text));
                 }
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr).map_err(|error| {
@@ -879,6 +900,11 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
+                    if let Some(layouts) = &mut layouts {
+                        let index = layouts.len();
+                        layouts.push(value.record_type().unwrap_or_else(|| expr.result_type()).clone());
+                        nested.extend(value.nested_records().iter().map(|field| field.under(index)));
+                    }
                     if value.is_null() {
                         return Ok(None);
                     }
@@ -888,7 +914,6 @@ impl PhysicalExpr {
                     }
                     postgres::array_item_text(&value, *element).map(Some)
                 }).collect::<Result<Vec<_>, _>>()?;
-                let target = self.result_type().oid();
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                     if elements.is_empty() || elements.iter().any(Option::is_none) {
                         return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
@@ -899,9 +924,8 @@ impl PhysicalExpr {
                     return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
                 }
                 let text = sql_types::postgres::Array::vector(1, elements).to_string();
-                if target == Oid::RECORD_ARRAY {
-                    let layouts = inputs.iter().map(|expr| expr.result_type().clone()).collect();
-                    return Ok(ScalarValue::record_array(text.into_bytes().into(), layouts));
+                if let Some(layouts) = layouts {
+                    return Ok(ScalarValue::nested_record_array(text.into_bytes().into(), layouts, nested));
                 }
                 Ok(postgres::text(text))
             }

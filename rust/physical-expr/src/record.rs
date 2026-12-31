@@ -16,6 +16,7 @@
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
 use super::{postgres, Error, ScalarValue};
 use sql_types::{postgres::Comparison, Oid, SqlType};
+use values::record::FieldDescriptor;
 
 pub fn check_stored(bytes: &[u8]) -> Result<(), Error> {
     if let Some(change) = values::record::LayoutChange::read(bytes) {
@@ -55,24 +56,14 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     if ty.record_element().is_some() || ty.oid() == Oid::RECORD_ARRAY {
         return Ok(postgres::text(s));
     }
-    if ty.oid() == Oid::RECORD {
+    if ty.oid() == Oid::RECORD || ty.is_composite() {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));
     }
-    if let Some(members) = ty.enum_array_members() {
-        // Record fields carry labels. Restore member IDs for array operations.
-        let mut array = sql_types::postgres::Array::parse(&s, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)?;
-        for item in array.elements.iter_mut().flatten() {
-            *item = members.oid(item).ok_or(Error::InvalidText)?.0.to_string();
-        }
-        return Ok(postgres::text(array.to_string()));
-    }
-    if let Some(members) = ty.enum_members() {
-        let oid = members.oid(&s).ok_or(Error::InvalidText)?;
-        return Ok(ScalarValue::named_enum(ty, oid)?);
+    if let Some(value) = values::record::enum_field(ty, &s).map_err(|_| Error::InvalidText)? {
+        return Ok(value);
     }
     let Some(target) = ty.builtin() else {
-        parse(s.as_bytes())?;
         return Ok(postgres::text(s));
     };
     if matches!(target, Oid::VARCHAR | Oid::BPCHAR)
@@ -105,7 +96,7 @@ impl ComparisonLayouts<'_> {
 
     fn check(&self, ty: &SqlType) -> Result<(), Error> {
         let ty = ty.base_type();
-        if !ty.is_composite() && ty.record_element().is_none() {
+        if !ty.is_composite() && ty.record_element().is_none() && ty.oid() != Oid::RECORD_ARRAY {
             return Ok(());
         }
         if self.left.iter().chain(self.right).any(|field| {
@@ -187,22 +178,11 @@ fn decode_field(
 ) -> Result<ScalarValue, Error> {
     let base = ty.base_type();
     if bytes.is_none() || parent.nested_records().is_empty()
-        || !(base.oid() == Oid::RECORD || base.is_composite() || base.record_element().is_some())
+        || !(matches!(base.oid(), Oid::RECORD | Oid::RECORD_ARRAY) || base.is_composite() || base.record_element().is_some())
     {
         return decode(bytes, ty);
     }
-    let nested = parent.nested_records().iter().filter_map(|field| {
-        let path = match field.path.split_first() {
-            Some((&index, tail)) if index == slot => tail.to_vec(),
-            Some(_) => return None,
-            None => Vec::new(),
-        };
-        Some(values::record::FieldDescriptor {
-            path,
-            descriptor: field.descriptor.clone(),
-            version_mismatch: field.version_mismatch,
-        })
-    }).collect::<Vec<_>>();
+    let nested = FieldDescriptor::select(parent.nested_records(), &[slot]);
     let value = decode(bytes, ty)?;
     if nested.is_empty() {
         Ok(value)
@@ -379,29 +359,10 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         if v.is_null() {
             continue;
         }
-        let ty = ty.base_type();
         // Constructing an enclosing row only forwards its fields.
-        for field in v.nested_records() {
-            let mut path = Vec::with_capacity(field.path.len() + 1);
-            path.push(i);
-            path.extend_from_slice(&field.path);
-            nested.push(values::record::FieldDescriptor {
-                path,
-                descriptor: field.descriptor.clone(),
-                version_mismatch: field.version_mismatch,
-            });
-        }
-        if ty.is_named_enum() {
-            values::record::append(&mut result, v.view(ty)?.named_enum_label()?.as_bytes());
-        } else if ty.enum_element().is_some() {
-            let raw = std::str::from_utf8(v.as_bytes()?.ok_or(Error::TypeMismatch)?)
-                .map_err(|_| Error::InvalidText)?;
-            let labels = ty.enum_array_text(raw).ok_or(Error::InvalidText)?;
-            values::record::append(&mut result, labels.as_bytes());
-        } else {
-            let text = postgres::type_output(v, ty.builtin().unwrap_or(Oid::TEXT))?;
-            values::record::append(&mut result, text.as_bytes());
-        }
+        nested.extend(v.record_layouts().iter().map(|field| field.under(i)));
+        let text = values::record::field_text(v, ty).map_err(sql_function::FunctionError::from)?;
+        values::record::append(&mut result, text.as_bytes());
     }
     result.push(b')');
     let row = postgres::text(String::from_utf8(result).map_err(|_| Error::InvalidText)?);

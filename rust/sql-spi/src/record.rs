@@ -61,10 +61,10 @@ impl RecordLayouts {
             .map(|(&oid, slots)| values::record::FieldDescriptor {
                 path: Vec::new(),
                 version_mismatch,
-                descriptor: values::record::Descriptor {
+                layout: values::record::FieldLayout::Row(values::record::Descriptor {
                     oid,
                     slots: slots.as_slice().into(),
-                },
+                }),
             })
             .collect()
     }

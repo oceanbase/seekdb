@@ -179,19 +179,9 @@ impl Parameters for Locals<'_, '_> {
             }
         }
         let value = match value {
-            Datum::Row(..) | Datum::Named(..) if field.is_none() => {
-                // The JSON serializer gets only the record OID from the call.
-                // Keep anonymous field names and types on the value too.
-                frame.composite_parameter(slot)?
-                    .with_record_type(&ty)
-                    .map_err(|_| sql_error::invalid_row())?
-            }
-            Datum::Named(..) | Datum::Row(..) | Datum::Container(Oid::RECORD, ..) => {
-                value.parameter_value(self.host.types(), ty.oid())?
-            }
-            Datum::Container(_, scalar, layouts) => {
-                layouts.validate(|oid| self.host.types().composite_slots(oid))?;
-                scalar.clone()
+            Datum::Named(..) if field.is_none() => frame.composite_parameter(slot)?,
+            Datum::Named(..) | Datum::Row(..) | Datum::Container(..) => {
+                value.parameter_value(self.host.types(), &ty)?
             }
             _ => value.scalar()?,
         };
