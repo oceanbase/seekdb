@@ -1,0 +1,17 @@
+--disable_query_log
+SELECT jsonb_path_query('[1,2,3]','$[*]?(@ > $min)', '{"min":1}') AS v,
+       generate_series(1,3) AS i;
+SELECT v FROM jsonb_path_query_tz('{"a":[{"p":1},{"p":2},{"p":4}]}', '$.a[*]?(@.p > $min).p', '{"min":1}') p(v);
+SELECT v FROM jsonb_path_query('[{"a":1},{},{"a":2}]', 'strict $[*].a', '{}', true) p(v);
+--error 2203A
+SELECT v FROM jsonb_path_query('[{"a":1},{},{"a":2}]', 'strict $[*].a') p(v) LIMIT 1;
+--error 42704
+SELECT jsonb_path_query('[1,2]', '$[*]?(@ == 1 || @ == $missing)') LIMIT 1;
+--error 22023
+SELECT jsonb_path_query('[]', '$[*]', 'null'::jsonb);
+SELECT count(*) AS n FROM jsonb_path_query(NULL::jsonb, '$[*]');
+SELECT count(*) AS n FROM jsonb_path_query('[1,2,3]', '$[*]', '{}'::jsonb, NULL::boolean);
+SELECT i, v FROM (VALUES (1, '[2,3]'::jsonb),(2, '[]'::jsonb),(3, '[4,5]'::jsonb)) AS t(i,d)
+ LEFT JOIN LATERAL jsonb_path_query(d, '$[*]?(@ > $min)', jsonb_build_object('min', i)) AS p(v) ON true ORDER BY i,v;
+SELECT jsonb_path_query('[0,1,2,3]', '$[3,1,1,0]') AS v;
+SELECT jsonb_path_query('[null,false,{},[]]', '$[*]') IS NULL AS sql_null;

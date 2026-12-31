@@ -908,15 +908,17 @@ impl<'m, S> Prepared<'m, S> {
                 let mut reserved = memory.reserve();
                 // A correlated scan belongs to this probe. Keep its input
                 // slots alive across pulls, without caching the expanded rows.
-                if let ([member], false, [None]) = (functions.as_ref(), *ordinality, saved.as_slice()) {
+                if let ([member], false, [None]) = (functions, *ordinality, saved.as_slice()) {
                     let context = EvalContext { outer: Some(&left), ..eval };
-                    if let Some(mut table) = member.expression.stream_json_table(parameters, context)? {
+                    if let Some(mut stream) = member.expression.stream_json_rows(
+                        &left, parameters, context, &mut |bytes| reserved.grow(bytes).is_ok(),
+                    )? {
                         let slots = left.into_owned();
                         reserved.grow(size_of_val(slots.as_slice()))
                             .map_err(|_| physical_expr::Error::SpillMemory)?;
                         let rows = std::iter::from_fn(move || {
                             let context = EvalContext { outer: Some(&slots), ..eval };
-                            table.next_row(parameters, context).transpose()
+                            stream.next_row(parameters, context).transpose()
                         });
                         return Ok(Rows::Generated(layout, Box::new(rows), None, reserved));
                     }

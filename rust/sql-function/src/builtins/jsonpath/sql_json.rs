@@ -380,7 +380,7 @@ impl JsonDocuments {
         if input.is_null() {
             return Ok(Self(Source::Matches(Vec::new().into_iter())));
         }
-        if let Some(scan) = scan::Scan::open(input, strict, ctx)? {
+        if let Some(scan) = scan::Scan::open(input, strict, true, ctx)? {
             return Ok(Self(Source::Scan(scan)));
         }
         let mut rows = Vec::new();
@@ -413,6 +413,52 @@ impl JsonDocuments {
         match &mut self.0 {
             Source::Matches(rows) => Ok(rows.next()),
             Source::Scan(scan) => scan.next(vars, ctx),
+        }
+    }
+}
+
+/// Own arguments across fetches. Borrow statement services again on each
+/// pull so a suspended statement never stores the caller's context.
+pub struct JsonPathRows(PathRows);
+
+enum PathRows {
+    Scan(scan::Scan, JsonVariables),
+    Buffered(SetRows),
+}
+
+impl JsonPathRows {
+    pub fn open(
+        args: &[ScalarValue],
+        tz: bool,
+        ctx: FunctionContext<'_>,
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Self> {
+        if args.iter().any(ScalarValue::is_null) {
+            return Ok(Self(PathRows::Buffered(Box::new(std::iter::empty()))));
+        }
+        let (doc, path, vars, silent) = match args {
+            [doc, path] => (doc, path, JsonVariables::default(), true),
+            [doc, path, vars, silent] => (
+                doc,
+                path,
+                JsonVariables::packed(vars.clone()),
+                silent.as_i64()? == Some(1),
+            ),
+            _ => return Err(Error::InvalidProgram),
+        };
+        let rows = match scan::Scan::open(vars.input(doc, path), !silent, tz, ctx)? {
+            Some(scan) => PathRows::Scan(scan, vars),
+            // Preserve the SRF's partial results for silent strict paths.
+            // JSON_TABLE has a different EMPTY ON ERROR contract.
+            None => PathRows::Buffered(jsonb_path_rows(args, tz, ctx, reserve)?),
+        };
+        Ok(Self(rows))
+    }
+
+    pub fn next_row(&mut self, ctx: FunctionContext<'_>) -> Result<Option<Vec<ScalarValue>>> {
+        match &mut self.0 {
+            PathRows::Scan(scan, vars) => Ok(scan.next(vars, ctx)?.map(|value| vec![value])),
+            PathRows::Buffered(rows) => rows.next().transpose(),
         }
     }
 }

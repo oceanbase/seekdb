@@ -59,3 +59,93 @@ fn range_bounds_and_nested_filters_inherit_the_current_item() {
     assert!(!immutable_json_path(b"$.timestamp_tz()", variable));
     assert!(!immutable_json_path(b"$[", variable));
 }
+
+use sql_function::{
+    with_standalone_context, ExecutionControl, ExecutionInterruption, FunctionContext,
+    FunctionError, JsonPathRows,
+};
+use std::cell::Cell;
+use values::ScalarValue;
+
+struct Limited(Cell<bool>);
+
+impl ExecutionControl for Limited {
+    fn memory_budget_bytes(&self) -> usize {
+        4096
+    }
+
+    fn check(&self) -> Result<(), FunctionError> {
+        if self.0.get() {
+            return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled));
+        }
+        Ok(())
+    }
+}
+
+fn query_arguments() -> [ScalarValue; 4] {
+    let document = format!(
+        r#"{{"items":[{}]}}"#,
+        "0,1,2,".repeat(4096).trim_end_matches(',')
+    );
+    [
+        ScalarValue::from_json_storage(
+            Oid::JSONB,
+            json::postgres::jsonb::encode(&document).unwrap(),
+        )
+        .unwrap(),
+        ScalarValue::from_json_storage(
+            Oid::JSONPATH,
+            json::postgres::jsonpath::parse("$.items[*]?(@ > $min)").unwrap(),
+        )
+        .unwrap(),
+        ScalarValue::from_json_storage(
+            Oid::JSONB,
+            json::postgres::jsonb::encode(r#"{"min":0}"#).unwrap(),
+        )
+        .unwrap(),
+        ScalarValue::boolean(true),
+    ]
+}
+
+#[test]
+fn filtered_path_resumes_with_a_budget_smaller_than_the_result_set() {
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let mut rows = JsonPathRows::open(&query_arguments(), false, ctx, &mut |_| false).unwrap();
+        for _ in 0..4096 {
+            for expected in [b"1", b"2"] {
+                let row = rows.next_row(ctx).unwrap().unwrap();
+                assert_eq!(row[0].as_bytes().unwrap().unwrap(), expected);
+            }
+        }
+        assert!(rows.next_row(ctx).unwrap().is_none());
+    });
+}
+
+#[test]
+fn silent_path_propagates_cancellation_between_pulls() {
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let mut rows = JsonPathRows::open(&query_arguments(), true, ctx, &mut |_| false).unwrap();
+        assert_eq!(
+            rows.next_row(ctx).unwrap().unwrap()[0]
+                .as_bytes()
+                .unwrap()
+                .unwrap(),
+            b"1"
+        );
+        limit.0.set(true);
+        assert!(matches!(
+            rows.next_row(ctx),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        ));
+    });
+}

@@ -209,7 +209,7 @@ impl FilterState {
 
 pub(super) enum FunctionRows {
     Set(physical_expr::SetRows, Reservation),
-    Json(Box<physical_expr::JsonTableRows>),
+    Json(Box<physical_expr::JsonRows>, Reservation),
 }
 
 pub(super) enum OperatorState<E> {
@@ -989,14 +989,16 @@ impl<
                 },
             ) => {
                 if source.is_none() {
+                    let mut charge = memory.reserve();
                     let cursor = match functions.as_slice() {
-                        [member] if !*ordinality => member.expression.stream_json_table(params, eval)?,
+                        [member] if !*ordinality => member.expression.stream_json_rows(
+                            eval.outer.unwrap_or_default(), params, eval, &mut |bytes| charge.grow(bytes).is_ok(),
+                        )?,
                         _ => None,
                     };
                     if let Some(cursor) = cursor {
-                        *source = Some(FunctionRows::Json(Box::new(cursor)));
+                        *source = Some(FunctionRows::Json(Box::new(cursor), charge));
                     } else {
-                        let mut charge = memory.reserve();
                         let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
                         *source = Some(FunctionRows::Set(rows, charge));
                     }
@@ -1006,7 +1008,7 @@ impl<
                     check()?;
                     Ok(match rows {
                         FunctionRows::Set(rows, _charge) => rows.next().transpose()?,
-                        FunctionRows::Json(cursor) => cursor.next_row(params, eval)?,
+                        FunctionRows::Json(cursor, _charge) => cursor.next_row(params, eval)?,
                     })
                 })
                 .next_batch(max)

@@ -58,7 +58,7 @@ fn operation(column: &PhysicalExpr) -> Result<(Options, &[Expr]), Error> {
 
 /// An open scan retains only its path cursors and the current ancestor
 /// values. Statement services are borrowed anew for every pull.
-pub struct JsonTableRows {
+pub(crate) struct JsonTableRows {
     layout: sql_types::SqlType,
     vars: sql_function::JsonVariables,
     frames: Vec<Frame>,
@@ -85,7 +85,7 @@ fn requires_completion(expr: &PhysicalExpr) -> bool {
 }
 
 impl PhysicalExpr {
-    pub fn stream_json_table(
+    pub(super) fn stream_json_table(
         &self,
         params: &[ScalarValue],
         ctx: EvalContext<'_>,

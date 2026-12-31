@@ -295,7 +295,63 @@ pub(super) fn scalar<'a>(
 }
 
 mod table;
-pub use table::JsonTableRows;
+pub struct JsonRows(Source);
+
+enum Source {
+    Table(table::JsonTableRows),
+    Query(sql_function::JsonPathRows),
+}
+
+impl JsonRows {
+    pub fn next_row(
+        &mut self,
+        params: &[ScalarValue],
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<Row>, Error> {
+        match &mut self.0 {
+            Source::Table(rows) => rows.next_row(params, ctx),
+            Source::Query(rows) => Ok(rows.next_row(ctx.functions)?),
+        }
+    }
+}
+
+impl PhysicalExpr {
+    pub fn stream_json_rows(
+        &self,
+        inputs: &[ScalarValue],
+        params: &[ScalarValue],
+        ctx: EvalContext<'_>,
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Option<JsonRows>, Error> {
+        let (function, arguments) = match self.kind() {
+            PhysicalExprKind::Call {
+                function,
+                arguments,
+                ..
+            } => (function.row_function(), arguments.as_ref()),
+            PhysicalExprKind::SessionCall {
+                function,
+                arguments,
+                ..
+            } => (Some(*function), arguments.as_slice()),
+            _ => return Ok(None),
+        };
+        match function {
+            Some(SessionFunction::JsonbPathQuery { tz }) => {
+                let args = arguments
+                    .iter()
+                    .map(|arg| arg.evaluate_with_values(inputs, params, ctx))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let rows = sql_function::JsonPathRows::open(&args, tz, ctx.functions, reserve)?;
+                Ok(Some(JsonRows(Source::Query(rows))))
+            }
+            Some(SessionFunction::SqlJson(_)) => Ok(self
+                .stream_json_table(params, ctx)?
+                .map(|table| JsonRows(Source::Table(table)))),
+            _ => Ok(None),
+        }
+    }
+}
 
 fn construct<'a>(
     opt: Options,

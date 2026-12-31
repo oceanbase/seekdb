@@ -559,15 +559,17 @@ fn instantiate_node<R: StatementReader>(
             })
         }
         Operator::FunctionScan { input, functions, ordinality, .. } => {
+            let mut reserved = memory.reserve();
             if let (None, [member], false) = (input, functions.as_slice(), *ordinality) {
-                if let Some(mut rows) = member.expression.stream_json_table(params, eval)? {
+                if let Some(mut rows) = member.expression.stream_json_rows(
+                    eval.outer.unwrap_or_default(), params, eval, &mut |bytes| reserved.grow(bytes).is_ok(),
+                )? {
                     return send_rows(Scan(|| {
                         check()?;
                         Ok(rows.next_row(params, eval)?)
                     }), run);
                 }
             }
-            let mut reserved = memory.reserve();
             let mut rows = if let Some(input) = input {
                 let mut result = None;
                 instantiate(input, inputs, reader, control, eval, memory, &mut |child| {

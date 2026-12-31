@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resume a JSON_TABLE path at the next sibling. Only branching steps
+//! Resume a JSON path at the next sibling. Only branching steps
 //! need a frame. All positions refer to the two immutable input images.
 use super::*;
 use pg::{jsonb::Position, jsonpath::program::StepPosition};
@@ -22,6 +22,7 @@ pub(super) struct Scan {
     path: ScalarValue,
     branches: Vec<Branch>,
     started: bool,
+    tz: bool,
 }
 
 struct Branch {
@@ -48,7 +49,16 @@ fn bound(expr: Node<'_>, input: JsonPathInput<'_>, depth: usize) -> Result<bool>
     let child = |node| bound(node, input, depth + 1);
     Ok(match expr.read().map_err(invalid)? {
         Op::Root | Op::Current | Op::Literal(_) | Op::Last => true,
-        Op::Variable(name) => input.passing.iter().any(|(key, _)| key == name),
+        Op::Variable(name) => {
+            if let Some(bytes) = input.vars.and_then(|v| v.packed_json(Oid::JSONB)) {
+                Document::root(bytes)
+                    .and_then(|node| node.get(pg::Subscript::Field(name)))
+                    .map_err(invalid)?
+                    .is_some()
+            } else {
+                input.passing.iter().any(|(key, _)| key == name)
+            }
+        }
         Op::Unary(_, arg) | Op::Regex(arg, ..) => child(arg)?,
         Op::Binary(_, left, right) => child(left)? && child(right)?,
         Op::Chain(base, mut steps) => {
@@ -76,6 +86,7 @@ impl Scan {
     pub(super) fn open(
         input: JsonPathInput<'_>,
         strict: bool,
+        tz: bool,
         ctx: FunctionContext<'_>,
     ) -> Result<Option<Self>> {
         let code = input.path.json_storage(Oid::JSONPATH)?;
@@ -120,6 +131,7 @@ impl Scan {
             path: packed(input.path, Oid::JSONPATH, code)?,
             branches: Vec::new(),
             started: false,
+            tz,
         }))
     }
 
@@ -157,7 +169,7 @@ impl Scan {
             data,
             variables.as_deref(),
             &vars.arguments,
-            true,
+            self.tz,
             budget,
         )?;
         let mut held = exec.reserve(self.branches.capacity() * size_of::<Branch>())?;
