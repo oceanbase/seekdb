@@ -126,6 +126,57 @@ def check_binary(db):
     assert db.execute("SELECT 1").fetchone() == (1,)
     db.execute("RESET client_encoding")
 
+    # UUIDs travel as 16 raw octets regardless of client_encoding.
+    nil, mixed, full = bytes(16), bytes.fromhex("00112233445566778899aabbccddeeff"), b"\xff" * 16
+    trailer = struct.pack("!h", -1)
+
+    def uuid_row(k, v):
+        return struct.pack("!hii", 2, 4, k) + (struct.pack("!i", -1) if v is None else struct.pack("!i", len(v)) + v)
+
+    ids = header + uuid_row(1, nil) + uuid_row(2, None) + uuid_row(3, mixed) + uuid_row(4, full) + trailer
+    db.execute("CREATE TEMP TABLE uuid_rows (k int, v uuid)")
+    db.execute("SET client_encoding='LATIN1'")
+    assert send(db, "COPY uuid_rows FROM STDIN (FORMAT binary)", *(ids[i:i + 1] for i in range(len(ids)))) == 4
+    for encoding in ("LATIN1", "UTF8"):
+        db.execute(f"SET client_encoding='{encoding}'")
+        assert read(db, "COPY BINARY uuid_rows TO STDOUT", 4) == ids
+        assert read(db, "COPY (SELECT k, v FROM uuid_rows ORDER BY k) TO STDOUT (FORMAT binary)", 4) == ids
+    db.execute("RESET client_encoding")
+    assert db.execute("SELECT k, v::text FROM uuid_rows ORDER BY k").fetchall() == [
+        (1, "00000000-0000-0000-0000-000000000000"), (2, None),
+        (3, "00112233-4455-6677-8899-aabbccddeeff"), (4, "ffffffff-ffff-ffff-ffff-ffffffffffff")]
+    literal = bytes.fromhex("a1b2c3d4e5f6470889abcdef01234567")
+
+    # A wrong length fails the whole COPY; the valid and NULL rows before it never appear.
+    db.execute("CREATE TEMP TABLE uuid_keys (k int PRIMARY KEY, v uuid)")
+    load = "COPY uuid_keys FROM STDIN (FORMAT binary)"
+    assert send(db, load, header + uuid_row(1, mixed) + trailer) == 1
+    kept = [(1, "00112233-4455-6677-8899-aabbccddeeff")]
+    for size, state in ((0, "08P01"), (15, "08P01"), (17, "22P03"), (36, "22P03")):
+        bad = bytes(size) if size != 36 else kept[0][1].encode()
+        rejected(db, load, header + uuid_row(2, full) + uuid_row(3, None) + uuid_row(4, bad) + trailer, state)
+        assert db.execute("SELECT k, v::text FROM uuid_keys ORDER BY k").fetchall() == kept, size
+    db.execute("BEGIN")
+    assert send(db, load, header + uuid_row(2, nil) + trailer) == 1
+    db.execute("SAVEPOINT before_bad")
+    rejected(db, load, header + uuid_row(3, full) + uuid_row(4, bytes(17)) + trailer, "22P03")
+    db.execute("ROLLBACK TO before_bad; COMMIT")
+    assert db.execute("SELECT k FROM uuid_keys ORDER BY k").fetchall() == [(1,), (2,)]
+
+    # Copied UUID keys feed the primary key and domain checks; either violation undoes the whole COPY.
+    db.execute("CREATE DOMAIN present_uuid AS uuid CHECK (VALUE <> '00000000-0000-0000-0000-000000000000')")
+    db.execute("CREATE TEMP TABLE uuid_ids (id present_uuid PRIMARY KEY, k int)")
+
+    def id_row(v, k):
+        return struct.pack("!hi", 2, 16) + v + struct.pack("!ii", 4, k)
+
+    load = "COPY uuid_ids FROM STDIN (FORMAT binary)"
+    assert send(db, load, header + id_row(mixed, 1) + id_row(full, 2) + trailer) == 2
+    for v, state in ((mixed, "23505"), (nil, "23514")):
+        rejected(db, load, header + id_row(literal, 3) + id_row(v, 4) + trailer, state)
+    assert db.execute("SELECT k FROM uuid_ids WHERE id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'").fetchall() == [(2,)]
+    assert db.execute("SELECT k FROM uuid_ids ORDER BY k").fetchall() == [(1,), (2,)]
+
 
 def check_defaults(db):
     db.execute("CREATE TEMP TABLE markers (i int, v text DEFAULT 'fallback', w int DEFAULT 7)")
