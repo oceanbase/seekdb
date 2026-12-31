@@ -296,7 +296,9 @@ impl TabletStore {
         &self, payload: &[u8], commit: u64, last: bool, source: RunSource,
     ) -> Result<(), Error> {
         let (base, payload) = backfill_log::Baseline::decode(payload, commit)?;
-        let rows = backfill_log::decode_rows(payload)?;
+        let decoded = storage::sstable::run::unpack(payload, backfill_log::MAX_BYTES - base.encode().len())
+            .map_err(|_| Error::InvalidExport)?;
+        let rows = backfill_log::decode_rows(&decoded)?;
         let _guard = self.lock_publisher(base.tablet)?;
         let old = self.pin(base.tablet)?;
         if old.backfill.and_then(Backfill::baseline) == Some(base.version) {

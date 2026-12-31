@@ -229,6 +229,9 @@ impl<'a> IndexRuns<'a> {
         let mut payload = self.base.encode().to_vec();
         payload.reserve(self.bytes);
         self.rows.encode(&mut payload);
+        // Publish the original bytes directly. Only replay has to inflate the run.
+        let (header, rows) = payload.split_at(self.base.encode().len());
+        let logged = storage::sstable::run::pack(header, rows);
         self.previous = None;
         // A single snapshot emits each primary key once. Non-unique entries
         // include that locator and inverted terms are deduplicated per row.
@@ -239,7 +242,7 @@ impl<'a> IndexRuns<'a> {
             self.tx.statement_deadline(),
             StorageEffect {
                 kind: if last { effects::COMPLETE_BACKFILL } else { effects::STAGE_BACKFILL },
-                payload: &payload,
+                payload: logged.as_deref().unwrap_or(&payload),
             },
             |commit| tablets.apply_backfill_record(
                 &payload, commit.version(), last, super::publication::RunSource::Builder,

@@ -178,3 +178,30 @@ fn a_valid_directory_does_not_mask_corrupt_child_data() {
         Err(Error::ChecksumMismatch)
     ));
 }
+
+#[test]
+fn sorted_index_batch_preserves_header_and_bounds_replay() {
+    use storage::sstable::run::{pack, unpack};
+    let header = b"batch";
+    let mut rows = Vec::new();
+    assert!(pack(header, &rows).is_none());
+    for i in 1..=8192u64 {
+        rows.extend_from_slice(&8u32.to_be_bytes());
+        rows.extend_from_slice(&0u32.to_be_bytes());
+        rows.extend_from_slice(&i.to_be_bytes());
+    }
+    assert_eq!(&*unpack(&rows, rows.len()).unwrap(), &rows);
+    let logged = pack(header, &rows).unwrap();
+    let frame = logged.strip_prefix(header).unwrap();
+    assert!(frame.len() < rows.len());
+    assert_eq!(&*unpack(frame, rows.len()).unwrap(), &rows);
+    assert!(unpack(frame, rows.len() - 1).is_err());
+    for end in [4, 7, 8, frame.len() - 1] {
+        assert!(unpack(&frame[..end], rows.len()).is_err());
+    }
+    for size in [0, 4096, rows.len() as u32 + 1, u32::MAX] {
+        let mut bad = frame.to_vec();
+        bad[4..8].copy_from_slice(&size.to_be_bytes());
+        assert!(unpack(&bad, rows.len() + 1).is_err());
+    }
+}

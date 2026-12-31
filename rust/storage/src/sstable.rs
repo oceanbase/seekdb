@@ -28,6 +28,7 @@ use storage_row::{TabletId, TxId};
 use crate::sstable::macro_block::{append_index, finish_index, index_writer};
 
 mod codec;
+pub mod run;
 pub mod micro_block;
 pub mod macro_block;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
