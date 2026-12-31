@@ -25,9 +25,9 @@ pub enum EscapeError {
     Null,
 }
 
-pub(super) fn check(input: &str, decode: bool) -> Result<(), Error> {
+pub(super) fn check(input: &str) -> Result<(), Error> {
     if input.contains('\\') {
-        super::syntax::parse(input, usize::MAX, decode, |_| Ok(()))?;
+        super::syntax::parse(input, usize::MAX, true, |_, _, _| Ok(()))?;
     }
     Ok(())
 }
@@ -153,4 +153,50 @@ pub(super) fn string(
         end: at,
         detail: format!(r#"Token "{}" is invalid."#, &input[start..at]),
     })
+}
+
+pub fn unquote(raw: &str) -> Result<Cow<'_, str>, Error> {
+    if !raw.starts_with('"') {
+        return Err(Error::Syntax);
+    }
+    let (end, text) = string(raw, 0, true)?;
+    if end != raw.len() {
+        return Err(Error::Syntax);
+    }
+    Ok(text)
+}
+
+/// Quote one decoded string, copying runs of unescaped UTF-8 as a slice.
+pub(super) fn append_quoted(text: &str, out: &mut String) {
+    use std::fmt::Write;
+    let mut start = 0;
+    out.push('"');
+    for (i, byte) in text.bytes().enumerate() {
+        let escape = match byte {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'\n' => 'n',
+            b'\r' => 'r',
+            b'\t' => 't',
+            8 => 'b',
+            12 => 'f',
+            0..=31 => 'u',
+            _ => continue,
+        };
+        out.push_str(&text[start..i]);
+        out.push('\\');
+        out.push(escape);
+        if escape == 'u' {
+            write!(out, "{byte:04x}").expect("writing to a String");
+        }
+        start = i + 1;
+    }
+    out.push_str(&text[start..]);
+    out.push('"');
+}
+
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    append_quoted(text, &mut out);
+    out
 }

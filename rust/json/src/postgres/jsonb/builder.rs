@@ -30,7 +30,9 @@ pub fn encode(input: &str) -> Result<Vec<u8>, Error> {
 
 pub fn encode_with_budget(input: &str, budget: usize) -> Result<Vec<u8>, Error> {
     let mut builder = Builder::default();
-    syntax::parse(input, budget, true, |event| builder.emit(event))?;
+    syntax::parse(input, budget, true, |event, _, raw| {
+        builder.emit(event, raw)
+    })?;
     builder.finish()
 }
 
@@ -57,7 +59,7 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn emit(&mut self, event: Event<'a>) -> Result<(), Error> {
+    fn emit(&mut self, event: Event<'a>, raw: &str) -> Result<(), Error> {
         match event {
             Event::Key(key) => self.keys.push(key),
             Event::Container { object, count } => self.close(object, count)?,
@@ -75,7 +77,7 @@ impl<'a> Builder<'a> {
                 }
                 self.seal();
             }
-            Event::Scalar(raw) => {
+            Event::Scalar => {
                 match raw {
                     "null" => self.bytes.push(NULL),
                     "true" => self.bytes.push(TRUE),

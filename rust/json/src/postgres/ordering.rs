@@ -14,7 +14,7 @@
 
 //! PostgreSQL ordering for normalized jsonb text.
 
-use super::{Deserializer, Error, ObjectFields, RawValue};
+use super::{array_elements, escape, raw, Error};
 use std::cmp::Ordering;
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -79,23 +79,23 @@ fn compare_at(left: &str, right: &str, depth: u32) -> Result<Ordering, Error> {
     Ok(match a {
         Kind::EmptyRootArray | Kind::Null => Ordering::Equal,
         Kind::Boolean => left.cmp(right),
-        Kind::String => serde_json::from_str::<String>(left)?.cmp(&serde_json::from_str(right)?),
+        Kind::String => escape::unquote(left)?.cmp(&escape::unquote(right)?),
         Kind::Number => number(left, right),
         Kind::Array => {
-            let a: Vec<&RawValue> = serde_json::from_str(left)?;
-            let b: Vec<&RawValue> = serde_json::from_str(right)?;
+            let a = array_elements(left)?;
+            let b = array_elements(right)?;
             let mut order = a.len().cmp(&b.len());
             for (x, y) in a.into_iter().zip(b) {
                 if !order.is_eq() {
                     break;
                 }
-                order = compare_at(x.get(), y.get(), depth + 1)?;
+                order = compare_at(x, y, depth + 1)?;
             }
             order
         }
         Kind::Object => {
-            let a = serde_json::Deserializer::from_str(left).deserialize_map(ObjectFields)?;
-            let b = serde_json::Deserializer::from_str(right).deserialize_map(ObjectFields)?;
+            let a = raw::fields(left)?;
+            let b = raw::fields(right)?;
             let mut order = a.len().cmp(&b.len());
             for ((k, x), (l, y)) in a.into_iter().zip(b) {
                 if !order.is_eq() {
@@ -105,7 +105,7 @@ fn compare_at(left: &str, right: &str, depth: u32) -> Result<Ordering, Error> {
                 if !order.is_eq() {
                     break;
                 }
-                order = compare_at(x.get(), y.get(), depth + 1)?;
+                order = compare_at(x, y, depth + 1)?;
             }
             order
         }

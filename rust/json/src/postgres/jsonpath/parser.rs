@@ -216,7 +216,7 @@ peg::parser! {
                 Expr::Current
             }
             / n:number() { Expr::Literal(n) }
-            / s:quoted() { Expr::Literal(serde_json::to_string(&s).expect("JSON string")) }
+            / s:quoted() { Expr::Literal(crate::postgres::quote(&s)) }
             / "(" _ e:expression(ctx.nested(), true) ")" _
               test:(when(e.predicate()) kw("is") kw("unknown"))? {
                 if test.is_some() { Expr::Unary("is unknown", Box::new(e)) } else { e }

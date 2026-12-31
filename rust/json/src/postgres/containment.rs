@@ -14,7 +14,7 @@
 
 //! Structural containment on normalized jsonb. Scalars retain their canonical
 //! JSON spelling, except that numeric comparison ignores fractional scale.
-use super::{BTreeMap, Error, RawValue};
+use super::{syntax::{self, Event}, BTreeMap, Error};
 
 #[derive(PartialEq)]
 pub(super) enum Item<'a> {
@@ -24,35 +24,36 @@ pub(super) enum Item<'a> {
 }
 
 impl<'a> Item<'a> {
-    pub(super) fn parse(value: &'a RawValue, depth: u32) -> Result<Self, Error> {
-        if depth > crate::DEFAULT_MAX_DEPTH {
-            return Err(Error::Depth);
-        }
-        let raw = value.get();
-        match raw.as_bytes()[0] {
-            b'{' => {
-                let fields: BTreeMap<String, &RawValue> = serde_json::from_str(raw)?;
-                Ok(Self::Object(
-                    fields
-                        .into_iter()
-                        .map(|(k, v)| Ok((k, Self::parse(v, depth + 1)?)))
-                        .collect::<Result<_, Error>>()?,
-                ))
+    fn parse(input: &'a str) -> Result<Self, Error> {
+        let mut values = Vec::new();
+        let mut keys = Vec::new();
+        syntax::parse(input, usize::MAX, true, |event, depth, raw| {
+            // The index visitor and containment comparison still recurse.
+            if depth > crate::DEFAULT_MAX_DEPTH as usize {
+                return Err(Error::Depth);
             }
-            b'[' => {
-                let elements: Vec<&RawValue> = serde_json::from_str(raw)?;
-                Ok(Self::Array(
-                    elements
-                        .into_iter()
-                        .map(|v| Self::parse(v, depth + 1))
-                        .collect::<Result<_, _>>()?,
-                ))
-            }
-            b'-' | b'0'..=b'9' if raw.contains('.') => Ok(Self::Scalar(
-                raw.trim_end_matches('0').trim_end_matches('.'),
-            )),
-            _ => Ok(Self::Scalar(raw)),
-        }
+            let value = match event {
+                Event::Key(key) => {
+                    keys.push(key.into_owned());
+                    return Ok(());
+                }
+                Event::Container {object, count} => {
+                    let children = values.drain(values.len() - count..);
+                    if object {
+                        let names = keys.drain(keys.len() - count..);
+                        Self::Object(names.zip(children).collect())
+                    } else {
+                        Self::Array(children.collect())
+                    }
+                }
+                Event::Scalar if raw.contains('.') =>
+                    Self::Scalar(raw.trim_end_matches('0').trim_end_matches('.')),
+                _ => Self::Scalar(raw),
+            };
+            values.push(value);
+            Ok(())
+        })?;
+        values.pop().ok_or(Error::Syntax)
     }
 
     fn contains(&self, other: &Self) -> bool {
@@ -75,12 +76,12 @@ pub fn equal(left: &str, right: &str) -> Result<bool, Error> {
     if left == right {
         return Ok(true);
     }
-    Ok(Item::parse(serde_json::from_str(left)?, 0)? == Item::parse(serde_json::from_str(right)?, 0)?)
+    Ok(Item::parse(left)? == Item::parse(right)?)
 }
 
 pub fn contains(document: &str, query: &str) -> Result<bool, Error> {
-    let left = Item::parse(serde_json::from_str(document)?, 0)?;
-    let right = Item::parse(serde_json::from_str(query)?, 0)?;
+    let left = Item::parse(document)?;
+    let right = Item::parse(query)?;
     // Only the outermost array can directly contain a scalar query.
     Ok(match (&left, &right) {
         (Item::Array(items), Item::Scalar(_)) => items.iter().any(|item| item.contains(&right)),
@@ -118,7 +119,7 @@ pub fn path_keys(document: &str) -> Result<Vec<i32>, Error> {
 
     let mut keys = Vec::new();
     visit(
-        &Item::parse(serde_json::from_str(document)?, 0)?,
+        &Item::parse(document)?,
         2166136261,
         &mut keys,
     );
@@ -143,7 +144,7 @@ pub fn entries(document: &str) -> Result<Vec<String>, Error> {
             }
             Item::Object(fields) => {
                 for (key, value) in fields {
-                    keys.insert(serde_json::to_string(key)?);
+                    keys.insert(super::quote(key));
                     visit(value, keys)?;
                 }
             }
@@ -151,6 +152,6 @@ pub fn entries(document: &str) -> Result<Vec<String>, Error> {
         Ok(())
     }
     let mut keys = std::collections::BTreeSet::new();
-    visit(&Item::parse(serde_json::from_str(document)?, 0)?, &mut keys)?;
+    visit(&Item::parse(document)?, &mut keys)?;
     Ok(keys.into_iter().collect())
 }

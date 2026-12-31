@@ -14,8 +14,7 @@
 
 //! JSONB subscript assignments create absent intermediate containers and
 //! pad array gaps, unlike jsonb_set. Never reinterpret an existing scalar.
-use super::{normalize, RawValue};
-use std::collections::BTreeMap;
+use super::{normalize, raw, Error};
 
 #[derive(Debug)]
 pub enum AssignmentError {
@@ -26,8 +25,8 @@ pub enum AssignmentError {
     InvalidDocument,
 }
 
-impl From<serde_json::Error> for AssignmentError {
-    fn from(_: serde_json::Error) -> Self {
+impl From<Error> for AssignmentError {
+    fn from(_: Error) -> Self {
         Self::InvalidDocument
     }
 }
@@ -43,7 +42,7 @@ pub fn assign(
     let value = replacement.unwrap_or("null");
     let mut budget = max_bytes;
     let json = descend(Some(root), keys, 0, value, &mut budget)?;
-    normalize(json.get()).map_err(|_| AssignmentError::InvalidDocument)
+    normalize(&json).map_err(|_| AssignmentError::InvalidDocument)
 }
 
 fn descend(
@@ -52,17 +51,17 @@ fn descend(
     depth: usize,
     replacement: &str,
     budget: &mut usize,
-) -> Result<Box<RawValue>, AssignmentError> {
+) -> Result<String, AssignmentError> {
     if depth > crate::DEFAULT_MAX_DEPTH as usize {
         return Err(AssignmentError::Limit);
     }
     let Some(key) = keys.get(depth) else {
-        return Ok(serde_json::from_str(replacement)?);
+        return Ok(raw::document(replacement)?.to_owned());
     };
     let index = key.trim_start().parse::<i32>();
     let encoded = match raw.map(|s| s.as_bytes().first().copied()) {
         Some(Some(b'[')) | None if raw.is_some() || index.is_ok() => {
-            let mut items: Vec<Box<RawValue>> = serde_json::from_str(raw.unwrap_or("[]"))?;
+            let mut items = raw::editable_array(raw.unwrap_or("[]"))?;
             let index = index.map_err(|_| AssignmentError::InvalidIndex(depth + 1, key.clone()))?;
             let slot = if index < 0 {
                 if raw.is_none() {
@@ -76,11 +75,11 @@ fn descend(
             } else {
                 index as usize
             };
-            let child = items.get(slot).map(|item| item.get());
+            let child = items.get(slot).map(|item| item.as_ref());
             let value = descend(child, keys, depth + 1, replacement, budget)?;
             if slot < items.len() {
-                items[slot] = value;
-                serde_json::to_string(&items)?
+                items[slot] = value.into();
+                raw::write_array(&items)
             } else {
                 // Stream padding directly instead of allocating a node for
                 // every missing element. Check the budget before growing it.
@@ -90,7 +89,7 @@ fn descend(
                 if bytes > 0x0fff_ffff {
                     return Err(AssignmentError::Limit);
                 }
-                let mut array = serde_json::to_string(&items)?;
+                let mut array = raw::write_array(&items);
                 array.pop();
                 if !items.is_empty() {
                     array.push(',');
@@ -101,25 +100,24 @@ fn descend(
                 for _ in 0..gap {
                     array.push_str("null,");
                 }
-                array.push_str(value.get());
+                array.push_str(&value);
                 array.push(']');
                 array
             }
         }
         Some(Some(b'{')) | None => {
-            let mut object: BTreeMap<String, Box<RawValue>> =
-                serde_json::from_str(raw.unwrap_or("{}"))?;
+            let mut object = raw::editable_object(raw.unwrap_or("{}"))?;
             let value = descend(
-                object.get(key).map(|item| item.get()),
+                object.get(key).map(|item| item.as_ref()),
                 keys,
                 depth + 1,
                 replacement,
                 budget,
             )?;
-            object.insert(key.to_owned(), value);
-            serde_json::to_string(&object)?
+            object.insert(key.to_owned(), value.into());
+            raw::write_object(&object)?
         }
         _ => return Err(AssignmentError::Scalar),
     };
-    Ok(RawValue::from_string(encoded)?)
+    Ok(encoded)
 }

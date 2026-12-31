@@ -89,12 +89,12 @@ fn number(bytes: &[u8], mut at: usize) -> (usize, bool) {
 pub(super) enum Event<'a> {
     Key(Cow<'a, str>),
     String(Cow<'a, str>),
-    Scalar(&'a str),
+    Scalar,
     Container { object: bool, count: usize },
 }
 
 struct Frame {
-    object: bool,
+    start: usize,
     count: usize,
 }
 
@@ -134,15 +134,15 @@ pub fn syntax_detail(input: &str) -> Option<(usize, String)> {
 }
 
 pub fn validate_with_budget(input: &str, bytes: usize) -> Result<(), Error> {
-    parse(input, bytes, false, |_| Ok(()))
+    parse(input, bytes, false, |_, _, _| Ok(()))
 }
 
-fn complete(parents: &mut [Frame]) -> Expect {
+fn complete(parents: &mut [Frame], bytes: &[u8]) -> Expect {
     match parents.last_mut() {
         None => Expect::End,
         Some(parent) => {
             parent.count += 1;
-            if parent.object {
+            if bytes[parent.start] == b'{' {
                 Expect::ObjectNext
             } else {
                 Expect::ArrayNext
@@ -151,11 +151,13 @@ fn complete(parents: &mut [Frame]) -> Expect {
     }
 }
 
+/// Each callback receives the event, its depth (root is zero) and original
+/// token, including delimiters for a complete object or array.
 pub(super) fn parse<'a>(
     input: &'a str,
     budget: usize,
     decode: bool,
-    mut emit: impl FnMut(Event<'a>) -> Result<(), Error>,
+    mut emit: impl FnMut(Event<'a>, usize, &'a str) -> Result<(), Error>,
 ) -> Result<(), Error> {
     use Expect::*;
     let bytes = input.as_bytes();
@@ -183,14 +185,19 @@ pub(super) fn parse<'a>(
         };
         expected = match (expected, byte) {
             (ArrayStart | ArrayNext, b']') | (ObjectStart | ObjectNext, b'}') => {
-                let Frame { object, count } = parents.pop().ok_or(Error::Syntax)?;
-                emit(Event::Container { object, count })?;
-                complete(&mut parents)
+                let Frame { start, count } = parents.pop().ok_or(Error::Syntax)?;
+                let object = bytes[start] == b'{';
+                emit(
+                    Event::Container { object, count },
+                    parents.len(),
+                    &input[start..end],
+                )?;
+                complete(&mut parents, bytes)
             }
             (ArrayNext, b',') | (Colon, b':') => Value,
             (ObjectNext, b',') => Key,
             (ObjectStart | Key, b'"') => {
-                emit(Event::Key(string))?;
+                emit(Event::Key(string), parents.len(), &input[at..end])?;
                 Colon
             }
             (Value | ArrayStart, b'[' | b'{') => {
@@ -198,7 +205,10 @@ pub(super) fn parse<'a>(
                     return Err(Error::Depth);
                 }
                 let object = byte == b'{';
-                parents.push(Frame { object, count: 0 });
+                parents.push(Frame {
+                    start: at,
+                    count: 0,
+                });
                 if object {
                     ObjectStart
                 } else {
@@ -206,12 +216,12 @@ pub(super) fn parse<'a>(
                 }
             }
             (Value | ArrayStart, b'"') => {
-                emit(Event::String(string))?;
-                complete(&mut parents)
+                emit(Event::String(string), parents.len(), &input[at..end])?;
+                complete(&mut parents, bytes)
             }
             (Value | ArrayStart, b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => {
-                emit(Event::Scalar(&input[at..end]))?;
-                complete(&mut parents)
+                emit(Event::Scalar, parents.len(), &input[at..end])?;
+                complete(&mut parents, bytes)
             }
             _ => {
                 return Err(Error::Invalid {

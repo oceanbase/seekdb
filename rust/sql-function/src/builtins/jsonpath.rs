@@ -23,6 +23,7 @@ use json::postgres::{
         program::{Access, Node, Op, Program, Ranges, Steps},
         Expr, ParseError, Step,
     },
+    quote,
 };
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::builtins::procedure::*, Oid};
@@ -44,11 +45,8 @@ fn soft(e: &Error) -> bool {
     matches!(e, Error::DivisionByZero)
         || matches!(e, Error::Function(d) if d.state.code().starts_with("22"))
 }
-fn quote(s: &str) -> String {
-    serde_json::to_string(s).expect("JSON string")
-}
 fn decode(s: &str) -> Result<String> {
-    serde_json::from_str(s).map_err(|_| Error::InvalidText)
+    pg::unquote(s).map(Cow::into_owned).map_err(invalid)
 }
 
 fn input_detail(code: SqlState, message: &str, detail: impl Into<String>) -> Error {

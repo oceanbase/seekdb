@@ -9,4 +9,4 @@ memchr = "=2.8.3"
 peg = { workspace = true }
 ryu = "=1.0.23"
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["unbounded_depth", "raw_value"] }
+serde_json = { workspace = true, features = ["unbounded_depth"] }

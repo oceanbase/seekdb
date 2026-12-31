@@ -254,14 +254,7 @@ impl<'a> Node<'a> {
 
     fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
         let raw = self.scalar()?.ok_or(Error::Syntax)?;
-        if !raw.starts_with('"') {
-            return Err(Error::Syntax);
-        }
-        let (end, s) = super::escape::string(raw, 0, true)?;
-        if end != raw.len() {
-            return Err(Error::Syntax);
-        }
-        Ok(s)
+        super::escape::unquote(raw)
     }
 
     pub fn to_bytes(self) -> Vec<u8> {

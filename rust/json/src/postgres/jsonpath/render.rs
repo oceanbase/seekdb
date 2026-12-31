@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::{Expr, Path, Step};
+use crate::postgres::quote;
 use std::fmt::{self, Write};
 
 fn precedence(op: &str) -> u8 {
@@ -24,10 +25,6 @@ fn precedence(op: &str) -> u8 {
         "*" | "/" | "%" => 5,
         _ => 6,
     }
-}
-
-fn quote(s: &str) -> String {
-    serde_json::to_string(s).expect("JSON string")
 }
 
 impl fmt::Display for Path {

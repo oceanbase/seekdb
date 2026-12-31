@@ -958,11 +958,11 @@ fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, 
         Some(b'[') => {
             for raw in json::postgres::array_elements(input).map_err(|_| Error::InvalidText)? {
                 if raw.starts_with('"') {
-                    names.insert(serde_json::from_str(raw).map_err(|_| Error::InvalidText)?);
+                    names.insert(json::postgres::unquote(raw).map_err(|_| Error::InvalidText)?.into_owned());
                 }
             }
         }
-        Some(b'"') => { names.insert(serde_json::from_str(input).map_err(|_| Error::InvalidText)?); }
+        Some(b'"') => { names.insert(json::postgres::unquote(input).map_err(|_| Error::InvalidText)?.into_owned()); }
         _ => {}
     }
     for key in keys.elements.iter().flatten() {
