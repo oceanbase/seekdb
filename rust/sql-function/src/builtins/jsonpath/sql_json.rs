@@ -21,6 +21,55 @@ use sql_types::{
     SqlType,
 };
 
+/// A literal path without temporal conversions or external variables
+/// cannot consult the session timezone. Inspect parsed operations so that
+/// method names embedded in keys or string values never affect volatility.
+pub fn immutable_json_path(raw: &[u8]) -> bool {
+    fn independent(node: Node<'_>) -> Result<bool> {
+        Ok(match node.read().map_err(invalid)? {
+            Op::Variable(_) => false,
+            Op::Chain(base, mut steps) => {
+                if !independent(base)? {
+                    return Ok(false);
+                }
+                while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+                    match step {
+                        Access::Method(
+                            "date" | "time" | "time_tz" | "timestamp" | "timestamp_tz" | "datetime",
+                            _,
+                        ) => return Ok(false),
+                        Access::Filter(expr) if !independent(expr)? => return Ok(false),
+                        Access::Index(ranges) => {
+                            for r in ranges {
+                                let (from, to) = r.map_err(invalid)?;
+                                if !independent(from)?
+                                    || !to.map(independent).transpose()?.unwrap_or(true)
+                                {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    steps = tail;
+                }
+                true
+            }
+            Op::Binary(_, a, b) => independent(a)? && independent(b)?,
+            Op::Unary(_, a) | Op::Regex(a, ..) => independent(a)?,
+            _ => true,
+        })
+    }
+    let Ok(raw) = charset::decode_utf8(raw) else {
+        return false;
+    };
+    let Ok(bytes) = parsed(raw) else { return false };
+    Program::read(&bytes)
+        .ok()
+        .and_then(|p| independent(p.expr).ok())
+        .unwrap_or(false)
+}
+
 pub enum JsonResult {
     Value(ScalarValue),
     Default(usize),
@@ -87,6 +136,12 @@ fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<Scalar
 
 fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
     let base = ty.base_type();
+    if base.oid().is_true_array() && raw.starts_with('{') && raw != "{}" {
+        return Err(fail(
+            SqlState::INVALID_TEXT_REPRESENTATION,
+            "expected JSON array",
+        ));
+    }
     if ty.is_domain()
         || base.is_named_enum()
         || base.is_composite()

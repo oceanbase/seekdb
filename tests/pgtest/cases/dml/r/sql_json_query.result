@@ -16,3 +16,9 @@ price
 0
 bool_text	as_json	singleton	jnull
 t	"hello"	1	null
+i
+3
+i	a
+1	1
+2	3
+3	2

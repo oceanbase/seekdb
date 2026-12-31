@@ -72,6 +72,7 @@ pub struct Options {
     pub omit_quotes: bool,
     pub format_json: bool,
     pub column: bool,
+    pub immutable: bool,
     pub unique: bool,
     pub absent: bool,
     pub shape: Shape,
@@ -87,6 +88,7 @@ impl Options {
             omit_quotes: false,
             format_json: false,
             column: false,
+            immutable: false,
             unique: false,
             absent: false,
             shape: Shape::Value,
@@ -144,7 +146,9 @@ impl Options {
             }
             Object => {
                 let pairs = args
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|p| format!("{} VALUE {}", p[0], p[1]))
                     .collect::<Vec<_>>()
                     .join(", ");

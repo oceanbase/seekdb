@@ -43,6 +43,9 @@ fn result<'a>(
         JsonResult::Default(index) => {
             let expr = defaults.get(index).ok_or(Error::InvalidProgram)?;
             let value = eval(expr)?;
+            if expr.result_type() == ty {
+                return Ok(value);
+            }
             if ty.is_domain() || ty.is_named_enum() || ty.is_composite() {
                 let raw = if value.is_null() {
                     None
@@ -57,8 +60,29 @@ fn result<'a>(
                 };
                 return Ok(ctx.functions.services.json_input(raw.as_deref(), ty)?);
             }
-            if expr.result_type() == ty || value.is_null() {
+            if value.is_null() {
                 return Ok(value);
+            }
+            if ty.max_chars().is_some() || matches!(ty.oid(), Oid::BIT | Oid::VARBIT) {
+                let source = expr
+                    .result_type()
+                    .base_type()
+                    .builtin()
+                    .unwrap_or(Oid::TEXT);
+                let mut raw = crate::type_output(&value, source)?;
+                if opt.omit_quotes
+                    && matches!(source, Oid::JSON | Oid::JSONB)
+                    && raw.starts_with('"')
+                {
+                    raw = json::postgres::unquote(&raw)
+                        .map_err(|_| Error::InvalidText)?
+                        .into_owned();
+                }
+                return Ok(sql_function::conversion::input_value(
+                    Some(&ctx.functions),
+                    raw,
+                    ty,
+                )?);
             }
             Ok(convert_value(
                 &ctx.functions,
@@ -123,7 +147,7 @@ fn construct<'a>(
     let raw = if opt.op == Operation::Object {
         let mut names = std::collections::HashSet::new();
         let mut out = String::from("{");
-        for pair in args.chunks_exact(2) {
+        for pair in args.as_chunks::<2>().0 {
             let key = eval(&pair[0])?;
             let name = key.as_bytes()?.ok_or_else(|| {
                 fail(
@@ -131,7 +155,7 @@ fn construct<'a>(
                     "null value not allowed for object key",
                 )
             })?;
-            let name = std::str::from_utf8(name).map_err(|_| Error::InvalidText)?;
+            let name = charset::decode_utf8(name).map_err(|_| Error::InvalidText)?;
             if opt.unique && !names.insert(name.to_owned()) {
                 return Err(duplicate());
             }
@@ -145,7 +169,7 @@ fn construct<'a>(
             out.push_str(name);
             out.push_str(" : ");
             out.push_str(
-                std::str::from_utf8(value.as_bytes()?.unwrap_or(b"null"))
+                charset::decode_utf8(value.as_bytes()?.unwrap_or(b"null"))
                     .map_err(|_| Error::InvalidText)?,
             );
         }
@@ -167,7 +191,7 @@ fn construct<'a>(
             return Ok(value);
         }
         let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+        let text = charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)?;
         if opt.op == Operation::IsJson {
             let first = text.trim_start().as_bytes().first();
             let shape = match opt.shape {

@@ -73,7 +73,7 @@ fn columns(layout: &[Node], values: &[Expr]) -> error::Result<Fields> {
         ) {
             fields.extend_from_slice(ty.record_fields().ok_or_else(sql_error::unsupported)?);
         } else {
-            let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
+            let name = charset::decode_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
             fields.push((name.to_owned(), ty));
         }
     }
@@ -173,6 +173,15 @@ pub(crate) fn bind(
                 .ok_or_else(sql_error::unsupported)?
         }
         Operation::Value | Operation::Query | Operation::Exists => {
+            if !opt.column
+                && matches!(opt.op, Operation::Query | Operation::Exists)
+                && ty.is_none()
+                && values[0].sql_type().is_some_and(|t| t.oid() == Oid::JSONB)
+            {
+                if let Expr::Literal(path) = &values[1] {
+                    opt.immutable = sql_function::immutable_json_path(&path.bytes);
+                }
+            }
             let first = if opt.column {
                 input(catalog, &mut values[0], Oid::JSONPATH)?;
                 1
@@ -200,6 +209,7 @@ pub(crate) fn bind(
             for v in &values[first..] {
                 if v.depends_on_row()
                     || v.contains_subquery()
+                    || v.contains_window()
                     || v.contains_aggregate()
                     || v.contains_set_returning_call()
                 {

@@ -38,3 +38,19 @@ SELECT JSON_VALUE('true','$') AS bool_text, JSON_VALUE('"hello"','$' RETURNING j
 SELECT JSON_EXISTS('1','$' NULL ON ERROR);
 --error 42601
 SELECT JSON_VALUE('1','$' TRUE ON ERROR);
+CREATE TEMP TABLE price_idx(i int, doc jsonb);
+INSERT INTO price_idx VALUES (1,'{"a":1}'), (2,'{"a":2}');
+CREATE INDEX expr_idx ON price_idx (JSON_QUERY(doc, '$.a'));
+INSERT INTO price_idx VALUES (3,'{"a":2}');
+UPDATE price_idx SET doc = '{"a":3}' WHERE i=2;
+SELECT i FROM price_idx WHERE JSON_QUERY(doc,'$.a')='2'::jsonb ORDER BY i;
+--error 42P17
+CREATE INDEX tz_idx ON price_idx (JSON_QUERY(doc, '$.timestamp_tz()'));
+--error 22001
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING varchar(3) DEFAULT 'toolong'::varchar(10) ON EMPTY);
+--error 22026
+SELECT JSON_VALUE(jsonb '{}', '$.a' RETURNING bit(3) DEFAULT b'10101' ON EMPTY);
+CREATE TEMP VIEW json_v AS SELECT i,JSON_QUERY(doc, '$.a') AS a FROM price_idx;
+SELECT * FROM json_v ORDER BY i;
+DROP VIEW json_v;
+DROP TABLE price_idx;
