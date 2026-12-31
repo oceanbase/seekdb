@@ -610,7 +610,6 @@ pub enum NodeKind {
     Deallocate,
     Package,
     JsonTable,
-    JsonColumn,
     HiddenNull,
     NullClause,
     Analyze,

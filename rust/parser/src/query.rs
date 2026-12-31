@@ -803,8 +803,8 @@ impl Node {
     pub fn as_json_table(&self) -> Option<JsonTable<'_>> {
         (self.kind == Kind::JsonTable).then(|| JsonTable {
             syntax: self,
-            document: crate::expression::json_document(self),
-            path: crate::expression::json_path(self),
+            document: &self.children[0],
+            path: &self.children[1],
             alias: table_alias(self),
         })
     }

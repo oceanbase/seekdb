@@ -15,7 +15,7 @@
 //! Parse trees retain default expressions separately from the path and
 //! variables. Their order is ON EMPTY followed by ON ERROR.
 use crate::node::{Kind, Node, Operator};
-use sql_types::postgres::sql_json::{Behavior, Options};
+use sql_types::postgres::sql_json::{Behavior, Operation, Options, Wrapper};
 
 impl Node {
     pub(crate) fn json_expression(options: Options, target: Option<Self>, args: Vec<Self>) -> Self {
@@ -49,8 +49,33 @@ impl Node {
         mut args: Vec<Self>,
         responses: Vec<(bool, Behavior, Option<Node>)>,
     ) -> Result<Self, &'static str> {
+        if opt.omit_quotes && opt.wrapper != Wrapper::Without {
+            return Err("OMIT QUOTES cannot be specified with an array wrapper");
+        }
         let mut defaults = [None, None];
         for (error, behavior, value) in responses {
+            if !error && opt.error != Behavior::Implicit {
+                return Err("ON EMPTY must precede ON ERROR");
+            }
+            let valid = match opt.op {
+                Operation::Exists => {
+                    error
+                        && matches!(
+                            behavior,
+                            Behavior::True | Behavior::False | Behavior::Unknown | Behavior::Error
+                        )
+                }
+                _ => match behavior {
+                    Behavior::EmptyArray | Behavior::EmptyObject => {
+                        opt.column || opt.op == Operation::Query
+                    }
+                    Behavior::Null | Behavior::Error | Behavior::Default => true,
+                    _ => false,
+                },
+            };
+            if !valid {
+                return Err("invalid SQL/JSON behavior");
+            }
             let slot = if error {
                 &mut opt.error
             } else {
@@ -81,6 +106,16 @@ impl Node {
                 )
             }
         }
+    }
+
+    /// PostgreSQL numbers the ordinary columns at a level before its
+    /// NESTED branches, preserving declaration order within each group.
+    pub(crate) fn json_columns(mut columns: Vec<Self>) -> Vec<Self> {
+        columns.sort_by_key(|n| {
+            n.sql_json()
+                .is_some_and(|(o, _, _)| o.op == Operation::Nested)
+        });
+        columns
     }
 
     pub(crate) fn json_column(name: String, mut node: Self) -> Self {

@@ -77,17 +77,41 @@ fn columns(layout: &[Node], values: &[Expr]) -> error::Result<Fields> {
             fields.push((name.to_owned(), ty));
         }
     }
-    let mut seen = std::collections::HashSet::new();
-    for (name, _) in &fields {
-        if !seen.insert(name) {
+    Ok(fields)
+}
+
+fn check_names<'a>(
+    layout: &'a [Node],
+    names: &mut std::collections::HashSet<&'a [u8]>,
+) -> error::Result<()> {
+    let mut ordinal = false;
+    for column in layout {
+        let name = column.as_text();
+        if !name.is_empty() && !names.insert(name) {
             return Err(Diagnostic::error(
-                SqlState::DUPLICATE_COLUMN,
-                format!("duplicate JSON_TABLE column name \"{name}\""),
+                SqlState::DUPLICATE_ALIAS,
+                format!(
+                    "duplicate JSON_TABLE column or path name: {}",
+                    String::from_utf8_lossy(name)
+                ),
             )
             .into());
         }
+        let (opt, _, args) = column.sql_json().ok_or_else(sql_error::syntax)?;
+        match opt.op {
+            Operation::Nested => check_names(&args[1..], names)?,
+            Operation::Ordinality if ordinal => {
+                return Err(Diagnostic::error(
+                    SqlState::SYNTAX_ERROR,
+                    "only one FOR ORDINALITY column is allowed",
+                )
+                .into())
+            }
+            Operation::Ordinality => ordinal = true,
+            _ => {}
+        }
     }
-    Ok(fields)
+    Ok(())
 }
 
 pub(crate) fn table(
@@ -95,8 +119,10 @@ pub(crate) fn table(
     mut values: Vec<Expr>,
     layout: &[Node],
     strict: bool,
+    label: &[u8],
 ) -> error::Result<(Expr, Fields)> {
     context(catalog, &mut values)?;
+    check_names(layout, &mut std::collections::HashSet::from([label]))?;
     let fields = columns(layout, &values[3..])?;
     let result = SqlType::anonymous_record(fields.clone()).ok_or_else(sql_error::unsupported)?;
     let mut opt = Options::new(Operation::Table);
@@ -121,6 +147,20 @@ pub(crate) fn bind(
             "returning pseudo-types is not supported in SQL/JSON functions",
         )
         .into());
+    }
+    if matches!(opt.op, Operation::Object | Operation::Serialize) {
+        if let Some(target) = &ty {
+            let oid = target.base_type().oid();
+            if !(matches!(oid, Oid::TEXT | Oid::BYTEA | Oid::VARCHAR | Oid::BPCHAR)
+                || opt.op == Operation::Object && matches!(oid, Oid::JSON | Oid::JSONB))
+            {
+                return Err(Diagnostic::error(
+                    SqlState::CANNOT_COERCE,
+                    format!("cannot cast type json to {}", oid.display_name()),
+                )
+                .into());
+            }
+        }
     }
     let result = match opt.op {
         Operation::Ordinality => Oid::INT8.sql_type(),
@@ -155,7 +195,11 @@ pub(crate) fn bind(
                 opt.op = Operation::Query;
             }
             for v in &values[first..] {
-                if v.depends_on_row() || v.contains_aggregate() || v.contains_set_returning_call() {
+                if v.depends_on_row()
+                    || v.contains_subquery()
+                    || v.contains_aggregate()
+                    || v.contains_set_returning_call()
+                {
                     return Err(Diagnostic::error(
                         SqlState::FEATURE_NOT_SUPPORTED,
                         "DEFAULT expression must not contain column references",

@@ -868,10 +868,10 @@ peg::parser! {
             / kw("with") kw("conditional") kw("array")? kw("wrapper") { Wrapper::Conditional }
             / kw("with") kw("unconditional")? kw("array")? kw("wrapper") { Wrapper::Unconditional }
             / { Wrapper::Without }
-        rule json_quotes() -> bool
+        rule json_quotes() -> Option<bool>
             = omit:(kw("keep") { false } / kw("omit") { true }) kw("quotes")
-                (kw("on") kw("scalar") kw("string"))? { omit }
-            / { false }
+                (kw("on") kw("scalar") kw("string"))? { Some(omit) }
+            / { None }
         rule json_passing(level: usize) -> Node
             = p:(kw("passing") args:((v:expr(level+1) kw("as") name:ident()
                 { (v,Node::name(name)) }) ++ ("," _)) { args })? { Node::json_variables(p) }
@@ -881,9 +881,11 @@ peg::parser! {
               "(" _ data:expr(level) json_format()? "," _ path:expr(level)
               vars:json_passing(level) target:json_returning() wrapper:json_wrapper() omit:json_quotes()
               responses:json_behavior(level)* ")" end:position!() _ {?
+                if op!=Operation::Query && (wrapper!=Wrapper::Without || omit.is_some() || target.1)
+                    || op==Operation::Exists && target.0.is_some() {return Err("invalid SQL/JSON clause");}
                 let mut opt = Options::new(op);
                 opt.wrapper = wrapper;
-                opt.omit_quotes = omit;
+                opt.omit_quotes = omit.unwrap_or(false);
                 opt.format_json = target.1;
                 Node::json_responses(opt,target.0,vec![data,path,vars],responses)?.expression(start,end)
             }
@@ -1207,11 +1209,11 @@ peg::parser! {
                 / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
             ) { value })? { Node::projection(expression, alias) }
         rule json_column(level: usize) -> Node
-            = depth(level) kw("nested") kw("path")? path:string() (kw("as") ident())?
+            = depth(level) kw("nested") kw("path")? path:string() label:(kw("as") name:ident() {name.text})?
               kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _ {
                 let mut args = vec![path];
-                args.extend(columns);
-                Node::json_expression(Options::new(Operation::Nested),None,args)
+                args.extend(Node::json_columns(columns));
+                Node::json_expression(Options::new(Operation::Nested),None,args).text(label.unwrap_or_default())
             }
             / name:ident() kw("for") kw("ordinality") {
                 Node::json_column(name.text,Node::json_expression(Options::new(Operation::Ordinality),None,vec![]))
@@ -1219,9 +1221,9 @@ peg::parser! {
             / name:ident() ty:pg_cast_type() fmt:(json_format() { true })?
               exists:(kw("exists") { true })? path:(kw("path") p:string() { p })?
               wrapper:json_wrapper() omit:json_quotes() responses:json_behavior(level)* {?
-                let mut opt = Options::new(if exists.is_some() {Operation::Exists} else {Operation::Value});
+                let mut opt = Options::new(if exists.is_some() {Operation::Exists} else if omit.is_some() {Operation::Query} else {Operation::Value});
                 opt.wrapper = wrapper;
-                opt.omit_quotes = omit;
+                opt.omit_quotes = omit.unwrap_or(false);
                 opt.format_json = fmt.is_some();
                 opt.column = true;
                 let path = path.unwrap_or_else(|| {
@@ -1232,13 +1234,13 @@ peg::parser! {
             }
         rule json_table(level: usize) -> Node
             = kw("lateral")? kw("json_table") "(" _ document:expr(level+1) json_format()? "," _
-              path:string() (kw("as") ident())? vars:json_passing(level)
+              path:string() label:(kw("as") name:ident() {name.text})? vars:json_passing(level)
               kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _
               error:(kind:(kw("error") { true } / kw("empty") { false }) kw("on") kw("error") { kind })?
               ")" _ alias:table_alias()? {
-                let mut children=vec![document,path,vars,Node::new(Kind::ExprList,columns)];
+                let mut children=vec![document,path,vars,Node::new(Kind::ExprList,Node::json_columns(columns))];
                 if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
-                Node::new(Kind::JsonTable,children).value(u64::from(error.unwrap_or(false)))
+                Node::new(Kind::JsonTable,children).text(label.unwrap_or_default()).value(u64::from(error.unwrap_or(false)))
             }
         rule range_columns() -> Vec<Node>
             = fields:((name:ident() ty:pg_cast_type() {

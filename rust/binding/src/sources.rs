@@ -871,7 +871,7 @@ fn bind_json_table_source<'sql>(
         values.push(value);
     }
     let Some(builtins) = catalog.builtins() else { return Ok(None) };
-    let (argument,fields) = crate::sql_json::table(builtins, values, layout, strict)?;
+    let (argument,fields) = crate::sql_json::table(builtins, values, layout, strict, table.syntax.as_text())?;
     let columns: Vec<_> = fields.into_iter().enumerate().map(|(index,(name,ty))| Column {
         id: index as u64, name: name.into_bytes(), visibility: ColumnVisibility::Visible,
         not_null_for_read: false, auto_increment: false, generated: false, width: ColumnWidth::Default,
