@@ -113,3 +113,38 @@ fn member_search_uses_utf8_byte_length_then_bytes() {
     }
     assert!(doc.at("雪c").unwrap().is_none());
 }
+
+#[test]
+fn gin_numeric_candidates_respect_explicit_members_and_wildcards() {
+    use json::postgres::gin::{Class, Key, Query};
+    use json::postgres::jsonpath;
+
+    fn candidate(query: &Query, entries: &[Key]) -> bool {
+        match query {
+            Query::Term(term) => entries.contains(term),
+            Query::Range(lo, hi) => entries.iter().any(|key| {
+                matches!(key, Key::Token(value) if lo <= value && value <= hi)
+            }),
+            Query::All(items) => items.iter().all(|item| candidate(item, entries)),
+            Query::Any(items) => items.iter().any(|item| candidate(item, entries)),
+        }
+    }
+
+    let documents = [
+        r#"{"id":7.00,"status":0}"#,
+        r#"{"id":0,"status":7}"#,
+        r#"{"id":[7],"status":1}"#,
+        r#"{"id":0,"status":70}"#,
+    ];
+    for (path, expected) in [
+        ("$.id == 7", [true, false, true, false]),
+        ("$.* == 7", [true, true, true, false]),
+        ("$.** == 7", [true, true, true, false]),
+    ] {
+        let query = Class::Ops.path(&jsonpath::parse(path).unwrap(), false).unwrap();
+        for (doc, wanted) in documents.iter().zip(expected) {
+            let entries = Class::Ops.entries(&jsonb::encode(doc).unwrap()).unwrap();
+            assert_eq!(candidate(&query, &entries), wanted, "{doc} {path}");
+        }
+    }
+}
