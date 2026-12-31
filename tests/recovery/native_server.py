@@ -253,6 +253,13 @@ def check_role_limits(admin, login):
         raise AssertionError("connection slot was not released")
 
     with closing(acquire()) as first:
+        # 名额已满时仍要先核验密码，认证失败不能暴露该角色的连接数。
+        try:
+            login("limited", "wrong-password").close()
+        except psycopg.OperationalError as error:
+            assert "authentication failed" in str(error) and "too many connections" not in str(error), error
+        else:
+            raise AssertionError("invalid password accepted for a full role")
         assert attempt() is None
         with closing(acquire("independent")), closing(acquire("exempt")):
             assert attempt("independent") is None
