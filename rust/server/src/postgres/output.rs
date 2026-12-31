@@ -232,7 +232,17 @@ impl<'a> Rows<'a> {
     }
 }
 
-pub(super) fn write_frame(socket: &Socket, frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_copy_chunk(socket: &Socket, bytes: &[u8]) -> io::Result<()> {
+    // A fast reader may never block. The previous chunk can end mid-CopyData,
+    // so cancellation here must close the stream before sending any error.
+    if *socket.terminated.borrow() {
+        let _ = socket.stream.shutdown(Shutdown::Both);
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    write_frame(socket, bytes)
+}
+
+fn write_frame(socket: &Socket, frame: &[u8]) -> io::Result<()> {
     write_bytes(socket, frame).inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
         let _ = socket.stream.shutdown(Shutdown::Both);

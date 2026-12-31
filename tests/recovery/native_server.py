@@ -199,6 +199,8 @@ def run_local_login(binary, work):
                 # a replacement on the first attempt, without a retry loop.
                 with ExitStack() as clients:
                     admin, idle, *_ = [clients.enter_context(closing(connect(port, ""))) for _ in range(128)]
+                    # Leave session-owned plans to free during disconnect.
+                    idle.execute(";".join(f"PREPARE s{i} AS SELECT {i}" for i in range(1024)))
                     assert admin.execute("SELECT pg_terminate_backend(%s, 5000)",
                                          (idle.info.backend_pid,)).fetchone() == (True,)
                     with closing(connect(port, "")) as replacement:
@@ -284,8 +286,16 @@ def run_role_login(binary, work):
                     assert "pg_signal_backend" in diag.message_detail
                     admin.execute("RESET ROLE")
                     assert peer.execute("SELECT pg_backend_pid()").fetchone() == (pid,)
+                    admin.execute("ALTER ROLE app_login RENAME TO renamed_login")
                     assert user.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone() == (True,)
                     expect_terminated(peer)
+                # Reusing the old name must not grant the new role's privileges.
+                admin.execute("CREATE ROLE app_login SUPERUSER")
+                with closing(connect(port, bootstrap)) as protected:
+                    expect_error(user, f"SELECT pg_terminate_backend({protected.info.backend_pid})", "42501")
+                    assert protected.execute("SELECT 42").fetchone() == (42,)
+                admin.execute("DROP ROLE app_login")
+                admin.execute("ALTER ROLE renamed_login RENAME TO app_login")
                 admin.execute("SET ROLE pg_signal_backend")
                 diag = expect_error(admin, "SELECT pg_terminate_backend(pg_backend_pid())", "42501")
                 assert "SUPERUSER" in diag.message_detail
@@ -412,6 +422,21 @@ def run_streamed_lobs(binary, work):
                         assert reader.read(1) == b"D"
                         assert client.execute("SELECT pg_terminate_backend(%s, 5000)",
                                               (stalled.info.backend_pid,)).fetchone() == (True,)
+                assert client.execute("SELECT data FROM payloads WHERE id=4 FOR UPDATE NOWAIT").fetchone() == (b"\x02",)
+
+            # Signal while the table scan is still spooling its large rows.
+            with closing(connect(port, password)) as exporter:
+                exporter.execute("BEGIN")
+                exporter.execute("UPDATE payloads SET data=NULL WHERE id=4")
+                pid = exporter.info.backend_pid
+                exporter.pgconn.send_query(b"COPY payloads TO STDOUT")
+                deadline = time.monotonic() + 10
+                while not client.execute("SELECT 1 FROM pg_stat_progress_copy WHERE pid=%s "
+                                         "AND command='COPY TO' AND tuples_processed>0", (pid,)).fetchone():
+                    assert time.monotonic() < deadline, "COPY did not start exporting rows"
+                    time.sleep(0.005)
+                assert client.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                expect_terminated(exporter)
                 assert client.execute("SELECT data FROM payloads WHERE id=4 FOR UPDATE NOWAIT").fetchone() == (b"\x02",)
 
 
@@ -2445,6 +2470,14 @@ def check_terminate_backend(port, password, waiter, observer, pool):
             expect_terminated(delayed)
             assert observer.execute("SELECT pg_terminate_backend(%s, 1)", (pid,)).fetchone() == (False,)
             assert warnings == [("WARNING", "01000", f"backend with PID {pid} did not terminate within 1 millisecond")]
+            # Each operation fits the budget alone. Together they must hit the
+            # statement deadline before the backend wait can emit a warning.
+            warnings.clear()
+            observer.execute("SET statement_timeout='500ms'")
+            expect_error(observer, f"SELECT pg_sleep(0.3), pg_terminate_backend({pid}, 350)",
+                         "57014", "canceling statement due to statement timeout")
+            assert warnings == [], warnings
+            observer.execute("RESET statement_timeout")
         finally:
             observer.remove_notice_handler(record)
             waiter.execute("ROLLBACK")

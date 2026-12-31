@@ -1412,7 +1412,7 @@ impl Calls<'_> {
             warn(format!("PID {pid} is not a PostgreSQL backend process"));
             return Ok(false);
         };
-        self.access.resolver()?.check_terminate_backend(owner)?;
+        self.access.resolver()?.check_terminate_backend(self.access.actor()?, owner)?;
         (target.terminate)();
         if pid == self.session.client_id as i32 {
             return Err(Diagnostic::admin_shutdown().into());
@@ -1928,11 +1928,8 @@ impl Session {
             };
             return self.statement_limits(control.with_cancellation_probe(probe), self.execution_settings(), active);
         }
-        let statement = self
-            .timeout(variables::Key::StatementTimeout)
-            .and_then(|timeout| Instant::now().checked_add(timeout));
         let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
-        let control = match (statement, transaction) {
+        let control = match (self.statement_deadline, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {
                 ExecContext::transaction_deadline(transaction, None)
             }

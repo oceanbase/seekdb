@@ -165,7 +165,7 @@ impl QueryHandler {
             loop {
                 let count = file.read(&mut buffer)?;
                 if count == 0 { break; }
-                output::write_frame(&self.output, &buffer[..count])?;
+                output::write_copy_chunk(&self.output, &buffer[..count])?;
             }
             output.send(&CopyDone::new()).map_err(errors::query_error)?;
             return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));

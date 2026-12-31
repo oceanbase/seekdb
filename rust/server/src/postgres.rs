@@ -88,7 +88,9 @@ impl Server {
         !self.local_only || peer.is_loopback()
     }
 
-    pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
+    pub(crate) fn serve(
+        &self, stream: Arc<TcpStream>, id: u32, slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
@@ -122,7 +124,7 @@ impl Server {
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
-            session: Arc::new(ProtocolSession::new(session, Arc::clone(&self.backend_ids), terminate)),
+            session: Arc::new(ProtocolSession::new(session, Arc::clone(&self.backend_ids), terminate, slot)),
             output: output::Socket { stream, terminated },
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
