@@ -86,7 +86,19 @@ impl FunctionRows {
         if let ([(cursor, _)], None) = (self.members.as_mut_slice(), self.ordinal) {
             return cursor.next_row(params, eval);
         }
-        let mut row = Vec::with_capacity(self.width);
+        self.next_joined(&[], params, eval)
+    }
+
+    /// Prefixes belong to the local join. Enclosing query bindings are
+    /// only visible to expressions, never included in the output width.
+    pub(super) fn next_joined(
+        &mut self,
+        left: &[ScalarValue],
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Option<Row>, Error> {
+        let mut row = Vec::with_capacity(left.len() + self.width);
+        row.extend_from_slice(left);
         let mut emitted = false;
         for (cursor, count) in &mut self.members {
             let end = row.len() + *count;
@@ -105,6 +117,143 @@ impl FunctionRows {
         if let Some(number) = &mut self.ordinal {
             *number += 1;
             row.push(ScalarValue::bigint(*number));
+        }
+        Ok(Some(row))
+    }
+}
+
+type SavedFunction = std::cell::OnceCell<(std::sync::Arc<Vec<Row>>, Reservation)>;
+
+/// One replay cache per independent member for this join invocation.
+pub(super) struct LateralFunctions<'a> {
+    pub(super) layout: &'a super::RowLayout,
+    functions: &'a [RangeFunction],
+    ordinality: bool,
+    memory: &'a super::MemoryBudget,
+    saved: Vec<Option<SavedFunction>>,
+}
+
+pub(super) struct Probe {
+    rows: FunctionRows,
+    bindings: Option<Row>,
+    _charge: Reservation,
+}
+
+impl<'a> LateralFunctions<'a> {
+    pub(super) fn new(
+        layout: &'a super::RowLayout,
+        functions: &'a [RangeFunction],
+        ordinality: bool,
+        memory: &'a super::MemoryBudget,
+    ) -> Self {
+        let saved = functions
+            .iter()
+            .map(|f| (!f.has_inputs()).then(SavedFunction::new))
+            .collect();
+        Self {
+            layout,
+            functions,
+            ordinality,
+            memory,
+            saved,
+        }
+    }
+
+    pub(super) fn open(
+        &self,
+        left: &[ScalarValue],
+        parameters: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Probe, Error> {
+        let Self {
+            functions,
+            ordinality,
+            memory,
+            saved,
+            ..
+        } = self;
+        // Bound slots start with the enclosing query, then preceding
+        // local FROM entries. Only correlated scans need both.
+        let left = if let Some(parent) = eval.outer {
+            Cow::Owned([parent, left].concat())
+        } else {
+            Cow::Borrowed(left)
+        };
+        let mut reserved = memory.reserve();
+        let context = EvalContext {
+            outer: Some(&left),
+            ..eval
+        };
+        let rows = FunctionRows::with_members(functions, *ordinality, |i, function| {
+            let open = |charge: &mut Reservation| {
+                function
+                    .expression
+                    .open_set(&left, parameters, context, &mut |bytes| {
+                        charge.grow(bytes).is_ok()
+                    })
+            };
+            let Some(cache) = &saved[i] else {
+                return open(&mut reserved);
+            };
+            if cache.get().is_none() {
+                let mut retained = memory.reserve();
+                let mut values = Vec::new();
+                let mut working = memory.reserve();
+                let mut cursor = open(&mut working)?;
+                while let Some(row) = cursor.next_row(parameters, context)? {
+                    retained
+                        .reserve_slot(&mut values)
+                        .map_err(|_| physical_expr::Error::SpillMemory)?;
+                    retained
+                        .grow(super::row_bytes(&row))
+                        .map_err(|_| physical_expr::Error::SpillMemory)?;
+                    values.push(row);
+                }
+                cache
+                    .set((std::sync::Arc::new(values), retained))
+                    .map_err(|_| physical_expr::Error::InvalidRow)?;
+            }
+            let rows = cache
+                .get()
+                .ok_or(physical_expr::Error::InvalidRow)?
+                .0
+                .clone();
+            let cached = (0..rows.len()).map(move |i| Ok(rows[i].clone()));
+            Ok(physical_expr::SetCursor::from_rows(Box::new(cached)))
+        })?;
+        // JoinState already owns the local tuple for the entire probe.
+        let slots = match left {
+            Cow::Borrowed(_) => None,
+            owned => rows.retain_inputs(owned, &mut reserved)?,
+        };
+
+        Ok(Probe {
+            rows,
+            bindings: slots,
+            _charge: reserved,
+        })
+    }
+
+    pub(super) fn next(
+        &self,
+        probe: &mut Probe,
+        left: &[ScalarValue],
+        parameters: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Option<Row>, Error> {
+        let eval = EvalContext {
+            outer: Some(probe.bindings.as_deref().unwrap_or(left)),
+            ..eval
+        };
+        let Some(row) = probe.rows.next_joined(left, parameters, eval)? else {
+            return Ok(None);
+        };
+        let right = &row[left.len()..];
+        if right.len() != self.layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        for (value, column) in right.iter().zip(self.layout.columns()) {
+            value.validate_type(&column.sql_type)?;
         }
         Ok(Some(row))
     }

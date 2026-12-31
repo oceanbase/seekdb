@@ -547,7 +547,9 @@ impl PhysicalExpr {
         // any result. Owned iterator callers also finish within this context.
         if let Some(mut cursor) = self.open_json_table(parameters, context)? {
             let mut rows = Vec::new();
-            while let Some(row) = cursor.next_row(parameters, context)? {
+            loop {
+                let mut row = Vec::new();
+                if !cursor.append_next(&mut row, parameters, context)? { break; }
                 let bytes = row.len() * size_of::<ScalarValue>()
                     + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
                 if !reserve(bytes) { return Err(Error::SpillMemory); }
@@ -1336,7 +1338,12 @@ impl SetCursor {
         let row = match &mut self.0 {
             Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
             Some(CursorRows::Json(rows)) => match rows.as_mut() {
-                JsonRows::Table(rows) => rows.next_row(parameters, context)?,
+                JsonRows::Table(rows) => {
+                    if rows.append_next(output, parameters, context)? {
+                        return Ok(true);
+                    }
+                    None
+                }
                 JsonRows::Query(rows) => {
                     if let Some(value) = rows.next_value(context.functions)? {
                         if output.capacity() == 0 {

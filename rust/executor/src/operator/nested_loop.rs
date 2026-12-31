@@ -41,6 +41,21 @@ where
     ))
 }
 
+type Rows = Vec<Vec<ScalarValue>>;
+
+/// Function scans can build the final tuple directly. Both forms still
+/// need ON qualification, unmatched handling and early termination.
+pub(super) enum Candidates {
+    Right(Rows),
+    Joined(Rows),
+}
+
+impl From<Rows> for Candidates {
+    fn from(rows: Rows) -> Self {
+        Self::Right(rows)
+    }
+}
+
 pub(super) struct JoinState<S> {
     inner: Option<S>,
     unmatched: bool,
@@ -72,13 +87,13 @@ impl<S> JoinState<S> {
 
     // A suspended lateral probe retains its position and borrows the reader
     // and outer tuple only for the duration of each pull.
-    pub(super) fn pull_with<E>(
+    pub(super) fn pull_with<E, B: Into<Candidates>>(
         &mut self,
         outer: &mut Pull<'_, E>,
         slot: Option<InputSlot>,
         mut stats: Option<&mut crate::operator::ProbeStats>,
         mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
-        mut advance: impl FnMut(&mut S, &[ScalarValue], NonZeroUsize) -> crate::operator::query::Batch<E>,
+        mut advance: impl FnMut(&mut S, &[ScalarValue], NonZeroUsize) -> Result<Option<B>, E>,
         output: JoinOutput,
         mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
         max: NonZeroUsize,
@@ -89,13 +104,23 @@ impl<S> JoinState<S> {
         let Self { inner, unmatched, held, reservation } = self;
         loop {
             if let Some(source) = inner {
-                if let Some(rows) = advance(source, held, max)? {
+                if let Some(batch) = advance(source, held, max)? {
+                    let (mut rows, prefix) = match batch.into() {
+                        Candidates::Right(rows) => (rows, held.as_slice()),
+                        Candidates::Joined(rows) => (rows, &[][..]),
+                    };
                     if let Some(sample) = &mut stats { sample.rows += rows.len() as u64; }
-                    let mut accepted = Vec::new();
-                    for right in rows {
-                        let mut row = Vec::with_capacity(held.len() + right.len());
-                        row.extend(held.iter().cloned());
-                        row.extend(right);
+                    let mut accepted = 0;
+                    for index in 0..rows.len() {
+                        let right = std::mem::take(&mut rows[index]);
+                        let row = if prefix.is_empty() {
+                            right
+                        } else {
+                            let mut row = Vec::with_capacity(prefix.len() + right.len());
+                            row.extend_from_slice(prefix);
+                            row.extend(right);
+                            row
+                        };
                         if accept(&row)? {
                             *unmatched = false;
                             if output == JoinOutput::Semi {
@@ -107,11 +132,13 @@ impl<S> JoinState<S> {
                                 *inner = None;
                                 break;
                             }
-                            accepted.push(row);
+                            rows[accepted] = row;
+                            accepted += 1;
                         }
                     }
-                    if !accepted.is_empty() {
-                        return Ok(Some(accepted));
+                    if accepted > 0 {
+                        rows.truncate(accepted);
+                        return Ok(Some(rows));
                     }
                     continue;
                 }

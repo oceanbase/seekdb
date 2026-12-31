@@ -19,7 +19,6 @@ use super::*;
 use crate::operator::full_hash::ProbeIndex;
 use crate::operator::memory::Reservation;
 use std::collections::HashSet;
-use std::borrow::Cow;
 use physical_plan::{Inner, RecordKey};
 
 /// Locate the disjoint inner ranges that can contain a match. A NULL
@@ -132,8 +131,6 @@ impl Suspended {
     }
 }
 
-type SavedFunction = std::cell::OnceCell<(std::sync::Arc<Vec<Row>>, Reservation)>;
-
 pub(super) enum Prepared<'a, S> {
     Table(S, Option<crate::operator::ScanOwner<'a>>),
     Lookup {
@@ -144,13 +141,7 @@ pub(super) enum Prepared<'a, S> {
         buckets: Option<Buckets>,
         _memory: Reservation,
     },
-    Function(
-        &'a RowLayout,
-        &'a [physical_plan::RangeFunction],
-        bool,
-        &'a MemoryBudget,
-        Vec<Option<SavedFunction>>,
-    ),
+    Function(super::function_scan::LateralFunctions<'a>),
     Buffered {
         layout: RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -176,16 +167,9 @@ pub(super) fn prepare<'a, R: StatementReader>(
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
         Inner::Query(plan) => {
             if let Some((functions, ordinality)) = plan.root.parameterized_function() {
-                return Ok(Prepared::Function(
-                    &plan.output,
-                    functions,
-                    ordinality,
-                    memory,
-                    functions
-                        .iter()
-                        .map(|f| (!f.has_inputs()).then(SavedFunction::new))
-                        .collect(),
-                ));
+                return Ok(Prepared::Function(super::function_scan::LateralFunctions::new(
+                    &plan.output, functions, ordinality, memory,
+                )));
             }
             materialize(plan, inputs, reader, control, eval, memory)
         }
@@ -852,14 +836,15 @@ impl<'m, S> Prepared<'m, S> {
         match self {
             Self::Table(s, _) => R::layout(s),
             Self::Buffered { layout, .. } | Self::Lookup { layout, .. } => layout,
-            Self::Rows { layout, .. } | Self::Function(layout, ..) => layout,
+            Self::Rows { layout, .. } => layout,
+            Self::Function(functions) => functions.layout,
         }
     }
     pub(super) fn scan<'a, R: StatementReader<Storage = S>>(
         &'a self,
         reader: &'a R,
         bounds: ScanBounds,
-        outer: Option<(&[ScalarValue], &'a [ScalarValue], EvalContext<'a>)>,
+        outer: Option<&[ScalarValue]>,
     ) -> Result<Rows<'a, R::Cursor<'a>>, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
@@ -873,7 +858,7 @@ impl<'m, S> Prepared<'m, S> {
                 entries, buckets,
                 ..
             } => {
-                let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
+                let left = outer.ok_or_else(R::invalid_row)?;
                 let matches = |slot: physical_expr::InputSlot| -> Result<&[Entry], R::Error> {
                     let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
                     let key = match field {
@@ -897,55 +882,8 @@ impl<'m, S> Prepared<'m, S> {
                 }
                 Ok(Rows::Union(layout, ranges))
             }
-            Self::Function(layout, functions, ordinality, memory, saved) => {
-                let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
-                // Bound slots start with the enclosing query, then preceding
-                // local FROM entries. Only correlated scans need both.
-                let left = if let Some(parent) = eval.outer {
-                    Cow::Owned([parent, left].concat())
-                } else {
-                    Cow::Borrowed(left)
-                };
-                let mut reserved = memory.reserve();
-                let context = EvalContext { outer: Some(&left), ..eval };
-                let mut rows = FunctionRows::with_members(functions, *ordinality, |i, function| {
-                    let open = |charge: &mut Reservation| {
-                        function.expression.open_set(&left, parameters, context, &mut |bytes| {
-                            charge.grow(bytes).is_ok()
-                        })
-                    };
-                    let Some(cache) = &saved[i] else {
-                        return open(&mut reserved);
-                    };
-                    if cache.get().is_none() {
-                        let mut retained = memory.reserve();
-                        let mut values = Vec::new();
-                        let mut working = memory.reserve();
-                        let mut cursor = open(&mut working)?;
-                        while let Some(row) = cursor.next_row(parameters, context)? {
-                            retained
-                                .reserve_slot(&mut values)
-                                .map_err(|_| physical_expr::Error::SpillMemory)?;
-                            retained
-                                .grow(row_bytes(&row))
-                                .map_err(|_| physical_expr::Error::SpillMemory)?;
-                            values.push(row);
-                        }
-                        cache
-                            .set((std::sync::Arc::new(values), retained))
-                            .map_err(|_| physical_expr::Error::InvalidRow)?;
-                    }
-                    let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
-                    let cached = (0..rows.len()).map(move |i| Ok(rows[i].clone()));
-                    Ok(physical_expr::SetCursor::from_rows(Box::new(cached)))
-                })?;
-                let slots = rows.retain_inputs(left, &mut reserved)?;
-                let generated = std::iter::from_fn(move || {
-                    let context = EvalContext { outer: slots.as_deref(), ..eval };
-                    rows.next_row(parameters, context).transpose()
-                });
-                Ok(Rows::Generated(layout, Box::new(generated), reserved))
-            }
+            // Correlated functions emit the joined row directly.
+            Self::Function(..) => Err(R::invalid_row()),
             Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
             }
@@ -957,13 +895,10 @@ impl<'m, S> Prepared<'m, S> {
     }
 }
 
-type GeneratedRows<'a> = Box<dyn Iterator<Item = Result<Row, physical_expr::Error>> + 'a>;
-
 pub(super) enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, GeneratedRows<'a>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -978,24 +913,21 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
                 Ok(next.map(|range| {
                     let (entry, rest) = range.split_first().expect("nonempty range");
                     *range = rest;
-                    Item::Values(layout, Cow::Borrowed(&entry.2))
+                    Item::Values(layout, &entry.2)
                 }))
             }
             Self::Matches(layout, rows) => {
-                Ok(rows.next().map(|entry| Item::Values(layout, Cow::Borrowed(&entry.2))))
+                Ok(rows.next().map(|entry| Item::Values(layout, &entry.2)))
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated(layout, rows, _reservation) => {
-                Ok(rows.next().transpose()?.map(|row| Item::Values(layout, Cow::Owned(row))))
-            }
-            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Values(layout, Cow::Borrowed(row)))),
+            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Values(layout, row))),
         }
     }
 }
 
 enum Item<'a, T> {
     Scan(T),
-    Values(&'a RowLayout, Cow<'a, [ScalarValue]>),
+    Values(&'a RowLayout, &'a [ScalarValue]),
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
@@ -1008,7 +940,7 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
                 for (value, column) in row.iter().zip(layout.columns()) {
                     value.validate_type(&column.sql_type)?;
                 }
-                Ok(row.into_owned())
+                Ok(row.to_vec())
             }
             Self::Values(..) => Err(values::Error::InvalidRow),
         }

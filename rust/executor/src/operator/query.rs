@@ -881,38 +881,52 @@ fn instantiate_node<R: StatementReader>(
                 let measure = control.metrics.filter(|_| matches!(method,
                     JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }));
                 let mut probes = measure.map(|_| crate::operator::ProbeStats::default());
-                crate::operator::nested_loop::join_where(
-                    &mut |max| match first.take() {
-                        Some(batch) => Ok(Some(batch)),
-                        None => child(max),
-                    },
-                    probe,
-                    probes.as_mut(),
-                    |left, key| {
-                        let bounds = match key {
-                            None => inner::partition_bounds(method, left)?,
-                            Some(key) => ScanBounds::PrimaryKey(
-                                key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
-                            ),
-                        };
-                        let mut cursor = storage.scan(reader, bounds, Some((left, params, eval)))?;
-                        Ok(Scan(move || {
-                            control.check()?;
-                            cursor
-                                .advance()?
-                                .map(|row| {
-                                    row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                                })
-                                .transpose()
-                        }))
-                    },
-                    memory,
-                    run,
-                    condition.output,
-                    |row| if prefiltered { Ok(true) } else {
+                let mut outer = |max| match first.take() {
+                    Some(batch) => Ok(Some(batch)),
+                    None => child(max),
+                };
+                let mut accept = |row: &[ScalarValue]| {
+                    if prefiltered || (condition.predicates.is_empty() && condition.on_probes.is_empty()) {
+                        Ok(true)
+                    } else {
                         qualify(row, condition, inputs, eval, reader, control, memory, &mut state)
-                    },
-                )?;
+                    }
+                };
+                if let inner::Prepared::Function(functions) = &storage {
+                    let mut active = crate::operator::nested_loop::JoinState::new(memory);
+                    run(&mut |max| active.pull_with(
+                        &mut outer, probe, probes.as_mut(),
+                        |left, _| Ok(functions.open(left, params, eval)?),
+                        |source, left, limit| Scan(|| {
+                            control.check()?;
+                            Ok(functions.next(source, left, params, eval)?)
+                        }).next_batch(limit).map(|batch| batch.map(crate::operator::nested_loop::Candidates::Joined)),
+                        condition.output, &mut accept, max,
+                    ))?;
+                } else {
+                    crate::operator::nested_loop::join_where(
+                        &mut outer, probe, probes.as_mut(),
+                        |left, key| {
+                            let bounds = match key {
+                                None => inner::partition_bounds(method, left)?,
+                                Some(key) => ScanBounds::PrimaryKey(
+                                    key.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
+                                ),
+                            };
+                            let mut cursor = storage.scan(reader, bounds, Some(left))?;
+                            Ok(Scan(move || {
+                                control.check()?;
+                                cursor
+                                    .advance()?
+                                    .map(|row| {
+                                        row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                                    })
+                                    .transpose()
+                            }))
+                        },
+                        memory, run, condition.output, &mut accept,
+                    )?;
+                }
                 if let (Some(metrics), Some(probes)) = (measure, probes) {
                     metrics.record_probes(node, probes);
                     if matches!(condition.reuse, InnerReuse::Materialize | InnerReuse::Filtered { .. })

@@ -133,11 +133,12 @@ impl PhysicalExpr {
 }
 
 impl JsonTableRows {
-    pub fn next_row(
+    pub fn append_next(
         &mut self,
+        output: &mut Row,
         params: &[ScalarValue],
         ctx: EvalContext<'_>,
-    ) -> Result<Option<Row>, Error> {
+    ) -> Result<bool, Error> {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         while let Some(frame) = self.frames.last_mut() {
@@ -163,7 +164,8 @@ impl JsonTableRows {
                 }
                 frame.current = None;
                 if !frame.matched {
-                    return Ok(Some(self.row.clone()));
+                    output.extend_from_slice(&self.row);
+                    return Ok(true);
                 }
                 continue;
             }
@@ -213,9 +215,15 @@ impl JsonTableRows {
                 }
                 index += 1;
             }
+            // Only a parent needs its context again. A leaf can publish
+            // its columns into the caller's row immediately.
+            if frame.branches.is_empty() {
+                output.extend_from_slice(&self.row);
+                return Ok(true);
+            }
             frame.branches.reverse();
             frame.current = Some(doc);
         }
-        Ok(None)
+        Ok(false)
     }
 }
