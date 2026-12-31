@@ -27,6 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
+    parser.add_argument("--workload", choices=("filters", "ranges"), default="filters")
     parser.add_argument("--items", type=int, default=100000)
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
@@ -37,19 +38,41 @@ def main():
 CREATE TABLE json_stream_sample(doc jsonb, path jsonpath);
 INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
-SET LOCAL work_mem = '64kB';
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    filtered = table.format("$[*]?(@ > 3)")
-    lateral = "FROM json_stream_sample s, LATERAL jsonb_path_query(s.doc, s.path) p(v)"
-    queries = {
-        "table_first": ("SELECT n " + table.format("$[*]") + " LIMIT 1", 1),
-        "table_filter_first": ("SELECT n " + filtered + " LIMIT 1", 4),
-        "path_target_first": ("SELECT jsonb_path_query(doc, path) FROM json_stream_sample LIMIT 1", 4),
-        "path_lateral_first": ("SELECT v " + lateral + " LIMIT 1", 4),
-        "table_filter_all": ("SELECT count(*) " + filtered, args.items - 3),
-        "path_lateral_all": ("SELECT count(*) " + lateral, args.items - 3),
-    }
+    if args.workload == "ranges":
+        setup += """CREATE TABLE json_stream_nested(doc jsonb);
+INSERT INTO json_stream_nested
+SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', repeat('x', 16384),
+                                    'children', jsonb_build_array(jsonb_build_object('n', i))))
+FROM generate_series(1,256) s(i);
+"""
+        path = "$[last, 0 to last, 1, 1]"
+        indexed = table.format(path)
+        lateral = f"FROM json_stream_sample s, LATERAL jsonb_path_query(s.doc, '{path}') p(v)"
+        queries = {
+            "table_range_first": ("SELECT n " + indexed + " LIMIT 1", args.items),
+            "path_range_first": ("SELECT v " + lateral + " LIMIT 1", args.items),
+            "table_range_all": ("SELECT count(*) " + indexed, args.items + 3),
+            "path_range_all": ("SELECT count(*) " + lateral, args.items + 3),
+            "nested_sum": (
+                "SELECT sum(id + n) FROM json_stream_nested s, LATERAL JSON_TABLE(s.doc, '$[*]' "
+                "COLUMNS(id int, NESTED '$.children[*]' COLUMNS(n int))) jt",
+                256 * 257,
+            ),
+        }
+    else:
+        filtered = table.format("$[*]?(@ > 3)")
+        lateral = "FROM json_stream_sample s, LATERAL jsonb_path_query(s.doc, s.path) p(v)"
+        queries = {
+            "table_first": ("SELECT n " + table.format("$[*]") + " LIMIT 1", 1),
+            "table_filter_first": ("SELECT n " + filtered + " LIMIT 1", 4),
+            "path_target_first": ("SELECT jsonb_path_query(doc, path) FROM json_stream_sample LIMIT 1", 4),
+            "path_lateral_first": ("SELECT v " + lateral + " LIMIT 1", 4),
+            "table_filter_all": ("SELECT count(*) " + filtered, args.items - 3),
+            "path_lateral_all": ("SELECT count(*) " + lateral, args.items - 3),
+        }
+    setup += "SET LOCAL work_mem = '64kB';\n"
     block = "".join(query + ";\n" for query, _ in queries.values())
     script = setup + "\\timing on\n" + block * (args.samples + 1) + "\\timing off\nROLLBACK;\n"
     result = subprocess.run(

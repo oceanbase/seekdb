@@ -147,14 +147,24 @@ recovery. Seeds 190731 and 194820 each matched on 128 cases at
 ### Streaming and full scans
 
 JSON_TABLE and the two jsonb_path_query functions can pause between
-matches on root-based member, wildcard and filter chains. The cursor keeps
-the two packed inputs and a stack of sibling positions. It borrows statement
-services again on each pull. Nested outer rows emit a null-extended row
-only after all their child branches have finished without matches.
+matches on root-based member, wildcard and filter chains. In lax mode
+the cursor also accepts array subscripts and ranges whose bounds are
+integer literals that fit in int32 or `last`. It preserves comma-list order
+and repeated matches. Each active branch tracks the current index, its
+exclusive end and a position in the program for any remaining ranges.
+A single subscript needs no saved branch.
+
+JSON_TABLE keeps the packed owner and a checked position for nested
+matches from the input. Columns and child paths start at that position.
+Computed values and matches from another document can own separate
+storage. Independent SQL results detach from the input so that a small
+row can outlive a large parent. Nested outer rows emit a null-extended
+row only after all their child branches have finished without matches.
 
 Keep the complete visitor for paths that need generated objects, methods,
-ranges or recursive descent. Strict paths that can invalidate earlier rows
-and filters with unresolved variables also need full evaluation. Preserve
+dynamic subscript expressions or recursive descent. Strict paths that can
+invalidate earlier rows and filters with unresolved variables also need
+full evaluation. Preserve
 the distinction between JSON_TABLE's EMPTY ON ERROR and a silent
 jsonb_path_query returning earlier matches. Explicit column error policies,
 defaults and domains can require checking rows beyond a LIMIT.
@@ -206,6 +216,40 @@ borrowing literal operands reduced full-scan time by about 14% in this
 workload. Full scans still took 1.48 and 2.01 times the PostgreSQL elapsed
 time. Performance acceptance remains open. These results do not establish
 latency for a late first match or a different document distribution.
+
+#### Array ranges and nested documents
+
+Run the same commands with `--workload ranges`. The array has 100,000
+ordered integers. Both queries use `$[last, 0 to last, 1, 1]`, so LIMIT 1
+returns 100,000 and both full scans count 100,003 rows. The nested query
+sums two integer columns over 256 parent objects, each with a 16 KiB
+padding string and one child. Its expected sum is 65,792. The timings
+include reading the stored document. Physical compression and storage
+costs can differ between servers.
+
+The [raw samples](json-range-samples.csv) use the same single-client
+setup and CPU as above. Each number is the median of 14 measurements in
+milliseconds. The first run followed the column order below.
+The second reversed it.
+The baseline was 6ca97e0987. The intermediate build bdcdfcdc4f added
+borrowed context items and range cursors. The final build 1de307da80
+reused terminal ranges and allowed small scalar results to fit inline.
+
+| Query | PG 19.0 | 6ca97e0987 | bdcdfcdc4f | 1de307da80 |
+| --- | ---: | ---: | ---: | ---: |
+| JSON_TABLE first row | 118.45 | 51.32 | 5.20 | 5.31 |
+| jsonb_path_query first row | 33.51 | 25.71 | 5.40 | 4.97 |
+| JSON_TABLE full count | 124.79 | 204.52 | 183.97 | 159.19 |
+| jsonb_path_query full count | 43.03 | 65.28 | 87.77 | 67.42 |
+| Nested JSON_TABLE sum | 2.31 | 8.32 | 7.42 | 4.46 |
+
+The intermediate cursor improved first-row latency but made the full
+jsonb_path_query count slower. In a separate CPU profile of 14 full
+counts, `Execution::open` accounted for 5.57% of user-mode samples.
+Adjacent terminal matches now skip that setup while checking cancellation
+and the current memory budget on every pull. In the final build the full
+count still took about 3.3% longer than the baseline. Both full counts and
+the nested sum remain slower than PostgreSQL on this workload.
 
 ### SQL/JSON response handling
 
