@@ -13,3 +13,10 @@ k	tag	n
 2	NULL	44
 nullable_rows
 2
+region	id	amount
+11	42	250
+tableoid	region	id	amount
+cc_west	1	42	100
+cc_east	11	42	250
+amount
+11
