@@ -140,6 +140,10 @@ impl Datum {
             };
             let datum = if value.is_null() {
                 Self::Null
+            } else if column.1.oid() == Oid::RECORD && value.record_type().is_none() && value.named_record().is_some() {
+                // Decode a named row against its own descriptor, which can
+                // predate the current catalog layout.
+                Self::read(resolver, column.1.clone(), value)?
             } else if layouts.slots(ty.oid()).is_some() {
                 let text = resolver.output(&value, Oid::TEXT)?;
                 Self::decode_record(resolver, ty.clone(), text, 0, &projection::Layout::new(layouts, &[]))?

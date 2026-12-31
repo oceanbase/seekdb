@@ -648,3 +648,49 @@ END $$//
 SELECT * FROM vr_set_ddl();
 DROP FUNCTION vr_cached(), vr_poly_ddl(anyelement), vr_set_ddl();
 DROP SCHEMA vr_sc CASCADE;
+
+CREATE TABLE rta_tab (a int, b bytea);
+CREATE FUNCTION rta_rows() RETURNS SETOF record LANGUAGE sql AS
+'SELECT ''(1,\\x4649584d45)''::rta_tab FROM generate_series(1, 3)';
+--disable_abort_on_error
+--delimiter //
+DO $$
+DECLARE
+  v rta_tab;
+  r record;
+BEGIN
+  FOR r IN SELECT rta_rows() AS c LOOP
+    v := r.c;
+    RAISE NOTICE 'v: %', v;
+    COMMIT AND CHAIN;
+    ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
+  END LOOP;
+END $$//
+--delimiter ;
+--enable_abort_on_error
+DROP FUNCTION rta_rows();
+DROP TABLE rta_tab;
+CREATE TABLE rta_tab (a int, b bytea);
+CREATE FUNCTION rta_rows() RETURNS SETOF record LANGUAGE sql AS
+'SELECT ''(1,\\x4649584d45)''::rta_tab FROM generate_series(1, 3)';
+--delimiter //
+DO $$
+DECLARE
+  v rta_tab; r record; msg text; ctx text;
+BEGIN
+  FOR r IN SELECT rta_rows() AS c LOOP
+    BEGIN
+      v := r.c;
+      RAISE NOTICE 'v: %', v;
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, ctx = PG_EXCEPTION_CONTEXT;
+      RAISE NOTICE '% / %', msg, ctx;
+      EXIT;
+    END;
+    COMMIT AND CHAIN;
+    ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
+  END LOOP;
+END $$//
+--delimiter ;
+DROP FUNCTION rta_rows();
+DROP TABLE rta_tab;

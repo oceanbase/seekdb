@@ -57,3 +57,7 @@ after_discard_plans
 (1,2)
 Warnings:
 NOTICE	00000	drop cascades to type vr_sc.pair
+ERROR 22P07: row type of datum tuple was altered after the datum's creation
+Warnings:
+NOTICE	00000	v: (1,"\\x4649584d45")
+NOTICE	00000	row type of datum tuple was altered after the datum's creation / PL/pgSQL function inline_code_block line 8 at RAISE
