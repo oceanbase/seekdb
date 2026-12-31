@@ -34,10 +34,18 @@ pub struct SetContext<'a> {
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
+/// Keep the input mode even when a string looks like an array or an object.
+/// OMIT QUOTES uses the target type's text input function.
+pub enum JsonInput<'a> {
+    Null,
+    Text(&'a str),
+    Document(&'a str),
+}
+
 pub trait ExecutionServices {
     /// Catalog-aware JSON coercion must report a recoverable diagnostic so
     /// that SQL/JSON can evaluate ON ERROR before failing the statement.
-    fn json_input(&self, _raw: Option<&str>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+    fn json_input(&self, _raw: JsonInput<'_>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
     /// A DEFAULT can contain a domain cast nested under another expression.

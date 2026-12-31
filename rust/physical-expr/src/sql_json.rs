@@ -15,7 +15,7 @@
 //! Expression evaluation owns default expressions and row expansion. The
 //! path engine owns item cardinality and SQL/JSON result conversion.
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind};
-use sql_function::{conversion::convert_value, JsonResult};
+use sql_function::{conversion::convert_value, JsonInput, JsonResult};
 use sql_types::{
     postgres::{
         routines::SessionFunction,
@@ -186,7 +186,7 @@ fn default_value<'a>(
     if expr.result_type() == ty {
         return Ok(value);
     }
-    if ty.is_domain() || ty.is_named_enum() || ty.is_composite() {
+    if ty.is_domain() || ty.is_named_enum() || ty.is_composite() || ty.record_element().is_some() {
         let raw = if value.is_null() {
             None
         } else {
@@ -198,7 +198,10 @@ fn default_value<'a>(
                     .unwrap_or(Oid::TEXT),
             )?)
         };
-        return Ok(ctx.functions.services.json_input(raw.as_deref(), ty)?);
+        return Ok(ctx
+            .functions
+            .services
+            .json_input(raw.as_deref().map_or(JsonInput::Null, JsonInput::Text), ty)?);
     }
     if value.is_null() {
         return Ok(value);
@@ -369,7 +372,10 @@ fn construct<'a>(
         text.to_owned()
     };
     if ty.is_domain() {
-        return Ok(ctx.functions.services.json_input(Some(&raw), ty)?);
+        return Ok(ctx
+            .functions
+            .services
+            .json_input(JsonInput::Document(&raw), ty)?);
     }
     if ty.oid() == Oid::BYTEA {
         return Ok(ScalarValue::binary(raw.into_bytes().into()));

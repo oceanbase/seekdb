@@ -15,7 +15,7 @@
 //! SQL/JSON consumes the same path item sequence for scalar calls and columns.
 //! A DEFAULT result selects an unevaluated child in the physical expression.
 use super::*;
-use crate::conversion::input_value;
+use crate::{conversion::input_value, JsonInput};
 use sql_types::{
     postgres::sql_json::{Behavior, Operation, Options, Wrapper},
     SqlType,
@@ -76,8 +76,10 @@ pub enum JsonResult {
     OnError,
 }
 
-fn recoverable(e: &Error) -> bool {
+fn recoverable(e: &Error, ty: &SqlType) -> bool {
     soft(e)
+        || ty.base_type().oid() == Oid::JSONPATH
+            && matches!(e, Error::Function(d) if d.state == SqlState::SYNTAX_ERROR)
         || matches!(e,Error::Function(d) if d.state.code().starts_with("23"))
         || matches!(
             e,
@@ -117,7 +119,7 @@ fn json_items(
 
 fn null(ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
     if ty.is_domain() {
-        ctx.services.json_input(None, ty)
+        ctx.services.json_input(JsonInput::Null, ty)
     } else {
         Ok(ScalarValue::NULL)
     }
@@ -132,24 +134,27 @@ fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<Scalar
     } else {
         value.to_string()
     };
-    typed(raw, ty, ctx)
+    typed(raw, false, ty, ctx)
 }
 
-fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
+fn typed(
+    raw: String,
+    document: bool,
+    ty: &SqlType,
+    ctx: FunctionContext<'_>,
+) -> Result<ScalarValue> {
     let base = ty.base_type();
-    if base.oid().is_true_array() && raw.starts_with('{') {
-        return Err(fail(
-            SqlState::INVALID_TEXT_REPRESENTATION,
-            "expected JSON array",
-        ));
-    }
     if ty.is_domain()
         || base.is_named_enum()
         || base.is_composite()
-        || base.record_element().is_some()
-        || base.oid().is_true_array()
+        || base.array_element_oid().is_some()
     {
-        ctx.services.json_input(Some(&raw), ty)
+        let input = if document {
+            JsonInput::Document(&raw)
+        } else {
+            JsonInput::Text(&raw)
+        };
+        ctx.services.json_input(input, ty)
     } else {
         input_value(Some(&ctx), raw, base)
     }
@@ -259,7 +264,7 @@ fn sequence(
     } else if opt.omit_quotes && raw.starts_with('"') {
         raw = decode(&raw)?;
     }
-    typed(raw, ty, ctx).map(Some)
+    typed(raw, opt.op == Operation::Query && !opt.omit_quotes, ty, ctx).map(Some)
 }
 
 /// Select a single response clause. Errors evaluating a response must never
@@ -281,7 +286,7 @@ pub fn sql_json(
             Err(fail(SqlState::NO_SQL_JSON_ITEM, message))
         }
         Ok(None) => Ok(JsonResult::OnEmpty),
-        Err(e) if opt.error != Behavior::Error && recoverable(&e) => Ok(JsonResult::OnError),
+        Err(e) if opt.error != Behavior::Error && recoverable(&e, ty) => Ok(JsonResult::OnError),
         Err(e) => Err(e),
     }
 }
@@ -293,8 +298,8 @@ pub fn json_response(
 ) -> Result<ScalarValue> {
     match action {
         Behavior::True | Behavior::False => boolean(action == Behavior::True, ty, ctx),
-        Behavior::EmptyArray => typed("[]".into(), ty, ctx),
-        Behavior::EmptyObject => typed("{}".into(), ty, ctx),
+        Behavior::EmptyArray => typed("[]".into(), true, ty, ctx),
+        Behavior::EmptyObject => typed("{}".into(), true, ty, ctx),
         Behavior::Null | Behavior::Unknown => null(ty, ctx),
         _ => Err(Error::InvalidProgram),
     }

@@ -1637,8 +1637,11 @@ impl ExecutionServices for Calls<'_> {
         Some(report)
     }
 
-    fn json_input(&self, raw: Option<&str>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+    fn json_input(&self, raw: sql_function::JsonInput<'_>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
         self.json_conversion(raw, ty).map_err(|error| match crate::into_diagnostic(error) {
+            // Arithmetic executed by a domain CHECK is outside path error handling.
+            Ok(report) if report.state == sql_error::SqlState::DIVISION_BY_ZERO =>
+                self.service_failure(report.into()),
             Ok(report) => FunctionError::Function(Box::new(report)),
             Err(error) => self.service_failure(error.into()),
         })

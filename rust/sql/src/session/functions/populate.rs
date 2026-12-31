@@ -290,20 +290,55 @@ impl Calls<'_> {
         Ok(row)
     }
 
-    pub(super) fn json_conversion(&self, raw: Option<&str>, ty: &SqlType) -> error::Result<ScalarValue> {
+    pub(super) fn json_conversion(
+        &self,
+        raw: sql_function::JsonInput<'_>,
+        ty: &SqlType,
+    ) -> error::Result<ScalarValue> {
+        use sql_function::JsonInput;
         let base = ty.base_type();
         let value = match raw {
-            None => ScalarValue::NULL,
-            Some(s) if s.starts_with('{') && base.is_composite()
-                || s.starts_with('[') && (base.oid().is_true_array() || base.record_element().is_some()) =>
-                self.populate_field(base, "", &ScalarValue::NULL, s)?,
-            Some(s) => self.read_input(&text(s), base)?,
+            JsonInput::Null => ScalarValue::NULL,
+            JsonInput::Document(s) if base.is_composite() => {
+                let fields = self.access.resolver()?.composite_fields(base.oid())?;
+                let row = self.populate_object(base, &fields, &ScalarValue::NULL, s)?;
+                record(&row, &fields)?
+            }
+            JsonInput::Document(s) if base.oid().is_true_array() || base.record_element().is_some() => {
+                if !s.starts_with('[') {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_TEXT_REPRESENTATION, "expected JSON array",
+                    ).into());
+                }
+                self.populate_field(base, "", &ScalarValue::NULL, s)?
+            }
+            JsonInput::Text(s) if base.record_element().is_some() => self.array_literal(base, s)?,
+            JsonInput::Text(s) | JsonInput::Document(s) => self.read_input(&text(s), base)?,
         };
         if ty.is_domain() {
             self.invoke(SessionFunction::DomainInput(ty.oid(), None), &[value])
         } else {
             Ok(value)
         }
+    }
+
+    fn array_literal(&self, ty: &SqlType, raw: &str) -> error::Result<ScalarValue> {
+        let oid = ty.record_element().ok_or_else(sql_error::invalid_row)?;
+        let element = self.access.resolver()?.function_type(oid)?;
+        let mut array = Array::try_parse(raw, Oid::TEXT_ARRAY).map_err(|err| {
+            physical_expr::Error::from(sql_function::conversion::array_input_error(raw, err))
+        })?;
+        for item in &mut array.elements {
+            let value = match item.as_deref() {
+                None => ScalarValue::NULL,
+                Some(input) => self.read_input(&text(input), element.base_type())?,
+            };
+            if element.is_domain() {
+                self.invoke(SessionFunction::DomainInput(oid, None), std::slice::from_ref(&value))?;
+            }
+            *item = output(&value, &element)?;
+        }
+        Ok(text(&array.to_string()))
     }
 
     fn populate_field(
@@ -324,7 +359,7 @@ impl Calls<'_> {
             && (base.oid().is_true_array() || base.record_element().is_some())
         {
             let element = if let Some(record) = base.record_element() {
-                SqlType::composite(record).ok_or_else(sql_error::invalid_row)?
+                self.access.resolver()?.function_type(record)?
             } else {
                 let oid = base
                     .oid()
@@ -356,27 +391,14 @@ impl Calls<'_> {
         } else {
             let decoded;
             let input = if raw.starts_with('"') && !matches!(base.oid(), Oid::JSON | Oid::JSONB) {
-                decoded =
-                    serde_json::from_str::<String>(raw).map_err(|_| physical_expr::Error::InvalidText)?;
+                decoded = ::json::postgres::unquote(raw)
+                    .map_err(|_| physical_expr::Error::InvalidText)?;
                 &decoded
             } else {
                 raw
             };
-            if let Some(element) = base.record_element() {
-                // Quoted array literals use PostgreSQL record input for each
-                // item. Parse array escaping before parsing record escaping.
-                let mut array = Array::parse(input, Oid::TEXT_ARRAY).ok_or_else(|| {
-                    Diagnostic::error(
-                        SqlState::INVALID_TEXT_REPRESENTATION,
-                        format!(r#"malformed array literal: "{input}""#),
-                    )
-                })?;
-                let record = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
-                for item in array.elements.iter_mut().flatten() {
-                    let value = self.read_input(&text(item.as_str()), &record)?;
-                    *item = text_arg(&value)?.to_owned();
-                }
-                text(&array.to_string())
+            if base.record_element().is_some() {
+                self.array_literal(base, input)?
             } else {
                 self.read_input(&text(input), base)?
             }

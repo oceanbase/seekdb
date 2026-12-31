@@ -1,0 +1,40 @@
+--disable_query_log
+-- Arrays and composite columns use JSON_QUERY semantics, including in a nested path.
+create type jpair as (a int, b text);
+create domain jints as int[];
+select * from json_table('{"x":[{"a":[1,2],"b":{"a":5,"b":"hello"}},{"a":[3]}]}', '$'
+  columns(nested path '$.x[*]' columns (i for ordinality, a int[], b jpair))) order by i;
+select * from json_table('{"a":[1,2]}', '$' columns(a jints));
+--error 22034
+select * from json_table('{"a":[1,2]}', '$' columns(a int[] path '$.a[*]' error on error));
+--error 22P02
+select * from json_table('{"a":"{1,2}"}', '$' columns(a int[] error on error));
+-- A JSON string can be a PostgreSQL array literal only after removing quotes.
+select json_query('"{1,2}"', '$' returning int[] omit quotes error on error) as arr,
+       json_value('"{3,4}"', '$' returning int[] error on error) as scalar_arr,
+       json_query('"(2,hello)"', '$' returning jpair omit quotes error on error) as pair;
+--error 22P02
+select json_query('"{1,2}"', '$' returning int[] keep quotes error on error);
+--error 22P02
+select json_query('[1,2]', '$' returning int[] omit quotes error on error);
+--error 22023
+select json_query('1', '$' returning jpair error on error);
+--error 22023
+select json_query('[1]', '$' returning jpair error on error);
+drop type jpair;
+drop domain jints;
+-- The result input function may fail softly. A CHECK expression can still throw.
+create domain jnum as int check(1/coalesce(value,0)=0);
+create type jrow as (a int,b jnum);
+select json_query('[2,3]', '$' returning jnum[] error on error) as valid,
+       json_query('["x"]', '$' returning jnum[] default '{11}' on error) as fallback;
+--error 22012
+select json_query('[0]', '$' returning jnum[] default '{11}' on error);
+--error 22012
+select json_query('{"a":2,"b":0}', '$' returning jrow);
+select json_query('{"a":2,"b":11}', '$' returning jrow) as pair;
+drop type jrow;
+drop domain jnum;
+select json_query('{}', '$' returning jsonpath) is null as suppressed;
+--error 42601
+select json_query('{}', '$' returning jsonpath error on error);

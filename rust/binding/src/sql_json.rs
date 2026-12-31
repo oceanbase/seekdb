@@ -242,7 +242,9 @@ pub(crate) fn bind(
                 && (opt.format_json
                     || opt.wrapper != Wrapper::Without
                     || opt.omit_quotes
-                    || matches!(result.oid(), Oid::JSON | Oid::JSONB))
+                    || matches!(result.base_type().oid(), Oid::JSON | Oid::JSONB)
+                    || result.base_type().is_composite()
+                    || result.base_type().array_element_oid().is_some())
             {
                 opt.op = Operation::Query;
             }
