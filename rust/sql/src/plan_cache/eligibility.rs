@@ -14,7 +14,8 @@
 
 //! Admission is intentionally narrower than the set of executable reads.
 //! Check both the source dependencies and the resulting physical plan.
-use crate::{rows::Access, select::{CachedRead, ReadDependency, ReadPlan}, PreparedMetadata, QuerySource};
+use super::{dependency::{single_table, template_table, ReadDependency}, snapshot::CachedRead};
+use crate::{rows::Access, select::ReadPlan, PreparedMetadata, QuerySource};
 use ::plan_cache::TemplateCost;
 use parser::{BinaryOperator, NodeKind};
 use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
@@ -110,21 +111,6 @@ fn direct_predicate(query: parser::query::Query<'_>, metadata: &PreparedMetadata
     comparison(filter)
 }
 
-pub(super) fn dependency(access: &Access<'_>) -> Option<catalog::Relation> {
-    let bindings = access.bindings.borrow();
-    let [binding] = bindings.as_slice() else { return None };
-    let table = &binding.table;
-    (!table.is_partitioned() && !table.has_descendants() && !table.has_row_security()
-        && !table.codec().has_virtual_columns()).then(|| table.clone())
-}
-
-pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
-    if plan.columns().iter().any(|column| column.computed) { return None; }
-    let table = dependency(access)?;
-    let (id, _) = plan.template_scan()?;
-    (!id.is_virtual() && id.version == table.version()).then_some(table)
-}
-
 pub(super) fn compatible(plan: &ReadPlan, metadata: &PreparedMetadata) -> bool {
     metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
 }
@@ -138,11 +124,11 @@ pub(super) fn admission(
             && plan.planning_memory().allocated_bytes <= MAX_BLOCK_PLAN_BYTES);
         return Some((query.dependencies(access)?, cost));
     }
-    if let Some(table) = cost.and_then(|_| cacheable(access, plan)) {
-        return Some((ReadDependency::new(&table, qualified), cost));
+    if let Some(table) = cost.and_then(|_| template_table(access, plan)) {
+        return Some((ReadDependency::direct(&table, qualified), cost));
     }
     saved?;
-    Some((ReadDependency::new(&dependency(access)?, qualified), None))
+    Some((ReadDependency::direct(&single_table(access)?, qualified), None))
 }
 
 // All seek bounds must still reference runtime parameters. In particular,
@@ -155,5 +141,12 @@ pub(super) fn parameterized_key(plan: &ReadPlan) -> bool {
         Some(PrimaryKeySelection::Point(PrimaryKeyOperand::Parameter(_))) => true,
         Some(PrimaryKeySelection::Range { lower, upper }) => dynamic(lower) && dynamic(upper),
         _ => false,
+    }
+}
+
+impl ReadPlan {
+    pub(super) fn reusable_block(&self) -> bool {
+        !self.requires_transaction && !self.locks_rows && !self.expanded && self.records.is_empty()
+            && self.timeout_hint_us().is_none()
     }
 }

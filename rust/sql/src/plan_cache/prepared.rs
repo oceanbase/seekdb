@@ -16,9 +16,9 @@
 //! A text match can skip parsing. Only a snapshot-validated hit can skip
 //! analysis or planning. A retry may turn any earlier text match into a miss.
 
-use super::{eligibility::{self, Candidate}, planner, PlanCache, ReadExecution, ReadPlans};
+use super::{eligibility::{self, Candidate}, planner, snapshot::CachedRead, PlanCache, ReadExecution, ReadPlans};
 use crate::{
-    rows::Access, select::{AnalyzedSelect, CachedRead, ReadPlan},
+    rows::Access, select::{AnalyzedSelect, ReadPlan},
     CompileSettings, PreparedMetadata, QuerySource,
 };
 use ::plan_cache::{Key, PlanDecision, PlanTemplate, PreparedQuery};

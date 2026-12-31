@@ -14,8 +14,12 @@
 
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
-use super::{eligibility::{cacheable, direct_read, parameterized_key, qualified}, PlanCache, ReadExecution};
-use crate::select::{self, AnalyzedSelect, ReadDependency, ReadPlan, SelectPurpose};
+use super::{
+    dependency::{template_table, ReadDependency},
+    eligibility::{direct_read, parameterized_key, qualified},
+    PlanCache, ReadExecution,
+};
+use crate::select::{self, AnalyzedSelect, ReadPlan, SelectPurpose};
 use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
 use crate::{rows::Access, CompileSettings, QuerySource};
 use std::sync::Arc;
@@ -112,13 +116,13 @@ impl Literal<'_> {
     fn admission(self, access: &Access<'_>, plan: &ReadPlan) -> Option<(Key, ReadDependency)> {
         let ty = query::Expr::signed_integer_type(self.value);
         if plan.parameter_type(0) != Some(ty) || !parameterized_key(plan) { return None; }
-        let table = cacheable(access, plan)?;
+        let table = template_table(access, plan)?;
         let max = table.codec().max_primary_key()?;
         if self.value as u64 > max { return None; }
         let key = Key::Literal {
             prefix: self.prefix.into(), suffix: self.suffix.into(), parameter_oid: ty.oid().0, max,
         };
-        Some((key, ReadDependency::new(&table, false)))
+        Some((key, ReadDependency::direct(&table, false)))
     }
 
     fn lookup(self, access: &Access<'_>, plans: &mut super::ReadPlans) -> error::Result<Option<ReadExecution>> {

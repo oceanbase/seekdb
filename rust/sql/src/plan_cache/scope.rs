@@ -15,11 +15,8 @@
 //! One lazy store per session. A change in the compilation environment
 //! invalidates the entire scope before the next lookup.
 
-use crate::{
-    rows::Access,
-    select::{CachedRead, ReadDependency, ReadPlan},
-    CompileSettings, PreparedMetadata,
-};
+use super::{dependency::ReadDependency, snapshot::CachedRead};
+use crate::{rows::Access, select::ReadPlan, CompileSettings, PreparedMetadata};
 use ::plan_cache::{Key, PlanStore};
 
 pub(super) type ReadPlans = PlanStore<ReadDependency, CachedRead, ReadPlan>;

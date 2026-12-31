@@ -16,11 +16,13 @@
 //! supplies a fresh Access on each attempt. Only the winning execution records
 //! a choice. EXPLAIN runs the same planner with an observer, without storing it.
 
+mod dependency;
 mod eligibility;
 mod literal;
 mod planner;
 mod prepared;
 mod scope;
+mod snapshot;
 
 pub(crate) use literal::Literal;
 pub(crate) use planner::plan;

@@ -14,8 +14,58 @@
 
 //! Own only the supported bound query forms. Keep range indices, join
 //! predicates and correlated references intact across planning attempts.
+use super::dependency::{NamedTable, ReadDependency};
+use crate::{rows::Access, select::AnalyzedSelect, CompileSettings, PreparedMetadata};
+use std::sync::Arc;
 use query::{CommonTableExpr, Query, RangeTableEntry, RelationRef, TargetEntry};
 use std::borrow::Cow;
+
+pub(super) struct CachedRead {
+    query: Query<'static>,
+    parallel: bool,
+    parameters: Vec<Option<sql_types::SqlType>>,
+    // Direct scans use the compact single dependency, also shared by literal reads.
+    names: Option<Arc<[NamedTable]>>,
+}
+
+impl CachedRead {
+    pub(super) fn capture(read: &AnalyzedSelect<'_, &Access<'_>>, metadata: &PreparedMetadata, block: bool) -> Option<Self> {
+        let tables = read.base_sources()?;
+        if tables.is_empty() || tables.len() > 16 { return None; }
+        let q = &read.query;
+        if block {
+            if !reusable(q) { return None; }
+        } else if tables.len() != 1 || !q.called_functions().is_empty()
+            || q.projection.iter().any(|p| !matches!(p.expression, query::Expr::Column(_)) || p.parameter_template.is_some())
+        {
+            return None;
+        }
+        let mut names = Vec::new();
+        let query = copy(q, 0, &mut |r| {
+            if block {
+                names.push(NamedTable::from_reference(r)?);
+            }
+            Some(())
+        })?;
+        if block && names.len() != tables.len() { return None; }
+        let names = block.then(|| Arc::from(names));
+        Some(Self { query, names, parallel: read.parallel(), parameters: metadata.parameters.clone() })
+    }
+
+    pub(super) fn block(&self) -> bool { self.names.is_some() }
+
+    pub(super) fn dependencies(&self, access: &Access<'_>) -> Option<ReadDependency> {
+        ReadDependency::block(self.names.as_ref()?, access)
+    }
+
+    pub(super) fn revalidate<'a, 'db>(
+        &self, access: &'a Access<'db>, dependency: &ReadDependency, settings: CompileSettings, metadata: &PreparedMetadata,
+    ) -> error::Result<Option<AnalyzedSelect<'static, &'a Access<'db>>>> {
+        if self.parameters != metadata.parameters { return Ok(None); }
+        let Some(query) = copy(&self.query, 0, &mut |_| Some(())) else { return Ok(None) };
+        AnalyzedSelect::rebind(access, query, dependency.sources(), settings, self.parallel)
+    }
+}
 
 fn owned(name: &[u8]) -> Cow<'static, [u8]> {
     Cow::Owned(name.to_vec())
@@ -61,7 +111,7 @@ fn relation(entry: &RangeTableEntry<'_>, depth: usize, visit: &mut dyn FnMut(&Re
     })
 }
 
-pub(super) fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>) -> Option<Query<'static>> {
+fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>) -> Option<Query<'static>> {
     if depth > 8 || q.projection.len() > 32 || q.set.is_some() || q.lock.is_some()
         || !q.lock_targets.is_empty() || !q.warnings.is_empty() || q.options.values_list
         || q.options.row_presence || q.options.straight_join || q.options.calc_found_rows
@@ -91,7 +141,7 @@ pub(super) fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationR
 
 // Binding can bake in session state. Restrict reuse to immutable built-ins
 // and ordinary table references validated on the executing snapshot.
-pub(super) fn reusable(q: &Query<'_>) -> bool {
+fn reusable(q: &Query<'_>) -> bool {
     use sql_types::postgres::routines::Volatility;
     if q.locks_rows() || q.requires_transaction() || q.contains_volatile_calls()
         || q.called_functions().iter().any(|&id| id >= sql_types::Oid::FIRST_USER)

@@ -17,7 +17,7 @@
 
 mod estimate;
 
-use super::eligibility::{self, Candidate};
+use super::{dependency, eligibility::{self, Candidate}, snapshot::CachedRead};
 use ::plan_cache::{PlanDecision, TemplateCost};
 use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource};
 use optimizer::physical_planner::scan::prepared::{sequential_cost, Equality};
@@ -32,7 +32,7 @@ pub(crate) fn plan<'a>(
 ) -> error::Result<(ReadPlan, PlanDecision)> {
     let analyzed = analyze(access, source, metadata)?;
     let mut candidate = eligibility::candidate(source, metadata);
-    if candidate == Candidate::Block && select::CachedRead::capture(&analyzed, metadata, true).is_none() {
+    if candidate == Candidate::Block && CachedRead::capture(&analyzed, metadata, true).is_none() {
         candidate = Candidate::None;
     }
     build(access, analyzed, metadata, values, candidate, observe)
@@ -107,7 +107,7 @@ pub(super) fn build<'a>(
     if !specialized && decision.template_cost().is_none() {
         let stable = match candidate {
             Candidate::None => false,
-            Candidate::Direct => eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some(),
+            Candidate::Direct => eligibility::parameterized_key(&plan) && dependency::template_table(access, &plan).is_some(),
             Candidate::Block => plan.reusable_block(),
         };
         if stable { decision.consider(TemplateCost::Stable); }
