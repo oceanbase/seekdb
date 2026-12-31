@@ -17,6 +17,17 @@ use query::{codec, Expr};
 use row_store::{RowCodec, RowExpression};
 use values::ScalarValue;
 
+/// Refuse to evaluate a SECURITY DEFINER body whose owner lacks EXECUTE on
+/// a function in it. Every program without a session passes this check.
+pub fn apply_owner_rights(rights: query::OwnerRights, program: RowExpression) -> RowExpression {
+    match rights {
+        query::OwnerRights::Unneeded => program,
+        query::OwnerRights::Granted => program.with_privileges(None::<fn() -> error::Error>),
+        query::OwnerRights::Denied(kind, name) =>
+            program.with_privileges(Some(move || Error::RelationPermission(kind, name.clone()).into())),
+    }
+}
+
 pub type RowExpressionCompiler = fn(&query::Expr, &[u64]) -> Result<RowExpression>;
 
 /// Keep the catalog Var in stored definitions so LIKE and inheritance can
@@ -142,6 +153,10 @@ pub struct Check {
 impl Check {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn privileged(&self) -> bool {
+        matches!(&self.program, CheckProgram::Expression(program) if program.privileged())
     }
 
     pub(crate) fn compile(

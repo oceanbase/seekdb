@@ -78,7 +78,7 @@ pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
 pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, LogicalIndex, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
-pub use expression::{Check, CheckState, RowExpressionCompiler};
+pub use expression::{apply_owner_rights, Check, CheckState, RowExpressionCompiler};
 
 /// A user-visible dependency. Internal members are represented by their
 /// owner, so the immediate reference may differ from the original DROP root.

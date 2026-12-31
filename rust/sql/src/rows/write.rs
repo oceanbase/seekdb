@@ -742,7 +742,7 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        let leaf = storage.route(row)?;
+        let leaf = storage.locate(row)?;
         if self.writer.modified_in_with(leaf, row)? {
             return Ok(false);
         }
@@ -814,7 +814,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             Some(row) => (&row.storage, row.before.as_slice(), row.after.as_slice()),
             None => (storage, before, after),
         };
-        let source = storage.route(before)?;
+        let source = storage.locate(before)?;
         if self.writer.modified_in_with(source, before)? {
             return Ok(false);
         }

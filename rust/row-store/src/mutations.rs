@@ -220,7 +220,7 @@ fn index_keys<'a>(
             crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
         })
     }).map(move |(index, write_only)| {
-        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
+        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor, old) {
             // A bad historical row may itself be the reason for REINDEX.
             // Allow deletes and repairs even if the old key cannot be computed.
             Err(_) if write_only && (old || index.building && writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>

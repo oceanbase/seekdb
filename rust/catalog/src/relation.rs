@@ -815,8 +815,18 @@ impl Relation {
         }
     }
     pub fn route(&self, row: &[values::ScalarValue]) -> error::Result<&Self> {
+        self.find_leaf(row, false)
+    }
+
+    /// Find the leaf that holds an existing row. Unlike route, this needs no
+    /// right on the functions of the partition key.
+    pub fn locate(&self, row: &[values::ScalarValue]) -> error::Result<&Self> {
+        self.find_leaf(row, true)
+    }
+
+    fn find_leaf(&self, row: &[values::ScalarValue], stored: bool) -> error::Result<&Self> {
         for (child, map) in self.ancestors.as_deref().unwrap_or_default() {
-            if map.route(row)? != *child {
+            if map.find_child(row, stored)? != *child {
                 return Err(Error::PartitionViolation.into());
             }
         }
@@ -824,7 +834,7 @@ impl Relation {
             Storage::Leaf(_) => Ok(self),
             Storage::Foreign(_) | Storage::Partitioned { routing: None, .. } => Err(Error::WrongObjectType.into()),
             Storage::Partitioned { routing: Some(routing), leaves, .. } =>
-                crate::partition::Dispatch::route(routing, leaves, row),
+                crate::partition::Dispatch::route(routing, leaves, row, stored),
         }
     }
 
@@ -904,6 +914,22 @@ impl Relation {
 
     pub fn metadata(&self) -> catalog_types::Table {
         binding_metadata(&self.schema_name, self.version(), self.codec())
+    }
+
+    /// A program or default depends on the rights of a function's owner.
+    /// GRANT, role membership and ownership change them without a new
+    /// revision of this table, so compile them again for each snapshot.
+    pub(crate) fn privileged(&self) -> bool {
+        self.defaults.generated.iter().any(|(_, program)| program.privileged())
+            || self.defaults.values.iter().flatten().any(|expr| expr.owner_rights() != query::OwnerRights::Unneeded)
+            || self.checks.iter().any(Check::privileged)
+            || self.leaf().is_ok_and(|leaf| leaf.indexes.iter().chain(&leaf.write_only).any(|index| {
+                index.predicate.as_ref().is_some_and(row_store::RowExpression::privileged)
+                    || index.parts.iter().any(|part| match part {
+                        row_store::KeyPart::Expression(program, _) | row_store::KeyPart::Record(program, ..) => program.privileged(),
+                        _ => false,
+                    })
+            }))
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {

@@ -50,6 +50,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             catalog.require_vacant_table(name)?;
             edit.validate_child_namespace(name.schema)?;
             let bound = bind(&edit.map)?;
+            edit.map.authorize()?;
             edit.map.validate(&bound)?;
             self.validate_default(&catalog, &edit, &bound)?;
             let mut schema = edit.new_leaf_schema()?;

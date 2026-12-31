@@ -395,6 +395,7 @@ impl CatalogEdit<'_> {
             }
             self.check_child_triggers(before, true)?;
             parent.validate_persistence(before.relpersistence == "t", "attach")?;
+            parent.map.authorize()?;
             parent.map.validate(bound)?;
             for key in w.read.children::<Constraint>(Oid(2665), parent.parent.oid)? {
                 if key.contype != "f" { continue; }

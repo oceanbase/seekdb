@@ -588,9 +588,12 @@ impl<'a> PhysicalExprBuilder<'a> {
                     Some(SessionFunction::Wasm(def.oid))
                 } else {
                     // CHECK expressions can call SQL bodies through RowCall.
-                    // Bodies that need no session keep their standalone form.
+                    // Bodies that need no session keep their standalone form
+                    // if their owner may execute them. A session reports the
+                    // missing right.
                     def.routine_call()
-                        .filter(|_| !self.standalone || def.standalone_body().is_none())
+                        .filter(|_| !self.standalone || def.standalone_body().is_none()
+                            || matches!(def.owner_rights, query::OwnerRights::Denied(..)))
                         .map(|mut call| {
                             // Stored expressions and aggregate support functions load
                             // the catalog declaration. Their operands already carry

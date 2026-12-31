@@ -172,11 +172,12 @@ impl Dispatch {
         tree: &[Self],
         leaves: &'a [Relation],
         row: &[ScalarValue],
+        stored: bool,
     ) -> error::Result<&'a Relation> {
         let mut branch = 0;
         loop {
             let node = tree.get(branch).ok_or(Error::InvalidCatalog)?;
-            let key = node.map.key(row)?;
+            let key = node.map.key(row, stored)?;
             let index = node
                 .map
                 .route_index(&key)?

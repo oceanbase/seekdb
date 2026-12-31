@@ -24,10 +24,17 @@ fn compile_row_expression(
     columns: &[u64],
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     use sql_types::postgres::routines::SessionFunction;
+    let rights = expr.owner_rights();
+    let mut allowed;
+    let expr = if matches!(rights, query::OwnerRights::Denied(..)) {
+        allowed = expr.clone();
+        allowed.assume_owner_rights();
+        &allowed
+    } else { expr };
     let program = plan_builder::build_row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
     let owner_function = expr.owner_function();
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
+    Ok(::catalog::apply_owner_rights(rights, row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
         let failure = std::cell::RefCell::new(None);
         let dispatch = |function, args: &[values::ScalarValue]| {
             let Some(call) = calls else {
@@ -54,7 +61,7 @@ fn compile_row_expression(
             Ok(program.evaluate_with_context(row, physical_expr::EvalContext { notice, ..context })?)
         });
         failure.into_inner().map_or(result, Err)
-    }))
+    })))
 }
 
 fn row_transform<'a>(program: std::sync::Arc<physical_expr::PhysicalExpr>, context: physical_expr::EvalContext<'a>) -> row_store::RowTransform<'a> {

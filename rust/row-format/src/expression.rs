@@ -24,6 +24,8 @@ pub struct RowExpression {
     evaluate:
         Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
+    privileged: bool,
+    denial: Option<Box<dyn Fn() -> error::Error + Send + Sync>>,
 }
 
 impl RowExpression {
@@ -36,6 +38,8 @@ impl RowExpression {
     ) -> Self {
         Self {
             owner: None,
+            privileged: false,
+            denial: None,
             heap_bytes: heap_bytes + size_of_val(&evaluate),
             evaluate: Box::new(evaluate),
         }
@@ -46,11 +50,33 @@ impl RowExpression {
         self
     }
 
+    /// The result needs privileges that the catalog can change without a new
+    /// revision of the table. Do not keep it beyond the current snapshot.
+    pub fn with_privileges(mut self, denial: Option<impl Fn() -> error::Error + Send + Sync + 'static>) -> Self {
+        self.privileged = true;
+        self.denial = denial.map(|error| Box::new(error) as _);
+        self
+    }
+
+    pub fn privileged(&self) -> bool { self.privileged }
+
+    pub fn authorize(&self) -> error::Result<()> {
+        self.denial.as_ref().map_or(Ok(()), |error| Err(error()))
+    }
+
     pub fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
         self.evaluate_with_notice(values, None)
     }
 
     pub fn evaluate_as(&self, values: &[ScalarValue], notice: Option<&dyn Fn(String)>, actor: Option<&str>) -> error::Result<ScalarValue> {
+        self.authorize()?;
+        self.recompute(values, notice, actor)
+    }
+
+    /// Find where a stored row was placed while the expression was allowed.
+    /// Otherwise DELETE could not remove the row or its index entries. Use
+    /// the value only to locate them.
+    pub fn recompute(&self, values: &[ScalarValue], notice: Option<&dyn Fn(String)>, actor: Option<&str>) -> error::Result<ScalarValue> {
         (self.evaluate)(values, notice, None, None, actor.or(self.owner.as_deref()))
     }
 
@@ -78,6 +104,7 @@ impl RowExpression {
         relation: Option<(sql_types::Oid, &str)>,
         calls: Option<&RowCall<'_>>,
     ) -> error::Result<ScalarValue> {
+        self.authorize()?;
         (self.evaluate)(values, notice, relation, calls, self.owner.as_deref())
     }
 

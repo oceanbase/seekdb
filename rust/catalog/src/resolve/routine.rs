@@ -398,42 +398,60 @@ impl Resolver<'_, '_> {
             }
             _ => None,
         };
-        Ok((
-            Arc::new(SqlFunction {
-                output_name,
-                result_fields,
-                variadic: p.provariadic,
-                language: if p.prolang == Proc::PLPGSQL {
-                    RoutineLanguage::Procedural(p.prolang)
-                } else {
-                    RoutineLanguage::Sql
-                },
-                polymorphic: Default::default(),
-                parallel: match p.proparallel.as_str() {
-                    "s" => query::ParallelSafety::Safe,
-                    "r" => query::ParallelSafety::Restricted,
-                    "u" => query::ParallelSafety::Unsafe,
-                    _ => return Err(Error::InvalidCatalog),
-                },
-                assertions,
-                notices,
-                defaults,
-                atomic,
-                cost: cost.unwrap_or(100.0),
-                leakproof: p.proleakproof != 0,
-                name: p.proname.clone(),
-                definer: p.prosecdef != 0,
-                strict: p.proisstrict != 0,
-                volatility: p.provolatile,
-                oid: p.oid,
-                args,
-                result,
-                returns_set: p.proretset != 0,
-                body,
-            }),
-            refs,
-            default_refs,
-        ))
+        let mut definition = SqlFunction {
+            output_name,
+            result_fields,
+            variadic: p.provariadic,
+            language: if p.prolang == Proc::PLPGSQL {
+                RoutineLanguage::Procedural(p.prolang)
+            } else {
+                RoutineLanguage::Sql
+            },
+            polymorphic: Default::default(),
+            parallel: match p.proparallel.as_str() {
+                "s" => query::ParallelSafety::Safe,
+                "r" => query::ParallelSafety::Restricted,
+                "u" => query::ParallelSafety::Unsafe,
+                _ => return Err(Error::InvalidCatalog),
+            },
+            assertions,
+            notices,
+            defaults,
+            atomic,
+            cost: cost.unwrap_or(100.0),
+            leakproof: p.proleakproof != 0,
+            name: p.proname.clone(),
+            definer: p.prosecdef != 0,
+            owner_rights: Default::default(),
+            strict: p.proisstrict != 0,
+            volatility: p.provolatile,
+            oid: p.oid,
+            args,
+            result,
+            returns_set: p.proretset != 0,
+            body,
+        };
+        definition.owner_rights = self.owner_rights(p, &definition)?;
+        Ok((Arc::new(definition), refs, default_refs))
+    }
+
+    /// Decide what the session checks on entry to a SECURITY DEFINER body.
+    fn owner_rights(self, p: &Proc, def: &SqlFunction) -> Result<query::OwnerRights> {
+        let Some(body) = def.standalone_body().filter(|_| def.definer) else { return Ok(Default::default()) };
+        let mut calls = body.called_functions();
+        for check in &def.assertions {
+            calls.extend(check.condition.called_functions());
+            calls.extend(check.message.iter().flat_map(|message| message.called_functions()));
+        }
+        if calls.is_empty() { return Ok(Default::default()); }
+        for oid in calls {
+            // An internal procedure without a catalog row has no ACL.
+            let Some(row) = self.reader.get::<Proc>(oid)? else { continue };
+            if row.proacl.is_some() && !self.reader.has_acl(&row, p.proowner, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
+                return Ok(query::OwnerRights::Denied(row.prokind.object_type(), row.proname));
+            }
+        }
+        Ok(query::OwnerRights::Granted)
     }
 
     fn signature(self, schema: Option<&str>, name: &str, args: &str) -> Result<Option<Oid>> {

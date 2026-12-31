@@ -195,7 +195,7 @@ impl IndexTarget {
     pub fn entries_with_notice(
         &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, None)
+        self.project_entries(codec, primary, row, false, notice, None, false)
     }
 
     /// Compare logical values without the row locator that distinguishes
@@ -203,21 +203,28 @@ impl IndexTarget {
     pub fn constraint_key(
         &self, codec: &RowCodec, row: &[ScalarValue],
     ) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.project_entries(codec, &[], row, true, None, None)?.pop().map(|entry| entry.key))
+        Ok(self.project_entries(codec, &[], row, true, None, None, false)?.pop().map(|entry| entry.key))
     }
 
+    /// Project a new row, or a stored one whose entries are to be removed.
     pub fn entries_as(
         &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue],
-        notice: Option<&dyn Fn(String)>, actor: Option<&str>,
+        notice: Option<&dyn Fn(String)>, actor: Option<&str>, stored: bool,
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, actor)
+        self.project_entries(codec, primary, row, false, notice, actor, stored)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_entries(
         &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool, notice: Option<&dyn Fn(String)>, actor: Option<&str>,
+        stored: bool,
     ) -> Result<storage_row::IndexRows, Error> {
+        let evaluate = |program: &super::RowExpression| {
+            if stored { program.recompute(row, notice, actor) } else { program.evaluate_as(row, notice, actor) }
+                .map_err(Error::Engine)
+        };
         if let Some(predicate) = &self.predicate {
-            match predicate.evaluate_as(row, notice, actor).map_err(Error::Engine)?.as_i64() {
+            match evaluate(predicate)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(Default::default()),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
@@ -241,7 +248,7 @@ impl IndexTarget {
                 let field = match part {
                     KeyPart::Column(slot, ..) => row.get(*slot).ok_or(Error::InvalidRow)?,
                     KeyPart::Expression(eval, ..) => {
-                        computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                        computed = evaluate(eval)?;
                         &computed
                     }
                     _ => return Err(Error::InvalidRow),
@@ -269,7 +276,7 @@ impl IndexTarget {
             let field = match self.parts.as_slice() {
                 [KeyPart::Column(slot, ..)] => row.get(*slot).ok_or(Error::InvalidRow)?,
                 [KeyPart::Expression(eval, ..)] => {
-                    computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    computed = evaluate(eval)?;
                     &computed
                 }
                 _ => return Err(Error::InvalidRow),
@@ -367,7 +374,7 @@ impl IndexTarget {
                 }
                 KeyPart::Record(eval, layout, order) => {
                     let start = key.len();
-                    let record = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    let record = evaluate(eval)?;
                     if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
                         layout.append(&mut key, text)?;
@@ -379,7 +386,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Expression(eval, format) => {
-                    value = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    value = evaluate(eval)?;
                     (&value, format)
                 }
             };

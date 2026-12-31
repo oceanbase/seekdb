@@ -63,7 +63,8 @@ impl Session {
         };
         let resolver = access.resolver()?;
         let def = resolver.cast_function(oid)?;
-        if let Some(expr) = def.standalone_body() {
+        // Only a frame of the owner may run a SECURITY DEFINER body.
+        if let Some(expr) = def.standalone_body().filter(|_| !def.definer) {
             let columns = (1..=args.len() as u64).collect::<Vec<_>>();
             return crate::compile_row_expression(expr, &columns)?.evaluate(args);
         }

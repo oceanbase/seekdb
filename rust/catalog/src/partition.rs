@@ -68,7 +68,8 @@ impl KeyOrder {
             // An earlier version compared bounds as the caller. Load such a
             // table so that it can be read and dropped, but never compare.
             let code = if def.standalone_body().is_some() {
-                reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?
+                let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
+                crate::expression::apply_owner_rights(def.owner_rights.clone(), code)
             } else {
                 let name = def.name.clone();
                 row_store::RowExpression::new(name.capacity(), move |_, _, _, _, _| Err(Error::OwnerFunction(name.clone()).into()))
@@ -106,7 +107,9 @@ impl KeyOrder {
                 values::array::compare(&ty.sql_type(), a, b).ok_or(Error::InvalidCatalog)?
             }
             (Self::Sql(program), Datum::Number(a), Datum::Number(b)) => {
-                let value = program.evaluate(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)])
+                // Loading the table orders the stored bounds. Whoever adds a
+                // bound or a row calls authorize first.
+                let value = program.recompute(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)], None, None)
                     .map_err(Error::PartitionComparison)?;
                 let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
                 n.cmp(&0)
@@ -475,6 +478,15 @@ impl PartitionMap {
         Ok(false)
     }
 
+    /// Require the rights to place a new bound or row with the operator
+    /// classes of this key.
+    pub fn authorize(&self) -> Result<()> {
+        self.orders.iter().try_for_each(|order| match order {
+            KeyOrder::Sql(program) => program.authorize().map_err(Error::PartitionComparison),
+            _ => Ok(()),
+        })
+    }
+
     pub fn validate(&self, bound: &Bound) -> Result<()> {
         let members = match self.orders.as_slice() {
             [KeyOrder::Enum(ty)] => ty.enum_members(),
@@ -496,8 +508,9 @@ impl PartitionMap {
         self.names.get(i)?.as_deref()
     }
 
-    fn key(&self, row: &[ScalarValue]) -> error::Result<Vec<Datum>> {
-        self.sources.iter().map(|source| source.eval(row)).collect()
+    fn key(&self, row: &[ScalarValue], stored: bool) -> error::Result<Vec<Datum>> {
+        if !stored { self.authorize()?; }
+        self.sources.iter().map(|source| source.eval(row, stored)).collect()
     }
     fn route_index(&self, key: &[Datum]) -> Result<Option<usize>> {
         Ok(self.matching_index(key)?.or_else(|| {
@@ -518,11 +531,14 @@ impl PartitionMap {
     }
 
     pub fn route(&self, row: &[ScalarValue]) -> error::Result<Oid> {
-        let index = self.route_index(&self.key(row)?)?.ok_or(Error::PartitionViolation)?;
+        self.find_child(row, false)
+    }
+    pub(crate) fn find_child(&self, row: &[ScalarValue], stored: bool) -> error::Result<Oid> {
+        let index = self.route_index(&self.key(row, stored)?)?.ok_or(Error::PartitionViolation)?;
         Ok(self.items[index].0)
     }
     pub fn accepts(&self, bound: &Bound, row: &[ScalarValue]) -> error::Result<bool> {
-        let key = self.key(row)?;
+        let key = self.key(row, false)?;
         Ok(if matches!(bound, Bound::Default) {
             self.matching_index(&key)?.is_none()
         } else {

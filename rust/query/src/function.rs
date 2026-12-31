@@ -82,6 +82,19 @@ pub enum ParallelSafety {
     Unsafe,
 }
 
+/// The caller needs no right on the functions in a SECURITY DEFINER body,
+/// but the owner does. A session checks them on entry. An evaluator without
+/// a session can only apply the decision made when the function was loaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OwnerRights {
+    /// The body calls no function, or only a session can run it.
+    #[default]
+    Unneeded,
+    Granted,
+    /// The object type and name of the first function without EXECUTE.
+    Denied(&'static str, String),
+}
+
 /// Resolved once at binding or definition load. Only the procedure OID
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
@@ -94,6 +107,9 @@ pub struct SqlFunction {
     pub name: String,
     /// Runs as its owner. Only a session can establish that identity.
     pub definer: bool,
+    /// The owner's rights on the functions in a SECURITY DEFINER body that
+    /// can run without a session. The catalog snapshot decides them.
+    pub owner_rights: OwnerRights,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
@@ -496,6 +512,33 @@ impl crate::Expr {
             found.is_some()
         });
         found
+    }
+
+    /// Combine the owners' rights of all functions this expression reaches.
+    pub fn owner_rights(&self) -> OwnerRights {
+        let mut rights = OwnerRights::Unneeded;
+        let mut visit = |next: OwnerRights| {
+            if rights == OwnerRights::Unneeded || matches!(next, OwnerRights::Denied(..)) { rights = next; }
+            matches!(rights, OwnerRights::Denied(..))
+        };
+        if let Self::Call { sql: Some(def), .. } = self {
+            if visit(def.owner_rights.clone()) { return rights; }
+            if let FunctionBody::Expression(body) = &def.body {
+                if visit(body.owner_rights()) { return rights; }
+            }
+        }
+        self.any_child(|child| visit(child.owner_rights()));
+        rights
+    }
+
+    /// Compile a body whose rights its evaluator checks separately.
+    pub fn assume_owner_rights(&mut self) {
+        if let Self::Call { sql: Some(def), .. } = self {
+            let def = std::sync::Arc::make_mut(def);
+            if matches!(def.owner_rights, OwnerRights::Denied(..)) { def.owner_rights = OwnerRights::Granted; }
+            if let FunctionBody::Expression(body) = &mut def.body { body.assume_owner_rights(); }
+        }
+        self.for_each_child_mut(Self::assume_owner_rights);
     }
 
     /// Immutable built-in operations read neither the session nor any
