@@ -146,3 +146,50 @@ UPDATE literal_keys SET v=v+1;
 SELECT v FROM literal_keys WHERE k=2147483647;
 SELECT v FROM literal_keys WHERE k=2147483648;
 DROP TABLE literal_keys;
+
+-- Both table occurrences, including the unqualified right side, must
+-- resolve on every hit. A replacement can change the physical column order.
+CREATE TABLE pc_left(k int PRIMARY KEY, v int);
+CREATE TABLE pc_right(k int PRIMARY KEY, v int);
+INSERT INTO pc_left VALUES (1,10),(2,20);
+INSERT INTO pc_right VALUES (1,11),(2,22);
+--connect join_reader
+SET plan_cache_mode=force_generic_plan;
+PREPARE pair(int) AS
+  SELECT a.v AS x,b.v AS y FROM public.pc_left a LEFT JOIN pc_right b ON a.k=b.k WHERE a.k=$1;
+PREPARE nested_pair(int) AS
+  SELECT a.v AS x,(SELECT max(b.v) FROM pc_right b WHERE b.k=a.k) AS y FROM pc_left a WHERE a.k=$1;
+EXECUTE pair(1);
+EXECUTE nested_pair(1);
+EXECUTE pair(2);
+EXECUTE nested_pair(2);
+BEGIN;
+CREATE TEMP TABLE pc_right(k int PRIMARY KEY,v int);
+INSERT INTO pc_right VALUES (1,77);
+EXECUTE pair(1);
+EXECUTE nested_pair(1);
+ROLLBACK;
+EXECUTE pair(1);
+EXECUTE nested_pair(1);
+--switch default
+DROP TABLE pc_right;
+CREATE TABLE pc_right(v int,k int PRIMARY KEY);
+INSERT INTO pc_right VALUES (33,2);
+--switch join_reader
+EXECUTE pair(2);
+EXECUTE nested_pair(2);
+EXECUTE pair(1);
+EXECUTE nested_pair(1);
+SET plan_cache_mode=force_custom_plan;
+EXECUTE pair(2);
+EXECUTE nested_pair(2);
+--switch default
+ALTER TABLE pc_right RENAME COLUMN v TO old_v;
+--switch join_reader
+--error 42703
+EXECUTE pair(1);
+--error 42703
+EXECUTE nested_pair(1);
+--disconnect join_reader
+--switch default
+DROP TABLE pc_left,pc_right;

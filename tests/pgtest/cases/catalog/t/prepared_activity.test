@@ -77,3 +77,45 @@ SELECT name,generic_plans,custom_plans FROM pg_prepared_statements
 DEALLOCATE span;
 DEALLOCATE unfiltered;
 DROP TABLE span_keys;
+
+-- Five custom runs then generic reuse, including a self join and a
+-- correlated filter. Parameter values and rows must change on every hit.
+CREATE TABLE pc_items(k int PRIMARY KEY, g int, v int);
+INSERT INTO pc_items VALUES (1,1,10),(2,1,20),(3,2,40);
+PREPARE pc_group(int) AS
+  SELECT b.g,sum(b.v) AS total FROM pc_items a JOIN pc_items b ON b.g=a.g
+  WHERE a.k=$1 GROUP BY b.g HAVING count(*)>0 ORDER BY b.g;
+PREPARE pc_exists(int) AS
+  SELECT a.k FROM pc_items a WHERE a.k=$1
+  AND EXISTS (SELECT 1 FROM pc_items b WHERE b.g=a.g AND b.k<>a.k);
+EXECUTE pc_group(1);
+EXECUTE pc_group(3);
+EXECUTE pc_group(2);
+EXECUTE pc_group(NULL);
+EXECUTE pc_group(1);
+EXECUTE pc_group(3);
+UPDATE pc_items SET v=25 WHERE k=2;
+EXECUTE pc_group(2);
+EXECUTE pc_exists(1);
+EXECUTE pc_exists(3);
+EXECUTE pc_exists(2);
+EXECUTE pc_exists(NULL);
+EXECUTE pc_exists(3);
+EXECUTE pc_exists(1);
+DELETE FROM pc_items WHERE k=2;
+EXECUTE pc_exists(1);
+SELECT name,generic_plans,custom_plans FROM pg_prepared_statements
+  WHERE name IN ('pc_group','pc_exists') ORDER BY name;
+SET plan_cache_mode=force_generic_plan;
+PREPARE pc_cte(int) AS
+  WITH chosen AS (SELECT g FROM pc_items WHERE k=$1)
+  SELECT k FROM pc_items WHERE g IN (SELECT g FROM chosen) ORDER BY k;
+EXECUTE pc_cte(1);
+EXECUTE pc_cte(3);
+DISCARD PLANS;
+EXECUTE pc_cte(1);
+DEALLOCATE pc_cte;
+DEALLOCATE pc_group;
+DEALLOCATE pc_exists;
+RESET plan_cache_mode;
+DROP TABLE pc_items;

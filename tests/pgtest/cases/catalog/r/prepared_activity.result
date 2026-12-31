@@ -75,3 +75,35 @@ k	v
 name	generic_plans	custom_plans
 span	6	7
 unfiltered	3	0
+g	total
+1	30
+g	total
+2	40
+g	total
+1	30
+g	total
+g	total
+1	30
+g	total
+2	40
+g	total
+1	35
+k
+1
+k
+k
+2
+k
+k
+k
+1
+k
+name	generic_plans	custom_plans
+pc_exists	2	5
+pc_group	2	5
+k
+1
+k
+3
+k
+1
