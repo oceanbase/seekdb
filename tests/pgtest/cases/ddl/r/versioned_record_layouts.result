@@ -57,3 +57,13 @@ after_discard_plans
 (1,2)
 Warnings:
 NOTICE	00000	drop cascades to type vr_sc.pair
+Warnings:
+NOTICE	00000	payload {"k":1,"item":{"id":7,"title":"Ocean"}}
+Warnings:
+NOTICE	00000	payload {"k":1,"item":{"id":8,"title":null}}
+Warnings:
+NOTICE	00000	payload {"k":1,"item":null}
+Warnings:
+NOTICE	00000	payload {"k":1,"item":{"id":7,"title":"Ocean","active":true}}
+Warnings:
+NOTICE	00000	payload {"k":1,"item":{"id":7,"active":true}}
