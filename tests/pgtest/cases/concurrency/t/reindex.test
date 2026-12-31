@@ -129,6 +129,115 @@ COMMIT;
 --switch default
 SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
+
+-- Rebuilding a partition's primary key index replaces the storage of its rows.
+CREATE TABLE ledger(id int PRIMARY KEY, v int) PARTITION BY RANGE(id);
+CREATE TABLE ledger_low PARTITION OF ledger FOR VALUES FROM (0) TO (100);
+CREATE TABLE ledger_high PARTITION OF ledger FOR VALUES FROM (100) TO (200);
+CREATE INDEX ledger_v ON ledger(v);
+INSERT INTO ledger VALUES (1,10),(2,20),(101,30);
+
+-- A writer waits for the rebuild and then finds the previous rows.
+BEGIN;
+REINDEX INDEX ledger_low_pkey;
+--switch waiter
+--send
+INSERT INTO ledger VALUES (1,11);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+BEGIN;
+REINDEX INDEX ledger_low_pkey;
+--switch waiter
+--send
+UPDATE ledger SET v=21 WHERE id=2;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT id,v FROM ledger ORDER BY id;
+
+-- The rebuild waits for a writer and includes its changes.
+BEGIN;
+INSERT INTO ledger VALUES (3,30);
+DELETE FROM ledger WHERE id=2;
+--switch waiter
+--send
+REINDEX INDEX ledger_low_pkey;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT id FROM ledger WHERE id IN (2,3);
+SELECT id FROM ledger WHERE v=30 ORDER BY id;
+
+-- An earlier snapshot still reads the rows it could see. It must not write
+-- to storage that has been replaced or overlook a conflict there.
+--switch default
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM keyed;
+--switch waiter
+UPDATE ledger SET v=31 WHERE id=3;
+REINDEX INDEX ledger_low_pkey;
+INSERT INTO ledger VALUES (4,40);
+--switch default
+SELECT id,v FROM ledger ORDER BY id;
+SELECT v FROM ledger_low WHERE id=3;
+SET LOCAL enable_seqscan=off;
+SELECT id FROM ledger WHERE v=30 ORDER BY id;
+--error 40001
+UPDATE ledger SET v=v+1 WHERE id=1;
+ROLLBACK;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM keyed;
+--switch waiter
+REINDEX INDEX ledger_low_pkey;
+--switch default
+--error 40001
+INSERT INTO ledger VALUES (4,41);
+ROLLBACK;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT count(*) FROM keyed;
+--switch waiter
+REINDEX INDEX ledger_low_pkey;
+--switch default
+--error 40001
+SELECT id,v FROM ledger_low ORDER BY id;
+ROLLBACK;
+SELECT id,v FROM ledger ORDER BY id;
+
+-- A rebuild from an outdated snapshot fails and keeps the current index.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM ledger;
+--switch waiter
+INSERT INTO ledger VALUES (5,50);
+--switch default
+--let $file = `SELECT pg_relation_filenode('ledger_low')`
+--error 40001
+REINDEX INDEX ledger_low_pkey;
+ROLLBACK;
+if ($file != `SELECT pg_relation_filenode('ledger_low')`) {
+  --die a failed REINDEX replaced the partition's storage
+}
+SELECT id,v FROM ledger ORDER BY id;
+--error 23505
+INSERT INTO ledger VALUES (5,51);
+INSERT INTO ledger VALUES (6,60);
+
+-- A change to another partition does not outdate the rebuild.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM ledger;
+--switch waiter
+INSERT INTO ledger VALUES (102,70);
+--switch default
+REINDEX INDEX ledger_low_pkey;
+COMMIT;
+SELECT count(*) FROM ledger;
+DROP TABLE ledger;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;

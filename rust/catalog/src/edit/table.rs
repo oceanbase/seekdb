@@ -127,8 +127,19 @@ impl TableEdit {
         Ok(())
     }
 
-    /// Index additions and secondary root replacements require a fresh
-    /// write descriptor, but preserve the prepared statement's target.
+    /// The clustered primary index owns the rows, so its new root also
+    /// becomes the base tablet. Secondary entries hold primary keys rather
+    /// than physical addresses and stay valid.
+    pub fn replace_clustered_root(&mut self, root: TabletId) -> Result<TabletId, Error> {
+        if self.table.clustered_index().is_none() {
+            return Err(Error::InvalidCatalog);
+        }
+        self.advance_index_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, root))
+    }
+
+    /// Index additions and root replacements that keep every row require a
+    /// fresh write descriptor, but preserve the prepared statement's target.
     pub fn advance_index_revision(&mut self) -> Result<(), Error> {
         self.advance_revision()?;
         self.table.index_revisions += 1;

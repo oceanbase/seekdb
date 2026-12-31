@@ -29,14 +29,31 @@ DROP TABLE order_heap;
 DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
-INSERT INTO re_parent VALUES (4),(5);
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (4),(5),(14);
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 --error 0A000
 REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
---error 0A000
+--let $child_file = `SELECT pg_relation_filenode('re_child')`
+--let $sibling_file = `SELECT pg_relation_filenode('re_sibling')`
 REINDEX INDEX re_child_pkey;
+if ($child_file == `SELECT pg_relation_filenode('re_child')`) {
+  --die REINDEX did not rebuild the primary key index on the partition
+}
+if ($sibling_file != `SELECT pg_relation_filenode('re_sibling')`) {
+  --die REINDEX rebuilt a sibling partition
+}
+SELECT i FROM re_parent ORDER BY i;
+SELECT i FROM re_child ORDER BY i;
+SELECT i FROM re_parent WHERE i=5;
+--error 23505
+INSERT INTO re_parent VALUES (4);
+--error 23505
+INSERT INTO re_child VALUES (5);
+INSERT INTO re_child VALUES (6);
+INSERT INTO re_parent VALUES (7);
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`

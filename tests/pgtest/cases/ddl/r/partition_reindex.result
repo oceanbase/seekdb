@@ -19,3 +19,48 @@ k
 2
 relpersistence	materialized	pg_filenode_relation
 t	t	NULL
+relname	stable	rebuilt
+sales_n	t	t
+sales_n_amount_idx	t	f
+sales_n_note	t	f
+sales_s	t	f
+sales_s_amount_idx	t	f
+changed_rows
+0
+count	sum
+101	8579.0
+count	sum
+100	8572.0
+relname	parent	indisprimary	indisunique	indisvalid
+sales_n_amount_idx	sales_amount	f	f	t
+sales_n_pkey	sales_pkey	t	t	t
+id
+2
+id
+2
+id
+100
+id
+100
+99
+98
+amount
+5
+id	region
+1	s
+id
+101
+200
+201
+count
+101
+same_storage
+5
+count
+100
+id
+1
+count	sum
+101	8579.5
+id
+2

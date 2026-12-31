@@ -325,6 +325,9 @@ def check_actions(binary, root):
                "INSERT INTO events VALUES(1,22)")
     populated = (parent, "CREATE TABLE early PARTITION OF events DEFAULT",
                  "INSERT INTO events VALUES(1,22)")
+    # The rows of the partition are stored in its primary key index.
+    keyed = ("CREATE TABLE events(id int PRIMARY KEY, v int) PARTITION BY RANGE(id)", leaf,
+             "CREATE UNIQUE INDEX by_value ON early(v)", "INSERT INTO events VALUES(1,22)")
     tree_index = "CREATE UNIQUE INDEX live_ids ON events(id) WHERE v>0"
     row_parent = "CREATE TABLE events(id int, v int) PARTITION BY LIST ((events))"
     row_child = "CREATE TABLE early PARTITION OF events FOR VALUES IN ('(1,22)')"
@@ -348,7 +351,7 @@ def check_actions(binary, root):
         ((*populated, tree_index), "DROP INDEX live_ids"),
         ((parent, "CREATE INDEX by_expr ON events((v=22))"),
          "CREATE TABLE early PARTITION OF events DEFAULT"),
-        (indexed, "REINDEX INDEX events_pkey"),
+        (keyed, "REINDEX INDEX early_pkey"),
         (indexed, "REINDEX INDEX by_value"),
         ((comparator,), opclass),
         ((comparator, opclass,
@@ -544,10 +547,27 @@ def check_actions(binary, root):
                         assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == []
                         assert db.execute("SELECT id FROM events WHERE v=55").fetchall() == [(1,)]
                     if sql.startswith("REINDEX INDEX"):
-                        assert db.execute("SELECT id FROM events WHERE v=22").fetchall() == [(1,)]
+                        # Entries of the secondary index must still locate the rows.
+                        owner = "early" if setup is keyed else "events"
+                        lookup = f"SELECT id FROM {owner} WHERE v="
+                        db.execute("SET enable_seqscan=off")
+                        plan = db.execute(f"EXPLAIN (COSTS OFF) {lookup}22").fetchall()
+                        assert "by_value" in str(plan), (sql, phase, plan)
+                        assert db.execute(lookup + "22").fetchall() == [(1,)]
                         db.execute("INSERT INTO events VALUES(2,33)")
-                        assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == [(2,)]
+                        assert db.execute(lookup + "33").fetchall() == [(2,)]
                         assert db.execute("SELECT v FROM events WHERE id=2").fetchall() == [(33,)]
+                        for duplicate in ("(1,44)", "(3,33)"):
+                            try:
+                                db.execute(f"INSERT INTO events VALUES{duplicate}")
+                            except psycopg.errors.UniqueViolation:
+                                pass
+                            else:
+                                raise AssertionError((sql, phase, duplicate))
+                        db.execute("UPDATE events SET v=55 WHERE v=22")
+                        db.execute("DELETE FROM events WHERE v=33")
+                        for value, rows in ((22, []), (33, []), (55, [(1,)])):
+                            assert db.execute(f"{lookup}{value}").fetchall() == rows, (sql, phase, value)
                     if sql == drop_opclass and expected is before:
                         db.execute("INSERT INTO events VALUES(2,33)")
                         assert db.execute("SELECT id FROM early ORDER BY id").fetchall() == [(1,), (2,)]

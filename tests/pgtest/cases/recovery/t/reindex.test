@@ -43,3 +43,51 @@ SELECT id FROM events WHERE v=22;
 --error 23505
 INSERT INTO events VALUES(4,22);
 DROP TABLE events;
+
+-- The rows of a partition move with its primary key index. A row too large
+-- for one build record takes a separate path to the new storage.
+CREATE TABLE notes(id int PRIMARY KEY, v int, body text) PARTITION BY RANGE(id);
+CREATE TABLE notes_low PARTITION OF notes FOR VALUES FROM (0) TO (100000);
+CREATE TABLE notes_high PARTITION OF notes DEFAULT;
+CREATE INDEX notes_v ON notes(v);
+INSERT INTO notes SELECT g, g+1, 'n' || g FROM generate_series(1,20000) g;
+INSERT INTO notes VALUES (30000, 0, repeat('wide', 1000000)), (100000, 1, 'high');
+--let $file = `SELECT pg_relation_filenode('notes_low')`
+REINDEX INDEX notes_low_pkey;
+--kill
+--start
+if ($file == `SELECT pg_relation_filenode('notes_low')`) {
+  --die the committed rebuild was lost
+}
+SELECT count(*), sum(id), sum(length(body)) FROM notes;
+SELECT count(*), sum(id) FROM notes_low;
+SELECT body = repeat('wide', 1000000) AS intact FROM notes WHERE id=30000;
+SELECT id FROM notes WHERE v=20001;
+--error 23505
+INSERT INTO notes VALUES (20000, 0, 'dup');
+--error 23505
+INSERT INTO notes_low VALUES (30000, 0, 'dup');
+INSERT INTO notes VALUES (20001, 0, 'fresh');
+
+-- The server stops before the rebuild commits. Recovery discards it.
+--let $file = `SELECT pg_relation_filenode('notes_low')`
+BEGIN;
+DELETE FROM notes WHERE id < 20000;
+REINDEX INDEX notes_low_pkey;
+SELECT count(*) FROM notes_low;
+--kill
+--start
+if ($file != `SELECT pg_relation_filenode('notes_low')`) {
+  --die an uncommitted rebuild was published
+}
+SELECT count(*), sum(id), sum(length(body)) FROM notes;
+--error 23505
+INSERT INTO notes VALUES (1, 0, 'dup');
+REINDEX INDEX notes_low_pkey;
+UPDATE notes SET v=-1 WHERE id=30000;
+SELECT id, length(body) FROM notes WHERE v=-1;
+--error 23505
+INSERT INTO notes VALUES (20001, 0, 'dup');
+INSERT INTO notes VALUES (20002, 0, 'fresh');
+SELECT count(*) FROM notes;
+DROP TABLE notes;
