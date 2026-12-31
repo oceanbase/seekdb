@@ -76,6 +76,11 @@ plaintext. With `ssl_required` on, the server still accepts plaintext cancel
 requests because many clients send them that way. A cancel request carries only
 the session's cancel key, never SQL or credentials.
 
+`ALTER SYSTEM RESET ALL` also removes these settings from `etc/seekdb.conf`. The
+running server keeps using TLS, but the next start accepts only
+plaintext. Add the settings again before restarting, or pass them as startup
+options.
+
 The server does not verify client certificates and does not offer SCRAM channel
 binding or post-quantum key exchange.
 
