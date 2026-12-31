@@ -54,16 +54,20 @@ fn capture_layouts(
     prior: &sql_spi::RecordLayouts,
     value: &ScalarValue,
 ) -> error::Result<sql_spi::RecordLayouts> {
-    sql_spi::RecordLayouts::capture([ty], |oid| {
+    let nested = value.record_layouts();
+    let arrays = nested.iter().filter_map(record::FieldDescriptor::array);
+    let types = std::iter::once(ty).chain(arrays.flatten());
+    sql_spi::RecordLayouts::capture(types, |oid| resolver.function_type(oid), |oid| {
         if let Some(slots) = prior.slots(oid) {
             return Ok(slots.to_vec());
         }
         // A dropped type may still occur in the descriptor of a NULL
         // field. Preserve its old shape without overriding live siblings.
         resolver.composite_slots(oid).or_else(|error| {
-            value.nested_records().iter()
-                .find(|field| field.descriptor.oid == oid)
-                .map(|field| field.descriptor.slots.to_vec())
+            nested.iter()
+                .filter_map(record::FieldDescriptor::row)
+                .find(|row| row.oid == oid)
+                .map(|row| row.slots.to_vec())
                 .ok_or(error)
         })
     })
@@ -83,7 +87,7 @@ impl Datum {
                 continue;
             }
             let source = layouts.field(index);
-            let saved = sql_spi::RecordLayouts::capture([&field.ty], |oid| match source.slots(oid) {
+            let saved = sql_spi::RecordLayouts::capture([&field.ty], |oid| resolver.function_type(oid), |oid| match source.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
@@ -153,7 +157,7 @@ impl Datum {
                 // Assignment exposes individual fields. As for a parameter,
                 // project compatible children and leave changes to unrelated
                 // fields for their eventual consumers to validate.
-                let value = self.parameter_value(resolver, Oid::RECORD)?;
+                let value = self.parameter_value(resolver, &ty)?;
                 let original = sql_spi::RecordLayouts::default();
                 let layouts = projection::Layout::new(&original, value.nested_records());
                 let ty = value.record_type().unwrap_or(&ty).clone();
@@ -188,19 +192,22 @@ impl Datum {
                 return Self::decode_record(resolver, named, text, 0, &projection::Layout::new(&layouts, &[]));
             }
         }
+        if ty.record_element().is_some() || value.record_array_types().is_some() {
+            let layouts = capture_layouts(resolver, &ty, &Default::default(), &value)?;
+            if layouts.is_empty() && ty.oid() == Oid::RECORD_ARRAY {
+                return Ok(Self::Scalar(ty.oid(), value));
+            }
+            return Ok(Self::Container(ty.oid(), value, layouts));
+        }
         if let Some(ty) = ty.builtin() {
             return Ok(Self::Scalar(ty, value));
         }
-        if ty.record_element().is_some() {
-            let layouts =
-                sql_spi::RecordLayouts::capture([&ty], |oid| resolver.composite_slots(oid))?;
-            return Ok(Self::Container(ty.oid(), value, layouts));
-        }
-        if ty.is_named_enum() || ty.range_subtype().is_some() {
+        if ty.is_named_enum() || ty.enum_element().is_some() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
         }
         let text = resolver.output(&value, Oid::TEXT)?;
-        Self::decode(resolver, ty, text, 0)
+        let layouts = sql_spi::RecordLayouts::default();
+        Self::decode_record(resolver, ty, text, 0, &projection::Layout::new(&layouts, value.nested_records()))
     }
 
     pub(crate) fn decode(
@@ -220,6 +227,10 @@ impl Datum {
         layouts: &projection::Layout<'_>,
     ) -> error::Result<Self> {
         let ty = ty.base_type();
+        if ty.oid() == Oid::RECORD_ARRAY && layouts.array_types().is_some() {
+            let value = with_layouts(crate::text(text), layouts.nested())?;
+            return Self::read(resolver, ty.clone(), value);
+        }
         if let Some(oid) = ty.builtin() {
             // Bare literals carry text even when the declared field type is UNKNOWN.
             let input = if oid == Oid::UNKNOWN { Oid::TEXT } else { oid };
@@ -229,15 +240,18 @@ impl Datum {
             return Err(sql_error::unsupported());
         }
         if ty.record_element().is_some() {
-            let value = crate::text(text);
-            let saved = sql_spi::RecordLayouts::capture([ty], |oid| match layouts.slots(oid) {
+            let value = with_layouts(crate::text(text), layouts.nested())?;
+            let saved = sql_spi::RecordLayouts::capture([ty], |oid| resolver.function_type(oid), |oid| match layouts.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
             return Ok(Self::Container(ty.oid(), value, saved));
         }
-        if ty.range_subtype().is_some() || ty.is_named_enum() {
-            return Self::read(resolver, ty.clone(), crate::text(text));
+        if let Some(value) = record::enum_field(ty, &text).map_err(|_| sql_error::invalid_row())? {
+            return Ok(Self::Scalar(ty.oid(), value));
+        }
+        if ty.range_subtype().is_some() {
+            return Ok(Self::Scalar(ty.oid(), crate::text(text)));
         }
         let layout = if let Some(fields) = ty.record_fields() {
             fields.iter().cloned().map(Some).collect()
@@ -311,18 +325,6 @@ impl Datum {
         }
     }
 
-    // A changed descriptor can refer to a NULL field. Inspect the actual
-    // row before reporting a mismatch or projecting added and dropped slots.
-    fn projected_record(&self, resolver: Resolver<'_>) -> error::Result<Option<ScalarValue>> {
-        let Self::Container(Oid::RECORD, value, layouts) = self else {
-            return Ok(None);
-        };
-        if value.nested_records().is_empty() && layouts.is_current(|oid| resolver.composite_slots(oid)) {
-            return Ok(None);
-        }
-        projection::project(resolver, layouts, value, None).map(Some)
-    }
-
     pub(crate) fn display(&self, resolver: Resolver<'_>) -> error::Result<String> {
         self.render(resolver, None)
     }
@@ -354,18 +356,15 @@ impl Datum {
             Self::Container(oid, value, layouts) => {
                 if let Some(saved) = saved {
                     saved.extend(layouts);
-                } else if *oid == Oid::RECORD {
-                    if let Some(row) = self.projected_record(resolver)? {
-                        return resolver.output(&row, Oid::TEXT);
-                    }
-                } else {
-                    layouts.validate(|oid| resolver.composite_slots(oid))?;
+                    return resolver.output(value, Oid::TEXT);
                 }
-                resolver.output(value, Oid::TEXT)
+                let row = projection::project(resolver, *oid, layouts, value, false)?;
+                resolver.output(&row, Oid::TEXT)
             }
             Self::Scalar(Oid::BOOL, value) => Ok(resolver.diagnostic_value(value, Oid::BOOL)?),
             Self::Scalar(ty, value) if ty.as_builtin().is_none() => {
-                Ok(resolver.output(value, Oid::TEXT)?)
+                let ty = resolver.function_type(*ty)?;
+                Ok(record::field_text(value, &ty).map_err(|_| sql_error::invalid_row())?.into_owned())
             }
             Self::Scalar(ty, value) => Ok(resolver.output(value, *ty)?),
             _ => {
@@ -466,6 +465,12 @@ impl Datum {
             Self::Row(..) if target == Oid::RECORD => Ok(self),
             Self::Named(oid, ..) if target == oid || target == Oid::RECORD => Ok(self),
             Self::Scalar(oid, _) | Self::Container(oid, ..) if target == oid => Ok(self),
+            Self::Container(Oid::RECORD_ARRAY, value, layouts) => {
+                // Project named children before applying the ordinary record[]
+                // cast, including assignment to a named composite array.
+                let value = projection::project(resolver, Oid::RECORD_ARRAY, &layouts, &value, false)?;
+                Self::Scalar(Oid::RECORD_ARRAY, value).cast(resolver, target)
+            }
             Self::Scalar(oid, value)
                 if !target.is_builtin() && resolver.is_composite(target)? =>
             {
@@ -531,11 +536,10 @@ impl Datum {
         let mut values = Vec::new();
         for (_, ty, value) in self.fields(resolver)? {
             let parameter = match value {
-                Self::Row(..) => value.composite_parameter(resolver)?,
                 Self::Named(..) if matches!(self, Self::Row(..)) => {
                     // A direct assignment expanded this field. Re-encode
                     // its original slots if it cannot be projected yet.
-                    value.parameter_value(resolver, ty.oid()).or_else(|error| {
+                    value.parameter_value(resolver, &ty).or_else(|error| {
                         if !version_mismatch(&error) {
                             return Err(error);
                         }
@@ -544,7 +548,7 @@ impl Datum {
                         with_layouts(row, saved.descriptors(true, |_| true))
                     })?
                 }
-                _ => value.parameter_value(resolver, ty.oid())?,
+                _ => value.parameter_value(resolver, &ty)?,
             };
             values.push(parameter);
             types.push(ty);
@@ -564,23 +568,22 @@ impl Datum {
     pub(crate) fn parameter_value(
         &self,
         resolver: Resolver<'_>,
-        target: Oid,
+        target: &SqlType,
     ) -> error::Result<ScalarValue> {
-        if target == Oid::RECORD && matches!(self, Self::Row(..)) {
-            return self.composite_parameter(resolver);
+        let target = target.base_type();
+        if target.oid() == Oid::RECORD && matches!(self, Self::Row(..)) {
+            // Both local rows and field references can cross an OID-only
+            // call boundary. Keep the selected descriptor on the value.
+            return self.composite_parameter(resolver)?
+                .with_record_type(target)
+                .map_err(|_| sql_error::invalid_row());
         }
-        let (Oid::RECORD, Self::Container(Oid::RECORD, scalar, layouts)) = (target, self) else {
-            return self.clone().return_value(resolver, target);
-        };
-        if scalar.nested_records().is_empty() && layouts.is_current(|oid| resolver.composite_slots(oid)) {
-            return Ok(scalar.clone());
+        if let Self::Container(oid, value, layouts) = self {
+            if *oid == target.oid() {
+                return projection::project(resolver, *oid, layouts, value, true);
+            }
         }
-
-        // Project compatible values now. A comparison can stop
-        // before reaching a stale sibling, even of the same type.
-        let mut nested = layouts.descriptors(false, |oid| resolver.composite_slots(oid).is_err());
-        let row = projection::project(resolver, layouts, scalar, Some(&mut nested))?;
-        with_layouts(row, nested)
+        self.clone().return_value(resolver, target.oid())
     }
 
     pub(crate) fn return_value(
@@ -588,9 +591,9 @@ impl Datum {
         resolver: Resolver<'_>,
         target: Oid,
     ) -> error::Result<ScalarValue> {
-        if target == Oid::RECORD {
-            if let Some(value) = self.projected_record(resolver)? {
-                return Ok(value);
+        if let Self::Container(oid, value, layouts) = &self {
+            if *oid == target {
+                return projection::project(resolver, *oid, layouts, value, false);
             }
         }
         if !matches!(self, Self::Row(..) | Self::Named(..)) {

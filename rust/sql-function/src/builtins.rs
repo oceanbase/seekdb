@@ -76,7 +76,7 @@ pub use comparison::record_image_order;
 pub(crate) use comparison::*;
 pub(crate) use float_math::float_math;
 pub(crate) use numeric::*;
-pub use record::record_mismatch;
+pub use record::{record_array_order, record_field_input, record_mismatch, record_order};
 pub(crate) use string::*;
 pub(crate) use system::*;
 

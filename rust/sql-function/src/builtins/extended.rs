@@ -362,15 +362,15 @@ fn array_push(
         array.elements.push(value);
     }
     let output = Array::vector(lower, array.elements).to_string();
-    if result.oid() == Oid::RECORD_ARRAY && item_type.record_fields().is_some() {
-        if let Some(types) = input.record_array_types() {
-            let mut layouts = types.to_vec();
-            if prepend { layouts.insert(0, item_type.clone()); }
-            else { layouts.push(item_type.clone()); }
-            return Ok(ScalarValue::record_array(output.into_bytes().into(), layouts));
-        }
+    let mut layouts = values::record::ArrayLayouts::default();
+    if prepend {
+        layouts.set(0, item, item_type);
+        layouts.extend(1, input, len as usize - 1)?;
+    } else {
+        layouts.extend(0, input, len as usize - 1)?;
+        layouts.set(len as usize - 1, item, item_type);
     }
-    Ok(text(output))
+    Ok(layouts.finish(text(output), None)?)
 }
 
 pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

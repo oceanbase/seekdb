@@ -35,10 +35,11 @@ impl Execution<'_> {
             .prepare_cursor_query(query, stmt.scope, false)
             .map_err(|error| self.context(error, stmt, label))?;
         let resolver = self.host.types();
-        let layouts =
-            sql_spi::RecordLayouts::capture(plan.columns().iter().map(|c| &c.1), |oid| {
-                resolver.composite_slots(oid)
-            })?;
+        let layouts = sql_spi::RecordLayouts::capture(
+            plan.columns().iter().map(|c| &c.1),
+            |oid| resolver.function_type(oid),
+            |oid| resolver.composite_slots(oid),
+        )?;
         let read_row = |values| Datum::cursor_row(resolver, plan.columns(), values, &layouts);
         let mut found = false;
         let mut outcome = Ok(ControlFlow::Continue(()));
@@ -51,7 +52,7 @@ impl Execution<'_> {
                 .and_then(|()| self.iteration(spec));
             Ok(matches!(outcome, Ok(ControlFlow::Continue(()))))
         })
-        .map_err(|e| self.context(sql_context(self.host, e, &source), stmt, label))?;
+        .map_err(|e| self.context(sql_context(self.host, e, &source, true), stmt, label))?;
         let flow = outcome?.break_value().unwrap_or(Flow::Next);
         if !found {
             read_row(None)

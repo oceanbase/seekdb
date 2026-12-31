@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! An ordered aggregate owns only its key values and the rendered items.
+//! An ordered aggregate owns its keys, rendered items and any row declarations.
 //! Different aggregates over the same input can request unrelated orders.
 use super::{Error, GroupError, MemoryLimit, RowLayout, ScalarValue, SortKey};
 use crate::operator::memory::Reservation;
@@ -21,6 +21,7 @@ use crate::operator::spill::SortRow;
 #[derive(Default)]
 pub(super) struct ArrayState {
     pub(super) items: Vec<Option<String>>,
+    pub(super) layouts: values::record::ArrayLayouts,
     keys: Vec<SortRow>,
 }
 
@@ -84,6 +85,7 @@ impl ArrayState {
                     break;
                 }
                 self.items.swap(dest, src);
+                self.layouts.swap(dest, src);
                 dest = src;
             }
         }
@@ -95,10 +97,12 @@ impl ArrayState {
                 if index.is_multiple_of(1024) { check()?; }
                 if !crate::operator::sort::compare(&self.keys[index-1], &self.keys[index], &keys)?.is_eq() {
                     self.items.swap(end, index);
+                    self.layouts.swap(end, index);
                     end += 1;
                 }
             }
             self.items.truncate(end);
+            self.layouts.truncate(end);
         }
         Ok(())
     }

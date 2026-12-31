@@ -13,8 +13,38 @@
 // limitations under the License.
 
 //! Split a PostgreSQL record without losing quoted empty strings or escapes.
-use super::Error;
-use sql_types::{postgres::DateStyle, Oid};
+use super::{text_output::OutputError, Error, ScalarValue};
+use sql_types::{postgres::DateStyle, Oid, SqlType};
+use std::borrow::Cow;
+
+/// Record fields contain labels, whereas stored enums and enum arrays
+/// contain member identities. Convert once, before applying record quoting.
+pub fn field_text<'a>(value: &'a ScalarValue, ty: &'a SqlType) -> Result<Cow<'a, str>, OutputError> {
+    let ty = ty.base_type();
+    if ty.is_named_enum() {
+        return Ok(Cow::Borrowed(value.view(ty)?.named_enum_label()?));
+    }
+    if ty.enum_element().is_some() {
+        let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+        let raw = charset::decode_utf8(bytes).map_err(|_| OutputError::InvalidText)?;
+        return ty.enum_array_text(raw).map(Cow::Owned).ok_or(OutputError::InvalidText);
+    }
+    crate::text_output::type_output(value, ty.builtin().unwrap_or(Oid::TEXT)).map(Cow::Owned)
+}
+
+/// Reverse the label conversion when extracting a field for SQL evaluation.
+pub fn enum_field(ty: &SqlType, text: &str) -> Result<Option<ScalarValue>, Error> {
+    let ty = ty.base_type();
+    if let Some(members) = ty.enum_members() {
+        return ScalarValue::named_enum(ty, members.oid(text).ok_or(Error::InvalidRow)?).map(Some);
+    }
+    let Some(members) = ty.enum_array_members() else { return Ok(None) };
+    let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+    for item in array.elements.iter_mut().flatten() {
+        *item = members.oid(item).ok_or(Error::InvalidRow)?.0.to_string();
+    }
+    Ok(Some(ScalarValue::binary(array.to_string().into_bytes().into())))
+}
 
 /// Render canonical record fields only when session formatting can affect
 /// the result. SQL casts, variadic output and the wire share this path.
@@ -78,15 +108,226 @@ pub struct Descriptor {
     pub slots: std::sync::Arc<[Option<(String, sql_types::SqlType)>]>,
 }
 
-/// Original descriptor for a value nested under a sequence of ROW fields.
+/// Named rows have catalog slots. Anonymous record arrays instead carry
+/// a concrete declaration for each element, which can differ within an array.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldLayout {
+    Row(Descriptor),
+    Array(std::sync::Arc<[SqlType]>),
+}
+
+/// Original descriptor under ROW fields or row-major array elements.
 /// Two fields can refer to different versions of the same named row type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDescriptor {
     pub path: Vec<usize>,
-    pub descriptor: Descriptor,
+    pub layout: FieldLayout,
     /// A non-NULL child failed its version check. The record may still
     /// be forwarded or tested for NULL until a consumer requests output.
     pub version_mismatch: bool,
+}
+
+impl FieldDescriptor {
+    /// Expanding the row requires its own layout. Deeper mismatches matter
+    /// only if the consumer reaches the corresponding non-null field.
+    pub fn check_row(fields: &[Self]) -> Result<(), Error> {
+        if fields.iter().any(|field| field.path.is_empty() && field.version_mismatch) {
+            return Err(Error::DatumVersionMismatch);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retained_bytes(fields: &[Self]) -> usize {
+        let mut bytes = size_of_val(fields);
+        for field in fields {
+            bytes = bytes.saturating_add(field.path.capacity().saturating_mul(size_of::<usize>()));
+            bytes = bytes.saturating_add(2 * size_of::<usize>());
+            match &field.layout {
+                FieldLayout::Row(descriptor) => {
+                    bytes = bytes.saturating_add(size_of_val(&*descriptor.slots));
+                    for (name, ty) in descriptor.slots.iter().flatten() {
+                        bytes = bytes.saturating_add(name.capacity())
+                            .saturating_add(ty.record_heap_bytes());
+                    }
+                }
+                FieldLayout::Array(types) => {
+                    bytes = bytes.saturating_add(size_of_val(&**types));
+                    for ty in types.iter() {
+                        bytes = bytes.saturating_add(ty.record_heap_bytes());
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
+    pub fn row(&self) -> Option<&Descriptor> {
+        match &self.layout {
+            FieldLayout::Row(row) => Some(row),
+            FieldLayout::Array(_) => None,
+        }
+    }
+
+    pub fn array(&self) -> Option<&[SqlType]> {
+        match &self.layout {
+            FieldLayout::Array(types) => Some(types),
+            FieldLayout::Row(_) => None,
+        }
+    }
+
+    pub fn array_at<'a>(fields: &'a [Self], path: &[usize]) -> Option<&'a [SqlType]> {
+        fields.iter().filter(|field| field.path == path).find_map(Self::array)
+    }
+
+    pub fn under(&self, slot: usize) -> Self {
+        let path = std::iter::once(slot).chain(self.path.iter().copied()).collect();
+        Self { path, layout: self.layout.clone(), version_mismatch: self.version_mismatch }
+    }
+
+    // A saved catalog layout applies to its whole subtree. Array element
+    // declarations belong only to the array at the exact path.
+    pub fn select(fields: &[Self], prefix: &[usize]) -> Vec<Self> {
+        fields.iter().filter_map(|field| {
+            let path = match field.path.strip_prefix(prefix) {
+                Some(tail) => tail.to_vec(),
+                None if field.row().is_some() && prefix.starts_with(&field.path) => Vec::new(),
+                None => return None,
+            };
+            Some(Self { path, layout: field.layout.clone(), version_mismatch: field.version_mismatch })
+        }).collect()
+    }
+}
+
+// Array constructors collect the text and its declarations in the same
+// order. Allocate child descriptors only for inputs that carry them.
+#[derive(Clone, Default)]
+pub struct ArrayLayouts {
+    types: Option<Vec<SqlType>>,
+    children: Vec<Vec<FieldDescriptor>>,
+}
+
+impl ArrayLayouts {
+    pub fn with_capacity(records: bool, len: usize) -> Self {
+        Self {
+            types: records.then(|| Vec::with_capacity(len)),
+            children: Vec::new(),
+        }
+    }
+
+    /// A physical operator that keeps an item must also account for its
+    /// declarations. Replacement updates one slot without disturbing siblings.
+    pub fn set(&mut self, index: usize, value: &ScalarValue, ty: &SqlType) -> usize {
+        let mut charge = 0;
+        let ty = value.record_type().unwrap_or(ty);
+        if self.types.is_some() || ty.record_fields().is_some() {
+            let types = self.types.get_or_insert_with(Vec::new);
+            let before = types.capacity();
+            if index >= types.len() {
+                types.resize(index + 1, Oid::RECORD.sql_type());
+            }
+            types[index] = ty.clone();
+            charge = (types.capacity() - before) * size_of::<SqlType>();
+        }
+        let fields = value.record_layouts();
+        if !fields.is_empty() || !self.children.is_empty() {
+            let before = self.children.capacity();
+            if index >= self.children.len() {
+                self.children.resize_with(index + 1, Vec::new);
+            }
+            self.children[index] = fields.into_owned();
+            charge += (self.children.capacity() - before) * size_of::<Vec<FieldDescriptor>>();
+            charge += FieldDescriptor::retained_bytes(&self.children[index]);
+        }
+        charge
+    }
+
+    pub fn from_array(source: &ScalarValue, len: usize) -> Result<Self, Error> {
+        let mut layouts = Self::default();
+        layouts.extend(0, source, len)?;
+        Ok(layouts)
+    }
+
+    /// Split the source's row-major paths into slots so that all array
+    /// operations can move a value and its descriptors together.
+    pub fn extend(&mut self, offset: usize, source: &ScalarValue, len: usize) -> Result<(), Error> {
+        if let Some(part) = source.record_array_types() {
+            if part.len() != len {
+                return Err(Error::InvalidRow);
+            }
+            let types = self.types.get_or_insert_with(Vec::new);
+            types.resize(offset, Oid::RECORD.sql_type());
+            types.extend_from_slice(part);
+        } else if let Some(types) = &mut self.types {
+            types.resize(offset + len, Oid::RECORD.sql_type());
+        }
+        if source.nested_records().is_empty() && self.children.is_empty() {
+            return Ok(());
+        }
+        self.children.resize_with(offset + len, Vec::new);
+        let slots = &mut self.children[offset..];
+        for field in source.nested_records() {
+            if let Some((&index, path)) = field.path.split_first() {
+                slots.get_mut(index).ok_or(Error::InvalidRow)?.push(FieldDescriptor {
+                    path: path.to_vec(),
+                    layout: field.layout.clone(),
+                    version_mismatch: field.version_mismatch,
+                });
+            } else if field.row().is_some() {
+                for slot in &mut *slots {
+                    slot.push(field.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if let Some(types) = &mut self.types {
+            types.swap(a, b);
+        }
+        if !self.children.is_empty() {
+            self.children.swap(a, b);
+        }
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        if let Some(types) = &mut self.types {
+            types.truncate(len);
+        }
+        self.children.truncate(len);
+    }
+
+    /// Nested arrays add a dimension but their elements are still numbered
+    /// in row-major order. A row instead adds a new component to each path.
+    pub fn finish(self, value: ScalarValue, width: Option<usize>) -> Result<ScalarValue, Error> {
+        let mut types = self.types;
+        let mut nested = Vec::new();
+        let count = self.children.len();
+        for (index, fields) in self.children.into_iter().enumerate() {
+            for mut field in fields {
+                if let Some(width) = width {
+                    if let Some(slot) = field.path.first_mut() {
+                        *slot += index * width;
+                    } else if let Some(part) = field.array() {
+                        if part.len() != width {
+                            return Err(Error::InvalidRow);
+                        }
+                        let types = types.get_or_insert_with(Vec::new);
+                        types.resize(index * width, Oid::RECORD.sql_type());
+                        types.extend_from_slice(part);
+                        continue;
+                    }
+                } else {
+                    field.path.insert(0, index);
+                }
+                nested.push(field);
+            }
+        }
+        if let (Some(width), Some(types)) = (width, &mut types) {
+            types.resize(count * width, Oid::RECORD.sql_type());
+        }
+        value.with_array_layouts(types, nested)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

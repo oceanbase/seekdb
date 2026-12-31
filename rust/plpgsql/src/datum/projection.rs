@@ -42,27 +42,60 @@ impl<'a> Layout<'a> {
         child
     }
 
+    pub(super) fn array_types(&self) -> Option<&[SqlType]> {
+        record::FieldDescriptor::array_at(self.fields, &self.path)
+    }
+
+    pub(super) fn nested(&self) -> Vec<record::FieldDescriptor> {
+        record::FieldDescriptor::select(self.fields, &self.path)
+    }
+
     pub(super) fn slots(&self, oid: Oid) -> Option<&[sql_spi::Slot]> {
         self.fields
             .iter()
-            .filter(|field| field.descriptor.oid == oid && self.path.starts_with(&field.path))
-            .max_by_key(|field| field.path.len())
-            .map(|field| field.descriptor.slots.as_ref())
+            .filter(|field| self.path.starts_with(&field.path))
+            .filter_map(|field| Some((field.path.len(), field.row()?)))
+            .filter(|(_, row)| row.oid == oid)
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, row)| row.slots.as_ref())
             .or_else(|| self.original.slots(oid))
     }
 }
 
 pub(super) fn project(
     resolver: Resolver<'_>,
+    oid: Oid,
     layouts: &RecordLayouts,
     value: &ScalarValue,
-    deferred: Option<&mut Vec<record::FieldDescriptor>>,
+    forward: bool,
 ) -> error::Result<ScalarValue> {
-    let ty = value.record_type().ok_or_else(sql_error::invalid_row)?;
+    // Array element declarations remain valid across projection. Only
+    // versioned rows can require rechecking an otherwise current layout.
+    if value.nested_records().iter().all(|field| field.row().is_none())
+        && layouts.is_current(|oid| resolver.composite_slots(oid))
+    {
+        return Ok(value.clone());
+    }
+    let ty = match value.record_type() {
+        Some(ty) => ty.clone(),
+        None => resolver.array_type(oid)?.ok_or_else(sql_error::invalid_row)?,
+    };
     let text = resolver.output(value, Oid::TEXT)?;
-    let layout = Layout::new(layouts, value.nested_records());
-    let bytes = project_field(resolver, &layout, ty, text.into_bytes(), 0, deferred)?;
-    Ok(ScalarValue::record(bytes.into(), ty.clone()))
+    let fields = value.record_layouts();
+    let layout = Layout::new(layouts, &fields);
+    let mut nested = fields.iter()
+        .filter(|field| field.array().is_some()).cloned().collect::<Vec<_>>();
+    // A parameter can compare unequal before it reaches a stale sibling.
+    if forward {
+        nested.extend(layouts.descriptors(false, |oid| resolver.composite_slots(oid).is_err()));
+    }
+    let bytes = project_field(resolver, &layout, &ty, text.into_bytes(), 0, forward.then_some(&mut nested))?;
+    let projected = if ty.record_fields().is_some() {
+        ScalarValue::record(bytes.into(), ty)
+    } else {
+        ScalarValue::binary(bytes.into())
+    };
+    super::with_layouts(projected, nested)
 }
 
 // The original row text is already encoded. During a layout change only
@@ -80,22 +113,36 @@ fn project_field(
     if depth >= 64 {
         return Err(sql_error::unsupported());
     }
-    if let Some(element) = ty.record_element() {
+    let element = if ty.record_element().is_some() {
+        ty.array_element_type(|oid| resolver.function_type(oid))?
+            .filter(|element| {
+                let base = element.base_type();
+                base.is_composite() || base.record_element().is_some()
+            })
+    } else {
+        None
+    };
+    let elements = if ty.oid() == Oid::RECORD_ARRAY { layouts.array_types() } else { None };
+    if element.is_some() || elements.is_some() {
         let mut array =
             sql_types::postgres::Array::parse(std::str::from_utf8(&bytes)?, Oid::TEXT_ARRAY)
                 .ok_or_else(sql_error::invalid_row)?;
-        // Even an empty, non-NULL array needs its element type for output.
-        // Only actual row values depend on the old column layout.
-        if array.elements.iter().all(Option::is_none) {
-            if layouts.slots(element).is_some() {
-                resolver.composite_slots(element)?;
+        if elements.is_some_and(|types| types.len() != array.elements.len()) {
+            return Err(sql_error::invalid_row());
+        }
+        // Even an empty, non-NULL array needs its named element type.
+        if let Some(element) = element.as_ref().filter(|_| array.elements.iter().all(Option::is_none)) {
+            let oid = element.base_type().oid();
+            if layouts.slots(oid).is_some() {
+                resolver.composite_slots(oid)?;
             }
             return Ok(bytes);
         }
-        let element = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
-        for item in array.elements.iter_mut().flatten() {
+        for (i, item) in array.elements.iter_mut().enumerate() {
+            let Some(item) = item else { continue };
+            let ty = element.as_ref().or_else(|| elements?.get(i)).ok_or_else(sql_error::invalid_row)?;
             let raw = std::mem::take(item).into_bytes();
-            let projected = project_field(resolver, layouts, &element, raw, depth + 1, deferred.as_deref_mut())?;
+            let projected = project_field(resolver, &layouts.field(i), ty, raw, depth + 1, deferred.as_deref_mut())?;
             *item = String::from_utf8(projected).map_err(|_| sql_error::invalid_row())?;
         }
         return Ok(array.to_string().into_bytes());
@@ -118,15 +165,11 @@ fn project_field(
             let Some(deferred) = deferred.filter(|_| super::version_mismatch(&error)) else {
                 return Err(error);
             };
-            if !deferred.iter().any(|field| {
-                field.path == layouts.path && field.descriptor.oid == ty.oid()
-            }) {
-                deferred.push(record::FieldDescriptor {
-                    path: layouts.path.clone(),
-                    descriptor: record::Descriptor { oid: ty.oid(), slots: prior.into() },
-                    version_mismatch: true,
-                });
-            }
+            deferred.push(record::FieldDescriptor {
+                path: layouts.path.clone(),
+                layout: record::FieldLayout::Row(record::Descriptor { oid: ty.oid(), slots: prior.into() }),
+                version_mismatch: true,
+            });
             return Ok(bytes);
         }
         (prior, catalog.as_slice())

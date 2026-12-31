@@ -14,7 +14,8 @@
 
 use crate::{FunctionCall, FunctionContext, FunctionError};
 use sql_types::{Oid, SqlType};
-use values::ScalarValue;
+use std::cmp::Ordering;
+use values::{record::FieldDescriptor, ScalarValue};
 
 pub(super) fn field_text(bytes: &[u8]) -> Result<String, FunctionError> {
     charset::decode_utf8(bytes)
@@ -56,6 +57,174 @@ pub fn record_mismatch<'a, E>(
         }
     }
     Ok(None)
+}
+
+/// Decode a selected field with its concrete declaration. A zero-column
+/// record still needs its descriptor to distinguish it from plain text.
+pub fn record_field_input(raw: String, ty: &SqlType) -> Result<ScalarValue, FunctionError> {
+    use super::cast::{postgres_input, text};
+    let ty = ty.base_type();
+    if ty.record_element().is_some() || ty.oid() == Oid::RECORD_ARRAY {
+        return Ok(text(raw));
+    }
+    if ty.is_composite() || ty.oid() == Oid::RECORD {
+        values::record::parse(raw.as_bytes()).map_err(|_| FunctionError::InvalidText)?;
+        return Ok(if ty.record_fields().is_some() {
+            ScalarValue::record(raw.into_bytes().into(), ty.clone())
+        } else {
+            text(raw)
+        });
+    }
+    if let Some(value) = values::record::enum_field(ty, &raw).map_err(|_| FunctionError::InvalidText)? {
+        return Ok(value);
+    }
+    match ty.builtin() {
+        Some(target) => postgres_input(raw, target, ty.typmod()),
+        None => Ok(text(raw)),
+    }
+}
+
+// A version check belongs to the field that is actually compared.
+// Earlier unequal fields and NULL pairs can settle the result first.
+struct ComparisonLayouts<'a> {
+    left: &'a [FieldDescriptor],
+    right: &'a [FieldDescriptor],
+    path: Vec<usize>,
+}
+
+impl ComparisonLayouts<'_> {
+    fn anonymous(
+        &mut self, left: &[u8], right: &[u8], ty: &SqlType, other: &SqlType,
+    ) -> Result<Ordering, FunctionError> {
+        let fields = ty.record_fields().ok_or(FunctionError::TypeMismatch)?;
+        let others = other.record_fields().ok_or(FunctionError::TypeMismatch)?;
+        self.compare(left, right, fields.iter().map(|(_, ty)| ty), Some(others))
+    }
+
+    fn compare<'a>(
+        &mut self,
+        left: &[u8],
+        right: &[u8],
+        types: impl ExactSizeIterator<Item = &'a SqlType>,
+        others: Option<&[(String, SqlType)]>,
+    ) -> Result<Ordering, FunctionError> {
+        let fields = |bytes: &[u8], width: usize| {
+            if width == 0 && bytes == b"()" {
+                return Ok(Vec::new());
+            }
+            let row = values::record::parse(bytes)?;
+            if row.len() != width {
+                return Err(FunctionError::InvalidText);
+            }
+            Ok(row)
+        };
+        let left = fields(left, types.len())?;
+        let right = fields(right, others.map_or(types.len(), <[_]>::len))?;
+        let same_width = left.len() == right.len();
+        let tracked = !self.left.is_empty() || !self.right.is_empty();
+        for (i, ((a, b), ty)) in left.into_iter().zip(right).zip(types).enumerate() {
+            let other = others.map_or(ty, |fields| &fields[i].1);
+            if ty.oid() != other.oid() {
+                return Err(FunctionError::TypeMismatch);
+            }
+            let (a, b) = match (a, b) {
+                (Some(a), Some(b)) => (a, b),
+                (None, None) => continue,
+                (None, Some(_)) => return Ok(Ordering::Greater),
+                (Some(_), None) => return Ok(Ordering::Less),
+            };
+            if tracked {
+                self.path.push(i);
+            }
+            let order = if ty.record_fields().is_some() {
+                self.anonymous(&a, &b, ty, other)?
+            } else if ty.oid() == Oid::JSONB {
+                json::postgres::compare(&field_text(&a)?, &field_text(&b)?)
+                    .map_err(|_| FunctionError::InvalidText)?
+            } else {
+                let base = ty.base_type();
+                if tracked && (base.is_composite() || base.record_element().is_some() || base.oid() == Oid::RECORD_ARRAY)
+                    && self.left.iter().chain(self.right).any(|field| {
+                        field.version_mismatch && field.path.starts_with(&self.path)
+                    })
+                {
+                    return Err(values::Error::DatumVersionMismatch.into());
+                }
+                let decode = |raw: &[u8]| record_field_input(field_text(raw)?, ty);
+                decode(&a)?.view(ty)?.compare(decode(&b)?.view(ty)?)?
+            };
+            if tracked {
+                self.path.pop();
+            }
+            if !order.is_eq() {
+                return Ok(order);
+            }
+        }
+        if !same_width {
+            return Err(FunctionError::TypeMismatch);
+        }
+        Ok(Ordering::Equal)
+    }
+}
+
+pub fn record_order<'a>(
+    left: &[u8],
+    right: &[u8],
+    types: impl ExactSizeIterator<Item = &'a SqlType>,
+    lhs: &[FieldDescriptor],
+    rhs: &[FieldDescriptor],
+) -> Result<Ordering, FunctionError> {
+    FieldDescriptor::check_row(lhs)?;
+    FieldDescriptor::check_row(rhs)?;
+    ComparisonLayouts { left: lhs, right: rhs, path: Vec::new() }.compare(left, right, types, None)
+}
+
+pub(super) fn element_order(
+    (a, ty, left): (&str, &SqlType, &[FieldDescriptor]),
+    (b, other, right): (&str, &SqlType, &[FieldDescriptor]),
+) -> Result<Ordering, FunctionError> {
+    FieldDescriptor::check_row(left)?;
+    FieldDescriptor::check_row(right)?;
+    ComparisonLayouts { left, right, path: Vec::new() }
+        .anonymous(a.as_bytes(), b.as_bytes(), ty, other)
+        .map_err(|error| match error {
+            FunctionError::TypeMismatch => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATATYPE_MISMATCH,
+                "cannot compare record arrays with incompatible element types",
+            ))),
+            other => other,
+        })
+}
+
+/// Equality can stop on a shape mismatch. Ordering compares the row-major
+/// contents first and only expands records reached by the comparison.
+pub fn record_array_order(
+    left: (&ScalarValue, &[SqlType]), right: (&ScalarValue, &[SqlType]), equality: bool,
+) -> Result<Ordering, FunctionError> {
+    let array = |(value, types): (&ScalarValue, &[SqlType])| {
+        let bytes = value.as_bytes()?.ok_or(FunctionError::InvalidText)?;
+        let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+        sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+            .filter(|a| a.elements.len() == types.len()).ok_or(FunctionError::InvalidText)
+    };
+    let a = array(left)?;
+    let b = array(right)?;
+    if equality && a.dimensions != b.dimensions {
+        return Ok(a.shape_order(&b));
+    }
+    for (i, (x, y)) in a.elements.iter().zip(&b.elements).enumerate() {
+        let order = match (x, y) {
+            (Some(x), Some(y)) => element_order(
+                (x, &left.1[i], &FieldDescriptor::select(left.0.nested_records(), &[i])),
+                (y, &right.1[i], &FieldDescriptor::select(right.0.nested_records(), &[i])),
+            )?,
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+        };
+        if !order.is_eq() { return Ok(order); }
+    }
+    Ok(a.shape_order(&b))
 }
 
 pub(crate) fn record_send(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

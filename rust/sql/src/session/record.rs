@@ -51,7 +51,7 @@ impl RecordCasts {
             if reference.field.is_some() || constants_only && !reference.constant {
                 continue;
             }
-            sql_spi::RecordLayouts::capture([&reference.ty], |oid| {
+            sql_spi::RecordLayouts::capture([&reference.ty], |oid| Ok(resolver.function_type(oid)?), |oid| {
                 self.observe(resolver, oid)?;
                 let desc = self.0.get_mut(&oid).ok_or_else(sql_error::invalid_row)?;
                 desc.argument_of = desc.argument_of.or(reference.argument_of);

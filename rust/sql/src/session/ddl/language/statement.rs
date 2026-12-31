@@ -436,10 +436,7 @@ impl Statements for Invocation<'_, '_> {
         let (parsed, args, _) = self
             .bind(&access, input, bind, false, false)
             .map_err(|error| {
-                if error
-                    .downcast_ref::<Diagnostic>()
-                    .is_some_and(|report| report.state == SqlState::DATUM_VERSION_MISMATCH)
-                {
+                if error.downcast_ref::<Diagnostic>().is_some_and(sql_spi::cursor_datum_error) {
                     error
                 } else {
                     context(error)

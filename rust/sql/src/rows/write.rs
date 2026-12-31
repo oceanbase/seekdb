@@ -335,9 +335,11 @@ impl Writer<'_> {
                 Ok(())
             };
             if let Some(change) = value.prior_layout() {
-                let layouts = sql_spi::RecordLayouts::capture([ty], |oid| {
-                    Ok(self.resolver.composite_slots(oid)?)
-                })?;
+                let layouts = sql_spi::RecordLayouts::capture(
+                    [ty],
+                    |oid| Ok(self.resolver.function_type(oid)?),
+                    |oid| Ok(self.resolver.composite_slots(oid)?),
+                )?;
                 let current = layouts
                     .slots(change.record)
                     .and_then(|fields| fields.get(change.attribute.checked_sub(1)? as usize))

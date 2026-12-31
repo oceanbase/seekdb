@@ -30,7 +30,7 @@ use registry::FunctionRegistry;
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::cast::literal_output;
 pub use builtins::Moments;
-pub use builtins::{record_image_order, record_mismatch};
+pub use builtins::{record_array_order, record_field_input, record_image_order, record_mismatch, record_order};
 pub use context::{
     with_input_context, with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
     FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,

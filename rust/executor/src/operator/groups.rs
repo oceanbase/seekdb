@@ -607,7 +607,8 @@ impl Group {
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
-                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(value, *element)).transpose()?;
+                    let item = (!value.is_null()).then(|| physical_expr::array_item_storage(value, *element)).transpose()?;
+                    memory.grow(array.layouts.set(array.items.len(), value, ty))?;
                     array.push(item, row, order, memory)?;
                     continue;
                 }
@@ -765,7 +766,7 @@ impl Group {
             State::Json { data, .. } => data.finish(expr),
             State::Array { array, .. } => {
                 let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram) };
-                physical_expr::collect_array(array.items.clone(), *element)
+                physical_expr::collect_array(array.items.clone(), *element, array.layouts.clone())
             }
             State::Text(bytes) => Ok(ScalarValue::binary(bytes.clone().into())),
             State::NumericSum(value) | State::Value(value) => Ok(value.clone()),
@@ -825,7 +826,7 @@ impl Group {
                 State::Array { array, .. } => {
                     let (AggregateExpr::ArrayAgg { element, .. } | AggregateExpr::CombineArray { element, .. }) = expr
                         else { return Err(Error::InvalidProgram) };
-                    row.push(physical_expr::collect_array(array.items, *element)?);
+                    row.push(physical_expr::collect_array(array.items, *element, array.layouts)?);
                     continue;
                 }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},

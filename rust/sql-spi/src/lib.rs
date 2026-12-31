@@ -89,6 +89,12 @@ pub fn locate_body(error: error::Error, source: &[u8], span: sql_types::query::S
     }
 }
 
+/// A cursor can discover a stale tuple while binding a parameter or later,
+/// when the executor expands it. Both errors belong to the PL/pgSQL caller.
+pub fn cursor_datum_error(report: &Diagnostic) -> bool {
+    report.state == sql_error::SqlState::DATUM_VERSION_MISMATCH
+}
+
 pub fn add_context(report: &mut Diagnostic, text: String) {
     if let Some(previous) = &mut report.context {
         previous.push('\n');
