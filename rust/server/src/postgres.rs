@@ -16,6 +16,7 @@ mod scalar;
 mod catalog_value;
 mod copy;
 mod errors;
+mod execute;
 mod numeric;
 mod output;
 mod parameters;
@@ -33,26 +34,25 @@ use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
 use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
 use pgwire::api::cancel::DefaultCancelHandler;
-use pgwire::api::portal::{Format, Portal, PortalExecutionState};
+use pgwire::api::portal::{Format, Portal};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
-use pgwire::api::results::{DescribePortalResponse, Response, Tag};
+use pgwire::api::results::{Response, Tag};
 use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ConnectionGuard, ConnectionHandle, ConnectionManager,
-    ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, DEFAULT_NAME,
+    ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator,
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
-    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete,
-    PortalSuspended, Sync as PgSync, TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT,
+    Bind, BindComplete, Close, CloseComplete, Describe, Execute, Parse, ParseComplete, Sync as PgSync,
+    TARGET_TYPE_BYTE_PORTAL, TARGET_TYPE_BYTE_STATEMENT,
 };
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use sql::{Reply, RowStore, Session};
 use sql_error::SqlState;
-use values::ScalarValue;
 use variables::instance::Configuration;
 
 use session::{Prepared, ProtocolSession};
@@ -365,10 +365,6 @@ impl QueryHandler {
     }
 }
 
-fn portal_name(name: &str) -> &str {
-    if name == DEFAULT_NAME { "" } else { name }
-}
-
 impl ErrorHandler for QueryHandler {
     fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
         if client.transaction_status() == TransactionStatus::Idle {
@@ -418,9 +414,6 @@ impl QueryHandler {
             && self.session.lock().ended_transaction(sql.as_bytes())
         {
             client.set_transaction_status(TransactionStatus::Idle);
-            client.portal_store().clear_portals();
-        } else if matches!(result, Ok(Response::TransactionEnd(_))) {
-            client.portal_store().clear_portals();
         }
         result
     }
@@ -470,7 +463,7 @@ impl QueryHandler {
                     .map_err(errors::query_error)?;
             }
             let response = self.execute(
-                sql, None, client.metadata().get("database").map(String::as_str),
+                sql, client.metadata().get("database").map(String::as_str),
                 &Format::UnifiedText, status == TransactionStatus::Error, client.portal_store(),
             );
             pending = Some(match self.finish_execution(client, sql, response)? {
@@ -523,38 +516,36 @@ impl QueryHandler {
     fn execute(
         &self,
         sql: &str,
-        prepared: Option<&Portal<Prepared>>,
         database: Option<&str>,
         format: &Format,
         failed: bool,
         store: &impl PortalStore,
     ) -> PgWireResult<Response> {
-        let expected = prepared.map(|portal| portal.statement.statement.metadata.columns.as_slice());
-        let mut output = output::Rows::new(&self.output, format, expected);
+        let mut output = output::Rows::new(&self.output, format, None);
         let mut session = self.session.lock();
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
-        let mut execute = |session: &mut Session, values: &[ScalarValue]| {
-            let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
-            session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
-                output.write(columns, batch, names)
-            })
-        };
-        let reply = match prepared {
-            Some(portal) => session.with_portal(portal_name(&portal.name), execute),
-            None => execute(&mut session, &[]),
-        };
-        for name in session.take_closed_portals() {
-            store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
-        }
+        let reply = session.query(sql.as_bytes(), None, failed, |columns, batch, names| {
+            output.write(columns, batch, names)
+        });
+        self.complete(&mut session, output, reply, store)
+    }
+
+    fn complete(
+        &self,
+        session: &mut Session,
+        mut output: output::Rows<'_>,
+        reply: error::Result<Reply>,
+        store: &impl PortalStore,
+    ) -> PgWireResult<Response> {
         // Complete rows precede both CommandComplete and ErrorResponse.
         output.flush().map_err(errors::query_error)?;
         if reply.is_ok() {
-            output.report(&mut session).map_err(errors::query_error)?;
+            output.report(session).map_err(errors::query_error)?;
         }
         let result = match reply {
             Ok(Reply::Empty) => Ok(Response::EmptyQuery),
-            Ok(Reply::Copy(copy)) => self.start_copy(&mut session, *copy),
+            Ok(Reply::Copy(copy)) => self.start_copy(session, *copy),
             Ok(Reply::Rows) => Ok(Response::Execution(
                 Tag::new("SELECT").with_rows(output.count()),
             )),
@@ -563,8 +554,7 @@ impl QueryHandler {
                 Ok(Response::Execution(Tag::new("DEALLOCATE")))
             }
             Ok(Reply::DiscardAll(names)) => {
-                store.clear_portals();
-                store.rm_statement(DEFAULT_NAME);
+                store.rm_statement("");
                 for name in names {
                     store.rm_statement(&name);
                 }
@@ -577,7 +567,6 @@ impl QueryHandler {
                 Ok(Response::Execution(Tag::new("DEALLOCATE ALL")))
             }
             Ok(Reply::Command(command @ ("COMMIT AND CHAIN" | "ROLLBACK AND CHAIN"), _)) => {
-                store.clear_portals();
                 let tag = if command == "COMMIT AND CHAIN" { "COMMIT" } else { "ROLLBACK" };
                 Ok(Response::TransactionStart(Tag::new(tag)))
             }
@@ -589,47 +578,6 @@ impl QueryHandler {
             output.notice(notice).map_err(errors::query_error)?;
         }
         result
-    }
-
-    fn execute_cursor_portal(
-        &self,
-        portal: &str,
-        max_rows: i32,
-        database: Option<&str>,
-        failed: bool,
-        store: &impl PortalStore,
-    ) -> PgWireResult<(u64, bool)> {
-        let mut session = self.session.lock();
-        if failed {
-            session
-                .check_transaction_exit(&[], false)
-                .map_err(errors::query_error)?;
-        }
-        session.start(database).map_err(errors::query_error)?;
-        let (columns, binary) = session
-            .describe_portal(portal)
-            .map_err(errors::query_error)?;
-        let format = if binary {
-            Format::UnifiedBinary
-        } else {
-            Format::UnifiedText
-        };
-        let mut output = output::Rows::new(&self.output, &format, Some(&columns));
-        output.set_format(&session);
-        let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, batch, names| {
-            output.write(cols, batch, names)
-        });
-        for name in session.take_closed_portals() {
-            store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
-        }
-        output.flush().map_err(errors::query_error)?;
-        if reply.is_ok() {
-            output.report(&mut session).map_err(errors::query_error)?;
-        }
-        for notice in session.drain_notices() {
-            output.notice(notice).map_err(errors::query_error)?;
-        }
-        reply.map_err(errors::query_error)
     }
 }
 
@@ -668,8 +616,8 @@ impl SimpleQueryHandler for QueryHandler {
         if !matches!(client.state(), pgwire::api::PgWireConnectionState::ReadyForQuery) {
             return Err(PgWireError::NotReadyForQuery);
         }
-        client.portal_store().rm_portal(DEFAULT_NAME);
-        self.session.lock().forget_portal("");
+        client.portal_store().rm_statement("");
+        self.session.lock().close_portal("").map_err(errors::query_error)?;
         let batch = if query.query.contains(';') {
             let mut session = self.session.lock();
             session.start(client.metadata().get("database").map(String::as_str))
@@ -678,18 +626,27 @@ impl SimpleQueryHandler for QueryHandler {
         } else {
             None
         };
-        let Some(statements) = batch else {
-            self.resume_transaction(client, &query.query);
-            return self._on_query(client, query).await;
-        };
-        if statements.len() <= 1 {
-            let single = statements.first().copied().unwrap_or_default();
-            self.resume_transaction(client, single);
-            return self._on_query(client, Query::new(single.to_owned())).await;
+        let implicit = client.transaction_status() == TransactionStatus::Idle
+            && self.session.lock().in_implicit_extended_block();
+        if implicit {
+            client.set_transaction_status(TransactionStatus::Transaction);
         }
-        client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
-        client.flush().await?;
-        self.run_batch(client, &statements, Ok(None)).await
+        let result = match batch {
+            Some(statements) if statements.len() > 1 => {
+                client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
+                client.flush().await?;
+                self.run_batch(client, &statements, Ok(None)).await
+            }
+            single => {
+                let sql = single.as_ref().map_or(query.query.as_str(), |s| s.first().copied().unwrap_or_default());
+                self.resume_transaction(client, sql);
+                self._on_query(client, Query::new(sql.to_owned())).await
+            }
+        };
+        if implicit && self.session.lock().in_implicit_extended_block() {
+            client.set_transaction_status(TransactionStatus::Idle);
+        }
+        result
     }
 
     async fn do_query<C>(&self, client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
@@ -708,7 +665,6 @@ impl SimpleQueryHandler for QueryHandler {
         let failed = client.transaction_status() == TransactionStatus::Error;
         let response = self.execute(
             query,
-            None,
             client.metadata().get("database").map(String::as_str),
             &Format::UnifiedText,
             failed,
@@ -747,7 +703,7 @@ impl ExtendedQueryHandler for QueryHandler {
         }
         let parsed = self.session.parse_sql(client, &message.query, &supplied).await?
             .map(|statement| StoredStatement::new(
-                message.name.clone().unwrap_or_else(|| DEFAULT_NAME.to_owned()),
+                message.name.clone().unwrap_or_default(),
                 statement,
                 supplied,
             ));
@@ -755,7 +711,7 @@ impl ExtendedQueryHandler for QueryHandler {
             self.session.lock().register_statement(name,
                 parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;
         }
-        let name = message.name.unwrap_or_else(|| DEFAULT_NAME.to_owned());
+        let name = message.name.unwrap_or_default();
         match parsed {
             Some(stmt) => client.portal_store().put_statement(Arc::new(stmt)),
             None => client.portal_store().put_empty_statement(&name),
@@ -774,28 +730,7 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
-        if message.target_type == TARGET_TYPE_BYTE_STATEMENT {
-            self.publish_named(client.portal_store(), message.name.as_deref());
-        } else if message.target_type == TARGET_TYPE_BYTE_PORTAL
-            && client.portal_store().get_portal(name).is_none()
-        {
-            let (columns, binary) = self
-                .session
-                .lock()
-                .describe_portal(portal_name(name))
-                .map_err(errors::query_error)?;
-            let format = if binary {
-                Format::UnifiedBinary
-            } else {
-                Format::UnifiedText
-            };
-            let response = DescribePortalResponse::new(
-                types::fields(&columns, &format).map_err(errors::query_error)?,
-            );
-            return pgwire::api::query::send_describe_response(client, &response).await;
-        }
-        self._on_describe(client, message).await
+        self.describe(client, message).await
     }
 
     async fn on_bind<C>(&self, client: &mut C, message: Bind) -> PgWireResult<()>
@@ -807,10 +742,10 @@ impl ExtendedQueryHandler for QueryHandler {
     {
         let store = client.portal_store();
         self.publish_named(store, message.statement_name.as_deref());
-        let name = message.statement_name.as_deref().unwrap_or(DEFAULT_NAME);
+        let name = message.statement_name.as_deref().unwrap_or("");
         let statement = store.get_statement(name)
             .ok_or_else(|| errors::error(SqlState::INVALID_SQL_STATEMENT_NAME,
-                format!(r#"prepared statement "{}" does not exist"#, portal_name(name))))?;
+                format!(r#"prepared statement "{}" does not exist"#, name)))?;
         // Bind errors must be sent before BindComplete, even without an Execute.
         let expected = match &statement {
             Entry::Value(stmt) => stmt.statement.metadata.parameters.len(),
@@ -825,7 +760,7 @@ impl ExtendedQueryHandler for QueryHandler {
         if supplied != expected {
             return Err(errors::error(SqlState::PROTOCOL_VIOLATION, format!(
                 r#"bind message supplies {supplied} parameters, but prepared statement "{}" requires {expected}"#,
-                portal_name(name))));
+                name)));
         }
         if client.transaction_status() == TransactionStatus::Error {
             let sql = match &statement {
@@ -834,27 +769,19 @@ impl ExtendedQueryHandler for QueryHandler {
             };
             self.session.lock().check_transaction_exit(sql, false).map_err(errors::query_error)?;
         }
-        if let Some(portal) = &message.portal_name {
-            if store.get_portal(portal).is_some() {
-                return Err(errors::error(SqlState::DUPLICATE_CURSOR, format!("cursor \"{portal}\" already exists")));
-            }
-        }
-        match statement {
-            Entry::Value(statement) => {
-                let mut portal = Portal::try_new(&message, statement)?;
-                let mut session = self.session.lock();
-                let values = types::parameters(&portal, |text, ty|
-                    session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
-                session.bind_portal(portal_name(&portal.name), Some(&portal.statement.statement), values)
-                    .map_err(errors::query_error)?;
-                portal.parameters = Vec::new();
-                store.put_portal(Arc::new(portal));
-            }
-            Entry::Empty => {
-                self.session.lock().bind_portal(message.portal_name.as_deref().unwrap_or(""), None, Vec::new())
-                    .map_err(errors::query_error)?;
-                store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
-            }
+        {
+            let mut session = self.session.lock();
+            let (statement, values) = match statement {
+                Entry::Value(statement) => {
+                    let portal = Portal::try_new(&message, statement)?;
+                    let values = types::parameters(&portal, |text, ty|
+                        session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
+                    (Some(Arc::clone(&portal.statement.statement)), values)
+                }
+                Entry::Empty => (None, Vec::new()),
+            };
+            session.bind_portal(message.portal_name.as_deref().unwrap_or_default(), statement,
+                values, message.result_column_format_codes).map_err(errors::query_error)?;
         }
         client.send(PgWireBackendMessage::BindComplete(BindComplete::new())).await?;
         Ok(())
@@ -872,8 +799,6 @@ impl ExtendedQueryHandler for QueryHandler {
         let status = client.transaction_status();
         if status == TransactionStatus::Idle {
             let mut session = self.session.lock();
-            session.clear_bound_portals();
-            client.portal_store().clear_portals();
             session.finish_extended_block(true).map_err(errors::query_error)?;
         }
         pgwire::api::query::send_ready_for_query(client, status).await
@@ -891,18 +816,14 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
+        let name = message.name.as_deref().unwrap_or("");
         match message.target_type {
             TARGET_TYPE_BYTE_STATEMENT => {
                 client.portal_store().rm_statement(name);
                 self.session.lock().close_statement(name);
             }
             TARGET_TYPE_BYTE_PORTAL => {
-                self.session
-                    .lock()
-                    .close_wire_portal(portal_name(name))
-                    .map_err(errors::query_error)?;
-                client.portal_store().rm_portal(name);
+                self.session.lock().close_portal(name).map_err(errors::query_error)?;
             }
             _ => return Err(errors::error(SqlState::PROTOCOL_VIOLATION, "invalid Close target")),
         }
@@ -925,44 +846,7 @@ impl ExtendedQueryHandler for QueryHandler {
         PgWireError: From<C::Error>,
     {
         self.start_query(client).await;
-        let name = message.name.as_deref().unwrap_or(DEFAULT_NAME);
-        match client.portal_store().get_portal(name) {
-            Some(Entry::Value(portal)) => {
-                self.resume_transaction(client, &portal.statement.statement.sql);
-            }
-            Some(Entry::Empty) => {}
-            None => {
-                if !matches!(
-                    client.state(),
-                    pgwire::api::PgWireConnectionState::ReadyForQuery
-                ) {
-                    return Err(PgWireError::NotReadyForQuery);
-                }
-                client.flush().await?;
-                let (fetched, suspended) = self.execute_cursor_portal(
-                    portal_name(name),
-                    message.max_rows,
-                    client.metadata().get("database").map(String::as_str),
-                    client.transaction_status() == TransactionStatus::Error,
-                    client.portal_store(),
-                )?;
-                if suspended {
-                    client
-                        .feed(PgWireBackendMessage::PortalSuspended(
-                            PortalSuspended::new(),
-                        ))
-                        .await?;
-                } else {
-                    pgwire::api::query::send_execution_response(
-                        client,
-                        Tag::new("SELECT").with_rows(fetched as usize),
-                    )
-                    .await?;
-                }
-                return Ok(());
-            }
-        }
-        self._on_execute(client, message).await
+        self.execute_message(client, message).await
     }
 
     async fn do_query<C>(
@@ -982,25 +866,8 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        if max_rows != 0 {
-            return Err(errors::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "suspended PostgreSQL portals are not supported",
-            ));
-        }
-        let statement = &portal.statement.statement;
-        client.flush().await?;
-        let response = self.execute(
-            &statement.sql,
-            Some(portal),
-            client.metadata().get("database").map(String::as_str),
-            &portal.result_column_format,
-            client.transaction_status() == TransactionStatus::Error,
-            client.portal_store(),
-        );
-        let response = self.finish_execution(client, &statement.sql, response)?;
-        *portal.state().lock().await = PortalExecutionState::Finished;
-        Ok(response)
+        let name = portal.name.as_str();
+        self.run_portal(client, name, max_rows)?.ok_or(PgWireError::NotReadyForQuery)
     }
 }
 

@@ -150,7 +150,7 @@ impl super::PlanUsage {
     fn prefer_generic(&self, cost: f64) -> bool {
         let samples = self.cost_samples.load(Ordering::Relaxed);
         let total = self.custom_cost.load(Ordering::Relaxed) as f64 / 1000.0;
-        samples >= 5 && cost < total / samples as f64
+        samples >= Self::CUSTOM_SAMPLES && cost < total / samples as f64
     }
 
     fn record_cost(&self, cost: f64) {

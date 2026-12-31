@@ -1174,10 +1174,10 @@ def bind_frame(statement, portal=b"", values=(), inputs=(), outputs=()):
 
 
 def execute_frame(portal=b"", max_rows=0):
-    return frame(b"E", portal + b"\0" + struct.pack("!I", max_rows))
+    return frame(b"E", portal + b"\0" + struct.pack("!i", max_rows))
 
 
-def exchange(sock, reader, *messages, copy_data=()):
+def exchange(sock, reader, *messages, copy_data=(), batches=None):
     inputs = iter(copy_data)
     sock.sendall(b"".join(messages))
     responses = []
@@ -1185,7 +1185,7 @@ def exchange(sock, reader, *messages, copy_data=()):
         tag, length = struct.unpack("!cI", reader.read(5))
         body = reader.read(length - 4)
         assert len(body) == length - 4, tag
-        if tag == b"G":
+        if tag == b"G" and batches is None:
             data = next(inputs)
             sock.sendall(frame(b"f", b"cancel\0") if data is None else frame(b"d", data) + frame(b"c"))
         elif tag == b"E":
@@ -1194,9 +1194,676 @@ def exchange(sock, reader, *messages, copy_data=()):
             fields = {field[:1]: field[1:] for field in body.split(b"\0") if field}
             body = fields[b"S"], fields[b"C"]
         responses.append((tag, body))
+        if batches is not None and tag in (b"s", b"C", b"I", b"E", b"G"):
+            batches -= 1
+            if not batches or tag == b"E":
+                return responses
         if tag == b"Z":
             assert not list(inputs), "missing CopyInResponse"
             return responses
+
+
+def flush_batch(sock, reader, *messages, batches=1):
+    return exchange(sock, reader, *messages, frame(b"H"), batches=batches)
+
+
+def simple_frame(sql):
+    return frame(b"Q", sql + b"\0")
+
+
+def portal_row(*values):
+    return b"D", wire_values(values)
+
+
+def complete(command):
+    return b"C", command + b"\0"
+
+
+def check_portal_exchanges(port, password):
+    sync = frame(b"S")
+    parsed, bound, closed, suspended = [(tag, b"") for tag in (b"1", b"2", b"3", b"s")]
+    idle, active, failed = [(b"Z", status) for status in (b"I", b"T", b"E")]
+
+    def expect(want, *messages, batches=None):
+        if batches is None:
+            got = exchange(sock, reader, *messages)
+        else:
+            got = flush_batch(sock, reader, *messages, batches=batches)
+        actual = [(tag, column_formats(body, names=True) if tag == b"T" else body) for tag, body in got]
+        assert actual == want, (messages, want, actual)
+
+    def portal_cursor():
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, bound, closed, active],
+               parse_frame(b's', b'SELECT i FROM generate_series(1,4) g(i)'),
+               bind_frame(b's', b'p'),
+               bind_frame(b's', b''),
+               frame(b"C", b'P\x00'),
+               sync)
+        expect([(b"T", [(b'name', 25, 0), (b'is_scrollable', 16, 0)]), portal_row(b"p", b"f"), complete(b'SELECT 1'), active],
+               simple_frame(b"SELECT name,is_scrollable FROM pg_cursors WHERE name='p'"))
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"1"), complete(b'FETCH 1'), active],
+               simple_frame(b'FETCH 1 FROM p'))
+        expect([portal_row(b"2"), portal_row(b"3"), suspended, active],
+               execute_frame(b'p', 2),
+               sync)
+        expect([complete(b'MOVE 1'), active],
+               simple_frame(b'MOVE 1 FROM p'))
+        expect([complete(b'SELECT 0'), active],
+               execute_frame(b'p', 1),
+               sync)
+        expect([complete(b'CLOSE CURSOR'), active],
+               simple_frame(b'CLOSE p'))
+        expect([complete(b'DECLARE CURSOR'), active],
+               simple_frame(b'DECLARE q NO SCROLL CURSOR FOR SELECT generate_series(1,3) AS i'))
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"1"), suspended, active],
+               frame(b"D", b'Pq\x00'),
+               execute_frame(b'q', 1),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"2"), portal_row(b"3"), complete(b'FETCH 2'), active],
+               simple_frame(b'FETCH ALL FROM q'))
+        expect([closed, (b"E", b'34000'), failed],
+               frame(b"C", b'Pq\x00'),
+               frame(b"D", b'Pq\x00'),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([complete(b'DECLARE CURSOR'), active],
+               simple_frame(b'DECLARE h CURSOR WITH HOLD FOR SELECT 1 AS i'))
+        expect([complete(b'COMMIT'), idle],
+               simple_frame(b'COMMIT'))
+        expect([portal_row(b"1"), suspended, idle],
+               execute_frame(b'h', 1),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), complete(b'FETCH 0'), idle],
+               simple_frame(b'FETCH ALL FROM h'))
+        expect([closed, idle],
+               frame(b"C", b'Ph\x00'),
+               sync)
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([bound, active],
+               bind_frame(b's', b'p'),
+               sync)
+        expect([complete(b'CLOSE CURSOR ALL'), active],
+               simple_frame(b'CLOSE ALL'))
+        expect([(b"E", b'34000'), failed],
+               frame(b"D", b'Pp\x00'),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([complete(b'DECLARE CURSOR'), active],
+               simple_frame(b'DECLARE q CURSOR FOR SELECT 2 AS i'))
+        expect([(b"E", b'42P03'), failed],
+               bind_frame(b's', b'q'),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([bound, active],
+               bind_frame(b's', b'p'),
+               sync)
+        expect([(b"E", b'42P03'), failed],
+               simple_frame(b'DECLARE p CURSOR FOR SELECT 1 AS i'))
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([complete(b'DO'), active],
+               simple_frame(b"DO $$ DECLARE rc refcursor := 'pr_cur'; BEGIN OPEN rc FOR SELECT generate_series(10,12) AS n; END $$"))
+        expect([(b"T", [(b'n', 23, 0)]), portal_row(b"10"), suspended, active],
+               frame(b"D", b'Ppr_cur\x00'),
+               execute_frame(b'pr_cur', 1),
+               sync)
+        expect([(b"T", [(b'n', 23, 0)]), portal_row(b"11"), complete(b'FETCH 1'), active],
+               simple_frame(b'FETCH 1 FROM pr_cur'))
+        expect([portal_row(b"12"), complete(b'SELECT 1'), closed, active],
+               execute_frame(b'pr_cur', 0),
+               frame(b"C", b'Ppr_cur\x00'),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+
+    def portal_demand():
+        observer.execute('CREATE TABLE wp_d(i integer primary key, v integer);')
+        observer.execute('INSERT INTO wp_d VALUES(1,10),(2,20),(3,30);')
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, active],
+               parse_frame(b's', b'SELECT i,v FROM wp_d ORDER BY i'),
+               bind_frame(b's', b'p'),
+               sync)
+        observer.execute('UPDATE wp_d SET v=21 WHERE i=2;')
+        expect([portal_row(b"1", b"10"), suspended, active],
+               execute_frame(b'p', 1),
+               sync)
+        expect([complete(b'UPDATE 1'), active],
+               simple_frame(b'UPDATE wp_d SET v=31 WHERE i=3'))
+        expect([bound, portal_row(b"1", b"10"), suspended, portal_row(b"2", b"20"), suspended, portal_row(b"2", b"21"), suspended, portal_row(b"3", b"30"), complete(b'SELECT 1'), portal_row(b"3", b"31"), complete(b'SELECT 1'), active],
+               bind_frame(b's', b'q'),
+               execute_frame(b'q', 1),
+               execute_frame(b'p', 1),
+               execute_frame(b'q', 1),
+               execute_frame(b'p', 0),
+               execute_frame(b'q', 0),
+               sync)
+        expect([complete(b'COMMIT'), idle],
+               simple_frame(b'COMMIT'))
+        observer.execute('DROP TABLE wp_d;')
+        expect([complete(b'CREATE SEQUENCE'), idle],
+               simple_frame(b'CREATE TEMP SEQUENCE wp_s'))
+        expect([parsed, bound, portal_row(b"1"), suspended],
+               parse_frame(b'n', b"SELECT nextval('wp_s') AS n FROM generate_series(1,5)"),
+               bind_frame(b'n', b'p'),
+               execute_frame(b'p', 1), batches=1)
+        expect([closed, idle],
+               frame(b"C", b'Pp\x00'),
+               sync)
+        expect([(b"T", [(b'n', 20, 0)]), portal_row(b"2"), complete(b'SELECT 1'), idle],
+               simple_frame(b"SELECT nextval('wp_s') AS n"))
+        expect([parsed, bound, portal_row(b"5"), suspended],
+               parse_frame(b'z', b'SELECT 10/(3-i) AS n FROM generate_series(1,3) g(i)'),
+               bind_frame(b'z', b'p'),
+               execute_frame(b'p', 1), batches=1)
+        expect([portal_row(b"10"), suspended],
+               execute_frame(b'p', 1), batches=1)
+        expect([(b"E", b'22012'), idle],
+               execute_frame(b'p', 1),
+               sync)
+
+    def portal_fetch():
+        expect([parsed, (b"t", b"\0\1\0\0\0\x17"), (b"T", [(b'i', 23, 0)]), bound, (b"T", [(b'i', 23, 0)]), portal_row(b"1"), portal_row(b"2"), suspended],
+               parse_frame(b's', b'SELECT i FROM generate_series(1,$1::int) g(i)'),
+               frame(b"D", b'Ss\x00'),
+               bind_frame(b's', b'p', values=[b'2']),
+               frame(b"D", b'Pp\x00'),
+               execute_frame(b'p', 2), batches=1)
+        expect([(b"T", [(b'i', 23, 0)]), complete(b'SELECT 0'), complete(b'SELECT 0'), idle],
+               frame(b"D", b'Pp\x00'),
+               execute_frame(b'p', 2),
+               execute_frame(b'p', 0),
+               sync)
+        expect([(b"E", b'34000'), idle],
+               execute_frame(b'p', 1),
+               sync)
+        expect([bound, portal_row(b"1"), portal_row(b"2"), suspended],
+               bind_frame(b's', b'', values=[b'5']),
+               execute_frame(b'', 2), batches=1)
+        expect([portal_row(b"3"), portal_row(b"4"), suspended, portal_row(b"5"), complete(b'SELECT 1'), idle],
+               execute_frame(b'', 2),
+               execute_frame(b'', 2),
+               sync)
+        expect([bound, portal_row(b"1"), portal_row(b"2"), suspended, portal_row(b"3"), portal_row(b"4"), portal_row(b"5"), complete(b'SELECT 3'), bound, portal_row(b"1"), complete(b'SELECT 1'), bound, complete(b'SELECT 0'), bound, portal_row(b"1"), portal_row(b"2"), complete(b'SELECT 2'), idle],
+               bind_frame(b's', b'a', values=[b'5']),
+               execute_frame(b'a', 2),
+               execute_frame(b'a', 0),
+               bind_frame(b's', b'b', values=[b'1']),
+               execute_frame(b'b', 2147483647),
+               bind_frame(b's', b'c', values=[b'0']),
+               execute_frame(b'c', 2),
+               bind_frame(b's', b'd', values=[b'2']),
+               execute_frame(b'd', -1),
+               sync)
+        expect([parsed, bound, (b"T", [(b'i', 23, 1), (b'a', 1007, 0), (b'n', 23, 1)]), portal_row(b"\x00\x00\x00*", b"{1,2}", None), suspended, complete(b'SELECT 0'), idle],
+               parse_frame(b'mixed', b'SELECT 42 AS i, ARRAY[1,2] AS a, NULL::int AS n'),
+               bind_frame(b'mixed', b'p', outputs=[1, 0, 1]),
+               frame(b"D", b'Pp\x00'),
+               execute_frame(b'p', 1),
+               execute_frame(b'p', 1),
+               sync)
+        expect([parsed, (b"t", b"\0\0"), (b"T", []), bound, (b"T", []), portal_row(), suspended, portal_row(), complete(b'SELECT 1'), idle],
+               parse_frame(b'z', b'SELECT FROM generate_series(1,2)'),
+               frame(b"D", b'Sz\x00'),
+               bind_frame(b'z', b'p'),
+               frame(b"D", b'Pp\x00'),
+               execute_frame(b'p', 1),
+               execute_frame(b'p', 0),
+               sync)
+        expect([complete(b'CREATE TABLE'), idle],
+               simple_frame(b'CREATE TEMP TABLE wp_cmd(i int)'))
+        expect([parsed, (b"t", b"\0\1\0\0\0\x17"), (b"n", b""), bound, (b"n", b""), complete(b'INSERT 0 1'), idle],
+               parse_frame(b'cmd', b'INSERT INTO wp_cmd VALUES($1)'),
+               frame(b"D", b'Scmd\x00'),
+               bind_frame(b'cmd', b'p', values=[b'3']),
+               frame(b"D", b'Pp\x00'),
+               execute_frame(b'p', 1),
+               sync)
+        expect([parsed, bound, portal_row(b"1"), suspended],
+               parse_frame(b'p', b'SELECT i FROM generate_series(1,4) x(i)'),
+               bind_frame(b'p', b'p'),
+               execute_frame(b'p', 1), batches=1)
+        expect([(b"T", [(b'?column?', 23, 0)]), portal_row(b"7"), complete(b'SELECT 1'), active],
+               simple_frame(b'SELECT 7'))
+        expect([portal_row(b"2"), suspended, idle],
+               execute_frame(b'p', 1),
+               sync)
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, active],
+               parse_frame(b'lock', b'SELECT 1'),
+               bind_frame(b'lock', b'lock'),
+               sync)
+        expect([complete(b'DEALLOCATE'), active],
+               simple_frame(b'DEALLOCATE lock'))
+        expect([portal_row(b"1"), suspended, active],
+               execute_frame(b'lock', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'DISCARD ALL'), idle],
+               simple_frame(b'DISCARD ALL'))
+
+    def portal_returning():
+        expect([complete(b'CREATE TABLE'), idle],
+               simple_frame(b'CREATE TEMP TABLE wp_w(i integer primary key)'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, portal_row(b"1"), portal_row(b"2"), suspended],
+               parse_frame(b'ins', b'INSERT INTO wp_w VALUES(1),(2),(3) RETURNING i'),
+               bind_frame(b'ins', b'p'),
+               execute_frame(b'p', 2), batches=1)
+        expect([portal_row(b"3"), complete(b'INSERT 0 1'), complete(b'INSERT 0 0'), active],
+               execute_frame(b'p', 2),
+               execute_frame(b'p', 2),
+               sync)
+        expect([complete(b'COMMIT'), idle],
+               simple_frame(b'COMMIT'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, portal_row(b"11"), portal_row(b"12"), suspended, closed, active],
+               parse_frame(b'up', b'UPDATE wp_w SET i=i+10 RETURNING i'),
+               bind_frame(b'up', b'u'),
+               execute_frame(b'u', 2),
+               frame(b"C", b'Pu\x00'),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"11"), portal_row(b"12"), portal_row(b"13"), complete(b'SELECT 3'), active],
+               simple_frame(b'SELECT i FROM wp_w ORDER BY i'))
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, portal_row(b"1"), portal_row(b"2"), suspended, portal_row(b"3"), complete(b'DELETE 1'), active],
+               parse_frame(b'del', b'DELETE FROM wp_w RETURNING i'),
+               bind_frame(b'del', b'd'),
+               execute_frame(b'd', 2),
+               execute_frame(b'd', 2),
+               sync)
+        expect([complete(b'COMMIT'), idle],
+               simple_frame(b'COMMIT'))
+        expect([parsed, bound, portal_row(b"4"), suspended, portal_row(b"5"), portal_row(b"6"), complete(b'SELECT 2'), idle],
+               parse_frame(b'cte', b'WITH a AS (INSERT INTO wp_w VALUES (4),(5),(6) RETURNING i) SELECT i FROM a ORDER BY i'),
+               bind_frame(b'cte', b'c'),
+               execute_frame(b'c', 1),
+               execute_frame(b'c', 0),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"4"), portal_row(b"5"), portal_row(b"6"), complete(b'SELECT 3'), idle],
+               simple_frame(b'SELECT i FROM wp_w ORDER BY i'))
+        expect([parsed, bound, portal_row(b"7"), suspended, (b"E", b'34000'), idle],
+               parse_frame(b'bad', b'INSERT INTO wp_w VALUES(7),(8) RETURNING i'),
+               bind_frame(b'bad', b'p'),
+               execute_frame(b'p', 1),
+               execute_frame(b'missing', 1),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"4"), portal_row(b"5"), portal_row(b"6"), complete(b'SELECT 3'), idle],
+               simple_frame(b'SELECT i FROM wp_w ORDER BY i'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([bound, active],
+               bind_frame(b'del', b'd'),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"4"), complete(b'FETCH 1'), active],
+               simple_frame(b'FETCH 1 FROM d'))
+        expect([portal_row(b"5"), suspended, closed, active],
+               execute_frame(b'd', 1),
+               frame(b"C", b'Pd\x00'),
+               sync)
+        expect([(b"T", [(b'n', 20, 0)]), portal_row(b"0"), complete(b'SELECT 1'), active],
+               simple_frame(b'SELECT count(*) AS n FROM wp_w'))
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([complete(b'DECLARE CURSOR'), active],
+               simple_frame(b'DECLARE q CURSOR FOR SELECT i FROM wp_w ORDER BY i'))
+        expect([parsed, bound, portal_row(b"4"), suspended, active],
+               parse_frame(b'f', b'FETCH 2 FROM q'),
+               bind_frame(b'f', b'p'),
+               execute_frame(b'p', 1),
+               sync)
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"6"), complete(b'FETCH 1'), active],
+               simple_frame(b'FETCH 1 FROM q'))
+        expect([portal_row(b"5"), complete(b'FETCH 1'), active],
+               execute_frame(b'p', 0),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([parsed, bound, portal_row(b"UTF8"), suspended, complete(b'SHOW'), idle],
+               parse_frame(b't', b'SHOW server_encoding'),
+               bind_frame(b't', b'p'),
+               execute_frame(b'p', 1),
+               execute_frame(b'p', 1),
+               sync)
+        expect([parsed, bound, (b"G", b"\0\0\1\0\0")],
+               parse_frame(b'cin', b'COPY wp_w FROM STDIN'),
+               bind_frame(b'cin', b'p'),
+               execute_frame(b'p', 1), batches=1)
+        expect([complete(b'COPY 1'), idle],
+               frame(b"d", b"9\n"),
+               frame(b"c"),
+               sync)
+        expect([parsed, bound, (b"H", b"\0\0\1\0\0"), (b"d", b"4\n"), (b"d", b"5\n"), (b"d", b"6\n"), (b"d", b"9\n"), (b"c", b""), complete(b'COPY 4'), idle],
+               parse_frame(b'cout', b'COPY (SELECT i FROM wp_w ORDER BY i) TO STDOUT'),
+               bind_frame(b'cout', b'p'),
+               execute_frame(b'p', 1),
+               sync)
+
+    def portal_scope():
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, bound, parsed, bound, active],
+               parse_frame(b'a', b'SELECT i FROM generate_series(1,4) g(i)'),
+               bind_frame(b'a', b'p'),
+               bind_frame(b'a', b'gone'),
+               parse_frame(b'bad', b'SELECT 10/(3-i) FROM generate_series(1,3) g(i)'),
+               bind_frame(b'bad', b'broken'),
+               sync)
+        expect([complete(b'SAVEPOINT'), active],
+               simple_frame(b'SAVEPOINT outer_sp'))
+        expect([bound, portal_row(b"1"), suspended, closed, portal_row(b"5"), portal_row(b"10"), suspended],
+               bind_frame(b'a', b'child'),
+               execute_frame(b'p', 1),
+               frame(b"C", b'Pgone\x00'),
+               execute_frame(b'broken', 2), batches=2)
+        expect([(b"E", b'22012')],
+               execute_frame(b'broken', 1),
+               execute_frame(b'p', 1), batches=2)
+        expect([failed],
+               simple_frame(b'SELECT 999'),
+               sync)
+        expect([(b"E", b'25P02'), failed],
+               execute_frame(b'p', 1),
+               sync)
+        expect([(b"E", b'25P02'), failed],
+               frame(b"D", b'Pchild\x00'),
+               sync)
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK TO outer_sp'))
+        expect([portal_row(b"2"), suspended, (b"E", b'55000'), failed],
+               execute_frame(b'p', 1),
+               execute_frame(b'broken', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK TO outer_sp'))
+        expect([(b"E", b'34000'), failed],
+               execute_frame(b'child', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK TO outer_sp'))
+        expect([(b"E", b'34000'), failed],
+               execute_frame(b'gone', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK TO outer_sp'))
+        expect([complete(b'SAVEPOINT'), active],
+               simple_frame(b'SAVEPOINT inner_sp'))
+        expect([bound, active],
+               bind_frame(b'a', b'later'),
+               sync)
+        expect([complete(b'RELEASE'), active],
+               simple_frame(b'RELEASE inner_sp'))
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK TO outer_sp'))
+        expect([(b"E", b'34000')],
+               frame(b"D", b'Plater\x00'),
+               simple_frame(b'SELECT 998'), batches=1)
+        expect([failed],
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([complete(b'DECLARE CURSOR'), active],
+               simple_frame(b'DECLARE c CURSOR FOR SELECT 1 AS x'))
+        expect([(b"E", b'22012'), failed],
+               simple_frame(b'SELECT 1/0'))
+        expect([(b"E", b'25P02'), failed],
+               frame(b"D", b'Pc\x00'),
+               sync)
+        expect([(b"E", b'25P02'), failed],
+               execute_frame(b'c', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+
+    def portal_xact():
+        expect([parsed, parsed, bound, bound, closed, (b"n", b""), (b"I", b""), (b"I", b"")],
+               parse_frame(b'POSTGRESQL_DEFAULT_NAME', b''),
+               parse_frame(b'', b''),
+               bind_frame(b'POSTGRESQL_DEFAULT_NAME', b'POSTGRESQL_DEFAULT_NAME'),
+               bind_frame(b'', b''),
+               frame(b"C", b'P\x00'),
+               frame(b"D", b'PPOSTGRESQL_DEFAULT_NAME\x00'),
+               execute_frame(b'POSTGRESQL_DEFAULT_NAME', 1),
+               execute_frame(b'POSTGRESQL_DEFAULT_NAME', 1), batches=2)
+        expect([idle],
+               sync)
+        expect([(b"E", b'34000'), idle],
+               execute_frame(b'POSTGRESQL_DEFAULT_NAME', 1),
+               sync)
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, complete(b'CREATE TABLE'), active],
+               parse_frame(b'a', b'CREATE TEMP TABLE wp_x(i integer)'),
+               bind_frame(b'a', b'p'),
+               execute_frame(b'p', 1),
+               sync)
+        expect([(b"E", b'55000'), failed],
+               execute_frame(b'p', 1),
+               sync)
+        expect([(b"E", b'25P02'), failed],
+               execute_frame(b'p', 1),
+               sync)
+        expect([(b"E", b'34000'), failed],
+               execute_frame(b'missing', 1),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'COMMIT'))
+        expect([complete(b'CREATE TABLE'), idle],
+               simple_frame(b'CREATE TEMP TABLE wp_x(i integer)'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([parsed, bound, (b"E", b'42P03'), failed],
+               parse_frame(b'ins', b'INSERT INTO wp_x VALUES(1)'),
+               bind_frame(b'ins', b'p'),
+               bind_frame(b'ins', b'p'),
+               sync)
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'BEGIN'), active],
+               simple_frame(b'BEGIN'))
+        expect([bound, closed, parsed, complete(b'INSERT 0 1'), bound, complete(b'INSERT 0 1'), closed, closed, active],
+               bind_frame(b'ins', b'old'),
+               frame(b"C", b'Sins\x00'),
+               parse_frame(b'ins', b'INSERT INTO wp_x VALUES(2)'),
+               execute_frame(b'old', 1),
+               bind_frame(b'ins', b''),
+               execute_frame(b'', 1),
+               frame(b"C", b'Pold\x00'),
+               frame(b"C", b'Pold\x00'),
+               sync)
+        expect([complete(b'UPDATE 2'), active],
+               simple_frame(b'UPDATE wp_x SET i=i+1'))
+        expect([parsed, bound, complete(b'UPDATE 2'), active],
+               parse_frame(b'up', b'UPDATE wp_x SET i=i+1'),
+               bind_frame(b'up', b'p'),
+               execute_frame(b'p', 1),
+               sync)
+        expect([complete(b'COMMIT'), active],
+               simple_frame(b'COMMIT AND CHAIN'))
+        expect([(b"E", b'34000'), failed],
+               frame(b"D", b'Pp\x00'),
+               sync)
+        expect([complete(b'ROLLBACK'), active],
+               simple_frame(b'ROLLBACK AND CHAIN'))
+        expect([(b"T", [(b'i', 23, 0)]), portal_row(b"3"), portal_row(b"4"), complete(b'SELECT 2'), active],
+               simple_frame(b'SELECT i FROM wp_x ORDER BY i'))
+        expect([complete(b'ROLLBACK'), idle],
+               simple_frame(b'ROLLBACK'))
+        expect([complete(b'DROP TABLE'), idle],
+               simple_frame(b'DROP TABLE wp_x'))
+
+    def portal_point_reads():
+        for mode in ("auto", "force_generic_plan"):
+            observer.execute("CREATE TABLE wp_point(i int PRIMARY KEY, v int)")
+            observer.execute("INSERT INTO wp_point VALUES(1,7),(2,8)")
+            name = mode.encode()
+            expect([complete(b"SET"), idle], simple_frame(b"SET plan_cache_mode=" + name))
+            expect([parsed, idle], parse_frame(name, b"SELECT v FROM wp_point WHERE i=$1", (23,)), sync)
+            first = bind_frame(name, b"p", values=[b"1"])
+            second = bind_frame(name, b"q", values=[b"2"])
+            for _ in range(10):
+                expect([bound, portal_row(b"7"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            usage = (b"5", b"5") if mode == "auto" else (b"10", b"0")
+            expect([parsed, bound, portal_row(*usage), complete(b"SELECT 1"), idle],
+                   parse_frame(b"", b"SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='"
+                               + name + b"'"), bind_frame(b""), execute_frame(), sync)
+            expect([complete(b"BEGIN"), active], simple_frame(b"BEGIN"))
+            expect([bound, bound, active], first, second, sync)
+            observer.execute("UPDATE wp_point SET v=v+10")
+            expect([portal_row(b"7"), suspended], execute_frame(b"p", 1), batches=1)
+            expect([portal_row(b"8"), suspended], execute_frame(b"q", 1), batches=1)
+            expect([complete(b"SELECT 0"), complete(b"SELECT 0"), active],
+                   execute_frame(b"q"), execute_frame(b"p"), sync)
+            expect([complete(b"COMMIT"), idle], simple_frame(b"COMMIT"))
+            expect([bound, portal_row(b"17"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("ALTER TABLE wp_point ADD COLUMN replacement int DEFAULT 42")
+            observer.execute("ALTER TABLE wp_point DROP COLUMN v")
+            observer.execute("ALTER TABLE wp_point RENAME COLUMN replacement TO v")
+            expect([bound, portal_row(b"42"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("DROP TABLE wp_point")
+            observer.execute("CREATE TABLE wp_point(v int, i int PRIMARY KEY)")
+            observer.execute("INSERT INTO wp_point VALUES(91,1)")
+            expect([bound, portal_row(b"91"), complete(b"SELECT 1"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("ALTER TABLE wp_point ALTER COLUMN v TYPE bigint")
+            expect([(b"E", b"0A000"), idle], first, execute_frame(b"p"), sync)
+            observer.execute("DROP TABLE wp_point")
+
+    def portal_transactions():
+        observer.execute("CREATE TABLE wp_tx(i int)")
+        insert = b"INSERT INTO wp_tx VALUES (1)"
+        expect([parsed, bound, parsed, bound, complete(b"BEGIN"), active],
+               parse_frame(b"s", b"SELECT 1"), bind_frame(b"s", b"p"),
+               parse_frame(b"begin", b"BEGIN READ ONLY"), bind_frame(b"begin", b"b"), execute_frame(b"b"), sync)
+        expect([parsed, bound, (b"E", b"25006"), failed],
+               parse_frame(b"ins", insert), bind_frame(b"ins", b"i"), execute_frame(b"i"), sync)
+        expect([complete(b"ROLLBACK"), idle], simple_frame(b"ROLLBACK"))
+        assert observer.execute("SELECT count(*) FROM wp_tx").fetchone() == (0,)
+        expect([bound, parsed, bound, (b"E", b"25P01"), idle],
+               bind_frame(b"s", b"p"), parse_frame(b"sp", b"SAVEPOINT s"),
+               bind_frame(b"sp", b"b"), execute_frame(b"b"), bind_frame(b"ins", b"i"), execute_frame(b"i"), sync)
+        assert observer.execute("SELECT count(*) FROM wp_tx").fetchone() == (0,)
+        for count, command in enumerate((b"COMMIT AND CHAIN", b"ROLLBACK AND CHAIN"), 1):
+            expect([bound, portal_row(b"1"), complete(b"SELECT 1"), parsed, bound, (b"E", b"25P01"), idle],
+                   bind_frame(b"s", b"p"), execute_frame(b"p"),
+                   parse_frame(b"", command), bind_frame(b"", b"b"), execute_frame(b"b"), sync)
+            expect([bound, complete(b"INSERT 0 1"), idle], bind_frame(b"ins", b"i"), execute_frame(b"i"), sync)
+            assert observer.execute("SELECT count(*) FROM wp_tx").fetchone() == (count,)
+        observer.execute("DROP TABLE wp_tx")
+
+    def portal_cte():
+        observer.execute("CREATE TABLE wp_cte(i int, x int)")
+        prefix = b"WITH c AS MATERIALIZED (SELECT i FROM generate_series(1,3) g(i)) "
+        close = frame(b"C", b"Pp\0")
+        expect([complete(b"BEGIN"), active], simple_frame(b"BEGIN"))
+        expect([complete(b"INSERT 0 1"), active], simple_frame(b"INSERT INTO wp_cte VALUES (1,10)"))
+        expect([parsed, bound, portal_row(b"5"), suspended],
+               parse_frame(b"z", prefix + b"SELECT 10/(3-i) FROM c"),
+               bind_frame(b"z", b"p"), execute_frame(b"p", 1), batches=1)
+        expect([closed, active], close, sync)
+        expect([complete(b"COMMIT"), idle], simple_frame(b"COMMIT"))
+        assert observer.execute("SELECT * FROM wp_cte").fetchall() == [(1, 10)]
+        expect([bound, portal_row(b"5"), portal_row(b"10"), suspended],
+               bind_frame(b"z", b"p"), execute_frame(b"p", 2), batches=1)
+        expect([(b"E", b"22012"), idle], execute_frame(b"p", 1), sync)
+        expect([complete(b"CREATE SEQUENCE"), idle], simple_frame(b"CREATE TEMP SEQUENCE sn"))
+        expect([parsed, bound, portal_row(b"1"), suspended],
+               parse_frame(b"n", prefix + b"SELECT nextval('sn') FROM c"),
+               bind_frame(b"n", b"p"), execute_frame(b"p", 1), batches=1)
+        expect([closed, idle], close, sync)
+        expect([parsed, bound, portal_row(b"2"), complete(b"SELECT 1"), idle],
+               parse_frame(b"", b"SELECT nextval('sn')"), bind_frame(b""), execute_frame(), sync)
+        observer.execute("INSERT INTO wp_cte VALUES (2,20)")
+        expect([complete(b"BEGIN"), active], simple_frame(b"BEGIN"))
+        expect([parsed, bound, parsed, bound, active],
+               parse_frame(b"s", b"SELECT x FROM wp_cte ORDER BY i"), bind_frame(b"s", b"p"),
+               parse_frame(b"c", b"WITH c AS MATERIALIZED (SELECT i,x FROM wp_cte) SELECT x FROM c ORDER BY i"),
+               bind_frame(b"c", b"q"), sync)
+        observer.execute("UPDATE wp_cte SET x=x+100")
+        rows = [portal_row(b"10"), portal_row(b"20"), complete(b"SELECT 2")]
+        expect(rows + rows + [active], execute_frame(b"p"), execute_frame(b"q"), sync)
+        expect([complete(b"COMMIT"), idle], simple_frame(b"COMMIT"))
+        expect([parsed, bound, portal_row(b"3"), suspended],
+               parse_frame(b"w", b"WITH w AS (INSERT INTO wp_cte VALUES (3,30),(4,40) RETURNING i) SELECT i FROM w ORDER BY i"),
+               bind_frame(b"w", b"p"), execute_frame(b"p", 1), batches=1)
+        expect([closed, idle], close, sync)
+        assert observer.execute("SELECT i FROM wp_cte ORDER BY i").fetchall() == [(1,), (2,), (3,), (4,)]
+        observer.execute("DROP TABLE wp_cte")
+
+    def portal_explain():
+        expect([parsed, bound, portal_row(b"Append"), suspended],
+               parse_frame(b"s", b"EXPLAIN (COSTS OFF) SELECT 1 UNION ALL SELECT 2"),
+               bind_frame(b"s", b"p"), execute_frame(b"p", 1), batches=1)
+        expect([portal_row(b"  ->  Result"), portal_row(b"  ->  Result"), complete(b"EXPLAIN"), idle],
+               execute_frame(b"p"), sync)
+
+    def portal_wide():
+        observer.execute("CREATE TABLE wp_wide(i int, payload text)")
+        sql = b"INSERT INTO wp_wide SELECT i, repeat('x',1048576) FROM generate_series(1,70) g(i) RETURNING i"
+        rows = [portal_row(str(i).encode()) for i in range(1, 71)] + [complete(b"INSERT 0 70"), idle]
+        expect([(b"T", [(b'i', 23, 0)])] + rows, simple_frame(sql))
+        assert observer.execute("SELECT count(*) FROM wp_wide").fetchone() == (70,)
+        observer.execute("TRUNCATE wp_wide")
+        expect([parsed, bound] + rows, parse_frame(b"s", sql), bind_frame(b"s", b"p"), execute_frame(b"p"), sync)
+        assert observer.execute("SELECT count(*) FROM wp_wide").fetchone() == (70,)
+        observer.execute("DROP TABLE wp_wide")
+
+    def portal_activity():
+        expect([complete(b"SET"), idle], simple_frame(b"SET compute_query_id=on"))
+        pid = client.info.backend_pid
+        for sql, limits in [(b"SELECT pg_sleep(1)", [0]), (b"SELECT pg_sleep(1) FROM generate_series(1,2)", [1, 0])]:
+            for index, limit in enumerate(limits):
+                start = [] if index else [parse_frame(b"", sql), bind_frame(b"", b"p")]
+                with ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(flush_batch, sock, reader, *start, execute_frame(b"p", limit))
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        row = observer.execute(
+                            "SELECT state,query,query_id FROM pg_stat_activity WHERE pid=%s AND wait_event='PgSleep'",
+                            (pid,)).fetchone()
+                        if row:
+                            assert row[:2] == ("active", sql.decode()) and row[2] is not None, row
+                            break
+                        time.sleep(0.02)
+                    else:
+                        raise AssertionError("PgSleep not observed")
+                    want = [] if index else [parsed, bound]
+                    want.extend([portal_row(b""), suspended if limit else complete(b"SELECT 1")])
+                    assert pending.result() == want, pending.result()
+            expect([idle], sync)
+
+    with closing(connect(port, password)) as observer:
+        for case in (portal_cursor, portal_demand, portal_fetch, portal_returning, portal_scope, portal_xact, portal_point_reads,
+                     portal_transactions, portal_cte, portal_explain, portal_wide, portal_activity):
+            with closing(connect(port, password)) as client, socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+                sock.settimeout(120)
+                with sock.makefile("rb") as reader:
+                    case()
 
 
 def check_portal_lifetime(sock, reader):
@@ -1335,6 +2002,54 @@ def check_portal_lifetime(sock, reader):
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
 
+def check_suspended_portals(sock, reader):
+    sync = frame(b"S")
+    parsed, bound, suspended = (b"1", b""), (b"2", b""), (b"s", b"")
+    idle, active = (b"Z", b"I"), (b"Z", b"T")
+
+    def expect(want, *messages):
+        got = exchange(sock, reader, *messages)
+        assert got == want, (want, got)
+
+    def row(i):
+        return b"D", wire_values([str(i).encode()])
+
+    expect([(b"C", b"BEGIN\0"), active], frame(b"Q", b"BEGIN\0"))
+    expect([parsed, bound, bound, row(1), row(2), suspended, row(1), suspended, active],
+           parse_frame(b"page", b"SELECT i FROM generate_series(1,3) g(i)"),
+           bind_frame(b"page", b"p"), bind_frame(b"page", b"q"),
+           execute_frame(b"p", 2), execute_frame(b"q", 1), sync)
+    expect([row(3), suspended, row(2), row(3), (b"C", b"SELECT 2\0"),
+            (b"C", b"SELECT 0\0"), active],
+           execute_frame(b"p", 1), execute_frame(b"q", -1), execute_frame(b"p", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], frame(b"Q", b"ROLLBACK\0"))
+    expect([(b"C", b"CREATE TABLE\0"), idle],
+           frame(b"Q", b"CREATE TEMP TABLE pages(i int)\0"))
+    expect([parsed, bound, row(1), suspended, (b"3", b""), idle],
+           parse_frame(b"ins", b"INSERT INTO pages VALUES (1),(2),(3) RETURNING i"),
+           bind_frame(b"ins", b"r"), execute_frame(b"r", 1), frame(b"C", b"Pr\0"), sync)
+    expect([parsed, bound, (b"E", b"0A000"), idle],
+           parse_frame(b"locked", b"SELECT i FROM pages FOR UPDATE"),
+           bind_frame(b"locked"), execute_frame(b"", 1), sync)
+    expect([parsed, bound, (b"E", b"53200"), idle],
+           parse_frame(b"large", b"INSERT INTO pages SELECT i FROM generate_series(1,70) g(i) "
+                       b"RETURNING repeat('x',1048576)"),
+           bind_frame(b"large"), execute_frame(b"", 1), sync)
+    expect([(b"C", b"BEGIN\0"), active], frame(b"Q", b"BEGIN\0"))
+    expect([parsed, bound, row(1), suspended, active],
+           parse_frame(b"chunk", b"INSERT INTO pages SELECT i FROM generate_series(1,36) g(i) "
+                       b"RETURNING CASE WHEN i = 1 THEN '1' ELSE repeat('x',1048576) END"),
+           bind_frame(b"chunk", b"one"), execute_frame(b"one", 1), sync)
+    expect([(b"3", b""), bound, row(1), suspended, active],
+           frame(b"C", b"Pone\0"), bind_frame(b"chunk", b"two"), execute_frame(b"two", 1), sync)
+    expect([bound, (b"E", b"53200"), (b"Z", b"E")],
+           bind_frame(b"chunk", b"three"), execute_frame(b"three", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], frame(b"Q", b"ROLLBACK\0"))
+    expect([parsed, bound, row(3), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"verify", b"SELECT count(*) FROM pages"),
+           bind_frame(b"verify"), execute_frame(b"", 2), sync)
+
+
 def check_copy_batch(sock, reader):
     # Keep each batch in a single Query, including CopyFail and subsequent results.
     def check(sql, expected, *inputs):
@@ -1367,15 +2082,17 @@ def check_copy_batch(sock, reader):
           [copy_in, copied, copy_out, *rows, (b"d", b"7\n"), done, (b"C", b"COPY 3\0"), idle], b"7\n")
 
 
-def column_formats(description):
+def column_formats(description, *, names=False):
     count, = struct.unpack_from("!H", description)
     offset = 2
     fields = []
     for _ in range(count):
+        start = offset
         offset = description.index(b"\0", offset) + 1
+        name = description[start:offset - 1]
         _, _, oid, _, _, fmt = struct.unpack_from("!IhIhih", description, offset)
         offset += 18
-        fields.append((oid, fmt))
+        fields.append((name, oid, fmt) if names else (oid, fmt))
     assert offset == len(description)
     return fields
 
@@ -1825,6 +2542,7 @@ def check_extended_protocol(client):
         sock.settimeout(10)
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
+            check_suspended_portals(sock, reader)
             check_array_formats(sock, reader)
             check_mixed_formats(sock, reader)
             check_mixed_scalars(sock, reader)
@@ -1879,6 +2597,7 @@ def run_extended_protocol(binary, work):
     with server(binary, work / "extended", password, work / "extended.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
             check_extended_protocol(client)
+        check_portal_exchanges(port, password)
         with closing(connect(port, password)) as client:
             check_statement_lifecycle(client)
         with closing(connect(port, password)) as client:

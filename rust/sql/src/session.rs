@@ -42,6 +42,7 @@ mod point_reads;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
+pub use cursor::PortalDescription;
 pub(crate) mod environment;
 mod functions;
 pub(crate) use functions::StoredCalls;
@@ -205,6 +206,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 /// Literal and generic point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
+    pub returns_rows: bool,
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
     // Rebinding under fresh relation locks must not reinterpret constants.
@@ -216,6 +218,12 @@ pub struct PreparedMetadata {
 }
 
 impl PreparedMetadata {
+    fn point_parameter<'a>(&self, sql: &[u8], values: &'a [ScalarValue]) -> Option<&'a ScalarValue> {
+        let ([Some(ty)], [value]) = (self.parameters.as_slice(), values) else { return None };
+        (matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) && PointRead::parameterized(sql))
+            .then_some(value)
+    }
+
     fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
             Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
@@ -226,6 +234,7 @@ impl PreparedMetadata {
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
         Self {
             parameters,
+            returns_rows: !columns.is_empty(),
             columns,
             input: None,
             write_targets: Vec::new(),
@@ -656,7 +665,7 @@ impl Session {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     let had_deadline = tx.deadline().is_some();
                     self.settings.restore_savepoint();
-                    self.restore_scope()?;
+                    self.restore_scope(true)?;
                     // PostgreSQL cancels outstanding timers on error recovery,
                     // even when a savepoint keeps the outer transaction alive.
                     if had_deadline {
@@ -666,7 +675,10 @@ impl Session {
                 }
             }
             self.failed_mode = Some(Self::transaction_mode(tx));
-            return self.transaction(TransactionCommand::Rollback);
+            let failed = self.activity.cursors.get_mut().abort_transaction();
+            let result = self.transaction(TransactionCommand::Rollback);
+            self.activity.cursors.get_mut().restore_failed(failed);
+            return result;
         }
         self.settings.finish(false);
         Ok(())
@@ -741,7 +753,10 @@ impl Session {
         Ok(())
     }
 
+    pub fn in_implicit_extended_block(&self) -> bool { self.extended && self.implicit_block }
+
     pub fn finish_extended_block(&mut self, commit: bool) -> error::Result<()> {
+        self.clear_bound_portals();
         if std::mem::take(&mut self.extended) && self.implicit_block {
             self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
         }
@@ -817,18 +832,28 @@ impl Session {
     /// it to an explicit transaction, and COMMIT or ROLLBACK ends either kind.
     pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
         let parsed = parse(sql.as_bytes(), self.compile_settings())?;
-        match parsed.classify().map_err(|e| parsed.locate(e))? {
-            Statement::Session(SessionCommand::Savepoint(point)) if implicit => {
-                return Err(point.outside_transaction());
-            }
-            Statement::Transaction(TransactionCommand::Chain { commit }) if implicit =>
-                return Err(chain_outside_transaction(commit)),
-            Statement::Transaction(_) => return Ok(()),
-            _ => {}
-        }
+        let statement = parsed.classify().map_err(|e| parsed.locate(e))?;
+        if implicit { Self::check_implicit_command(&statement)?; }
+        if matches!(statement, Statement::Transaction(_)) { return Ok(()); }
         if implicit && self.active.is_none() {
             self.set_transaction_timestamp()?;
             self.begin()?;
+            self.implicit_block = true;
+        }
+        Ok(())
+    }
+
+    fn check_implicit_command(statement: &Statement<'_>) -> error::Result<()> {
+        match statement {
+            Statement::Session(SessionCommand::Savepoint(point)) => Err(point.outside_transaction()),
+            Statement::Transaction(TransactionCommand::Chain { commit }) => Err(chain_outside_transaction(*commit)),
+            _ => Ok(()),
+        }
+    }
+
+    fn ensure_extended_transaction(&mut self) -> error::Result<()> {
+        if self.active.is_none() {
+            self.active = Some(self.begin_transaction(false)?);
             self.implicit_block = true;
         }
         Ok(())
@@ -869,6 +894,9 @@ impl Session {
         }
         let mut write_targets = Vec::new();
         let mut records = record::RecordCasts::default();
+        let returns_rows = matches!(&statement, Statement::Select { .. })
+            || matches!(&statement, Statement::Session(SessionCommand::Cursor(node))
+                if matches!(node.cursor_command(), Some(parser::CursorCommand::Fetch { is_move: false, .. })));
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
@@ -948,6 +976,7 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.returns_rows |= returns_rows;
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;
@@ -1024,6 +1053,25 @@ impl Session {
             Some(Setting::Text(mode)) if mode == "force_generic_plan")
     }
 
+    fn start_activity(&self, query: &[u8]) -> (Option<crate::system_view::QueryActivity>, bool) {
+        let track = self.settings.boolean(Key::TrackActivities);
+        let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
+        let identify = track && activity.is_some() && self.settings.compute_query_id();
+        (activity, identify)
+    }
+
+    fn identify_activity(
+        &self, activity: Option<&crate::system_view::QueryActivity>, identify: bool,
+        parsed: &crate::statement::ParsedStatement<'_>, statement: &Statement<'_>, verbose: bool,
+    ) -> Option<i64> {
+        let query_id = (identify || (verbose && self.settings.compute_query_id()))
+            .then(|| parsed.query_id(statement));
+        if let (Some(activity), Some(id)) = (activity.filter(|_| identify), query_id) {
+            activity.identify(id);
+        }
+        query_id
+    }
+
     pub fn query(
         &mut self,
         query: &[u8],
@@ -1031,9 +1079,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let track = self.settings.boolean(Key::TrackActivities);
-        let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
-        let identify = track && activity.is_some() && self.settings.compute_query_id();
+        let (activity, identify) = self.start_activity(query);
         self.notices.get_mut().clear();
         if self.active.is_none() { self.portals.clear(); }
         // NOW and LOCALTIMESTAMP see the first command's time, including
@@ -1080,11 +1126,8 @@ impl Session {
         let verbose = matches!(&statement,
             Statement::Select { explain: Some(parser::query::ExplainFormat::Postgres(options)), .. }
             if options.verbose);
-        let query_id = (identify || (verbose && self.settings.compute_query_id()))
-            .then(|| parsed.query_id(&statement));
-        if let (Some(activity), Some(id)) = (activity.as_ref().filter(|_| identify), query_id) {
-            activity.identify(id);
-        }
+        let query_id = self.identify_activity(activity.as_ref(), identify, &parsed, &statement, verbose);
+        if self.implicit_block { Self::check_implicit_command(&statement)?; }
         if failed_transaction {
             check_transaction_exit(&statement)?;
         }
@@ -1292,7 +1335,7 @@ impl Session {
                 }
                 self.check_restricted("DISCARD ALL")?;
                 self.discard_temp()?;
-                self.activity.cursors.get_mut().close("")?;
+                self.close_cursor("")?;
                 self.portals.clear();
                 self.settings.set_identity(true, None, false, false);
                 self.settings.reset_all(false);
@@ -1545,12 +1588,11 @@ impl Session {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
-            if let Some((metadata, [value])) = prepared {
-                if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
-                    if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
-                    && PointRead::parameterized(query.source)
-                {
-                    return cache.generic(access, query, metadata, value);
+            if let Some((metadata, values)) = prepared.filter(|_| generic) {
+                if let Some(value) = metadata.point_parameter(query.source, values) {
+                    return cache.generic(access, query.source, query.settings, metadata, value, || {
+                        plan_read(access, query, types, ScanParameters::Execute(parameters))
+                    });
                 }
             }
             let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
@@ -1711,9 +1753,10 @@ impl Session {
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
+        if self.extended { self.ensure_extended_transaction()?; }
         let temporary = self.active.is_none();
-        if self.active.is_none() {
-            self.active = Some(self.begin_transaction(!temporary)?);
+        if temporary {
+            self.active = Some(self.begin_transaction(false)?);
         }
         let result = (|| {
             let mut access = Access {
@@ -2105,17 +2148,18 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
+        if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
+            if self.active.is_none() || self.implicit_block {
+                if let Some(settings) = settings { self.set_transaction(settings)?; }
+                if self.active.is_none() { self.begin()?; }
+            }
+            self.implicit_block = false;
+            self.extended = false;
+            return Ok(());
+        }
         self.implicit_block = false;
         self.extended = false;
-        if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
-            if self.active.is_some() {
-                return Ok(());
-            }
-            if let Some(settings) = settings {
-                self.set_transaction(settings)?;
-            }
-            return self.begin();
-        }
+        if self.active.is_none() { self.clear_bound_portals(); }
         if self.active.is_some() && matches!(command, TransactionCommand::Commit) {
             if let Err(error) = self.prepare_held_cursors() {
                 self.transaction(TransactionCommand::Rollback)?;

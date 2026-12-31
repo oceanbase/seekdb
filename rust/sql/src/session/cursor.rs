@@ -13,6 +13,9 @@
 // limitations under the License.
 
 //! Transaction-local cursors retain row identity separately from the FETCH projection.
+mod wire;
+pub use wire::PortalDescription;
+
 use super::{ObjectNames, Reply, Session};
 use parser::Node;
 use sql_error::{Diagnostic, SqlState};
@@ -243,6 +246,9 @@ impl Info {
 struct Portal {
     serial: u64,
     info: Info,
+    wire: Option<PortalDescription>,
+    memory: Option<executor::Reservation>,
+    input: Option<executor::Reservation>,
     state: State,
 }
 
@@ -251,8 +257,9 @@ enum State {
     Running,
     Failed,
     Ready(Box<Cursor>),
-    Bound(Vec<ScalarValue>),
-    Executing,
+    Bound(Vec<ScalarValue>, wire::Strategy),
+    Stream(Box<wire::Stream>),
+    Done,
 }
 
 impl Portal {
@@ -264,14 +271,13 @@ impl Portal {
         if let State::Ready(cursor) = &mut self.state { Some(cursor) } else { None }
     }
 
-    fn wire(&self) -> bool { matches!(self.state, State::Bound(_) | State::Executing) }
+    fn active(&self) -> bool { matches!(self.state, State::Opening | State::Running) }
 }
 
 #[derive(Default)]
 pub(crate) struct Portals {
     entries: std::collections::BTreeMap<String, Portal>,
     serial: u64,
-    closed_wire: Vec<String>,
 }
 
 impl Portals {
@@ -287,10 +293,6 @@ impl Portals {
             .collect();
         names.sort_unstable();
         names.into_iter().map(|(_, name)| name).collect()
-    }
-
-    pub(super) fn contains(&self, name: &str) -> bool {
-        self.entries.contains_key(name)
     }
 
     pub(super) fn cursor_id(&self, name: &str) -> Option<u64> {
@@ -309,12 +311,18 @@ impl Portals {
     }
 
     pub(super) fn columns(&self, name: &str) -> error::Result<Vec<crate::SelectColumn>> {
-        let cursor = self.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
-        Ok(cursor.columns.clone())
+        let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
+        if let Some(wire) = &portal.wire {
+            return Ok(wire.columns().to_vec());
+        }
+        Ok(portal.cursor().ok_or_else(|| missing(name))?.columns.clone())
     }
 
     pub(super) fn uses(&self, oid: catalog::Oid) -> bool {
-        self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
+        self.entries.values().any(|p| {
+            p.cursor().is_some_and(|c| c.relations.contains(&oid))
+                || p.wire.as_ref().is_some_and(|w| w.relations.contains(&oid))
+        })
     }
 
     fn advance(
@@ -342,9 +350,6 @@ impl Portals {
                 _ => false,
             }
         });
-        self.closed_wire.clear();
-        self.serial = 0;
-        for portal in self.entries.values_mut() { portal.serial = 0; }
     }
 
     pub(super) fn mark(&self) -> u64 {
@@ -353,25 +358,26 @@ impl Portals {
 
     pub(super) fn rollback(&mut self, serial: u64) {
         // Rollback discards new portals but never reverses FETCH or CLOSE.
-        self.remove_where(|portal| portal.serial > serial);
+        self.entries.retain(|_, portal| portal.serial <= serial);
     }
 
-    fn remove_where(&mut self, drop: impl Fn(&Portal) -> bool) {
-        self.entries.retain(|name, portal| {
-            if !drop(portal) { return true; }
-            if portal.wire() { self.closed_wire.push(name.clone()); }
-            false
-        });
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
     }
 
-    pub(super) fn begin(&mut self, name: &str, source: &[u8]) -> error::Result<()> {
+    fn available(&self, name: &str) -> error::Result<()> {
         if self.entries.contains_key(name) {
             return Err(Diagnostic::error(SqlState::DUPLICATE_CURSOR,
                 format!(r#"cursor "{name}" already exists"#)).into());
         }
+        Ok(())
+    }
+
+    pub(super) fn begin(&mut self, name: &str, source: &[u8]) -> error::Result<()> {
+        self.available(name)?;
         let info = Info::new(source)?;
-        self.serial += 1;
-        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, state: State::Opening });
+        self.serial = self.serial.checked_add(1).ok_or(executor::MemoryLimit)?;
+        self.entries.insert(name.to_owned(), Portal { serial: self.serial, info, wire: None, memory: None, input: None, state: State::Opening });
         Ok(())
     }
 
@@ -388,25 +394,16 @@ impl Portals {
         }
     }
 
-    pub(super) fn close_single(&mut self, name: &str) -> error::Result<()> {
+    pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
         let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
-        if matches!(portal.state, State::Opening | State::Running | State::Executing) {
+        if portal.active() {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                 format!(r#"cannot drop portal "{name}" while it is being set up"#)).into());
         }
-        if portal.wire() { self.closed_wire.push(name.into()); }
         self.entries.remove(name);
         Ok(())
     }
 
-    pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
-        if name.is_empty() {
-            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound(_)));
-            Ok(())
-        } else {
-            self.close_single(name)
-        }
-    }
 }
 
 // SQL and procedural portals retain their own execution state. Read both
@@ -433,164 +430,16 @@ fn missing(name: &str) -> error::Error {
     Diagnostic::error(SqlState::INVALID_CURSOR_NAME, format!(r#"cursor "{name}" does not exist"#)).into()
 }
 
-fn missing_portal(name: &str) -> error::Error {
-    Diagnostic::error(SqlState::INVALID_CURSOR_NAME, format!(r#"portal "{name}" does not exist"#)).into()
-}
-
-fn portal_busy(name: &str) -> error::Error {
-    Diagnostic::error(
-        SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-        format!(r#"portal "{name}" cannot be run"#),
-    )
-    .into()
-}
-
 impl Session {
-    fn reserve_portal(&self, name: &str, source: &[u8]) -> error::Result<()> {
-        if !name.is_empty() && self.portals.contains(name) {
-            return Err(Diagnostic::error(
-                SqlState::DUPLICATE_CURSOR,
-                format!(r#"cursor "{name}" already exists"#),
-            )
-            .into());
-        }
-        self.activity.cursors.borrow_mut().begin(name, source)
-    }
-
-    /// A bound portal owns typed parameters until CLOSE or transaction end.
-    pub fn bind_portal(
-        &mut self,
-        name: &str,
-        statement: Option<&super::PreparedStatement>,
-        mut parameters: Vec<ScalarValue>,
-    ) -> error::Result<()> {
-        let sql = statement.map_or(&[][..], |stmt| stmt.sql.as_bytes());
-        if let Some(stmt) = statement {
-            let types = stmt.metadata.binding_parameters();
-            if crate::relation_names::has_names(types, &parameters) {
-                let access = self.read_access()?;
-                parameters = crate::relation_names::bind(&access, types, &parameters)?.into_owned();
-            }
-        }
-        if name.is_empty() { self.forget_portal(name); }
-        self.reserve_portal(name, sql)?;
-        self.activity
-            .cursors
-            .get_mut()
-            .entries
-            .get_mut(name)
-            .ok_or_else(|| missing(name))?
-            .state = State::Bound(parameters);
-        Ok(())
-    }
-
-    /// Describe a non-wire portal (SQL `DECLARE` cursor or procedural `refcursor`)
-    /// for Extended Query `Describe('P')`.
-    pub fn describe_portal(
-        &self,
-        name: &str,
-    ) -> error::Result<(Vec<crate::SelectColumn>, bool)> {
-        if !name.is_empty() && self.portals.contains(name) {
-            return Ok((self.portals.columns(name)?, false));
-        }
-        let portals = self.activity.cursors.borrow();
-        let portal = portals.entries.get(name).ok_or_else(|| missing_portal(name))?;
-        match &portal.state {
-            State::Ready(cursor) => Ok((cursor.columns.clone(), cursor.binary)),
-            State::Bound(_) => Err(missing_portal(name)),
-            State::Opening | State::Running | State::Failed | State::Executing => {
-                Err(portal_busy(name))
-            }
-        }
-    }
-
-    /// Extended Query `Close('P')`: idempotent on missing portals, unlike SQL `CLOSE`.
-    pub fn close_wire_portal(&mut self, name: &str) -> error::Result<()> {
-        if !name.is_empty() && self.portals.contains(name) {
-            return self.portals.close(name, false);
-        }
-        let portals = self.activity.cursors.get_mut();
-        if portals.contains(name) {
-            return portals.close_single(name);
-        }
-        Ok(())
-    }
-
-    /// Extended Query `Execute` against a SQL `DECLARE` or procedural `refcursor` portal.
-    /// Returns `(fetched_rows, portal_suspended)`.
-    pub fn execute_cursor_portal(
-        &mut self,
-        name: &str,
-        max_rows: i32,
-        emit: &mut impl FnMut(
-            &[crate::SelectColumn],
-            Vec<Vec<ScalarValue>>,
-            ObjectNames<'_>,
-        ) -> error::Result<()>,
-    ) -> error::Result<(u64, bool)> {
-        let limit = if max_rows <= 0 { i64::MAX } else { i64::from(max_rows) };
-        let motion = parser::CursorMotion::Traverse(limit);
-        let fetched = if !name.is_empty() && self.portals.contains(name) {
-            match self.run_cursor(
-                parser::CursorCommand::Fetch {
-                    name,
-                    motion,
-                    is_move: false,
-                },
-                emit,
-            )? {
-                Reply::Command("FETCH", Some(n)) => n,
-                _ => 0,
-            }
-        } else {
-            {
-                let portals = self.activity.cursors.borrow();
-                let portal = portals.entries.get(name).ok_or_else(|| missing_portal(name))?;
-                match portal.state {
-                    State::Ready(_) => {}
-                    State::Opening | State::Running | State::Failed | State::Executing => {
-                        return Err(portal_busy(name));
-                    }
-                    State::Bound(_) => return Err(missing_portal(name)),
-                }
-            }
-            self.fetch_declared_cursor(name, motion, false, false, emit)?
-        };
-        Ok((fetched, max_rows > 0 && fetched == max_rows as u64))
-    }
-
-    pub fn forget_portal(&mut self, name: &str) {
-        let portals = self.activity.cursors.get_mut();
-        if portals.entries.get(name).is_some_and(Portal::wire) { portals.entries.remove(name); }
-    }
-
-    pub fn clear_bound_portals(&mut self) {
-        self.activity.cursors.get_mut().entries.retain(|_, portal| !portal.wire());
-    }
-
-    pub fn take_closed_portals(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.activity.cursors.get_mut().closed_wire)
-    }
-
-    pub fn with_portal<T>(&mut self, name: &str, run: impl FnOnce(&mut Self, &[ScalarValue]) -> error::Result<T>) -> error::Result<T> {
-        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
-        let State::Bound(values) = &mut portal.state else { return Err(missing(name)) };
-        let values = std::mem::take(values);
-        portal.state = State::Executing;
-        let result = run(self, &values);
-        if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
-            if matches!(portal.state, State::Executing) { portal.state = State::Bound(values); }
-        }
-        result
-    }
-
-
     pub(in crate::session) fn close_cursor(&self, name: &str) -> error::Result<()> {
         if !name.is_empty() && self.portals.contains(name) {
             return self.portals.close(name, false);
         }
-        self.activity.cursors.borrow_mut().close(name)?;
-        if name.is_empty() { self.portals.close_all(); }
+        if !name.is_empty() {
+            return self.activity.cursors.borrow_mut().close(name);
+        }
+        self.activity.cursors.borrow_mut().entries.retain(|_, portal| portal.active());
+        self.portals.close_all();
         Ok(())
     }
 
@@ -618,9 +467,10 @@ impl Session {
                 report.detail = Some("Scrollable cursors must be READ ONLY.".into());
                 return Err(report.into());
             }
+            self.portals.available(name)?;
             let implicit = self.active.is_none();
             if implicit { self.begin()?; }
-            let result = self.reserve_portal(name, source).and_then(|()| {
+            let result = self.activity.cursors.get_mut().begin(name, source).and_then(|()| {
                 let cursor = self.declare_cursor(node, source, command.cursor_scroll()).map(|mut cursor| {
                     cursor.binary = command.cursor_binary();
                     if command.cursor_hold() { cursor.retention = Retention::OnCommit; }
@@ -632,38 +482,28 @@ impl Session {
             result?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
-            let move_only = command.move_only();
-            let count = self.fetch_declared_cursor(name, motion, move_only, command.fetch_backward(), emit)?;
-            Ok(Reply::Command(if move_only { "MOVE" } else { "FETCH" }, Some(count)))
+            if self.activity.cursors.borrow().entries.get(name).is_some_and(|p| p.wire.is_some()) {
+                self.fetch_wire(name, motion, command.move_only(), emit)
+            } else {
+                self.fetch_declared(name, motion, command.move_only(), command.fetch_backward(), emit)
+            }
         } else {
             self.close_cursor(name)?;
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
     }
 
-    fn fetch_declared_cursor(
-        &mut self,
-        name: &str,
-        motion: parser::CursorMotion,
-        move_only: bool,
-        backward: bool,
-        emit: &mut impl FnMut(
-            &[crate::SelectColumn],
-            Vec<Vec<ScalarValue>>,
-            ObjectNames<'_>,
-        ) -> error::Result<()>,
-    ) -> error::Result<u64> {
+    fn fetch_declared(
+        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool, backward: bool,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
         if !matches!(motion, parser::CursorMotion::Traverse(0)) {
             self.materialize_cursor(name)?;
         }
-        let span = self.activity.cursors.borrow_mut().advance(
-            name,
-            motion,
-            move_only,
-            || Ok(self.read_access()?.snapshot),
-        )?;
+        let span = self.activity.cursors.borrow_mut().advance(name, motion, move_only,
+            || Ok(self.read_access()?.snapshot))?;
         if move_only {
-            return Ok(span.len() as u64);
+            return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
         }
         let portals = self.activity.cursors.borrow();
         let cursor = portals
@@ -675,31 +515,17 @@ impl Session {
             cursor.validate_records(&self.read_access()?, false)?;
         }
         let mut rows = if cursor.lock_scan.is_some() {
-            cursor.rows[span]
-                .iter()
-                .map(|row| row[..cursor.columns.len()].to_vec())
-                .collect()
+            cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
         } else {
             cursor.rows[span].to_vec()
         };
-        if backward {
-            rows.reverse();
-        }
+        if backward { rows.reverse(); }
         if cursor.position_source.is_some() {
-            for row in &mut rows {
-                row.truncate(cursor.columns.len());
-            }
+            for row in &mut rows { row.truncate(cursor.columns.len()); }
         }
         let count = rows.len() as u64;
-        emit(
-            &cursor.columns,
-            rows,
-            ObjectNames {
-                labels: None,
-                binary_cursor: cursor.binary,
-            },
-        )?;
-        Ok(count)
+        emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
+        Ok(Reply::Command("FETCH", Some(count)))
     }
 
     fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {
@@ -884,7 +710,8 @@ impl Session {
         let name = std::str::from_utf8(command.as_text())?;
         let node = command.cursor_query().ok_or_else(sql_error::unsupported)?;
         if command.cursor_hold() || node.contains_query_lock() { return Err(sql_error::unsupported()); }
-        self.reserve_portal(name, source)?;
+        self.portals.available(name)?;
+        self.activity.cursors.borrow_mut().begin(name, source)?;
         let result = (|| {
             let tracked = Self::track_heap(access, node);
             let query = crate::QuerySource {

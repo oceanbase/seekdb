@@ -31,6 +31,12 @@ pub(super) struct PlanUsage {
 }
 
 impl PlanUsage {
+    const CUSTOM_SAMPLES: i64 = 5;
+
+    pub(super) fn sampled_custom_plans(&self) -> bool {
+        self.custom.load(Ordering::Relaxed) >= Self::CUSTOM_SAMPLES
+    }
+
     pub(super) fn record(&self, generic: bool) {
         let counter = if generic { &self.generic } else { &self.custom };
         counter.fetch_add(1, Ordering::Relaxed);

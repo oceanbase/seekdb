@@ -296,10 +296,12 @@ impl Session {
         let functions = functions::Calls::new(self, access).with_checks(&checks);
         let mut rows = Vec::new();
         let mut retained = 0;
+        let mut memory = access.memory.for_execution(control).reserve();
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
                     control.account_rows(&mut retained, &batch)?;
+                    for row in &batch { memory.grow(crate::session::portal::row_bytes(row))?; }
                     rows.extend(batch);
                 }
                 Ok(())
