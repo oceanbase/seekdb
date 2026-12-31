@@ -61,6 +61,17 @@ SELECT * FROM sales ORDER BY x;
 ALTER TABLE sales DROP v;
 SELECT * FROM sales ORDER BY x;
 DROP TABLE sales;
+
+-- Only the temporary expression exceeds the statement limit.
+CREATE TABLE generated_width(s text, n int GENERATED ALWAYS AS
+  (octet_length(regexp_replace(s,'x',s,1,0))) STORED);
+--error 53200
+INSERT INTO generated_width(s) VALUES(repeat('x',8400));
+INSERT INTO generated_width(s) VALUES('xx');
+--error 53200
+UPDATE generated_width SET s=repeat('x',8400);
+SELECT n FROM generated_width;
+DROP TABLE generated_width;
 --error 42P17
 CREATE TABLE circular(x int, t int GENERATED ALWAYS AS (t + 1) STORED);
 --error 42P17

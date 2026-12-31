@@ -342,7 +342,10 @@ impl Writer<'_> {
             }
         }
         for (slot, program) in storage.generated_columns() {
-            let value = program.evaluate(&row)?;
+            let value = match eval {
+                Some(context) => program.evaluate_check(&row, None, None, Some(&crate::CheckContext(context)))?,
+                None => program.evaluate(&row)?,
+            };
             row.to_mut()[*slot] = value;
             if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
                 return Err(crate::diagnostic::write_failure(
