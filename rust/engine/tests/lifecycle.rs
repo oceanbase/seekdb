@@ -1526,6 +1526,89 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
     }
 }
 
+/// Replay installs a build's durable records before it reaches the decisions
+/// of transactions whose rows were already flushed to the same root.
+#[test]
+fn index_build_recovers_with_rows_flushed_before_their_decision() {
+    use catalog_storage::{IndexSource, NewIndex, SchemaChange};
+    const ROOT: &str = "STORAGE_INDEX_CRASH_DIR";
+    const PHASE: &str = "STORAGE_INDEX_CRASH_STAGE";
+    let value = |db: &DatabaseStore, id, key: &[u8]| {
+        db.read(id, &db.snapshot(None).unwrap(), None).unwrap()
+            .get_many(&[key]).unwrap().pop().unwrap().map(|row| row.value.to_vec())
+    };
+    if let Some(root) = std::env::var_os(ROOT) {
+        let phase = std::env::var(PHASE).unwrap();
+        let db = open(Path::new(&root), true);
+        let source = create(&db);
+        put(&db, source, b"base");
+        test_support::set_memory_budget(&db, 0);
+        let tx = begin(&db);
+        let index = TabletId(source.0 + 1000);
+        db.catalog_transaction(&tx).stage_index(index).unwrap().backfill(
+            IndexSource { tablet: source, revision: NonZeroU64::new(2).unwrap(), online: None },
+            true,
+            |key, row| Ok(std::iter::once(storage_row::IndexRow { key: key.to_vec(), value: Some(row.to_vec()) }).collect()),
+            |_, _, _, error| Err(error),
+        ).unwrap();
+        db.write(&tx, index, Mutation::put(b"own", b"kept")).unwrap();
+        db.savepoint_named(&tx, b"undo").unwrap();
+        db.write(&tx, index, Mutation::put(b"undone", b"lost")).unwrap();
+        flush(&db, index);
+        db.rollback_to_named(&tx, b"undo").unwrap();
+        if phase != "open" {
+            db.commit(&tx).unwrap();
+        }
+        if phase == "next-writer" {
+            let tx = begin(&db);
+            db.write(&tx, index, Mutation::put(b"later", b"lost")).unwrap();
+            flush(&db, index);
+            std::mem::forget(tx);
+        }
+        fs::write(Path::new(&root).join("index"), index.0.to_string()).unwrap();
+        std::process::exit(42);
+    }
+    // Finish every phase and reopen, so that one failure does not hide the rest.
+    let mut failures = Vec::new();
+    for phase in ["open", "committed", "next-writer"] {
+        let dir = tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "index_build_recovers_with_rows_flushed_before_their_decision"])
+            .env(ROOT, dir.path())
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(42), "{phase}: {}", String::from_utf8_lossy(&output.stderr));
+        let index = TabletId(fs::read_to_string(dir.path().join("index")).unwrap().parse().unwrap());
+        // The first reopen replays the build. The second starts from its checkpoint.
+        for reopen in 1..=2 {
+            let db = match try_open(dir.path(), false) {
+                Ok(db) => db,
+                Err(error) => {
+                    failures.push(format!("{phase}, reopen {reopen}: {error}"));
+                    continue;
+                }
+            };
+            if phase == "open" {
+                // Recovery retires the root that the unfinished build reserved.
+                let tx = begin(&db);
+                assert!(matches!(
+                    db.write(&tx, index, Mutation::put(b"k", b"stale")),
+                    Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(TxFailure::StaleWrite)))
+                ));
+                db.abort(&tx).unwrap();
+            } else {
+                assert_eq!(value(&db, index, b"k").unwrap(), b"base", "{phase}");
+                assert_eq!(value(&db, index, b"own").unwrap(), b"kept", "{phase}");
+                assert_eq!(value(&db, index, b"undone"), None, "{phase}");
+                assert_eq!(value(&db, index, b"later"), None, "{phase}");
+            }
+            db.checkpoint().unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
     use storage_row::{Column, Encoder, Layout, StorageType};
