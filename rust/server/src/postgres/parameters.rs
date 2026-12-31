@@ -37,7 +37,7 @@ impl Login {
         let metadata = client.metadata();
         let mut session = self.session.lock();
         session
-            .start_login(metadata.get("database").map(String::as_str), Some(role))
+            .start_login(metadata.get("database").map(String::as_str), Some((role, self.deadline)))
             .map_err(fatal)?;
         if let Some(options) = metadata.get("options") {
             apply_options(&mut session, options)?;

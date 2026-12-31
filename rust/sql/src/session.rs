@@ -524,11 +524,13 @@ impl Session {
         self.settings.take_reports()
     }
 
+    pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
         self.start_login(database, None)
     }
 
-    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
+    pub fn start_login(&mut self, database: Option<&str>, login: Option<(&LoginRole, Instant)>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
             let mut connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
@@ -537,9 +539,13 @@ impl Session {
                 ).into()),
                 result => result?,
             };
-            let authenticated = login.map(|LoginRole(role)| role);
+            let (authenticated, deadline) = match login {
+                Some((LoginRole(role), deadline)) => (Some(role), deadline),
+                None => (None, Instant::now() + Self::STARTUP_TIMEOUT),
+            };
             let (defaults, superuser) = connection.login(
                 self.instance.engine().as_ref(), authenticated, Oid(self.settings.session_role()),
+                || Instant::now() >= deadline || (self.disconnected)(),
             )?;
             if let Some(role) = authenticated {
                 self.settings.set_login(role.id, role.name.clone(), superuser);

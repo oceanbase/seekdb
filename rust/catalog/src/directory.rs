@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{ClusterCatalog, DatabaseId, Error, LoginDefaults, LoginRole, Oid, Result, Role};
-use catalog_storage::Bootstrap;
+use catalog_storage::{Bootstrap, View};
 use sql_types::postgres::acl::Privileges;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,7 +36,8 @@ enum Admission {
 struct RoleSessions {
     active: i64,
     pending: usize,
-    generation: u64,
+    release_seq: u64,
+    admitted_version: u64,
 }
 
 enum Login {
@@ -60,21 +61,25 @@ impl Connection {
         engine: &impl Bootstrap,
         authenticated: Option<&LoginRole>,
         session_role: Oid,
+        cancelled: impl Fn() -> bool,
     ) -> Result<(LoginDefaults, bool)> {
         assert!(self.login.is_none());
         let id = authenticated.map_or(session_role, |login| Oid(login.id));
-        let defaults = self.catalog().login_defaults(&engine.current_view()?, id)?;
         let sessions = &self.guard.directory.role_sessions;
-        // Pin the generation even if the last active connection goes away.
-        let mut generation = {
+        // Pin the release sequence even if the last active connection goes away.
+        let mut release_seq = {
             let mut roles = sessions.lock().unwrap();
             let state = roles.entry(id).or_default();
             state.pending += 1;
             self.login = Some(Login::Pending(id));
-            state.generation
+            state.release_seq
         };
-        loop {
+        let (view, superuser) = loop {
+            if cancelled() {
+                return Err(Error::LoginCancelled);
+            }
             let view = engine.current_view()?;
+            let version = view.version();
             let role = ClusterCatalog
                 .shared(&view)
                 .get::<Role>(id)?
@@ -94,9 +99,10 @@ impl Connection {
 
             let mut roles = sessions.lock().unwrap();
             let state = roles.get_mut(&id).unwrap();
-            // Never combine a newly freed slot with a limit from before the release.
-            if state.generation != generation {
-                generation = state.generation;
+            // A release may free a slot after the limit changed. A newer view
+            // may also have filled a lowered limit before this reader arrived.
+            if state.release_seq != release_seq || version < state.admitted_version {
+                release_seq = state.release_seq;
                 continue;
             }
             let superuser = role.rolsuper != 0;
@@ -106,10 +112,14 @@ impl Connection {
             // Count exempt logins too so a later ALTER sees all live sessions.
             state.pending -= 1;
             state.active += 1;
-            state.generation += 1;
+            state.admitted_version = version;
             self.login = Some(Login::Active(id));
-            return Ok((defaults, superuser));
-        }
+            break (view, superuser);
+        };
+        // The winning view pins both permissions and settings. The lock is
+        // released and Drop owns the slot if loading the defaults fails.
+        let defaults = self.catalog().login_defaults(&view, id)?;
+        Ok((defaults, superuser))
     }
 }
 
@@ -122,7 +132,7 @@ impl Drop for Connection {
         let state = roles.get_mut(&id).unwrap();
         if matches!(self.login, Some(Login::Active(_))) {
             state.active -= 1;
-            state.generation += 1;
+            state.release_seq += 1;
         } else {
             state.pending -= 1;
         }

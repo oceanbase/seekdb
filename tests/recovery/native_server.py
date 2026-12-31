@@ -403,8 +403,9 @@ def run_role_connection_limits(binary, work):
                     assert try_login() is None
             assert first.execute("SELECT 1").fetchone() == (1,)
 
-        # Widen the default-setting read while the last occupied slot is released.
-        admin.execute("ALTER ROLE limited SET search_path = " + ", ".join(["public"] * 8000))
+        # Keep a nontrivial role default while the last occupied slot is released.
+        old_path = "ALTER ROLE limited SET search_path = " + ", ".join(["public"] * 8000)
+        admin.execute(old_path)
         for _ in range(12):
             admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
             with closing(login()) as first, scram_challenge(first, password) as pending:
@@ -415,6 +416,26 @@ def run_role_connection_limits(binary, work):
                 first.close()
                 assert poll_login(pending) == PollingStatus.FAILED, "login accepted after the limit became zero"
                 assert b'too many connections for role "limited"' in pending.error_message
+
+        # The only committed snapshot that admits this login also sets pg_catalog.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        for _ in range(6):
+            with closing(login()) as first, scram_challenge(first, password) as pending:
+                first.close()
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                admin.execute(old_path)
+                with admin.transaction():
+                    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+                    admin.execute("ALTER ROLE limited SET search_path = pg_catalog")
+                    assert poll_login(pending, stop_at_read=True) == PollingStatus.READING
+                status = poll_login(pending)
+                if status == PollingStatus.FAILED:
+                    assert b'too many connections for role "limited"' in pending.error_message
+                else:
+                    assert status == PollingStatus.OK
+                    assert pending.exec_(b"SHOW search_path").get_value(0, 0) == b"pg_catalog"
+        with closing(login()) as client:
+            assert client.execute("SHOW search_path").fetchone() == ("pg_catalog",)
         admin.execute("ALTER ROLE limited RESET search_path")
 
         # Authentication binds the identity, not the privileges at challenge time.

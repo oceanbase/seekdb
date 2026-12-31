@@ -131,8 +131,9 @@ impl Server {
         })
     }
 
-    fn startup_handler(&self, session: Arc<ProtocolSession>) -> Arc<Login> {
+    fn startup_handler(&self, session: Arc<ProtocolSession>, deadline: std::time::Instant) -> Arc<Login> {
         Arc::new(Login {
+            deadline,
             local_only: self.local_only,
             driver: AuthDriver::new(parameters::Provider)
                 .with_pid_secret_key_generator(self.backend_ids.clone()),
@@ -184,6 +185,7 @@ enum Batch {
 }
 
 struct Login {
+    deadline: std::time::Instant,
     account: Arc<Account>,
     local_only: bool,
     driver: AuthDriver<parameters::Provider, sql::LoginRole>,
@@ -248,16 +250,16 @@ impl QueryHandler {
     async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
         use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
-        use tokio::time::{Duration, Instant, timeout_at};
+        use tokio::time::{Instant, timeout_at};
 
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Session::STARTUP_TIMEOUT;
         let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
             return Ok(());
         };
         let Some(mut socket) = socket? else {
             return Ok(());
         };
-        let startup = server.startup_handler(Arc::clone(&self.session));
+        let startup = server.startup_handler(Arc::clone(&self.session), deadline.into_std());
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
             let next = match socket.state() {
