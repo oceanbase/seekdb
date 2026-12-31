@@ -100,7 +100,7 @@ impl CatalogEdit<'_> {
         let mut indexes = Vec::new();
         if columns.is_empty() {
             for index in edit.heap.iter().flat_map(|table| &table.indexes) {
-                if index.valid && (index.predicate.is_some()
+                if index.readable() && (index.predicate.is_some()
                     || index.parts.iter().any(|p| matches!(p, crate::IndexPart::Expression(..))))
                 {
                     indexes.push(index.oid);

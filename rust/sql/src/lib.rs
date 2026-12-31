@@ -23,12 +23,21 @@ fn compile_row_expression(
     expr: &query::Expr,
     columns: &[u64],
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
+    use sql_types::postgres::routines::SessionFunction;
     let program = plan_builder::build_row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
+    let owner_function = expr.owner_function();
     Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
         let failure = std::cell::RefCell::new(None);
         let dispatch = |function, args: &[values::ScalarValue]| {
-            let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;
+            let Some(call) = calls else {
+                // Without a session there is no way to become the owner.
+                if let (Some(name), SessionFunction::Stored(_)) = (&owner_function, function) {
+                    failure.replace(Some(::catalog::Error::OwnerFunction(name.clone()).into()));
+                    return Err(sql_function::FunctionError::Service);
+                }
+                return Err(sql_function::FunctionError::MissingInput);
+            };
             call(function, args).map_err(|err| {
                 failure.replace(Some(err));
                 sql_function::FunctionError::Service
@@ -37,7 +46,7 @@ fn compile_row_expression(
         let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
             let stored = session::StoredCalls(owner);
             let functions = sql_function::FunctionContext {
-                services: if owner.is_some() { &stored } else { functions.services },
+                services: if owner.is_some() && owner_function.is_none() { &stored } else { functions.services },
                 ..functions
             };
             let state = physical_expr::ExpressionState::default();

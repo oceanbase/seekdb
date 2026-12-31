@@ -421,6 +421,7 @@ impl Resolver<'_, '_> {
                 atomic,
                 cost: cost.unwrap_or(100.0),
                 leakproof: p.proleakproof != 0,
+                name: p.proname.clone(),
                 definer: p.prosecdef != 0,
                 strict: p.proisstrict != 0,
                 volatility: p.provolatile,

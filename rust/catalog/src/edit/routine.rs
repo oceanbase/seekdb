@@ -266,9 +266,12 @@ impl CatalogEdit<'_> {
             }
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
-            if needs_session || (def.security_definer && self.needs_role_switch(&row)?) {
+            if needs_session {
                 self.check_session_dependencies(oid, row.prolang)?;
+            } else if def.security_definer && self.needs_role_switch(&row)? {
+                self.check_owner_dependencies(oid)?;
             }
+            self.include_stale_indexes(&old, &row, &mut indexes)?;
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views
             // and ordinary column defaults are evaluated on demand.
@@ -378,6 +381,19 @@ impl CatalogEdit<'_> {
             && self.resolver().load_function(row.clone())?.standalone_body().is_none())
     }
 
+    /// While a function needs its owner's session, an index calling it takes
+    /// no new keys and may retain those of deleted rows. Rebuild it before
+    /// a change of the function makes it readable again.
+    fn include_stale_indexes(&self, old: &Proc, new: &Proc, indexes: &mut RecordIndexes) -> Result<(), Error> {
+        if old.prosecdef == 0 || !self.needs_role_switch(old)? || self.needs_role_switch(new)? {
+            return Ok(());
+        }
+        for dep in self.function_users(old.oid)? {
+            indexes.include_stale(self.writer().read, &dep)?;
+        }
+        indexes.lock_owners(self)
+    }
+
     /// Stored objects that evaluate this function. An expression can reach
     /// it through the body of another function, an operator or a cast.
     fn function_users(&self, oid: Oid) -> Result<Vec<crate::records::Dependency>, Error> {
@@ -398,9 +414,28 @@ impl CatalogEdit<'_> {
         Ok(users)
     }
 
-    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
-        let w = self.writer();
+    /// An INSERT or UPDATE evaluates a CHECK with its session's services, so
+    /// the function can run as its owner. Other stored expressions cannot.
+    fn check_owner_dependencies(&self, oid: Oid) -> Result<(), Error> {
+        let mut users = Vec::new();
         for dep in self.function_users(oid)? {
+            if dep.classid != Constraint::DEF.oid || self.writer().read.require::<Constraint>(dep.objid)?.contype != "c" {
+                users.push(dep);
+            }
+        }
+        self.check_dependencies(users, Proc::SQL).map_err(|error| match error {
+            Error::UnsupportedConstraint => Error::UnsupportedRoutineSecurity,
+            error => error,
+        })
+    }
+
+    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
+        self.check_dependencies(self.function_users(oid)?, language)
+    }
+
+    fn check_dependencies(&self, users: Vec<crate::records::Dependency>, language: Oid) -> Result<(), Error> {
+        let w = self.writer();
+        for dep in users {
             // Domain CHECKs rebind SQL functions through the row-call
             // service. Other stored expressions can run without it.
             if dep.classid == Constraint::DEF.oid && language == Proc::SQL
@@ -428,7 +463,8 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
+    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<RecordIndexes, Error> {
+        let mut indexes = RecordIndexes::default();
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
@@ -438,13 +474,15 @@ impl CatalogEdit<'_> {
         let mut next = old.clone();
         match change {
             FunctionChange::CommentFunction(text) => {
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(indexes);
             }
             FunctionChange::CommentAggregate(text) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
                     return Err(Error::WrongObjectType);
                 }
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(indexes);
             }
             FunctionChange::RenameFunction(name) => {
                 check_name(name)?;
@@ -472,7 +510,7 @@ impl CatalogEdit<'_> {
             }
             FunctionChange::Owner(name) => {
                 let owner = w.read.role_id(name)?;
-                if owner == old.proowner { return Ok(()); }
+                if owner == old.proowner { return Ok(indexes); }
                 if !w.read.role_privilege(self.actor, owner, "SET")? {
                     return Err(Error::CannotSetRole(name.into()));
                 }
@@ -516,13 +554,13 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
-                if old.provolatile == volatility { return Ok(()); }
+                if old.provolatile == volatility { return Ok(indexes); }
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
-                if old.proisstrict == i64::from(strict) { return Ok(()); }
+                if old.proisstrict == i64::from(strict) { return Ok(indexes); }
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -556,20 +594,19 @@ impl CatalogEdit<'_> {
                 {
                     return Err(Error::WrongObjectType);
                 }
-                if old.prosecdef == i64::from(definer) { return Ok(()); }
+                if old.prosecdef == i64::from(definer) { return Ok(indexes); }
                 next.prosecdef = definer.into();
-                // An index key or row constraint accepted while the function
-                // ran as its caller could no longer be evaluated.
+                // An index key or policy accepted while the function ran as
+                // its caller could no longer be evaluated.
                 if definer && self.needs_role_switch(&next)? && !self.needs_role_switch(&old)? {
-                    self.check_session_dependencies(oid, old.prolang).map_err(|error| match error {
-                        Error::UnsupportedConstraint => Error::UnsupportedRoutineSecurity,
-                        error => error,
-                    })?;
+                    self.check_owner_dependencies(oid)?;
                 }
+                self.include_stale_indexes(&old, &next, &mut indexes)?;
                 w.change(Some(&old), Some(&next))?;
             }
         }
-        self.invalidate_function_users(oid)
+        self.invalidate_function_users(oid)?;
+        Ok(indexes)
     }
 
     fn invalidate_function_users(&self, oid: Oid) -> Result<(), Error> {
@@ -594,7 +631,9 @@ impl CatalogEdit<'_> {
                     w.invalidate_domain_users(id)?;
                     continue;
                 }
-                class if class == Class::DEF.oid => id,
+                class if class == Policy::DEF.oid => w.read.require::<Policy>(id)?.polrelid,
+                // The descriptor of a table contains the programs of its indexes.
+                class if class == Class::DEF.oid => w.read.get::<IndexEntry>(id)?.map_or(id, |index| index.indrelid),
                 _ => continue,
             };
             w.invalidate_relation(relation)?;

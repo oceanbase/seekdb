@@ -518,9 +518,23 @@ impl Expr {
     /// Classify the whole tree, including calls beneath casts, predicates
     /// and CASE arms. The catalog has already selected each procedure.
     pub fn exceeds_volatility(&self, limit: sql_types::postgres::routines::Volatility) -> bool {
+        let local = match self {
+            Self::Call { sql: Some(f), operands, .. } => {
+                if let Some(inlined) = f.inline(operands) {
+                    return inlined.exceeds_volatility(limit);
+                }
+                f.volatility
+            }
+            _ => self.local_volatility(),
+        };
+        local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
+    }
+
+    /// Volatility of a built-in operation, without its operands.
+    pub(crate) fn local_volatility(&self) -> sql_types::postgres::routines::Volatility {
         use sql_types::postgres::routines::Volatility;
 
-        let local = match self {
+        match self {
             // The operator and implicit subject coercions are not expression children.
             Self::Case(case) => case.comparisons.iter().map(|c| c.volatility()).max().unwrap_or_default(),
             Self::Predicate(predicate) => predicate.comparison_volatility(),
@@ -531,17 +545,10 @@ impl Expr {
                 Volatility::Stable,
             Self::Call { function: crate::Function::Procedure(proc), operands, .. }
                 if immutable_concat(proc.oid, operands) => Volatility::Immutable,
-            Self::Call { sql: Some(f), operands, .. } => {
-                if let Some(inlined) = f.inline(operands) {
-                    return inlined.exceeds_volatility(limit);
-                }
-                f.volatility
-            }
             Self::Call { function, .. } => function.volatility(),
             Self::StatementTimestamp { .. } => Volatility::Stable,
             _ => Volatility::Immutable,
-        };
-        local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
+        }
     }
 
     pub fn is_volatile(&self) -> bool {

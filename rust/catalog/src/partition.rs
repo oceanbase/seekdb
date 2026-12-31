@@ -62,8 +62,17 @@ impl KeyOrder {
             if def.args.iter().map(|t| t.builtin()).ne([Some(input); 2]) || def.result.oid() != Oid::INT4 || def.returns_set {
                 return Err(Error::InvalidCatalog);
             }
-            let expr = def.standalone_body().ok_or(Error::UnsupportedConstraint)?;
-            let code = reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?;
+            let query::FunctionBody::Expression(expr) = &def.body else {
+                return Err(Error::UnsupportedConstraint);
+            };
+            // An earlier version compared bounds as the caller. Load such a
+            // table so that it can be read and dropped, but never compare.
+            let code = if def.standalone_body().is_some() {
+                reader.compiler.ok_or(Error::UnsupportedConstraint)?(expr, &[1, 2])?
+            } else {
+                let name = def.name.clone();
+                row_store::RowExpression::new(name.capacity(), move |_, _, _, _, _| Err(Error::OwnerFunction(name.clone()).into()))
+            };
             return Ok(Self::Sql(std::sync::Arc::new(code)));
         }
         if class.opcintype == Oid::ANY_RANGE && input == Oid::INT4_RANGE {

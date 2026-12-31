@@ -580,6 +580,8 @@ pub enum Error {
     PartitionKeyMissing(&'static str, String, String),
     #[error("SECURITY DEFINER is not supported for a function used by an index, constraint, policy or generated column")]
     UnsupportedRoutineSecurity,
+    #[error("SECURITY DEFINER function \"{0}\" cannot run as its owner in an index, constraint, policy or generated column")]
+    OwnerFunction(String),
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("REINDEX is not supported for primary key indexes")]

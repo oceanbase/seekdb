@@ -42,6 +42,24 @@ pub struct Index {
     pub nulls_not_distinct: bool,
 }
 
+impl Index {
+    /// A SECURITY DEFINER function stored by an earlier version can require
+    /// its owner's session. No standalone evaluator can compute such keys.
+    pub(crate) fn uses_owner_function(&self) -> bool {
+        let owner_function = |expr: &query::Expr| expr.owner_function().is_some();
+        self.predicate.as_deref().is_some_and(owner_function)
+            || self.parts.iter().any(|part| matches!(part, crate::IndexPart::Expression(expr, _)
+                if owner_function(&expr.value)))
+    }
+
+    /// The existing keys of such an index were computed as each writer.
+    /// Deletes ignore its old keys, new keys fail, and neither plans nor
+    /// conflict inference use it.
+    pub(crate) fn readable(&self) -> bool {
+        self.valid && !self.uses_owner_function()
+    }
+}
+
 /// Immutable catalog descriptor. A schema rename can change the qualified
 /// name without rebuilding the descriptor cached by relation ID.
 #[derive(Clone)]
@@ -298,9 +316,9 @@ impl Table {
         // Keep the readable prefix in catalog order. Diagnostics also need
         // names and key columns for conflicts with the write-only suffix.
         let mut definitions = self.indexes;
-        let valid = definitions.iter().filter(|i| i.valid).count();
+        let valid = definitions.iter().filter(|i| i.readable()).count();
         if valid != definitions.len() {
-            definitions.sort_by_key(|i| !i.valid);
+            definitions.sort_by_key(|i| !i.readable());
         }
         for index in definitions {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {

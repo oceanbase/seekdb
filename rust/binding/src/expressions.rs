@@ -325,8 +325,13 @@ pub fn bind_row_expression(
         }
         _ => Ok(value),
     }?;
-    if standalone && value.requires_session_routine() {
-        return Err(::catalog::Error::UnsupportedConstraint.into());
+    if standalone {
+        if value.requires_session_routine() {
+            return Err(::catalog::Error::UnsupportedConstraint.into());
+        }
+        if let Some(name) = value.owner_function() {
+            return Err(::catalog::Error::OwnerFunction(name).into());
+        }
     }
     Ok(value)
 }
