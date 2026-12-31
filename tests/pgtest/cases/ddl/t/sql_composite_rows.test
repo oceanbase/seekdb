@@ -14,5 +14,9 @@ drop function pairs(int);
 create function pairs() returns setof row_pair language sql stable as $$ select * from source_rows offset 0 $$;
 update source_rows set label=pairs.label from pairs() where pairs.k=source_rows.k and source_rows.k=1 returning pairs;
 drop function pairs();
+create function whole_pairs() returns setof row_pair language sql stable as
+  $$select case when k = 1 then '(1,one)'::row_pair else null::row_pair end from source_rows order by k$$;
+select * from whole_pairs();
+drop function whole_pairs();
 drop type row_pair;
 rollback;

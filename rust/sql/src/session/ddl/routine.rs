@@ -22,6 +22,29 @@ use sql_types::{postgres::routines::{RoutineLanguage, Volatility}, SqlType};
 
 use ::ddl::routine::{Body, CompiledBody};
 
+pub(super) fn bind_scalar_result(
+    column: &mut query::TargetEntry<'_>,
+    resolver: Resolver<'_, '_>,
+    result: &SqlType,
+) -> error::Result<()> {
+    let binder = binding::state::Binder::simple(resolver);
+    column.expression = binding::assignment_expression(&binder, column.expression.clone(), result.clone())?;
+    // The assignment can forward a stored column unchanged. Preserve its
+    // source layout (including LOB metadata) until we read the result.
+    column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
+    Ok(())
+}
+
+// Scalar SQL routines bind exactly one result column. Its first visible
+// value can be at a nonzero physical position after filtering.
+pub(super) fn first_value(
+    chunk: &column_batch::DataChunk,
+    layout: &sql_types::RowLayout,
+) -> error::Result<values::ScalarValue> {
+    let position = chunk.rows().position(0, chunk.physical_len()).ok_or_else(sql_error::invalid_row)?;
+    Ok(chunk.value(layout, position, 0).map_err(physical_expr::Error::from)?)
+}
+
 fn body_error(err: error::Error, offset: usize) -> error::Error {
     match err.downcast::<sql_error::LocatedDiagnostic>() {
         Ok(mut located) => {
@@ -237,11 +260,7 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     "return type mismatch in function declared to return a scalar").into());
             };
-            let lookup = Binder::simple(resolver);
-            column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
-            // Same-OID assignments can forward a stored column unchanged. The
-            // inner projection must retain its layout, including LOB metadata.
-            column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
+            bind_scalar_result(column, resolver, result)?;
         }
         let plan = analyzed.plan(resolver)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
@@ -275,25 +294,29 @@ impl Session {
                     while batches.next(request, &mut chunk)? {}
                 } else if let Some(rows) = rows.as_deref_mut() {
                     while batches.next(request, &mut chunk)? {
-                        for row in crate::session::owned_rows(&chunk, batches.layout()) {
-                            let mut row = row?;
-                            assign(&mut row)?;
-                            if whole {
-                                let fields = resolver.composite_fields(result.oid())?.into_iter().map(|(_, ty)| ty).collect();
-                                rows.push(physical_expr::record::expand(&row[0], fields)?);
-                            } else {
+                        if whole {
+                            let fields = resolver.composite_fields(result.oid())?;
+                            for position in chunk.rows().iter(chunk.physical_len()) {
+                                let record = chunk.value(batches.layout(), position, 0).map_err(physical_expr::Error::from)?;
+                                let types = fields.iter().map(|(_, field)| field.clone()).collect();
+                                rows.push(physical_expr::record::expand(&record, types)?);
+                            }
+                        } else {
+                            for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                                let mut row = row?;
+                                assign(&mut row)?;
                                 rows.push(row);
                             }
                         }
                     }
                 } else if batches.next(std::num::NonZeroUsize::MIN, &mut chunk)? {
-                    let mut row = crate::session::owned_rows(&chunk, batches.layout())
-                        .next().ok_or_else(sql_error::invalid_row)??;
                     value = if result.is_composite() && !whole || anonymous {
+                        let mut row = crate::session::owned_rows(&chunk, batches.layout())
+                            .next().ok_or_else(sql_error::invalid_row)??;
                         assign(&mut row)?;
                         physical_expr::record::construct(row, &row_types)?
                     } else {
-                        row.pop().ok_or_else(sql_error::invalid_row)?
+                        first_value(&chunk, batches.layout())?
                     };
                 }
                 Ok(())

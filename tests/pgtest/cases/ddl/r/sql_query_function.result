@@ -12,3 +12,7 @@ replaced
 13
 hit	missing
 one	t
+k	direct	block_result
+2	second	second
+3	NULL	NULL
+4	NULL	NULL
