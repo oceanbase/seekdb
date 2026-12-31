@@ -164,8 +164,8 @@ row only after all their child branches have finished without matches.
 Keep the complete visitor for paths that need generated objects, methods,
 dynamic subscript expressions or recursive descent. Strict paths that can
 invalidate earlier rows and filters with unresolved variables also need
-full evaluation. Preserve
-the distinction between JSON_TABLE's EMPTY ON ERROR and a silent
+full evaluation. Preserve the distinction between
+JSON_TABLE's EMPTY ON ERROR and a silent
 jsonb_path_query returning earlier matches. Explicit column error policies,
 defaults and domains can require checking rows beyond a LIMIT.
 
@@ -250,6 +250,79 @@ Adjacent terminal matches now skip that setup while checking cancellation
 and the current memory budget on every pull. In the final build the full
 count still took about 3.3% longer than the baseline. Both full counts and
 the nested sum remain slower than PostgreSQL on this workload.
+
+#### Combining set-returning functions
+
+`FunctionScan` opens one cursor per member of `ROWS FROM`. Every pull
+advances each active member once. An exhausted member contributes SQL
+NULLs for its columns until the longest member ends. `WITH ORDINALITY`
+counts emitted rows starting at one for each scan, including a new lateral
+probe. A portal fetch continues the same count. A JSON null still occupies
+one JSONB value. See the [set and cursor cases](../../../tests/pgtest/cases/dml/t/jsonpath_stream.test).
+
+The join can take ownership of newly generated rows. Members with
+independent arguments that must be replayed across probes still use the
+statement's cache. Streaming JSON_TABLE columns retain outer bindings
+for late expression evaluation. A JSONPath query has already evaluated
+its arguments when the cursor opens.
+
+Run the benchmark above with `--workload members`. It reuses the range
+path over 100,000 items. One query adds ordinality and the other pairs
+the same path with `generate_series(1,2)`. Both have 100,003 output rows.
+The second query checks the row count, the sum of the ordinals and the
+number of non-null series values. The [samples](json-function-samples.csv)
+also cover the original range and filter workloads.
+
+The runs below used the PostgreSQL 19.0 client and one server at a
+time, both pinned to logical CPU 3 on a shared host. Each cell shows
+median elapsed time in milliseconds over 14 samples. Each workload ran
+once in column order and once in reverse order, with seven samples and
+one warmup per invocation. The baseline was 549fa3e4c5. By e14bc29d10,
+function scans shared the cursor interface and JSONPath could append
+values directly to the output row. The filter runs omit this build.
+
+In 6a9ef38e75, reserving memory for a retained JSONB document no longer
+formats the document. The first reservation walks the node headers and
+object keys to count the exact text bytes. Subsequent reservations reuse
+the count. A text consumer can still populate the cache without changing
+the charge.
+
+| Query | PG 19.0 | 549fa3e4c5 | e14bc29d10 | 6a9ef38e75 |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinality, first row | 44.19 | 23.64 | 5.91 | 4.12 |
+| ROWS FROM, first row | 38.60 | 23.66 | 6.00 | 3.85 |
+| Ordinality, full aggregate | 49.93 | 84.60 | 79.67 | 75.13 |
+| ROWS FROM, full aggregate | 52.59 | 92.75 | 89.26 | 78.69 |
+| Plain range, full count | 42.96 | 64.14 | 69.47 | 63.53 |
+| JSON_TABLE range, full count | 125.47 | 155.35 | 165.42 | 156.63 |
+| Nested JSON_TABLE sum | 2.43 | 6.23 | 5.19 | 8.58 |
+| Filtered path, full count | 49.18 | 105.51 | — | 107.45 |
+| Filtered JSON_TABLE, full count | 136.60 | 194.57 | — | 220.09 |
+
+Both first-row timings fell by more than 80% relative to 549fa3e4c5.
+The two full aggregates improved by 11% and 15%, but still took about
+1.5 times as long as PostgreSQL. The filtered JSON_TABLE count regressed
+by 13% in this run. The filtered path count took 2.18 times as long as
+PostgreSQL. These scans still construct and pass individual rows through
+the join. In separate CPU profiles of 14 full counts each, `Scan::next`
+accounted for 7.1% of user-mode samples for filtered JSON_TABLE and
+13.6% for the filtered path.
+
+The nested sum was sensitive to the surrounding workload. Its two
+seven-sample medians on 6a9ef38e75 were 9.98 and 5.82 ms. To measure it
+without interleaving the array scans, repeat the same order with
+`--workload nested --samples 101`. The 202 samples per build gave the
+following results in milliseconds. The 95th percentile uses nearest rank.
+
+| Nested sum alone | PG 19.0 | 549fa3e4c5 | e14bc29d10 | 6a9ef38e75 |
+| --- | ---: | ---: | ---: | ---: |
+| Median | 1.64 | 3.55 | 3.66 | 2.83 |
+| P95 | 2.23 | 4.45 | 5.08 | 8.09 |
+
+The isolated median improved while the tail and the interleaved median
+got worse. This run does not establish a consistent speedup for nested
+documents. In a separate user-mode CPU profile of 180 nested sums,
+`memmove` still accounted for 31% of samples after deferring text output.
 
 ### SQL/JSON response handling
 

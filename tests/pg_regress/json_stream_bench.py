@@ -27,7 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
-    parser.add_argument("--workload", choices=("filters", "ranges"), default="filters")
+    parser.add_argument("--workload", choices=("filters", "ranges", "members", "nested"), default="filters")
     parser.add_argument("--items", type=int, default=100000)
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
@@ -40,7 +40,23 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload == "ranges":
+    if args.workload == "members":
+        path = "$[last, 0 to last, 1, 1]"
+        function = f"jsonb_path_query(s.doc, '{path}')"
+        source = "FROM json_stream_sample s, LATERAL "
+        single = source + function + " WITH ORDINALITY t(v, n)"
+        paired = source + f"ROWS FROM ({function}, generate_series(1, 2)) WITH ORDINALITY t(v, g, n)"
+        count = args.items + 3
+        queries = {
+            "ordinal_first": ("SELECT v, n " + single + " LIMIT 1", f"{args.items}|1"),
+            "paired_first": ("SELECT v, g, n " + paired + " LIMIT 1", f"{args.items}|1|1"),
+            "ordinal_all": ("SELECT count(*), max(n) " + single, f"{count}|{count}"),
+            "paired_all": (
+                "SELECT count(*), sum(n), count(g) " + paired,
+                f"{count}|{count * (count + 1) // 2}|2",
+            ),
+        }
+    elif args.workload in ("ranges", "nested"):
         setup += """CREATE TABLE json_stream_nested(doc jsonb);
 INSERT INTO json_stream_nested
 SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', repeat('x', 16384),
@@ -61,6 +77,8 @@ FROM generate_series(1,256) s(i);
                 256 * 257,
             ),
         }
+        if args.workload == "nested":
+            queries = {"nested_sum": queries["nested_sum"]}
     else:
         filtered = table.format("$[*]?(@ > 3)")
         lateral = "FROM json_stream_sample s, LATERAL jsonb_path_query(s.doc, s.path) p(v)"
