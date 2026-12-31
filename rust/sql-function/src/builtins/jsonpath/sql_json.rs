@@ -163,9 +163,45 @@ pub struct JsonPathInput<'a> {
     pub(super) passing: &'a [(String, Argument)],
 }
 
-impl JsonPathInput<'_> {
+impl<'a> JsonPathInput<'a> {
     fn is_null(self) -> bool {
         self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
+    }
+
+    // A packed scalar selected by $ is already the entire item sequence.
+    // Keep the original owner alive through conversion and charge the same
+    // path and result bytes as Mode::Rows. Explicit vars require validation.
+    fn root_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
+        let (Some(code), Some(data), None) = (
+            self.path.packed_json(Oid::JSONPATH),
+            self.doc.packed_json(Oid::JSONB),
+            self.vars,
+        ) else {
+            return Ok(None);
+        };
+        ctx.control.check()?;
+        let remaining = ctx
+            .control
+            .memory_budget_bytes()
+            .checked_sub(code.len())
+            .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        if !matches!(
+            Program::read(code)
+                .map_err(invalid)?
+                .expr
+                .read()
+                .map_err(invalid)?,
+            Op::Root
+        ) {
+            return Ok(None);
+        }
+        let raw = document_root(data, self.position)?
+            .scalar()
+            .map_err(invalid)?;
+        if raw.is_some_and(|s| s.len() + size_of::<ScalarValue>() > remaining) {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        Ok(raw)
     }
 }
 
@@ -186,11 +222,11 @@ fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<Scalar
     } else {
         value.to_string()
     };
-    typed(raw, false, ty, ctx)
+    typed(raw.into(), false, ty, ctx)
 }
 
 fn typed(
-    raw: String,
+    raw: Cow<'_, str>,
     document: bool,
     ty: &SqlType,
     ctx: FunctionContext<'_>,
@@ -207,8 +243,10 @@ fn typed(
             JsonInput::Text(&raw)
         };
         ctx.services.json_input(input, ty)
+    } else if matches!(base.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
+        super::super::cast::input_integer(&raw, base)
     } else {
-        input_value(Some(&ctx), raw, base)
+        input_value(Some(&ctx), raw.into_owned(), base)
     }
 }
 
@@ -226,26 +264,31 @@ fn sequence(
         let found = execute(input, ctx, Mode::Exists, true, false)?;
         return boolean(found.as_i64()? == Some(1), ty, ctx).map(Some);
     }
-    let mut raw = String::new();
-    let mut count = 0;
-    let mut temporal = None;
-    let mut append = |value: &str, date| {
-        count += 1;
-        if count == 1 {
-            temporal = date;
-        }
-        if count == 1 || opt.wrapper != Wrapper::Without {
-            if count > 1 {
-                raw.push_str(", ")
+    let (mut raw, count, temporal) = if let Some(scalar) = input.root_scalar(ctx)? {
+        (Cow::Borrowed(scalar), 1, None)
+    } else {
+        let mut raw = String::new();
+        let mut count = 0;
+        let mut temporal = None;
+        let mut append = |value: &str, date| {
+            count += 1;
+            if count == 1 {
+                temporal = date;
             }
-            raw.push_str(value);
+            if count == 1 || opt.wrapper != Wrapper::Without {
+                if count > 1 {
+                    raw.push_str(", ")
+                }
+                raw.push_str(value);
+            }
+            Ok(())
+        };
+        execute(input, ctx, Mode::Rows(&mut append), true, false)?;
+        if count == 0 {
+            return Ok(None);
         }
-        Ok(())
+        (Cow::Owned(raw), count, temporal)
     };
-    execute(input, ctx, Mode::Rows(&mut append), true, false)?;
-    if count == 0 {
-        return Ok(None);
-    }
     let cardinality_error = |state, function: &str, requirement: &str| {
         let origin = match column {
             Some(name) => format!(r#"for column "{name}""#),
@@ -277,8 +320,8 @@ fn sequence(
     } else if opt.wrapper == Wrapper::Unconditional
         || opt.wrapper == Wrapper::Conditional && count > 1
     {
-        raw.insert(0, '[');
-        raw.push(']');
+        raw.to_mut().insert(0, '[');
+        raw.to_mut().push(']');
     } else if count != 1 {
         return Err(cardinality_error(
             SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,
@@ -291,11 +334,11 @@ fn sequence(
         // A constrained domain uses the JSON scalar spelling as input.
         // Otherwise JSON_VALUE casts the typed SQL item to the base type.
         if ty.is_domain()
-            && (temporal.is_some() || matches!(raw.as_str(), "true" | "false"))
+            && (temporal.is_some() || matches!(raw.as_ref(), "true" | "false"))
             && ctx.services.domain_has_constraints(ty.oid())?
         {
             if temporal.is_some() {
-                raw = decode(&raw)?;
+                raw = decode(&raw)?.into();
             }
             return typed(raw, false, ty, ctx).map(Some);
         }
@@ -318,14 +361,14 @@ fn sequence(
                 crate::conversion::convert_value(&ctx, value, &source.sql_type(), ty.base_type())?;
             return Ok(Some(result));
         }
-        match raw.as_str() {
+        match raw.as_ref() {
             "true" => raw = "t".into(),
             "false" => raw = "f".into(),
-            _ if raw.starts_with('"') => raw = decode(&raw)?,
+            _ if raw.starts_with('"') => raw = decode(&raw)?.into(),
             _ => {}
         }
     } else if opt.omit_quotes && raw.starts_with('"') {
-        raw = decode(&raw)?;
+        raw = decode(&raw)?.into();
     }
     typed(raw, opt.op == Operation::Query && !opt.omit_quotes, ty, ctx).map(Some)
 }

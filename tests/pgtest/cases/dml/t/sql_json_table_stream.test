@@ -31,3 +31,9 @@ SELECT v FROM jsonb_path_query('[7,8,9]', '$[last,2 to 0,0 to 1,1,0]') p(v);
 --error 42704
 SELECT * FROM JSON_TABLE('[7,8,9]', '$[0,$missing]'
  COLUMNS(i FOR ORDINALITY, n int PATH '$')) jt LIMIT 1;
+SELECT * FROM JSON_TABLE('[3,1,2.00,2.000000000000000001,[4,1],null,"9",{},5]'::jsonb,
+ '$[0 to last, 1 to 4, 0]?(@ > 2.0)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$' DEFAULT -1 ON ERROR, v jsonb FORMAT JSON PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[32767,32768,2147483648,"-12",9223372036854775808,null,"bad"]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, s smallint PATH '$' DEFAULT -1 ON ERROR,
+ n int PATH '$' DEFAULT -2 ON ERROR, b bigint PATH '$' DEFAULT -3 ON ERROR)) jt;

@@ -296,6 +296,28 @@ fn input_failure(ty: Oid, value: &str, reason: IntegerError) -> FunctionError {
     FunctionError::Function(Box::new(report))
 }
 
+fn input_error(ty: Oid, value: &str, error: FunctionError) -> FunctionError {
+    match error {
+        FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
+            super::clock::datetime_error(ty, value, error),
+        FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
+        | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
+        FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
+        | FunctionError::Decimal(DecimalError::InvalidLiteral) => input_failure(ty, value, IntegerError::Syntax),
+        other => other,
+    }
+}
+
+/// Integer input only needs a text view. Avoid creating a text datum and
+/// cloning it solely to keep the original spelling available for errors.
+pub(super) fn input_integer(value: &str, result: &SqlType) -> Result<ScalarValue, FunctionError> {
+    let width = result.integer_width().ok_or(FunctionError::InvalidProgram)?;
+    let text = Oid::TEXT.sql_type();
+    let view = ScalarValueView::try_bytes(&text, value.as_bytes())?;
+    cast_integer(width, view, OverflowPolicy::Error)
+        .map_err(|error| input_error(result.oid(), value, error))
+}
+
 /// Run a type's text input, including its typmod. Unlike an explicit cast,
 /// character input can only discard excess spaces. Preserve operational
 /// failures so a caller doing soft validation cannot swallow them.
@@ -321,15 +343,7 @@ pub fn input_value(
         .map_err(|error| {
             let Ok(Some(bytes)) = input.as_bytes() else { return error };
             let Ok(value) = charset::decode_utf8(bytes) else { return error };
-            match error {
-                FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
-                    super::clock::datetime_error(ty, value, error),
-                FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
-                | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
-                FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
-                | FunctionError::Decimal(DecimalError::InvalidLiteral) => input_failure(ty, value, IntegerError::Syntax),
-                other => other,
-            }
+            input_error(ty, value, error)
         })
 }
 

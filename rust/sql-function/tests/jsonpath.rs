@@ -289,3 +289,49 @@ fn cancellation_during_a_long_run_of_rejected_siblings_is_not_silent() {
         ));
     });
 }
+
+#[test]
+fn root_scalar_conversion_preserves_integer_errors_and_budget() {
+    use sql_function::{sql_json, JsonResult, JsonVariables};
+    use sql_types::postgres::sql_json::{Behavior, Operation, Options};
+
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let vars = JsonVariables::default();
+        let mut opt = Options::new(Operation::Value);
+        opt.error = Behavior::Default;
+        let convert = |raw: &str| {
+            let [doc, path, ..] = arguments(raw, "$");
+            sql_json(
+                opt,
+                None,
+                vars.input(&doc, &path),
+                &Oid::INT2.sql_type(),
+                ctx,
+            )
+        };
+        let Ok(JsonResult::Value(value)) = convert("-32768") else {
+            panic!("smallint minimum should be accepted");
+        };
+        assert_eq!(value.as_i64().unwrap(), Some(-32768));
+        for raw in ["32768", "1.5", r#""bad""#] {
+            assert!(matches!(convert(raw), Ok(JsonResult::OnError)));
+        }
+        // The path and string alone fit. The returned datum must also
+        // fit before a conversion failure can select DEFAULT ON ERROR.
+        let available =
+            limit.memory_budget_bytes() - json::postgres::jsonpath::parse("$").unwrap().len();
+        let string = |bytes| format!(r#""{}""#, "x".repeat(bytes - 2));
+        let fits = string(available - size_of::<ScalarValue>());
+        assert!(matches!(convert(&fits), Ok(JsonResult::OnError)));
+        let large = string(available);
+        assert!(matches!(
+            convert(&large),
+            Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY
+        ));
+    });
+}
