@@ -1,0 +1,200 @@
+--disable_query_log
+CREATE TYPE rj_inner AS (a int, b text);
+CREATE TYPE rj_mid AS (x rj_inner, y bool);
+CREATE TYPE rj_mood AS ENUM ('ok', 'sad');
+CREATE DOMAIN rj_pos AS int CHECK (VALUE > 0);
+CREATE DOMAIN rj_inner_dom AS rj_inner;
+CREATE TYPE rj_enum AS (m rj_mood);
+CREATE TYPE rj_dom AS (p rj_pos);
+CREATE TYPE rj_arr AS (arr rj_inner[]);
+CREATE TYPE rj_range AS (r int4range);
+CREATE DOMAIN rj_ints AS int[];
+CREATE TYPE rj_dint AS (di rj_ints);
+CREATE TYPE rj_parr AS (pa rj_pos[]);
+--delimiter //
+CREATE FUNCTION rj_f() RETURNS record LANGUAGE plpgsql AS $$ BEGIN RETURN ROW(1, 'f'); END $$//
+CREATE FUNCTION rj_g() RETURNS record LANGUAGE plpgsql AS $$ BEGIN RETURN ROW(1, 'g')::rj_inner; END $$//
+DO $$
+DECLARE v text;
+BEGIN
+  RAISE NOTICE 'enum field: %', row_to_json(ROW('ok'::rj_mood)::rj_enum);
+  RAISE NOTICE 'domain field: %', row_to_json(ROW(7::rj_pos)::rj_dom);
+  RAISE NOTICE 'composite array field: %', row_to_json(ROW(ARRAY[ROW(1, 'x')::rj_inner, NULL])::rj_arr);
+  RAISE NOTICE 'empty composite array field: %', row_to_json(ROW('{}'::rj_inner[])::rj_arr);
+  RAISE NOTICE 'range field: %', row_to_json(ROW('[1,5)'::int4range)::rj_range);
+  RAISE NOTICE 'array domain field: %', row_to_json(ROW(ARRAY[1, 2]::rj_ints)::rj_dint);
+  RAISE NOTICE 'domain array field: %', row_to_json(ROW(ARRAY[1, 2]::rj_pos[])::rj_parr);
+  SELECT row_to_json(t)::text INTO v FROM (SELECT ARRAY['ok', 'sad']::rj_mood[] AS ma) t;
+  RAISE NOTICE 'subquery enum array: %', v;
+END $$//
+DO $$
+DECLARE r record; s record; v text;
+BEGIN
+  SELECT ROW(1, 'hi')::rj_inner AS inner_rec, 42 AS k INTO r;
+  RAISE NOTICE 'row_to_json: %', row_to_json(r);
+  RAISE NOTICE 'pretty: %', replace(row_to_json(r, true)::text, E'\n', '|');
+  RAISE NOTICE 'to_json: %', to_json(r);
+  RAISE NOTICE 'to_jsonb: %', to_jsonb(r);
+  RAISE NOTICE 'json_build_object: %', json_build_object('x', r);
+  RAISE NOTICE 'jsonb_build_object: %', jsonb_build_object('x', r);
+  RAISE NOTICE 'outer row: %', row_to_json(ROW(r, 99));
+  SELECT json_agg(r) INTO v;
+  RAISE NOTICE 'json_agg: %', v;
+  SELECT jsonb_agg(r) INTO v;
+  RAISE NOTICE 'jsonb_agg: %', v;
+  v := row_to_json(r)::text;
+  RAISE NOTICE 'assigned text: %', v;
+  r := ROW(ROW(1, 'hi')::rj_inner, 42);
+  RAISE NOTICE 'row constructor: %', row_to_json(r);
+  SELECT ROW(ROW(1, 'hi')::rj_inner, 42) AS obj, 7 AS k INTO r;
+  RAISE NOTICE 'nested anonymous: %', row_to_json(r);
+  SELECT ROW(ROW(1, 'hi')::rj_inner, true)::rj_mid AS m INTO r;
+  RAISE NOTICE 'two levels: %', row_to_json(r);
+  SELECT ROW(1, E'q"b\\s,()\nz')::rj_inner AS inner_rec INTO r;
+  RAISE NOTICE 'escaping: %', row_to_json(r);
+  FOR r IN SELECT ROW(5, 'loop')::rj_inner AS inner_rec, 1 AS k LOOP
+    RAISE NOTICE 'for loop: %', row_to_json(r);
+  END LOOP;
+  SELECT r AS outer_r, 99 AS tag INTO s;
+  RAISE NOTICE 'forwarded: %', row_to_json(s);
+  s := ROW(r, 1);
+  RAISE NOTICE 'variable in row: %', row_to_json(s);
+  SELECT CASE WHEN true THEN ROW(1, 'a') ELSE ROW(2, 'b', 3) END AS obj, 1 AS k INTO s;
+  RAISE NOTICE 'case: %', row_to_json(s);
+  SELECT rj_f() AS obj, 1 AS k INTO s;
+  RAISE NOTICE 'function: %', row_to_json(s);
+  SELECT NULL::record AS f, 1 AS k INTO s;
+  s.f := ROW(1, 2);
+  RAISE NOTICE 'field assigned: %', row_to_json(s);
+  RAISE NOTICE 'field assigned text: %', s::text;
+  RAISE NOTICE 'field assigned equal: %', s = s;
+  SELECT NULL::record AS f, 1 AS k INTO s;
+  s.f := ROW(1, 'x')::rj_inner;
+  RAISE NOTICE 'field assigned named: %', row_to_json(s);
+  RAISE NOTICE 'field assigned named text: %', s::text;
+  RAISE NOTICE 'field assigned named equal: %', s = s;
+  s.f := ROW('ok'::rj_mood)::rj_enum;
+  RAISE NOTICE 'field reassigned named: %', row_to_json(s);
+  s.f := NULL;
+  RAISE NOTICE 'field assigned null: %', row_to_json(s);
+  s.f := rj_g();
+  RAISE NOTICE 'field assigned named function: %', row_to_json(s);
+  SELECT rj_g() AS obj, 1 AS k INTO s;
+  RAISE NOTICE 'named function: %', row_to_json(s);
+  s := rj_g();
+  RAISE NOTICE 'named result: %', row_to_json(s);
+  r := ROW();
+  RAISE NOTICE 'zero columns: %', row_to_json(r);
+  SELECT ROW() AS e, 1 AS k INTO r;
+  RAISE NOTICE 'nested zero columns: %', row_to_json(r);
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT ROW(1, NULL)::rj_inner AS inner_rec, 42 AS k INTO r;
+  RAISE NOTICE 'null field: %', row_to_json(r);
+  SELECT ROW(NULL, NULL)::rj_inner AS inner_rec, 42 AS k INTO r;
+  RAISE NOTICE 'all null fields: %', row_to_json(r);
+  SELECT ROW(1, '')::rj_inner AS inner_rec, 42 AS k INTO r;
+  RAISE NOTICE 'empty text: %', row_to_json(r);
+  SELECT ROW(1, 'hi')::rj_inner AS inner_rec, 42 AS k INTO r WHERE false;
+  RAISE NOTICE 'no row: %', row_to_json(r);
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT NULL::rj_inner AS inner_rec, 42 AS k INTO r;
+  RAISE NOTICE 'null inner row: %', row_to_json(r);
+  SELECT ROW(NULL::rj_inner, 42) AS obj INTO r;
+  RAISE NOTICE 'null inside nested anonymous: %', row_to_json(r);
+  SELECT NULL::rj_mid AS m, 1 AS k INTO r;
+  RAISE NOTICE 'null two levels: %', row_to_json(r);
+END $$//
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT 'ok'::rj_mood AS m, 7::rj_pos AS p, ROW(1, 'd')::rj_inner_dom AS d, ARRAY[1, NULL, 3] AS ia,
+    1.50::numeric AS n, 'NaN'::float8 AS f, '{"j": [1, 2]}'::json AS j, '{"b": 2, "a": 1}'::jsonb AS jb,
+    ARRAY[ROW(1, 'x')::rj_inner, NULL] AS ca, '[2,4)'::int4range AS rg,
+    ARRAY[ROW(2, 'y')::rj_inner_dom, NULL] AS da INTO r;
+  RAISE NOTICE 'field types: %', row_to_json(r);
+END $$//
+--delimiter ;
+CREATE TYPE rj_alt AS (a int, b text);
+CREATE DOMAIN rj_alt_dom AS rj_alt;
+CREATE TYPE rj_one AS (z int);
+CREATE TYPE rj_zero AS ();
+CREATE TYPE rj_gone AS (g int);
+CREATE TABLE rj_tab (a int, b text);
+INSERT INTO rj_tab VALUES (1, 't');
+--delimiter //
+DO $$
+DECLARE r record; s record; t record; e record; d record; w record; c refcursor;
+BEGIN
+  SELECT ROW(1, 'x')::rj_alt AS inner_rec, 42 AS k INTO r;
+  SELECT r AS outer_r, 99 AS tag INTO s;
+  SELECT ARRAY[ROW(3, 'z')::rj_alt, NULL] AS arr, '{}'::rj_alt[] AS empty, ARRAY[ROW(2, 'd')::rj_alt_dom] AS da INTO t;
+  SELECT tab AS row_v, 1 AS k INTO w FROM rj_tab tab;
+  SELECT ROW(5)::rj_one AS one, ROW()::rj_zero AS zero, NULL::rj_zero AS no_zero INTO e;
+  SELECT NULL::rj_gone AS dead, 42 AS k INTO d;
+  ALTER TYPE rj_alt ADD ATTRIBUTE c int;
+  ALTER TABLE rj_tab ADD COLUMN c int;
+  RAISE NOTICE 'added: %', row_to_json(r);
+  RAISE NOTICE 'added forwarded: %', row_to_json(s);
+  RAISE NOTICE 'added array: %', row_to_json(t);
+  RAISE NOTICE 'added column: %', row_to_json(w);
+  SELECT r.inner_rec AS old_v, ROW(4, 'w', 5)::rj_alt AS new_v INTO s;
+  RAISE NOTICE 'two versions: %', row_to_json(s);
+  ALTER TYPE rj_alt DROP ATTRIBUTE b;
+  ALTER TABLE rj_tab DROP COLUMN b;
+  ALTER TYPE rj_one DROP ATTRIBUTE z;
+  DROP TYPE rj_gone;
+  RAISE NOTICE 'dropped: %', row_to_json(r);
+  RAISE NOTICE 'dropped two versions: %', row_to_json(s);
+  RAISE NOTICE 'dropped array: %', row_to_json(t);
+  RAISE NOTICE 'dropped column: %', row_to_json(w);
+  RAISE NOTICE 'no attributes: %', row_to_json(e);
+  RAISE NOTICE 'dropped type: %', row_to_json(d);
+  SELECT ROW(6, 7)::rj_alt AS inner_rec INTO r;
+  RAISE NOTICE 'fresh: %', row_to_json(r);
+  OPEN c FOR SELECT ROW(8, 9)::rj_alt AS inner_rec, 1 AS k;
+  FETCH c INTO r;
+  CLOSE c;
+  RAISE NOTICE 'fetched: %', row_to_json(r);
+  ALTER TYPE rj_alt RENAME ATTRIBUTE a TO a2;
+  RAISE NOTICE 'renamed: %', row_to_json(r);
+END $$//
+--delimiter ;
+CREATE TYPE rj_chg AS (a int);
+--delimiter //
+DO $$
+DECLARE r record; v text;
+BEGIN
+  SELECT ROW(1)::rj_chg AS inner_rec, 42 AS k INTO r;
+  ALTER TYPE rj_chg ALTER ATTRIBUTE a TYPE text;
+  BEGIN
+    v := row_to_json(r)::text;
+    RAISE EXCEPTION 'expected row_to_json to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'row_to_json checked';
+  END;
+  BEGIN
+    v := to_jsonb(r)::text;
+    RAISE EXCEPTION 'expected to_jsonb to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'to_jsonb checked';
+  END;
+  BEGIN
+    v := json_build_object('x', r)::text;
+    RAISE EXCEPTION 'expected json_build_object to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'json_build_object checked';
+  END;
+END $$//
+--delimiter ;
+DROP TABLE rj_tab;
+DROP FUNCTION rj_g(), rj_f();
+DROP DOMAIN rj_alt_dom;
+DROP TYPE rj_chg, rj_alt, rj_one, rj_zero, rj_parr, rj_dint, rj_range, rj_arr, rj_dom, rj_enum, rj_mid;
+DROP DOMAIN rj_ints, rj_inner_dom, rj_pos;
+DROP TYPE rj_inner, rj_mood;

@@ -185,7 +185,31 @@ pub(in crate::session) fn json_value(
     )
 }
 
+fn json_array(
+    access: Option<&super::Access<'_>>, clock: &crate::StatementClock, array: Oid, element: SqlType, text: &str,
+) -> error::Result<String> {
+    let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
+    let fields = items
+        .elements
+        .iter()
+        .map(|v| match v {
+            None => Ok("null".to_owned()),
+            Some(value) => json_field(access, clock, element.clone(), value),
+        })
+        .collect::<error::Result<Vec<_>>>()?;
+    // Dims are stored separately from the row-major element list.
+    // Fold successive axes inward first, retaining nested arrays.
+    let mut level = fields;
+    for axis in items.dimensions.iter().rev() {
+        let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
+        if width == 0 { return Ok("[]".to_owned()); }
+        level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
+    }
+    Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
+}
+
 fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: SqlType, text: &str) -> error::Result<String> {
+    let ty = ty.base_type().clone();
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
@@ -210,26 +234,26 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
         }
         Some(array) if array.array_element().is_some() => {
             let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
-            let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
-            let fields = items
-                .elements
-                .iter()
-                .map(|v| match v {
-                    None => Ok("null".to_owned()),
-                    Some(value) => json_field(access, clock, element.sql_type(), value),
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            // Dims are stored separately from the row-major element list.
-            // Fold successive axes inward first, retaining nested arrays.
-            let mut level = fields;
-            for axis in items.dimensions.iter().rev() {
-                let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
-                if width == 0 { return Ok("[]".to_owned()); }
-                level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
-            }
-            Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
+            json_array(access, clock, array, element.sql_type(), text)
         }
         Some(_) => quote(text),
+        // Record text already holds enum labels.
+        None if ty.is_named_enum() || ty.range_subtype().is_some() => quote(text),
+        None if ty.record_element().is_some() => {
+            let oid = ty.record_element().ok_or_else(sql_error::invalid_row)?;
+            // A domain over a composite has only text storage, like one over text.
+            let element = match (ty.domain_array_storage(), access) {
+                (None, _) => SqlType::composite(oid),
+                (Some(Oid::TEXT_ARRAY), Some(access)) => Some(access.resolver()?.resolve_type(oid, -1, Oid::INVALID)?)
+                    .filter(|element| element.base_type().is_composite()),
+                (Some(_), _) => None,
+            };
+            match (element, ty.domain_array_storage()) {
+                (Some(element), _) => json_array(access, clock, Oid::TEXT_ARRAY, element, text),
+                (None, Some(storage)) => json_field(access, clock, storage.sql_type(), text),
+                (None, None) => Err(sql_error::invalid_row()),
+            }
+        }
         None => {
             let columns = if let Some(fields) = ty.record_fields() {
                 fields.to_vec()

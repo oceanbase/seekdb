@@ -65,6 +65,19 @@ pub(super) fn project(
     Ok(ScalarValue::record(bytes.into(), ty.clone()))
 }
 
+pub(super) fn project_array(
+    resolver: Resolver<'_>,
+    layouts: &RecordLayouts,
+    ty: &SqlType,
+    value: &ScalarValue,
+    deferred: Option<&mut Vec<record::FieldDescriptor>>,
+) -> error::Result<ScalarValue> {
+    let text = resolver.output(value, Oid::TEXT)?;
+    let layout = Layout::new(layouts, value.nested_records());
+    let bytes = project_field(resolver, &layout, ty, text.into_bytes(), 0, deferred)?;
+    Ok(crate::text(String::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?))
+}
+
 // The original row text is already encoded. During a layout change only
 // visit containers and named rows. Rebinding scalar fields here could
 // reinterpret unrelated enum labels or an opaque, run-time row shape.
@@ -92,7 +105,7 @@ fn project_field(
             }
             return Ok(bytes);
         }
-        let element = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
+        let element = resolver.resolve_type(element, -1, Oid::INVALID)?;
         for item in array.elements.iter_mut().flatten() {
             let raw = std::mem::take(item).into_bytes();
             let projected = project_field(resolver, layouts, &element, raw, depth + 1, deferred.as_deref_mut())?;
