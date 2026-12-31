@@ -16,6 +16,7 @@
 """Compare generated JSON queries and transaction diagnostics on two PG endpoints."""
 
 import argparse
+import csv
 import difflib
 import json
 import os
@@ -100,6 +101,30 @@ def run(psql, database, sql, output):
             if not line.startswith("LOCATION:")]
 
 
+def check_table_plan(psql, database, output):
+    query = b"SELECT n FROM JSON_TABLE('[1,2,3]', '$[*]' COLUMNS (n int PATH '$')) AS jt WHERE n > 1"
+    sql = b"EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, FORMAT JSON) " + query
+    lines = run(psql, database, sql + b";\n" + query + b" ORDER BY n;\n", output)
+    rows = csv.reader(lines)
+    try:
+        document, = next(rows)
+        root = json.loads(document)[0]["Plan"]
+    except (StopIteration, ValueError, KeyError, IndexError, TypeError) as error:
+        raise SystemExit(f"Invalid EXPLAIN result, see {output}") from error
+    if list(rows) != [["2"], ["3"]] or root.get("Actual Rows") != 2 or root.get("Actual Loops") != 1:
+        raise SystemExit(f"Unexpected JSON_TABLE result or execution counts, see {output}")
+    # A filter or projection can sit above the scan. Each engine reports
+    # the function identity using the fields of its own scan node.
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        name = node.get("Function Name", node.get("Table Function Name"))
+        if name == "json_table" and node.get("Alias") == "jt":
+            return
+        pending.extend(node.get("Plans", []))
+    raise SystemExit(f"Missing JSON_TABLE function name or alias, see {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psql", default="psql")
@@ -125,7 +150,10 @@ def main():
         raise SystemExit(f"Unexpected reference execution, see {dest / 'reference.log'}")
     if actual != expected:
         raise SystemExit(f"JSON differences found in {dest / 'results.diff'}")
+    check_table_plan(args.psql, args.reference, dest / "reference-plan.log")
+    check_table_plan(args.psql, args.candidate, dest / "candidate-plan.log")
     print(f"Matched {len(states)} statements across {args.cases} cases with seed {args.seed}")
+    print("Verified JSON_TABLE scan identity and execution counts on both endpoints")
 
 
 if __name__ == "__main__":

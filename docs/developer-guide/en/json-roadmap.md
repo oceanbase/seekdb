@@ -75,6 +75,22 @@ milestone. Close the goal only when all of the following have evidence.
   revisions, commands, remaining gaps and reproducible results. Commit and
   push independently verified changes in dependency order.
 
+### Assessing user-visible differences
+
+Keep the raw upstream verdict and classify differences by their effect on
+applications. An EXPLAIN diff alone does not establish a compatibility bug.
+SeekDB can choose its own plan shape, node names, costs and rendering.
+EXPLAIN must identify the operations it executes, including aliases, access
+paths, filters and rechecks. Verify ANALYZE counters against actual execution
+and check structured output by parsing it. For example, a Function Scan for
+`JSON_TABLE(...) AS jt` must distinguish the operation `json_table` from
+the alias `jt`, even if PostgreSQL uses a Table Function Scan.
+
+Check query results independently of plan presentation. Preserve specified
+order, including JSONPath sequence order. Compare unordered SQL rows with
+their multiplicities. For deparsed view definitions, verify that recreating
+the view preserves types and behavior before classifying a change as cosmetic.
+
 ### Reproduce the compatibility baseline
 
 Run from the repository root with a built server and PostgreSQL 19 client
@@ -108,7 +124,10 @@ sends the same generated SQL to both servers in a transaction. It
 compares CSV rows, SQLSTATEs and verbose diagnostics including error
 positions. It excludes the server source file and line reported under
 `LOCATION`. It checks expected success, failure and transaction state on
-the reference before accepting a match.
+the reference before accepting a match. It also runs a filtered JSON_TABLE
+query on each server and checks the function name, alias and execution
+counts in EXPLAIN ANALYZE against the query and its results. The raw plans
+are saved in `reference-plan.log` and `candidate-plan.log`.
 
 ```sh
 python3 tests/pg_regress/json_differential.py --psql "$PG_BIN/psql" \
