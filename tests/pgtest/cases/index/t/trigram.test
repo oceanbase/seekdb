@@ -13,7 +13,7 @@ SELECT trig.similarity('cat','cats');
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
 SELECT trig.similarity('ocean', 'ocean') AS identical, trig.similarity('cat','cats') AS overlap, trig.similarity('foo','bar') AS separate;
 SELECT trig.similarity('Ocean Base','ocean-base') AS words, trig.similarity('abc abc','ABC') AS repeated, trig.similarity('abcabc','abc') AS dup;
-SELECT trig.similarity('café','caffè') AS accents, trig.similarity('搜索引擎','搜索') AS utf8, trig.similarity('','') AS empty, trig.similarity(NULL::text,'ocean') IS NULL AS strict_null;
+SELECT trig.similarity('中','中') AS han, trig.similarity('café','caffè') AS accents, trig.similarity('搜索引擎','搜索') AS utf8, trig.similarity('','') AS empty, trig.similarity(NULL::text,'ocean') IS NULL AS strict_null;
 SELECT trig.similarity('cat','cats')=trig.similarity('cats','cat') AS symmetric, trig.similarity('foo_bar','foo bar') AS boundary;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
