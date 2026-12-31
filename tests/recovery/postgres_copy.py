@@ -7,10 +7,13 @@ import signal
 import struct
 import sys
 import tempfile
+from uuid import UUID
 
 import psycopg
 
 from psycopg.pq import ExecStatus
+
+BINARY_HEADER = b"PGCOPY\n\xff\r\n\0" + bytes(8)
 
 
 @contextmanager
@@ -100,8 +103,7 @@ def check_encoding(db):
 
 def check_binary(db):
     # One int4, one NULL, and two arbitrary octets. Both malformed tails follow a valid tuple.
-    header = b"PGCOPY\n\xff\r\n\0" + bytes(8)
-    payload = header + struct.pack("!hiiii2sh", 3, 4, 42, -1, 2, b"\0\xff", -1)
+    payload = BINARY_HEADER + struct.pack("!hiiii2sh", 3, 4, 42, -1, 2, b"\0\xff", -1)
     db.execute("CREATE TEMP TABLE binary_rows (k int, v text, b bytea)")
     load = "COPY BINARY binary_rows FROM STDIN"
     assert send(db, load, payload) == 1
@@ -113,7 +115,7 @@ def check_binary(db):
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
-    encoded = header + struct.pack("!hi1si2sih", 3, 1, b"\xe9", 2, b"\0\xff", -1, -1)
+    encoded = BINARY_HEADER + struct.pack("!hi1si2sih", 3, 1, b"\xe9", 2, b"\0\xff", -1, -1)
     assert send(db, "COPY encoded_rows FROM STDIN (FORMAT binary)", encoded) == 1
     output = "COPY encoded_rows TO STDOUT (FORMAT binary)"
     assert read(db, output, 1) == encoded
@@ -125,6 +127,37 @@ def check_binary(db):
         read(db, output)
     assert db.execute("SELECT 1").fetchone() == (1,)
     db.execute("RESET client_encoding")
+
+
+def check_binary_uuid(db):
+    db.execute("CREATE TEMP TABLE binary_uuids (k uuid PRIMARY KEY, v uuid)")
+    trailer = b"\xff\xff"
+    assert read(db, "COPY binary_uuids TO STDOUT (FORMAT binary)", 0) == BINARY_HEADER + trailer
+    nil = UUID(int=0)
+    maximum = UUID(int=2**128 - 1)
+    value = UUID("00112233-4455-4677-8899-aabbccddeeff")
+    payload = BINARY_HEADER + struct.pack("!hi16si16s", 2, 16, nil.bytes, 16, value.bytes)
+    payload += struct.pack("!hi16si", 2, 16, maximum.bytes, -1) + trailer
+    db.execute("SET client_encoding='LATIN1'")
+    assert send(db, "COPY binary_uuids FROM STDIN (FORMAT binary)", payload[:32], payload[32:]) == 2
+    query = "SELECT k,v FROM binary_uuids ORDER BY k"
+    assert read(db, f"COPY ({query}) TO STDOUT (FORMAT binary)", 2) == payload
+    db.execute("RESET client_encoding")
+    expected = [(nil, value), (maximum, None)]
+    assert db.execute(query).fetchall() == expected
+
+    # PostgreSQL distinguishes short UUIDs, trailing bytes and malformed COPY framing.
+    load = "COPY binary_uuids(k) FROM STDIN (FORMAT binary)"
+    prefix = BINARY_HEADER + struct.pack("!hi16sh", 1, 16, value.bytes, 1)
+    for length, tail, state in (
+        (0, trailer, "08P01"),
+        (15, bytes(15) + trailer, "08P01"),
+        (17, bytes(17) + trailer, "22P03"),
+        (-2, trailer, "22P04"),
+        (16, bytes(15), "22P04"),
+    ):
+        rejected(db, load, prefix + struct.pack("!i", length) + tail, state)
+        assert db.execute(query).fetchall() == expected
 
 
 def check_defaults(db):
@@ -364,6 +397,7 @@ def check_copy_protocol(db):
     check_options(db)
     check_encoding(db)
     check_binary(db)
+    check_binary_uuid(db)
     check_defaults(db)
     check_types(db)
     check_conversion_errors(db)
@@ -443,6 +477,7 @@ def main(binary):
         with server(binary, work, None, work / "log", signal.SIGTERM) as port, connect(port, None) as db:
             exercise(db, root)
             exercise_csv(db)
+            check_binary_uuid(db)
         del os.environ["SEEKDB_COPY_ROOT"]
         with server(binary, work, None, work / "restart", signal.SIGTERM) as port, connect(port, None) as db:
             with fails("42501"):
