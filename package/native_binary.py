@@ -15,6 +15,7 @@ import debug_symbols
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "rust/server/Cargo.toml"
+PLUGIN_ABI = ROOT / "extensions/abi/Cargo.toml"
 REGISTRY_PACKAGE = re.compile(r"registry\+.+#([a-zA-Z0-9_-]+)@([a-zA-Z0-9.+-]+)")
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 
@@ -38,7 +39,10 @@ def build_artifacts(messages, *, require_dist=False):
                 if name in {"cxx", "cxx-build", "cxxbridge-macro", "cxxbridge-flags", "link-cplusplus", "seekdb-rust"}:
                     raise ValueError("C++ dependency in the native server build: " + package_id)
                 packages[(name, version)] = manifest.parent
-            elif ROOT / "rust" not in manifest.parents or manifest.parent.name == "seekdb-rust":
+            # Only the shared ABI belongs to both the server and the extension build.
+            elif manifest != PLUGIN_ABI and (
+                ROOT / "rust" not in manifest.parents or manifest.parent.name == "seekdb-rust"
+            ):
                 raise ValueError("unexpected package in the native server build: " + package_id)
             if manifest == SERVER and record["target"]["name"] == "seekdb" and record["executable"]:
                 profile = record["profile"]
