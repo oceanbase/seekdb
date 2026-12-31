@@ -58,12 +58,15 @@ milestone. Close the goal only when all of the following have evidence.
   input, writes, storage, field access, updates, filters, SQL/JSON and
   JSON_TABLE. Measure index build, maintenance and queries on at least a
   million rows. Record throughput, p95 and p99 latency, peak memory,
-  allocations, index size and write amplification. A reproducible gap of
-  one order of magnitude on a core workload blocks performance acceptance.
-  Compare like-for-like metrics per workload. Investigate and retest latency
-  at least 10 times PostgreSQL's or throughput at most one tenth of its
-  rate. Record smaller gaps for follow-up and prioritize user-visible
-  correctness. Publish the data generator, SQL, build flags and measurements.
+  allocations, index size and write amplification. Target roughly 80% of
+  PostgreSQL 19 performance or better on each core workload. Compare
+  throughput directly. For fixed work, divide PostgreSQL elapsed time
+  by SeekDB elapsed time. A relative speed of 80% corresponds to 1.25
+  times PostgreSQL's elapsed time. Repeat borderline measurements and
+  examine tail latency separately. Profile substantial shortfalls and
+  retest after changes. Keep optimizing where practical. Exceeding
+  PostgreSQL performance is optional. Publish the data generator, SQL,
+  build flags and measurements.
 - [ ] Enforce statement memory limits, cancellation and timeouts during
   traversal, row expansion and index scans. Exercise malformed and extreme
   inputs, error recovery and suspended execution. Check bounded allocations
@@ -634,12 +637,13 @@ on the direction of the change, and both builds remain slower than
 PostgreSQL. The unpadded nested sum improved in both runs and still
 took over four times as long as PostgreSQL in the repeat.
 
-Across the 35 workload and query combinations in the projection CSV,
-the largest median latency ratio was 4.74 times PostgreSQL's and the
-largest P95 ratio was 9.33 times. Both occurred on the unpadded 256-parent
-sum. The repeat measured ratios of 4.39 and 3.83 respectively. These
-samples cover projection and scan latency only. Throughput, concurrency
-and the rest of the performance matrix need separate evidence.
+In the projection CSV, 21 of 35 workload and query combinations reached
+at least 80% of PostgreSQL's speed by median elapsed time. These include
+repeat runs, so the count describes this sample set only. The 4,096-parent
+nested sum reached 36.3%. In the repeat runs the unpadded 256-parent sum
+reached 22.8% and the isolated path range count reached 74.0%. Prioritize
+nested expansion and keep investigating range scans. Track throughput,
+concurrency and the remaining performance matrix separately.
 
 ### SQL/JSON response handling
 
