@@ -84,6 +84,7 @@ pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
 impl RowStore {
+    #[inline]
     fn catalog(&self) -> error::Result<::catalog::DatabaseCatalog<'_>> {
         if let Some(connection) = &self.connection {
             return Ok(connection

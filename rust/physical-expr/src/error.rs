@@ -71,12 +71,14 @@ pub enum Error {
 }
 
 impl From<values::Error> for Error {
+    #[cold]
     fn from(error: values::Error) -> Self {
         FunctionError::from(error).into()
     }
 }
 
 impl From<FunctionError> for Error {
+    #[cold]
     fn from(error: FunctionError) -> Self {
         match error {
             // The SQL execution service retains its detailed diagnostic.
@@ -117,6 +119,8 @@ impl From<FunctionError> for Error {
             FunctionError::InputOutOfRange => Self::InputOutOfRange,
             FunctionError::NegativeSquareRoot => Self::NegativeSquareRoot,
             FunctionError::NegativeSubstringLength => Self::NegativeSubstringLength,
+            FunctionError::Assignment(diagnostic) => Self::Assignment(diagnostic),
+            FunctionError::ValueTooLong => Self::ValueTooLong,
             FunctionError::StringTooLong => Self::StringTooLong,
             FunctionError::NegationOverflow => Self::NegationOverflow,
             FunctionError::NumericFunctionOverflow => Self::NumericFunctionOverflow,

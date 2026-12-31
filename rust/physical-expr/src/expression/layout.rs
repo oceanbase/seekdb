@@ -12,29 +12,100 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind each expression to the consumer of its result, including lazy CASE branches.
+//! Bind root results to consumers. Intermediate slots belong to the compiled program.
 
-use super::{PhysicalExpr, PhysicalExprKind};
-use std::{convert::Infallible, ops::Deref, sync::Arc};
+use super::PhysicalExpr;
+use crate::Error;
+use sql_types::SqlType;
+use std::{ops::Deref, sync::Arc};
+use values::ScalarValue;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResultTarget {
-    /// A special form consumes the return value on the evaluation stack.
+    /// The caller consumes a standalone result.
     Value,
     OutputColumn(usize),
-    FunctionArgument {
-        site: usize,
-        position: usize,
-    },
+    Projection(Arc<ProjectedColumn>),
     Predicate,
+}
+
+/// Aliases and size modifiers may share a payload within one SQL family.
+/// Only NULL fits a destination that requires an explicit conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectionCheck(Option<SqlType>);
+
+impl ProjectionCheck {
+    fn bind(source: &SqlType, target: &SqlType) -> Self {
+        let compatible = source == target
+            || (source.is_integer() && target.is_integer())
+            || (source.is_decimal() && target.is_decimal())
+            || (source.is_binary_string() && target.is_binary_string())
+            || source
+                .text_collation()
+                .is_some_and(|c| target.text_collation() == Some(c));
+        Self(compatible.then(|| target.clone()))
+    }
+
+    #[inline]
+    fn validate(&self, value: &ScalarValue) -> Result<(), Error> {
+        match &self.0 {
+            Some(ty) => Ok(value.validate_type(ty)?),
+            None if value.is_null() => Ok(()),
+            None => Err(Error::TypeMismatch),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectedColumn {
+    pub(crate) index: usize,
+    check: ProjectionCheck,
+}
+
+impl ResultTarget {
+    pub(super) fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Projection(_) => size_of::<ProjectedColumn>() + 2 * size_of::<usize>(),
+            _ => 0,
+        }
+    }
+}
+
+impl PhysicalExpr {
+    /// Constants are validated when the target list is bound.
+    pub fn validate_constant(&self, value: &ScalarValue, target: &SqlType) -> Result<(), Error> {
+        ProjectionCheck::bind(self.result_type(), target).validate(value)
+    }
+
+    /// A computed column needs the check installed by bind_projection.
+    #[inline]
+    pub fn validate_output(&self, value: &ScalarValue) -> Result<(), Error> {
+        match &self.target {
+            ResultTarget::Projection(output) => output.check.validate(value),
+            _ => Err(Error::InvalidProgram),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceLayout {
-    arities: Vec<usize>,
+    pub(crate) width: usize,
 }
 
 impl WorkspaceLayout {
+    /// Bind the check to the output slot so aliases may have different
+    /// result domains while sharing their expression program.
+    pub fn bind_projection(
+        &mut self,
+        expression: Arc<PhysicalExpr>,
+        index: usize,
+        target: &SqlType,
+    ) -> Arc<PhysicalExpr> {
+        let check = ProjectionCheck::bind(expression.result_type(), target);
+        let output = Arc::new(ProjectedColumn { index, check });
+        self.bind(expression, ResultTarget::Projection(output))
+    }
+
     pub fn bind_output(
         &mut self,
         expression: Arc<PhysicalExpr>,
@@ -43,85 +114,27 @@ impl WorkspaceLayout {
         self.bind(expression, ResultTarget::OutputColumn(column))
     }
 
-    fn bind(&mut self, expression: Arc<PhysicalExpr>, target: ResultTarget) -> Arc<PhysicalExpr> {
-        use PhysicalExprKind::*;
-        // A shared expression may have several consumers. Bind each incoming edge
-        // independently while preserving the original lazy projection memo index.
-        let mut expression = Arc::unwrap_or_clone(expression);
-        expression.target = target;
-        let site = self.arities.len();
-        let mut position = 0;
-        // Keep the original site for standalone evaluation and EXPLAIN.
-        // Bound calls use the destination on each of their arguments.
-        let call = match &expression.kind {
-            Call { arguments, .. } => Some(arguments.len()),
-            SqlCall { arguments, .. } | SessionCall { arguments, .. } => Some(arguments.len()),
-            _ => None,
-        };
-        if let Some(arity) = call {
-            self.arities.push(arity);
+    fn bind(
+        &mut self,
+        mut expression: Arc<PhysicalExpr>,
+        target: ResultTarget,
+    ) -> Arc<PhysicalExpr> {
+        // Only the root has a destination outside the program. Output
+        // aliases can share all steps, including jumps and memo indices.
+        self.width = self.width.max(expression.program().scratch_width());
+        if expression.target != target {
+            Arc::make_mut(&mut expression).target = target;
         }
-        expression.kind = match expression.kind {
-            Case {
-                selector,
-                arms,
-                otherwise,
-                text_type,
-            } => Case {
-                selector: selector.map(|mut selector| {
-                    selector.input = self.bind(selector.input, ResultTarget::Value);
-                    selector
-                }),
-                arms: arms
-                    .into_iter()
-                    .map(|(condition, result)| {
-                        (
-                            self.bind(condition, ResultTarget::Value),
-                            self.bind(result, target),
-                        )
-                    })
-                    .collect(),
-                otherwise: otherwise.map(|result| self.bind(result, target)),
-                text_type,
-            },
-            kind => {
-                let result = kind.try_map_children(|child| {
-                    let destination = if call.is_some() {
-                        ResultTarget::FunctionArgument { site, position }
-                    } else {
-                        ResultTarget::Value
-                    };
-                    position += 1;
-                    Ok::<_, Infallible>(self.bind(child, destination))
-                });
-                let Ok(kind) = result;
-                kind
-            }
-        };
-        Arc::new(expression)
+        expression
     }
 
-    /// Groups that run sequentially can reuse each other's argument storage.
     pub fn include(&mut self, other: &Self) {
-        if other.arities.len() > self.arities.len() {
-            self.arities.resize(other.arities.len(), 0);
-        }
-        for (width, arity) in self.arities.iter_mut().zip(&other.arities) {
-            *width = (*width).max(*arity);
-        }
+        self.width = self.width.max(other.width);
     }
 
-    /// Live and allocated bytes of plan metadata. Runtime argument buffers
-    /// belong to each execution and are excluded.
+    /// The slot count is inline. Only the execution allocates scratch space.
     pub fn heap_usage(&self) -> (usize, usize) {
-        (
-            size_of_val(self.arities.as_slice()),
-            self.arities.capacity() * size_of::<usize>(),
-        )
-    }
-
-    pub(crate) fn arities(&self) -> &[usize] {
-        &self.arities
+        (0, 0)
     }
 }
 
@@ -167,8 +180,6 @@ impl ExpressionGroup {
             .push(self.layout.bind(expression, ResultTarget::Predicate));
     }
 
-    /// The source group's argument sites start at zero. Rebind them after the
-    /// existing predicates without changing any already assigned sites.
     pub fn append_predicates(&mut self, other: &mut Self) {
         for predicate in std::mem::take(other) {
             self.push_predicate(predicate);
@@ -206,7 +217,7 @@ impl ExpressionGroup {
         &self.expressions
     }
 
-    /// Rewrites may change call arities or destinations. Bind the rewritten trees again.
+    /// Rewrites may change program width or output destinations.
     pub fn into_expressions(self) -> Vec<Arc<PhysicalExpr>> {
         self.expressions
     }

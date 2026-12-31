@@ -1,0 +1,15 @@
+i	inputs	scoped	depth_sum	total
+1	14	11	18	43
+2	-1	-18	36	60
+3	-18	33	6	81
+4	24	-36	18	87
+5	-34	55	36	144
+6	-51	-54	6	45
+again	shorter
+45	60
+first_value
+7
+second_value
+16
+last_value
+4

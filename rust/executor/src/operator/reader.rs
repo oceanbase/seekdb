@@ -34,6 +34,7 @@ pub use sql_function::ExecutionInterruption as ReadInterruption;
 pub struct ExecContext<'a> {
     execution: physical_expr::ExecControl<'a>,
     workers: WorkerLimit<'a>,
+    periodic_probe: bool,
     pub(crate) sort_target: Option<usize>,
     pub(crate) hash_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
@@ -506,11 +507,24 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
+    #[inline]
     pub fn with_cancellation_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
-        Self { execution: self.execution.with_cancellation_probe(probe), ..self }
+        Self { execution: self.execution.with_cancellation_probe(probe), periodic_probe: false, ..self }
     }
 
-    pub(crate) fn execution(self) -> physical_expr::ExecControl<'a> {
+    /// A rate-limited frontend check can share one poll counter across
+    /// short expressions. Installing a worker stop probe cancels this hint.
+    #[inline]
+    pub fn with_frontend_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
+        Self { periodic_probe: true, ..self.with_cancellation_probe(probe) }
+    }
+
+    pub(crate) fn expression_poll(self) -> Option<physical_expr::InterruptPoll> {
+        self.periodic_probe.then(physical_expr::InterruptPoll::default)
+    }
+
+    #[inline]
+    pub fn execution(self) -> physical_expr::ExecControl<'a> {
         self.execution
     }
 
@@ -569,8 +583,23 @@ impl<'a> ExecContext<'a> {
         self.execution.deadline()
     }
 
-    pub fn check(self) -> Result<(), ReadInterruption> {
+    pub fn check(&self) -> Result<(), ReadInterruption> {
         self.execution.check()
+    }
+
+    /// Only the frontend can share a poll interval. A worker can replace a
+    /// frontend probe while still executing under the same statement.
+    #[inline]
+    pub fn frontend_poll(self, poll: &physical_expr::InterruptPoll) -> Option<&physical_expr::InterruptPoll> {
+        self.periodic_probe.then_some(poll)
+    }
+
+    #[inline]
+    pub fn check_with_poll(&self, poll: Option<&physical_expr::InterruptPoll>) -> Result<(), ReadInterruption> {
+        match poll.filter(|_| self.periodic_probe) {
+            Some(poll) => poll.check(&self.execution),
+            None => self.check(),
+        }
     }
 }
 

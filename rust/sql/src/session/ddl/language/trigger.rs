@@ -67,12 +67,21 @@ impl Session {
                 .resolve(resolver, b"plpgsql")?;
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
+            let env = self.environment(tx, settings);
+            let access = env.access_at(snapshot.clone());
             let host = Invocation {
                 session: self,
                 tx,
                 transactions: None,
                 routine: action.function,
                 records: &self.routine_records,
+                expression_services: statement::ExpressionServices::Local(&access, &Default::default()),
+                expression_context: Default::default(),
+                cache_identity: None,
+                saved_reads: Default::default(),
+                expression_epoch: Default::default(),
+                casts: Default::default(),
+                interrupt_poll: &Default::default(),
                 run: spi::Run {
                     // Every row trigger shares the outer command's deadline.
                     control: self.nested_control(tx, &probe)?,
@@ -84,7 +93,7 @@ impl Session {
                 caller_snapshot: None,
             };
             let name = resolver.function_scan_name(action.function, false)?;
-            let _entry = self.enter_language(handler, &format!("{name}()"));
+            let _entry = self.routine_stack.enter(handler, format!("{name}()").into());
             let result = handler.call(
                 &host,
                 sql_spi::Invocation::Trigger(sql_spi::Trigger {
@@ -106,7 +115,7 @@ impl Session {
                     arguments: &action.arguments,
                     old: call.old.map(visible),
                     new: call.new.map(visible),
-                    types: &Schema(resolver),
+                    types: &Schema::new(resolver),
                 }),
             );
             self.notices.borrow_mut().extend(notices.0);

@@ -1,0 +1,433 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Ordered evaluation of reusable SQL scalars. Jump destinations and
+//! scratch slots are fixed at prepare time. Values never live in the plan.
+
+mod compile;
+
+use super::{
+    comparison::{Choice, RowPair},
+    operation::Operation,
+    Error, EvalContext, Frame, InputValue, Operand, ScalarValue, SqlType,
+};
+use crate::SubjectCast;
+use sql_function::conversion::Coercion;
+use sql_function::array::{Constructor, PartialArray};
+use std::sync::Arc;
+use values::Truth;
+
+enum ComparisonInput {
+    Slot(usize),
+    Leaf(Operand),
+}
+
+impl ComparisonInput {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Slot(_) => 0,
+            Self::Leaf(arg) => arg.retained_bytes(),
+        }
+    }
+}
+
+struct ComparisonTest {
+    input: ComparisonInput,
+    comparison: crate::ordering::BoundComparison,
+}
+
+impl ComparisonTest {
+    #[inline]
+    fn check<'a, V: InputValue<'a>, E>(
+        &'a self,
+        left: usize,
+        slots: &mut [ScalarValue],
+        input: &impl Fn(&'a Operand) -> Result<V, E>,
+        context: &EvalContext<'_>,
+        skip_nulls: bool,
+    ) -> Result<Truth, Error>
+    where
+        Error: From<E>,
+    {
+        let (computed, leaf);
+        let right = match &self.input {
+            ComparisonInput::Slot(index) => {
+                computed = std::mem::replace(&mut slots[*index], ScalarValue::NULL);
+                &computed
+            }
+            ComparisonInput::Leaf(operand) => {
+                leaf = input(operand)?;
+                &*leaf
+            }
+        };
+        let left = &slots[left];
+        if skip_nulls && (left.is_null() || right.is_null()) {
+            return Ok(Truth::Unknown);
+        }
+        self.comparison.test(left, right, context)
+    }
+}
+
+enum Step {
+    Compare {
+        left: usize,
+        output: usize,
+        test: Box<ComparisonTest>,
+    },
+    CastSubject {
+        source: usize,
+        output: usize,
+        ty: SqlType,
+        cast: Arc<SubjectCast>,
+    },
+    NullIf {
+        slot: usize,
+        test: Box<ComparisonTest>,
+    },
+    Truth(usize, SqlType),
+    Membership {
+        slot: usize,
+        table: Arc<sql_function::HashedMembership>,
+        all: bool,
+    },
+    Validate(usize, SqlType),
+    RowPair {
+        slot: usize,
+        pair: Box<RowPair>,
+        target: usize,
+    },
+    Choose {
+        slot: usize,
+        op: Arc<Choice>,
+        input: Box<ComparisonInput>,
+        first: bool,
+    },
+    Text(usize, SqlType, charset::TextCollation),
+    Xor {
+        slot: usize,
+        target: usize,
+    },
+    Fail(Box<Error>),
+    BeginArray(Box<Constructor>),
+    Append(usize),
+    FinishArray(usize),
+    Bound {
+        array: usize,
+        key: usize,
+        target: usize,
+    },
+    Operation {
+        base: usize,
+        count: usize,
+        operation: Box<Operation>,
+    },
+    Recall {
+        slot: usize,
+        memo: usize,
+        target: usize,
+    },
+    Remember {
+        slot: usize,
+        memo: usize,
+    },
+    Load(usize, Operand),
+    Convert(usize, Box<Coercion>),
+    NullTest {
+        slot: usize,
+        ty: SqlType,
+        negated: bool,
+    },
+    Not(usize),
+    TestTruth {
+        slot: usize,
+        expected: values::Truth,
+        negated: bool,
+    },
+    JumpNull {
+        slot: usize,
+        negated: bool,
+        target: usize,
+    },
+    TakeNext(usize),
+    Bool {
+        slot: usize,
+        input: usize,
+        decisive: bool,
+        target: usize,
+    },
+    Check(usize),
+    CheckRecord(usize),
+    Invoke(usize, Arc<sql_function::FunctionInfo>, usize),
+    JumpUnlessTrue {
+        slot: usize,
+        target: usize,
+    },
+    Jump(usize),
+}
+
+pub(crate) struct Steps {
+    code: Box<[Step]>,
+    pub(super) width: usize,
+}
+
+impl Steps {
+    pub(super) fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self.code.as_ref())
+            + self
+                .code
+                .iter()
+                .map(|step| match step {
+                    Step::Load(_, arg) => arg.retained_bytes(),
+                    Step::Invoke(_, function, _) => function.retained_bytes(),
+                    Step::Convert(..) => size_of::<Coercion>(),
+                    Step::Compare { test, .. } | Step::NullIf { test, .. } => {
+                        size_of::<ComparisonTest>() + test.input.retained_bytes()
+                    }
+                    Step::Fail(..) => size_of::<Error>(),
+                    Step::BeginArray(plan) => {
+                        plan.retained_bytes()
+                    }
+                    Step::RowPair { .. } => size_of::<RowPair>(),
+                    Step::Choose { first, input, .. } => {
+                        // Input zero initializes the slot. The first comparison owns the shared plan.
+                        size_of::<ComparisonInput>() + input.retained_bytes()
+                            + if *first { size_of::<Choice>() + 2 * size_of::<usize>() } else { 0 }
+                    }
+                    Step::Operation { operation, .. } => operation.retained_bytes(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+
+    pub(super) fn run<'a, V: InputValue<'a>, E>(
+        &'a self,
+        input: impl Fn(&'a Operand) -> Result<V, E>,
+        context: &EvalContext<'_>,
+        frame: Frame<'_>,
+    ) -> Result<ScalarValue, Error>
+    where
+        Error: From<E>,
+    {
+        let local;
+        let projection = match frame {
+            Frame::Local(0) => None,
+            Frame::Local(count) => {
+                local = super::ProjectionMemo::open(count, context)?;
+                local.as_ref()
+            }
+            Frame::Projection(memo) => Some(memo),
+            Frame::Row(row) => row.memo.as_ref(),
+        }
+        .map(super::ProjectionMemo::cells);
+        let mut arrays = Vec::new();
+        let mut run = |slots: &mut [ScalarValue]| {
+            let mut pc = 0;
+            while let Some(step) = self.code.get(pc) {
+                pc += 1;
+                match step {
+                    Step::Recall { slot, memo, target } => {
+                        if let Some(values) = projection {
+                            let cell = values.get(*memo).ok_or(Error::InvalidRow)?;
+                            if let Some(value) = cell.get() {
+                                slots[*slot] = value.clone();
+                                pc = *target;
+                            }
+                        }
+                    }
+                    Step::Remember { slot, memo } => {
+                        if let Some(values) = projection {
+                            let cell = values.get(*memo).ok_or(Error::InvalidRow)?;
+                            cell.set(slots[*slot].clone())
+                                .map_err(|_| Error::InvalidProgram)?;
+                        }
+                    }
+                    Step::Compare { left, output, test } => {
+                        slots[*output] = test.check(*left, slots, &input, context, false)?.into();
+                    }
+                    Step::CastSubject {
+                        source,
+                        output,
+                        ty,
+                        cast,
+                    } => {
+                        let left = &slots[*source];
+                        slots[*output] = match &cast.function {
+                            Some(function) => {
+                                function.invoke(std::slice::from_ref(left), &context.functions)?
+                            }
+                            None => sql_function::conversion::convert_value(
+                                &context.functions,
+                                left.clone(),
+                                ty,
+                                &cast.target,
+                            )?,
+                        };
+                    }
+                    Step::NullIf { slot, test } => {
+                        // NULL prevents the equality call, never either input.
+                        if test.check(*slot, slots, &input, context, true)? == Truth::True {
+                            slots[*slot] = ScalarValue::NULL;
+                        }
+                    }
+                    Step::Membership { slot, table, all } => {
+                        slots[*slot] = super::comparison::probe(table, &slots[*slot], *all, context)?;
+                    }
+                    Step::Choose { slot, op, input: candidate, .. } => {
+                        match candidate.as_ref() {
+                            ComparisonInput::Slot(i) => {
+                                if op.prefers(&slots[*i], &slots[*slot])? {
+                                    slots[*slot] = std::mem::replace(&mut slots[*i], ScalarValue::NULL);
+                                }
+                            }
+                            ComparisonInput::Leaf(operand) => {
+                                let next = input(operand)?;
+                                if op.prefers(&next, &slots[*slot])? {
+                                    slots[*slot] = next.materialize();
+                                }
+                            }
+                        }
+                    }
+                    Step::Validate(slot, ty) => {
+                        slots[*slot].view(ty)?;
+                    }
+                    Step::RowPair { slot, pair, target } => {
+                        if pair.decisive(&mut slots[*slot..])? {
+                            pc = *target;
+                        }
+                    }
+                    Step::Truth(slot, ty) => slots[*slot] = slots[*slot].view(ty)?.truth()?.into(),
+                    Step::Text(slot, ty, collation) => {
+                        let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
+                        slots[*slot] = sql_function::assignment::text_result(value, ty, Some(*collation))?;
+                    }
+                    Step::Xor { slot, target } => match slots[*slot + 1].truth()? {
+                        Truth::Unknown => {
+                            slots[*slot] = ScalarValue::NULL;
+                            pc = *target;
+                        }
+                        Truth::True => slots[*slot] = slots[*slot].truth()?.negated().into(),
+                        Truth::False => {}
+                    },
+                    Step::Fail(error) => return Err(*error.clone()),
+                    Step::BeginArray(plan) => arrays.push(PartialArray::new(plan)),
+                    Step::Append(slot) => arrays
+                        .last_mut()
+                        .ok_or(Error::InvalidProgram)?
+                        .push(&slots[*slot])?,
+                    Step::FinishArray(slot) => {
+                        slots[*slot] = arrays.pop().ok_or(Error::InvalidProgram)?.finish()?;
+                    }
+                    Step::Bound { array, key, target } => {
+                        if slots[*key].as_i64()?.is_none() {
+                            slots[*array] = ScalarValue::NULL;
+                            pc = *target;
+                        }
+                    }
+                    Step::Operation {
+                        base,
+                        count,
+                        operation,
+                    } => {
+                        slots[*base] =
+                            operation.apply(&mut slots[*base..*base + *count], context)?;
+                    }
+                    Step::Jump(target) => pc = *target,
+                    Step::JumpUnlessTrue { slot, target } => {
+                        if slots[*slot].as_i64()?.unwrap_or(0) == 0 {
+                            pc = *target;
+                        }
+                    }
+                    Step::NullTest { slot, ty, negated } => {
+                        slots[*slot] =
+                            ScalarValue::boolean(slots[*slot].view(ty)?.is_null() ^ negated);
+                    }
+                    Step::TakeNext(slot) => {
+                        slots[*slot] = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
+                    }
+                    Step::JumpNull {
+                        slot,
+                        negated,
+                        target,
+                    } => {
+                        if slots[*slot].is_null() ^ negated {
+                            pc = *target;
+                        }
+                    }
+                    Step::TestTruth {
+                        slot,
+                        expected,
+                        negated,
+                    } => {
+                        let actual = slots[*slot].truth()?;
+                        slots[*slot] = ScalarValue::boolean((actual == *expected) ^ negated);
+                    }
+                    Step::Not(slot) => {
+                        if let Some(value) = slots[*slot].as_i64()? {
+                            slots[*slot] = ScalarValue::boolean(value == 0);
+                        }
+                    }
+                    Step::Bool {
+                        slot,
+                        input,
+                        decisive,
+                        target,
+                    } => match slots[*input].as_i64()? {
+                        Some(value) if (value != 0) == *decisive => {
+                            slots[*slot] = ScalarValue::boolean(*decisive);
+                            pc = *target;
+                        }
+                        None => slots[*slot] = ScalarValue::NULL,
+                        _ => {}
+                    },
+                    Step::Convert(slot, coercion) => {
+                        let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
+                        slots[*slot] = coercion.apply(value, &context.functions, &context.assignment())?;
+                    }
+                    Step::Check(index) => context.check_iteration(*index)?,
+                    Step::CheckRecord(slot) => {
+                        if let Some(bytes) = slots[*slot].as_bytes()? {
+                            crate::record::check_stored(bytes)?;
+                        }
+                    }
+                    Step::Load(slot, operand) => slots[*slot] = input(operand)?.materialize(),
+                    Step::Invoke(slot, function, arity) => {
+                        slots[*slot] =
+                            function.invoke(&slots[*slot..slot + arity], &context.functions)?;
+                    }
+                }
+            }
+            Ok(std::mem::replace(&mut slots[0], ScalarValue::NULL))
+        };
+        // One binary call's worth of scratch fits on the stack. Wider
+        // plans borrow execution-local storage, including on error paths.
+        let width = self.width;
+        let result = if width <= 2 {
+            run(&mut [const { ScalarValue::NULL }; 2])
+        } else {
+            let scratch = match frame {
+                Frame::Row(row) => row.scratch,
+                _ => &context.state.scratch,
+            };
+            scratch.run(width, context, run)
+        };
+        result.map_err(|error| {
+            if matches!(error, Error::StringTooLong | Error::ValueTooLong) {
+                if let Some(report) = arrays.iter().rev().find_map(PartialArray::truncation) {
+                    return Error::Function(report);
+                }
+            }
+            error
+        })
+    }
+}

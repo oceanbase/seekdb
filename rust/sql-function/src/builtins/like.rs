@@ -213,26 +213,22 @@ fn literal_runs(mut input: &[u8], pattern: &[u8]) -> bool {
     true
 }
 
-pub fn match_like(
+fn match_like(
     input: &ScalarValue,
     pattern: &ScalarValue,
-    escape: &ScalarValue,
     binary: bool,
     insensitive: bool,
     collation: Option<Oid>,
 ) -> Result<ScalarValue, Error> {
-    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
-        return Ok(ScalarValue::NULL);
-    };
-    let pattern = normalize(pattern, escape, binary)?;
-    let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    let pattern = pattern.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let input = input.as_bytes()?.ok_or(Error::TypeMismatch)?;
     // Normalization doubles literal backslashes. Only an odd trailing run
     // leaves an escape without a character, independent of the input text.
     if pattern.iter().rev().take_while(|&&c| c == b'\\').count() % 2 != 0 {
         return Err(dangling_escape());
     }
     let mut input = Cow::Borrowed(input);
-    let mut pattern = pattern;
+    let mut pattern = Cow::Borrowed(pattern);
     let unicode = collation == Some(Oid::UNICODE_FAST_COLLATION);
     if insensitive && !binary {
         if unicode {
@@ -256,7 +252,6 @@ pub(crate) fn text_like(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE | NAMEICLIKE | NAMEICNLIKE | BPCHARICLIKE | BPCHARICNLIKE);
     let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE | NAMENLIKE | NAMEICNLIKE | BPCHARNLIKE | BPCHARICNLIKE | BYTEANLIKE);
     let binary = matches!(op, BYTEALIKE | BYTEANLIKE);
-    let escape = ScalarValue::binary(b"\\"[..].into());
-    let result = match_like(call.value(0)?, call.value(1)?, &escape, binary, insensitive, call.input_collation())?;
+    let result = match_like(call.value(0)?, call.value(1)?, binary, insensitive, call.input_collation())?;
     Ok(ScalarValue::boolean((result == ScalarValue::boolean(true)) != negate))
 }

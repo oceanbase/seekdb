@@ -24,6 +24,38 @@ use sql_types::{
 };
 use values::ScalarValue;
 
+pub fn integer_range(
+    services: &dyn crate::ExecutionServices,
+    subtype: Option<Oid>,
+    values: &[ScalarValue],
+) -> Result<ScalarValue, Error> {
+    let (lo, hi, bounds) = match values {
+        [] => return Ok(text("empty".into())),
+        [lo, hi] => (lo, hi, &b"[)"[..]),
+        [lo, hi, flags] => (lo, hi, flags.as_bytes()?.ok_or(Error::InvalidText)?),
+        _ => return Err(Error::InvalidText),
+    };
+    // Query execution can check a domain before constructing even an
+    // empty range. Standalone row programs use the relation's checks.
+    if let Some(domain) = subtype.filter(|id| *id != Oid::INT4) {
+        let function = SessionFunction::DomainInput(domain, None);
+        for value in [lo, hi] {
+            services
+                .session_value(function, std::slice::from_ref(value))
+                .transpose()?;
+        }
+    }
+    let literal =
+        sql_types::postgres::make_integer_range(lo.as_i64()?, hi.as_i64()?, bounds)
+            .map_err(|message| {
+                Error::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    message,
+                )))
+            })?;
+    Ok(text(literal))
+}
+
 pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let Implementation::Session(function) = call.info.implementation else {
         return Err(Error::InvalidProgram);

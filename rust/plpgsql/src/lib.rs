@@ -37,6 +37,7 @@ use sql_spi::{
 };
 use sql_types::{postgres::routines::RoutineLanguage, Oid, SqlType};
 use values::{record, ScalarValue};
+use std::sync::Arc;
 type Resolver<'a> = &'a dyn Types;
 
 fn text(value: impl AsRef<[u8]>) -> ScalarValue {
@@ -44,6 +45,29 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 pub struct Handler;
+
+impl Handler {
+    fn program(&self, call: &Call<'_>) -> error::Result<Arc<Program>> {
+        if let Some(program) = call.cached_program::<Program>(|p| p.types_match(call.types))? {
+            return Ok(program);
+        }
+        let def = &call.definition;
+        let program = Arc::new(compile(call.types, def)?);
+        // A void result has no output layout to resolve. Other pseudo-types
+        // can depend on the actual call. Keep the same input and local type
+        // checks for procedures as for scalar functions.
+        let scalar = |ty: &SqlType| {
+            ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
+        };
+        if program.type_names.is_some()
+            && (def.result.builtin() == Some(Oid::VOID) || scalar(def.result))
+            && def.args.iter().all(scalar)
+        {
+            call.remember_program(&program, program.retained_bytes());
+        }
+        Ok(program)
+    }
+}
 
 fn compile(types: &dyn sql_spi::TypeCatalog, def: &Definition<'_>) -> error::Result<Program> {
     Program::compile_function(
@@ -62,6 +86,16 @@ fn compile(types: &dyn sql_spi::TypeCatalog, def: &Definition<'_>) -> error::Res
 }
 
 impl Language for Handler {
+    fn projection_location(&self, source: &[u8]) -> Option<sql_spi::StatementLocation> {
+        let block = syntax::parse(source).ok()?;
+        let site = block.body.iter().rev().find(|s| !matches!(s.action, syntax::BlockAction::Null))?;
+        if !matches!(site.action, syntax::BlockAction::Return(Some(_))) {
+            return None;
+        }
+        let line = 1 + source.get(..site.offset)?.iter().filter(|&&b| b == b'\n').count();
+        Some(sql_spi::StatementLocation { line, label: "RETURN" })
+    }
+
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
         format!("PL/pgSQL function {signature} line {line} at {label}")
     }
@@ -120,7 +154,7 @@ impl Language for Handler {
 
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
         match input {
-            Invocation::Function(call, set) => Self::function(host, call, set).map(Returned::Value),
+            Invocation::Function(ref call, set) => self.function(host, call, set).map(Returned::Value),
             Invocation::Trigger(call) => trigger::invoke(host, call).map(Returned::Trigger),
         }
     }
@@ -154,30 +188,31 @@ impl syntax::RecordBody {
 
 impl Handler {
     fn function(
+        &self,
         host: &dyn Host,
-        call: Call<'_>,
+        call: &Call<'_>,
         mut set: Option<(Set<'_>, &mut Vec<Row>)>,
     ) -> error::Result<ScalarValue> {
-        let def = call.definition;
-        let resolver = call.types;
+        let program = self.program(call)?;
+        let def = &call.definition;
+        let resolver = host.types();
         let signature = call.signature;
         let outputs = def.outputs;
-        let program = compile(resolver, &def)?;
-        let resolver = host.types();
-        let mut frame = Frame::new(&program, resolver, def.args, call.arguments)?;
-        frame.routine_oid = call.oid;
-        if def.returns_set {
-            let (context, rows) = set.as_mut().ok_or_else(sql_error::unsupported)?;
-            frame.set = Some(exec::SetResult::new(
-                context, rows, resolver, def.result, outputs,
-            )?);
-        }
-        let result = Execution {
-            host,
-            frame,
-            signature,
-        }
-        .run();
+        let result = {
+            let mut exec = Execution {
+                host,
+                frame: Frame::new(&program, resolver, def.args, call.arguments)?,
+                signature,
+            };
+            exec.frame.routine_oid = call.oid;
+            if def.returns_set {
+                let (context, rows) = set.as_mut().ok_or_else(sql_error::unsupported)?;
+                exec.frame.set = Some(exec::SetResult::new(
+                    context, rows, resolver, def.result, outputs,
+                )?);
+            }
+            exec.run()
+        };
         match (result?, def.result.oid()) {
                 _ if def.returns_set => Ok(ScalarValue::NULL),
                 (_, Oid::VOID) => Ok(ScalarValue::binary(Default::default())),
@@ -236,35 +271,63 @@ impl Execution<'_> {
         destination: Destination<'_>,
         locals: Bindings<'_, '_>,
     ) -> error::Result<QueryResult> {
-        let purpose = if matches!(destination, Destination::Expression(_)) {
+        let purpose = if matches!(destination, Destination::Expression(_) | Destination::Subscript) {
             sql_spi::Purpose::Expression
         } else {
             sql_spi::Purpose::Query
         };
         let plan = locals.bind(self.host, |bind| self.host.prepare(source, bind, purpose))?;
+        self.read_plan(source, destination, &*plan)
+    }
+
+    fn read_rows(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        plan: &dyn sql_spi::Plan,
+    ) -> error::Result<sql_spi::Output> {
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {
                 read::check_subscript(self.host.types(), column.1.oid())?;
             }
         }
-        let rows = plan.read(destination.demand()).map_err(|err| {
-            let Destination::Expression(prefix) = destination else {
-                return err;
-            };
-            if !plan.constant() {
-                return err;
-            }
-            exec::annotate(self.host, err, |report| {
-                if report.context.is_none() && report.position.is_none() {
-                    let body = String::from_utf8_lossy(&source[b"SELECT ".len()..]);
-                    report.context = Some(match prefix {
-                        Some(lhs) => format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
-                        None => format!(r#"PL/pgSQL expression "{body}""#),
-                    });
-                }
-            })
-        })?;
+        let rows = plan.read(destination.demand())
+            .map_err(|err| self.read_error(source, destination, plan.constant(), err))?;
         read::check_cardinality(destination, rows.processed)?;
+        Ok(rows)
+    }
+
+    fn read_error(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        constant: bool,
+        err: error::Error,
+    ) -> error::Error {
+        let Destination::Expression(prefix) = destination else {
+            return err;
+        };
+        if !constant {
+            return err;
+        }
+        exec::annotate(self.host, err, |report| {
+            if report.context.is_none() && report.position.is_none() {
+                let body = String::from_utf8_lossy(&source[b"SELECT ".len()..]);
+                report.context = Some(match prefix {
+                    Some(lhs) => format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
+                    None => format!(r#"PL/pgSQL expression "{body}""#),
+                });
+            }
+        })
+    }
+
+    fn read_plan(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        plan: &dyn sql_spi::Plan,
+    ) -> error::Result<QueryResult> {
+        let rows = self.read_rows(source, destination, plan)?;
         let mut row = Datum::query_row(self.host.types(), plan.columns(), rows.first)?;
         if let (Destination::Row(flags), Datum::Row(_, fields)) = (destination, &mut row) {
             if flags.len() != fields.len() {

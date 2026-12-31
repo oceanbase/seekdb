@@ -12,63 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Each active operator owns its argument buffers and its current row's projection memo.
+//! Each operator owns its reusable slot buffer and the current row's projection memo.
 
-use crate::expression::ResultTarget;
 use super::{
-    evaluate::{EvalValue, ProjectionMemo},
+    program::{Frame, InputValue},
+    state::{ProjectionMemo, Scratch},
     Error, EvalContext, ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout,
 };
+use crate::expression::ResultTarget;
 use sql_types::SqlType;
-use std::{cell::RefCell, sync::Arc};
+use std::borrow::Cow;
 use values::{ScalarValue, ScalarValueView, Truth};
-
-/// A standalone expression uses ExpressionState's dynamic argument buffers.
-/// A bound tree already has a frame for each call, owned by its operator.
-#[derive(Clone, Copy)]
-pub(super) enum Evaluation<'a> {
-    Standalone,
-    Projection(&'a ProjectionMemo),
-    Bound(&'a ExpressionWorkspace),
-}
-
-impl<'a> Evaluation<'a> {
-    pub(super) fn memo(self) -> Option<&'a ProjectionMemo> {
-        match self {
-            Self::Standalone => None,
-            Self::Projection(memo) => Some(memo),
-            Self::Bound(workspace) => workspace.memo.as_ref(),
-        }
-    }
-
-    pub(super) fn invoke<'expr>(
-        self,
-        arguments: &'expr [Arc<PhysicalExpr>],
-        evaluate: impl Fn(&'expr Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
-        context: EvalContext<'_>,
-        invoke: impl FnOnce(&[ScalarValue]) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error> {
-        match self {
-            Self::Bound(workspace) => workspace.invoke(arguments, evaluate, context, invoke),
-            _ => invoke(
-                &arguments
-                    .iter()
-                    .map(evaluate)
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-        }
-    }
-}
 
 impl WorkspaceLayout {
     pub fn workspace(&self, memo_slots: usize) -> ExpressionWorkspace {
         ExpressionWorkspace {
-            arguments: self
-                .arities()
-                .iter()
-                .map(|&arity| RefCell::new(vec![ScalarValue::NULL; arity].into_boxed_slice()))
-                .collect(),
-            memo: (memo_slots != 0).then(|| RefCell::new(vec![None; memo_slots])),
+            scratch: Scratch::new(self.width),
+            memo_slots,
         }
     }
 }
@@ -99,10 +59,7 @@ impl ExpressionGroup {
         rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
         self.test(
-            |slot, declaration| {
-                let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                Ok(EvalValue::Shared(value, declaration))
-            },
+            |slot, _| row.get(slot.0).ok_or(Error::MissingInput),
             parameters,
             context,
             workspace,
@@ -114,11 +71,11 @@ impl ExpressionGroup {
         &'a self,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         self.test(
-            |slot, declaration| Ok(EvalValue::Shared(input(slot)?, declaration)),
+            |slot, _| input(slot),
             parameters,
             context,
             workspace,
@@ -130,11 +87,13 @@ impl ExpressionGroup {
         &'a self,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         self.test(
-            |slot, declaration| input(slot, declaration).map(EvalValue::Borrowed),
+            |slot, declaration| {
+                input(slot, declaration).map(|value| Cow::Owned(value.into_owned()))
+            },
             parameters,
             context,
             workspace,
@@ -142,21 +101,21 @@ impl ExpressionGroup {
         )
     }
 
-    fn test<'a>(
+    fn test<'a, V: InputValue<'a>>(
         &'a self,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         workspace: &ExpressionWorkspace,
         mut rejected: impl FnMut(usize),
     ) -> Result<bool, Error> {
-        let _row = workspace.row();
+        let row = workspace.row(&context)?;
         for (position, expression) in self.iter().enumerate() {
-            if expression.target() != ResultTarget::Predicate {
+            if expression.target() != &ResultTarget::Predicate {
                 return Err(Error::InvalidProgram);
             }
             if expression
-                .eval(&input, parameters, context, Evaluation::Bound(workspace))?
+                .execute(&input, parameters, &context, Frame::Row(&row))?
                 .truth()?
                 != Truth::True
             {
@@ -193,13 +152,12 @@ impl ExpressionGroup {
 
 #[derive(Default)]
 pub struct ExpressionWorkspace {
-    // The initialized prefix belongs to one invocation, independent of nullability.
-    arguments: Vec<RefCell<Box<[ScalarValue]>>>,
-    memo: Option<ProjectionMemo>,
+    scratch: Scratch,
+    memo_slots: usize,
 }
 
 impl ExpressionWorkspace {
-    /// VALUES evaluates one row at a time. Reserve each site once for its widest row.
+    /// Sequential VALUES rows share one buffer sized for the widest program.
     pub fn for_groups<'a>(groups: impl Iterator<Item = &'a ExpressionGroup>) -> Self {
         let mut layout = WorkspaceLayout::default();
         for group in groups {
@@ -208,8 +166,12 @@ impl ExpressionWorkspace {
         layout.workspace(0)
     }
 
-    pub fn row(&self) -> ExpressionRow<'_> {
-        ExpressionRow(self)
+    #[inline]
+    pub fn row<'a>(&'a self, context: &EvalContext<'a>) -> Result<ExpressionRow<'a>, Error> {
+        Ok(ExpressionRow {
+            scratch: &self.scratch,
+            memo: ProjectionMemo::open(self.memo_slots, context)?,
+        })
     }
 
     pub fn evaluate_projection_into<'a>(
@@ -217,149 +179,73 @@ impl ExpressionWorkspace {
         expressions: impl Iterator<Item = &'a PhysicalExpr>,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
-        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.project(
-            expressions,
-            |slot, ty| input(slot, ty).map(EvalValue::Borrowed),
-            parameters,
-            context,
-            write,
-        )
-    }
-
-    /// Preserve per-value descriptors such as the fields of an anonymous record array.
-    pub fn evaluate_projection_with_values_into<'a>(
-        &self,
-        expressions: impl Iterator<Item = &'a PhysicalExpr>,
-        input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
-        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        self.project(
-            expressions,
-            |slot, ty| Ok(EvalValue::Shared(input(slot)?, ty)),
-            parameters,
-            context,
-            write,
-        )
-    }
-
-    fn project<'a>(
-        &self,
-        expressions: impl Iterator<Item = &'a PhysicalExpr>,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: EvalContext<'a>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let row = self.row();
+        let row = self.row(&context)?;
         for expression in expressions {
-            let (column, value) = row.output(expression, &input, parameters, context)?;
+            let (column, value) = row.evaluate_output(expression, &input, parameters, &context)?;
             write(column, value)?;
         }
         Ok(())
     }
-
-    pub(super) fn invoke<'a>(
-        &self,
-        arguments: &'a [Arc<PhysicalExpr>],
-        evaluate: impl Fn(&'a Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
-        context: EvalContext<'_>,
-        invoke: impl FnOnce(&[ScalarValue]) -> Result<ScalarValue, Error>,
-    ) -> Result<ScalarValue, Error> {
-        let Some(first) = arguments.first() else {
-            return invoke(&[]);
-        };
-        let ResultTarget::FunctionArgument { site, .. } = first.target() else {
-            return Err(Error::InvalidProgram);
-        };
-        let frame = self.arguments.get(site).ok_or(Error::InvalidProgram)?;
-        let mut written = 0;
-        let result = (|| {
-            for argument in arguments {
-                context.check_iteration(written)?;
-                let ResultTarget::FunctionArgument {
-                    site: owner,
-                    position,
-                } = argument.target()
-                else {
-                    return Err(Error::InvalidProgram);
-                };
-                if owner != site || position != written {
-                    return Err(Error::InvalidProgram);
-                }
-                // Descend with no borrowed frame. A nested call has its own slots.
-                let value = evaluate(argument)?;
-                *frame
-                    .borrow_mut()
-                    .get_mut(position)
-                    .ok_or(Error::InvalidProgram)? = value;
-                written += 1;
-            }
-            invoke(&frame.borrow()[..written])
-        })();
-        frame.borrow_mut()[..written].fill(ScalarValue::NULL);
-        result
-    }
 }
 
 /// Shared expressions are valid only until this input row succeeds or fails.
-pub struct ExpressionRow<'a>(&'a ExpressionWorkspace);
+pub struct ExpressionRow<'a> {
+    pub(super) scratch: &'a Scratch,
+    pub(super) memo: Option<ProjectionMemo<'a>>,
+}
 
 impl ExpressionRow<'_> {
+    #[inline]
     pub fn evaluate_output<'a>(
         &self,
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
-            &|slot, ty| input(slot, ty).map(EvalValue::Borrowed),
+            &|slot, ty| input(slot, ty).map(|value| Cow::Owned(value.into_owned())),
             parameters,
             context,
         )
     }
 
+    /// Borrow the complete value, including descriptors such as record array fields.
+    #[inline]
     pub fn evaluate_output_with_values<'a>(
         &self,
         expression: &'a PhysicalExpr,
         input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
         self.output(
             expression,
-            &|slot, ty| Ok(EvalValue::Shared(input(slot)?, ty)),
+            &|slot, _| input(slot),
             parameters,
             context,
         )
     }
 
-    fn output<'a>(
+    #[inline]
+    fn output<'a, V: InputValue<'a>>(
         &self,
         expression: &'a PhysicalExpr,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {
-        let ResultTarget::OutputColumn(column) = expression.target() else {
-            return Err(Error::InvalidProgram);
+        let column = match expression.target() {
+            ResultTarget::OutputColumn(index) => *index,
+            ResultTarget::Projection(output) => output.index,
+            _ => return Err(Error::InvalidProgram),
         };
         context.check_iteration(column)?;
-        let value = expression.eval(input, parameters, context, Evaluation::Bound(self.0))?;
+        let value = expression.execute(input, parameters, context, Frame::Row(self))?;
         Ok((column, value))
-    }
-}
-
-impl Drop for ExpressionRow<'_> {
-    fn drop(&mut self) {
-        if let Some(memo) = &self.0.memo {
-            memo.borrow_mut().fill(None);
-        }
     }
 }

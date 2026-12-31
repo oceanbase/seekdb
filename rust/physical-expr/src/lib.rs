@@ -16,7 +16,6 @@
 //! Trees carry immutable input and result locations. Each execution supplies
 //! its own context and workspace.
 
-mod assignment;
 mod context;
 mod control;
 mod diagnostic;
@@ -25,22 +24,27 @@ mod evaluate;
 mod expression;
 mod filter_constants;
 mod json_subscript;
+mod ordering;
 mod overflow;
 mod postgres;
+mod prepared;
+mod program;
+pub use prepared::PreparedExpression;
 pub mod record;
 mod state;
 mod subscript;
 pub mod traversal;
 mod workspace;
 
-pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
+pub use sql_function::assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use context::{with_standalone_context, EvalContext, Warning};
-pub use control::ExecControl;
-pub use diagnostic::interruption_diagnostic;
+pub use control::{ExecControl, InterruptPoll};
+pub use diagnostic::{assignment_diagnostic, interruption_diagnostic};
 pub use error::Error;
-pub use evaluate::{matches_filter, SetRows};
+pub use evaluate::matches_filter;
+pub use sql_function::{SetRow, SetRows};
 pub use expression::{
-    CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
+    CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot,
     PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,
     WorkspaceLayout,
 };
@@ -63,25 +67,5 @@ pub fn compare_for_ordering(
     right: ScalarValueView<'_>,
     nulls: NullOrder,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        )
-        .map_err(|_| Error::InvalidText);
-    }
-    if let (
-        ScalarValueView::Text {
-            declaration,
-            bytes: a,
-            ..
-        },
-        ScalarValueView::Text { bytes: b, .. },
-    ) = (left, right)
-    {
-        if let Some(fields) = declaration.record_fields() {
-            return record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
-        }
-    }
-    Ok(left.compare_for_ordering(right, nulls)?)
+    Ok(sql_function::compare_for_ordering(left, right, nulls)?)
 }

@@ -14,7 +14,7 @@
 
 use crate::{Snapshot, Isolation, Key, Value};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
@@ -46,6 +46,7 @@ struct RoleSetting {
 }
 
 impl RoleSetting {
+    #[inline]
     fn get(&self) -> Option<&(u32, Value, bool)> {
         self.local.as_ref().unwrap_or(&self.session).as_ref()
     }
@@ -78,6 +79,15 @@ struct Overrides {
     role: RoleSetting,
 }
 
+/// Login identity and per-connection defaults outlive transaction overrides.
+/// Keep them in one snapshot so a cached plan never needs to copy the map
+/// or compare each key on every call.
+#[derive(Clone)]
+struct LoginSettings {
+    identity: (u32, Value, bool),
+    defaults: BTreeMap<Key, (Source, Value)>,
+}
+
 /// Only modified values are copied, on the first change after a savepoint.
 /// RESET removes an override, so it restores the login value and its source.
 #[derive(Clone)]
@@ -85,9 +95,8 @@ pub struct SessionSettings {
     // PostgreSQL retains the name of a placeholder after its first
     // assignment, even if a rollback removes its value.
     placeholders: Arc<BTreeMap<String, String>>,
-    login: (u32, Value, bool),
+    login: Arc<LoginSettings>,
     inherited: Arc<Snapshot>,
-    defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
     before: Option<Arc<Overrides>>,
     savepoints: Vec<(Vec<u8>, Arc<Overrides>)>,
@@ -96,13 +105,41 @@ pub struct SessionSettings {
     reported: BTreeMap<Key, String>,
 }
 
+/// A prepared plan can depend on session-local parsing and name resolution.
+/// Weak references observe copy-on-write changes without pinning savepoints,
+/// temporary overrides, or the inherited snapshot in a plan cache.
+pub struct PlanSettings {
+    inherited: Weak<Snapshot>,
+    overrides: Weak<Overrides>,
+    login: Weak<LoginSettings>,
+}
+
+impl PlanSettings {
+    #[inline]
+    pub fn matches(&self, current: &SessionSettings) -> bool {
+        self.overrides.as_ptr() == Arc::as_ptr(&current.values)
+            && self.inherited.as_ptr() == Arc::as_ptr(&current.inherited)
+            && self.login.as_ptr() == Arc::as_ptr(&current.login)
+    }
+}
+
 impl SessionSettings {
+    pub fn plan_settings(&self) -> PlanSettings {
+        PlanSettings {
+            inherited: Arc::downgrade(&self.inherited),
+            overrides: Arc::downgrade(&self.values),
+            login: Arc::downgrade(&self.login),
+        }
+    }
+
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             placeholders: Arc::default(),
-            login: (10, Value::Text("root".into()), true),
+            login: Arc::new(LoginSettings {
+                identity: (10, Value::Text("root".into()), true),
+                defaults: BTreeMap::new(),
+            }),
             inherited: global,
-            defaults: BTreeMap::new(),
             values: Arc::default(),
             before: None,
             savepoints: Vec::new(),
@@ -141,11 +178,14 @@ impl SessionSettings {
         assert!(key.session());
         self.report_pending |= key.report();
         if self
+            .login
             .defaults
             .get(&key)
             .is_none_or(|(old, _)| source >= *old)
         {
-            self.defaults.insert(key, (source, value));
+            Arc::make_mut(&mut self.login)
+                .defaults
+                .insert(key, (source, value));
             if key == Key::SearchPath {
                 self.path.take();
             }
@@ -157,7 +197,7 @@ impl SessionSettings {
             global.source(key)
         } else if self.values.local.contains_key(&key) || self.values.session.contains_key(&key) {
             "session"
-        } else if let Some((source, _)) = self.defaults.get(&key) {
+        } else if let Some((source, _)) = self.login.defaults.get(&key) {
             source.name()
         } else {
             self.inherited.source(key)
@@ -165,7 +205,7 @@ impl SessionSettings {
     }
 
     pub fn reset_value(&self, key: Key) -> &Value {
-        self.defaults
+        self.login.defaults
             .get(&key)
             .map(|(_, value)| value)
             .unwrap_or_else(|| self.inherited.effective.get(key))
@@ -174,7 +214,7 @@ impl SessionSettings {
     fn configured(&self, key: Key) -> bool {
         self.values.local.contains_key(&key)
             || self.values.session.contains_key(&key)
-            || self.defaults.contains_key(&key)
+            || self.login.defaults.contains_key(&key)
             || self.inherited.effective.find(key).is_some()
     }
 
@@ -186,7 +226,10 @@ impl SessionSettings {
         };
         match key {
             Key::Role => return self.values.role.get().map(|(_, name, _)| name),
-            Key::SessionAuthorization => return Some(&self.values.authorization.get().unwrap_or(&self.login).1),
+            Key::SessionAuthorization => {
+                let identity = self.values.authorization.get().unwrap_or(&self.login.identity);
+                return Some(&identity.1);
+            }
             Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
             _ => {}
         }
@@ -320,28 +363,34 @@ impl SessionSettings {
     }
 
     pub fn set_login(&mut self, oid: u32, name: String, superuser: bool) {
-        self.login = (oid, Value::Text(name.into()), superuser);
+        Arc::make_mut(&mut self.login).identity = (oid, Value::Text(name.into()), superuser);
         self.report_pending = true;
     }
 
     pub fn can_authorize(&self, oid: u32) -> bool {
-        self.login.2 || self.login.0 == oid
+        self.login.identity.2 || self.login.identity.0 == oid
     }
 
+    #[inline]
     pub fn current_role(&self) -> u32 {
         self.values.role.get().map_or_else(|| self.session_role(), |(oid, _, _)| *oid)
     }
 
+    #[inline]
     pub fn session_role(&self) -> u32 {
-        self.values.authorization.get().map_or(self.login.0, |(oid, _, _)| *oid)
+        self.values.authorization.get()
+            .map_or(self.login.identity.0, |(oid, _, _)| *oid)
     }
 
     pub fn superuser(&self) -> bool {
-        self.values.role.get().or(self.values.authorization.get()).map_or(self.login.2, |(_, _, flag)| *flag)
+        self.values.role.get()
+            .or(self.values.authorization.get())
+            .map_or(self.login.identity.2, |(_, _, flag)| *flag)
     }
 
     pub fn session_superuser(&self) -> bool {
-        self.values.authorization.get().map_or(self.login.2, |(_, _, flag)| *flag)
+        self.values.authorization.get()
+            .map_or(self.login.identity.2, |(_, _, flag)| *flag)
     }
 
     pub fn session_user(&self) -> &str {

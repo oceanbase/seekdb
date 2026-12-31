@@ -30,6 +30,7 @@ mod sql_body;
 mod restricted;
 mod extension;
 mod language;
+pub(super) use language::{RoutineStack, ScalarPlans, StatementRoutines};
 mod sql_source;
 
 impl Session {

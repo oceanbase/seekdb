@@ -73,18 +73,8 @@ fn returned_row(
             return Err(mismatch().into());
         }
         *dest = field.clone().return_value(resolver, ty.oid())?;
-        if let Some(width) = target.max_chars().filter(|_| !dest.is_null()) {
+        if target.max_chars().is_some() && !dest.is_null() {
             let text = resolver.output(dest, ty.oid())?;
-            if text.chars().skip(width as usize).any(|c| c != ' ') {
-                return Err(Diagnostic::error(
-                    SqlState::STRING_DATA_RIGHT_TRUNCATION,
-                    format!(
-                        "value too long for type {}({width})",
-                        ty.oid().display_name()
-                    ),
-                )
-                .into());
-            }
             *dest = resolver.input(text, ty.oid(), target.typmod())?;
         }
     }

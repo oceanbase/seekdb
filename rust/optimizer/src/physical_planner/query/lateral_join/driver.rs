@@ -39,7 +39,7 @@ pub(in super::super) fn request<C: PlanCatalog>(
     if rows.len() < 2
         || !rows.iter().flatten().all(|e| match e.kind() {
             Kind::Constant(_) => true,
-            Kind::AssignSqlValue { input, .. } => matches!(input.kind(), Kind::Constant(_)),
+            Kind::Assign { input, operation: sql_function::assignment::Assignment::Column(_), .. } => matches!(input.kind(), Kind::Constant(_)),
             _ => false,
         })
     {

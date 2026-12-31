@@ -99,7 +99,7 @@ fn encode(
     }
     let count = i32::try_from(types.len()).map_err(|_| FunctionError::ProgramLimit)?;
     output.extend_from_slice(&count.to_be_bytes());
-    for (value, ty) in values.into_iter().zip(types) {
+    for (value, ty) in values.into_iter().zip(types.iter()) {
         output.extend_from_slice(&ty.oid().0.to_be_bytes());
         let offset = output.len();
         output.extend_from_slice(&(-1i32).to_be_bytes());

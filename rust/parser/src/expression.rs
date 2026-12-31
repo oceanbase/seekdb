@@ -250,7 +250,6 @@ pub struct LikeSyntax<'a> {
     pub pattern: &'a Node,
     pub escape: Option<&'a Node>,
     pub negated: bool,
-    pub binary_pattern: bool,
     pub insensitive: bool,
 }
 
@@ -269,8 +268,6 @@ impl Node {
             escape: like_has_escape(node).then(|| like_escape(node)),
             negated,
             insensitive: matches!(operator, BinaryOperator::ILike | BinaryOperator::NotILike),
-            binary_pattern: pattern.kind == Kind::Cast
-                && type_syntax(cast_target(pattern)).name == TypeName::VarBinary,
         })
     }
 }

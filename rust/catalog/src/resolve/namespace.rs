@@ -30,10 +30,12 @@ pub struct SearchPath<'a> {
 }
 
 impl<'a> SearchPath<'a> {
+    #[inline]
     pub fn new(configured: &'a [String], user: &'a str) -> Self {
         Self { configured, user, temporary: None }
     }
 
+    #[inline]
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
         Self { temporary: namespace, ..self }
     }
@@ -100,10 +102,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.path
     }
 
+    #[inline]
     pub fn with_search_path<'a>(self, path: SearchPath<'a>) -> Resolver<'s, 'a> {
         Resolver {
             reader: self.reader,
-            date_style: self.date_style,
             literal_output: self.literal_output,
             projected: self.projected,
             path,

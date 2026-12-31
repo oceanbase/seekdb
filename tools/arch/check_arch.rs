@@ -104,10 +104,10 @@ const CRATES: &[Crate] = &[
     member("charset")
         .used_by(&[
             "catalog", "plan_builder", "ddl", "executor", "optimizer", "parser", "physical_plan", "plpgsql", "sql_spi", "rewrite",
-            "row_format", "row_store", "server", "sql", "sql_function",
+            "row_format", "row_store", "server", "sql",
         ])
         .used_and_exposed_by(&["physical_expr",
-            "binding", "catalog_types", "query", "sql_types", "values",
+            "binding", "catalog_types", "query", "sql_function", "sql_types", "values",
         ]),
     member("variable_types")
         .used_by(&["server"])

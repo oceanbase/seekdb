@@ -40,10 +40,8 @@ pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
     Diagnostic::error(SqlState::QUERY_CANCELED, message)
 }
 
-impl AssignmentDiagnostic {
-    pub fn diagnostic(self) -> Diagnostic {
-        diagnostic(Eval::Assignment(self))
-    }
+pub fn assignment_diagnostic(assignment: AssignmentDiagnostic) -> Diagnostic {
+    diagnostic(Eval::Assignment(assignment))
 }
 
 fn integer_name(width: sql_types::IntegerWidth) -> &'static str {

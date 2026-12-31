@@ -46,6 +46,15 @@ macro_rules! settings {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
+        impl Key {
+            fn canonical(name: &str) -> Option<Self> {
+                match name {
+                    $(concat!(stringify!($name) $(, ".", stringify!($suffix))?) => Some(Self::$key),)+
+                    _ => None,
+                }
+            }
+        }
+
         static CATALOG: &[Definition] = &[$(Definition {
             key: Key::$key,
             description: $description,
@@ -190,6 +199,10 @@ impl Key {
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {
+        // Most internal callers already supply the catalog spelling.
+        if let Some(key) = Self::canonical(std::str::from_utf8(name).ok()?) {
+            return Some(key);
+        }
         CATALOG
             .binary_search_by(|entry| {
                 entry

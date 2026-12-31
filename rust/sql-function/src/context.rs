@@ -78,7 +78,7 @@ pub trait ExecutionServices {
         self.call_set_typed(function, arguments, result)
     }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
-    fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
+    fn composite_types(&self, _oid: Oid) -> Result<std::sync::Arc<[sql_types::SqlType]>, FunctionError> {
         Err(FunctionError::MissingInput)
     }
     fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {
@@ -135,7 +135,7 @@ pub trait ExecutionServices {
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError>;
     fn client_is_blocked_by(&self, client_id: u32, owners: &[u32]) -> Result<bool, FunctionError>;
     fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError>;
-    fn pl_return_context(&self, _oid: Oid) -> Option<String> { None }
+    fn projection_context(&self, _oid: Oid) -> Option<String> { None }
 }
 
 /// Shared statement limit when no session override is available.

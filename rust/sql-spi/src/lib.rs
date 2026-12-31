@@ -16,6 +16,8 @@
 //! A plan belongs to one call. Opening a cursor transfers its execution
 //! to the session. Neither the plan nor a cursor retains the caller's frame.
 mod language;
+mod program;
+pub use program::{Program, ProgramCache};
 mod record;
 mod statement;
 pub use record::RecordLayouts;
@@ -43,12 +45,29 @@ pub enum Setting {
     Text(std::borrow::Cow<'static, str>),
 }
 
+/// A statement's diagnostic location, fixed when the language compiles
+/// the body. The host may copy it while the invocation is active.
+#[derive(Clone, Copy)]
+pub struct StatementLocation {
+    pub line: usize,
+    pub label: &'static str,
+}
+
 pub trait Host: Statements + Cursors + Diagnostics {
     /// Charge a nested operation to the same stack budget as routine calls.
     /// Invoke the callback once on success, restoring the budget on return.
     fn nested(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
     fn types(&self) -> &dyn Types;
     fn check(&self) -> Result<()>;
+
+    /// Poll before publishing a new diagnostic location. A repeated
+    /// statement at the same location still calls check on every visit.
+    fn begin_statement(&self, site: &StatementLocation) -> Result<()> {
+        self.check()?;
+        self.location(site.line, site.label);
+        Ok(())
+    }
+
     fn setting(&self, name: &str) -> Option<Setting>;
     fn assign_element(
         &self,

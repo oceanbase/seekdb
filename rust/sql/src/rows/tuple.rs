@@ -1008,7 +1008,7 @@ pub(super) fn choose(
             }
         }
     }
-    if bitmap && filter.iter().any(|p| matches!(p, Predicate::Like { .. })) {
+    if bitmap && filter.iter().any(|p| like_inputs(p).is_some()) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial) {
@@ -1180,6 +1180,14 @@ pub(super) fn choose(
     Ok(None)
 }
 
+fn like_inputs(predicate: &Predicate) -> Option<&[Expr; 2]> {
+    let Predicate::Truth(expr) = predicate else { return None };
+    match expr.pattern_operator()? {
+        ("~~" | "~~*", inputs) => Some(inputs),
+        _ => None,
+    }
+}
+
 /// A bound on one literal trigram is lossy. Match the entire subject,
 /// including its function and arguments, and leave the LIKE filter intact.
 fn trigram_probe(
@@ -1189,14 +1197,12 @@ fn trigram_probe(
     predicates: &[Predicate],
 ) -> error::Result<Option<(usize, i32)>> {
     for (slot, predicate) in predicates.iter().enumerate() {
-        let Predicate::Like { operands: args @ [subject, pattern, escape], .. } = predicate else {
-            continue;
-        };
-        if query::input_collation(&args[..2]) != Some(collation) { continue; }
-        let text = |value| crate::select::constant_value(value)?.into_bytes().ok();
-        let (Some(pattern), Some(escape)) = (text(pattern), text(escape)) else { continue };
-        let (Ok(pattern), Ok(escape)) = (std::str::from_utf8(&pattern), std::str::from_utf8(&escape)) else { continue };
-        let Some(hash) = row_store::like_trigram(pattern, escape, collation) else { continue };
+        let Some(args @ [subject, pattern]) = like_inputs(predicate) else { continue };
+        if query::input_collation(args) != Some(collation) { continue; }
+        let Some(pattern) = crate::select::constant_value(pattern).and_then(|v| v.into_bytes().ok()) else { continue };
+        let Ok(pattern) = std::str::from_utf8(&pattern) else { continue };
+        // Explicit ESCAPE is already represented by the like_escape function.
+        let Some(hash) = row_store::like_trigram(pattern, "\\", collation) else { continue };
         let matches = match subject {
             Expr::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(CatalogColumnId(index.column)),
             _ if index.column == 0 => resolver.index_keys_match(index.oid, &[], std::slice::from_ref(subject))?,

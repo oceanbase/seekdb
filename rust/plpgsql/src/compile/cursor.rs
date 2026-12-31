@@ -16,7 +16,7 @@ use super::{Compiler, Expression, IntoTarget, Query, Scope};
 use crate::syntax::{CursorAction, CursorArgument, CursorDirection, CursorOpen, CursorRef, CursorSource};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) struct Definition {
     pub parameters: IntoTarget,
@@ -32,7 +32,7 @@ impl Compiler<'_, '_> {
         cursor: crate::syntax::CursorDeclaration,
         mut scope: Scope,
     ) -> error::Result<()> {
-        let label = Some(Rc::from(name));
+        let label = Some(Arc::from(name));
         let mut names = BTreeSet::new();
         let mut parameters = Vec::with_capacity(cursor.parameters.len());
         for param in cursor.parameters {

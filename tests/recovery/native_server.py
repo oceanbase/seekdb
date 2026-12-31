@@ -593,6 +593,19 @@ def run_error_fields(binary, work):
             check_trigger_notices(client)
             with closing(connect(port, password)) as observer:
                 check_trigger_cancellation(client, observer)
+            # A failure after the first successful row can use a projected
+            # routine. Its context must match the interpreter's RETURN site.
+            for prefix, suffix, line in (("#variable_conflict use_variable\n", "", 3),
+                                         ("<<division>> ", " division", 2)):
+                cursor.execute(f"""
+                    CREATE OR REPLACE FUNCTION divide_by(v int) RETURNS int LANGUAGE plpgsql
+                    AS $${prefix}BEGIN\n RETURN 10 / v;\nEND{suffix}$$
+                """)
+                for start in (0, -1):
+                    diag = expect_error(cursor,
+                        f"SELECT sum(divide_by(i)) FROM generate_series({start},1) g(i)", "22012")
+                    assert diag.context == f"PL/pgSQL function divide_by(integer) line {line} at RETURN", diag.context
+            cursor.execute("DROP FUNCTION divide_by(int)")
             expect_error(cursor, "SELECT DATE '2026-02-30' IS NULL", "22008")
             cursor.execute("SELECT TIMESTAMP 'infinity'::text")
             assert cursor.fetchone() == ("infinity",)
@@ -2009,6 +2022,16 @@ def run_prepared_statements(binary, work):
                 results = connection.wait(psycopg.generators.execute(connection.pgconn))
                 assert results[0].ntuples == 2
                 assert [results[0].get_value(i, 0) for i in range(2)] == [b"1", b"2"]
+
+            # Name DISCARD PLANS so parsing it preserves the unnamed statement.
+            connection.execute("SET plan_cache_mode = force_generic_plan")
+            assert pg.prepare(b"clear_plans", b"DISCARD PLANS").status == ExecStatus.COMMAND_OK
+            assert pg.prepare(b"", b"SELECT $1::int + 1").status == ExecStatus.COMMAND_OK
+            assert pg.exec_prepared(b"", [b"1"]).get_value(0, 0) == b"2"
+            assert pg.exec_prepared(b"clear_plans", []).command_status == b"DISCARD PLANS"
+            result = pg.exec_prepared(b"", [b"2"])
+            assert result.status == ExecStatus.TUPLES_OK, result.error_message
+            assert result.get_value(0, 0) == b"3"
 
 
 def run_char_defaults(binary, work):

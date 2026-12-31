@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Named statements outlive transactions. Every execution
-//! binds against the current catalog snapshot and checks the result shape.
+//! Named statements outlive transactions. Validate reusable generic plans
+//! on the current snapshot and check the result shape on every binding.
 pub(super) mod keys;
 mod scan;
+mod scope;
+mod template;
+pub(super) use scope::ReadScope;
 pub(super) use scan::{plan, PlanChoice};
 use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
@@ -24,6 +27,7 @@ use values::ScalarValue;
 
 #[derive(Default)]
 pub(super) struct PlanUsage {
+    read: template::GenericRead,
     generic: AtomicI64,
     custom: AtomicI64,
     custom_cost: AtomicI64,
@@ -163,10 +167,7 @@ impl ExecuteArguments {
         // block. It cannot write through that shared frame via set_config.
         let _restore = (self.requires_transaction || settings.is_some())
             .then(|| Restore(flag, flag.replace(true)));
-        let mut functions = super::functions::Calls::new(session, access);
-        if let Some(settings) = settings {
-            functions = functions.with_settings(settings);
-        }
+        let functions = super::functions::Calls::in_attempt(session, access, settings, None);
         let values = functions.evaluate(|eval| {
             self.programs
                 .iter()
@@ -183,9 +184,13 @@ impl ExecuteArguments {
 impl Session {
     pub fn register_statement(
         &mut self,
-        name: &str,
+        name: Option<&str>,
         statement: Option<Arc<PreparedStatement>>,
     ) -> error::Result<()> {
+        let Some(name) = name else {
+            self.unnamed_statement = statement.as_ref().map(Arc::downgrade).unwrap_or_default();
+            return Ok(());
+        };
         if self.statements.contains_key(name) {
             return Err(Diagnostic::error(
                 SqlState::DUPLICATE_PREPARED_STATEMENT,
@@ -240,7 +245,7 @@ impl Session {
         }
         let sql = name(query)?.to_owned();
         self.register_statement(
-            name(key)?,
+            Some(name(key)?),
             Some(Arc::new(PreparedStatement { sql, metadata, declaration: Some(name(declaration)?.to_owned()) })),
         )
     }

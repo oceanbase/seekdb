@@ -1,0 +1,31 @@
+total
+8
+NULL
+total
+NULL
+total
+total
+8
+NULL
+2
+total
+8
+total
+NULL
+total
+2
+k	total	guarded
+1	8	8
+2	NULL	NULL
+3	NULL	NULL
+4	2	NULL
+total
+skipped	recovered
+NULL	8
+total
+8
+NULL
+first_run	rebound
+33	-12
+with_null	after_null
+NULL	33

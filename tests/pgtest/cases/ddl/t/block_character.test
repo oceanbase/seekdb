@@ -61,4 +61,24 @@ DO $$ DECLARE v character varying(2,3); BEGIN NULL; END$$//
 --error 42601
 DO $$ DECLARE v varchar(2147483648); BEGIN NULL; END$$//
 --delimiter ;
+CREATE TEMP TABLE target_width (id int, v varchar(2), n numeric(4,2));
+--delimiter //
+CREATE FUNCTION width_check() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN ROW(NEW.id, CASE WHEN NEW.id = 1 THEN '雪人 '::varchar ELSE '雪中花'::varchar END, NEW.n);
+END$$//
+--delimiter ;
+CREATE TRIGGER verify_width BEFORE INSERT ON target_width FOR EACH ROW EXECUTE FUNCTION width_check();
+INSERT INTO target_width VALUES (1,'x',2.325);
+--error 22001
+INSERT INTO target_width VALUES (2,'y',3.325);
+DROP TRIGGER verify_width ON target_width;
+INSERT INTO target_width VALUES (3,'雪人 ',1.235);
+--error 22001
+INSERT INTO target_width VALUES (4,'雪人A',1);
+--error 22003
+INSERT INTO target_width VALUES (5,'x',99.999);
+SELECT id,v,n FROM target_width ORDER BY id;
+DROP TABLE target_width;
+DROP FUNCTION width_check();
 --enable_query_log

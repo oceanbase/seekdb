@@ -3,6 +3,8 @@ id	a	cell	missing	short
 2	[3:3][2:2]={{42}}	NULL	NULL	NULL
 a	n
 {{99,2},{NULL,4}}	NULL
+skipped	last_null
+NULL	NULL
 Warnings:
 NOTICE	00000	{{foo,fool},{baz,quux}}
 Warnings:

@@ -111,7 +111,7 @@ impl Calls<'_> {
     }
 
     pub(in crate::session) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
-        json_value(Some(self.access), &self.clock, value, ty)
+        json_value(Some(self.access), self.clock(), value, ty)
     }
 }
 

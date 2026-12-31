@@ -19,6 +19,7 @@ use super::{
     Parameters, ReadPlan, Session,
 };
 use crate::rows::{Access, DeferredChecks};
+use crate::select::ScalarProgram;
 use executor::{ExecContext, QueryBatches};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::routines::Volatility;
@@ -31,15 +32,17 @@ pub(super) struct Run<'a> {
     pub settings: &'a AttemptSettings,
 }
 
-pub(super) struct Spi<'a> {
+// A one-off operation borrows its access. A reusable execution keeps the
+// access in the caller's frame, so individual expressions can borrow it.
+pub(super) struct Spi<'a, A = &'a Access<'a>> {
     session: &'a Session,
-    access: &'a Access<'a>,
+    access: A,
     run: Run<'a>,
     checks: Option<RefCell<DeferredChecks>>,
 }
 
-impl<'a> Spi<'a> {
-    pub fn new(session: &'a Session, access: &'a Access<'a>, run: Run<'a>, writable: bool) -> Self {
+impl<'a, A: std::borrow::Borrow<Access<'a>>> Spi<'a, A> {
+    pub fn new(session: &'a Session, access: A, run: Run<'a>, writable: bool) -> Self {
         Self {
             session,
             access,
@@ -48,15 +51,19 @@ impl<'a> Spi<'a> {
         }
     }
 
+    pub fn access(&self) -> &Access<'a> {
+        self.access.borrow()
+    }
+
+    pub fn calls(&self) -> Calls<'_> {
+        Calls::in_attempt(self.session, self.access(), Some(self.run.settings), self.checks.as_ref())
+    }
+
     pub fn evaluate<T>(
         &self,
         consume: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
-        if let Some(checks) = &self.checks {
-            calls = calls.with_checks(checks);
-        }
-        calls.evaluate(consume)
+        self.calls().evaluate(consume)
     }
 
     pub fn query(
@@ -65,12 +72,15 @@ impl<'a> Spi<'a> {
         parameters: &[ScalarValue],
         consume: impl FnMut(QueryBatches<'_, error::Error>) -> error::Result<()>,
     ) -> error::Result<()> {
-        self.evaluate(|eval| plan.execute(parameters, self.access, self.run.control, eval, consume))
+        self.evaluate(|eval| plan.execute(parameters, self.access(), self.run.control, eval, consume))
     }
 
     pub fn publish(&self, pending: Option<&mut DeferredChecks>) {
-        if let (Some(pending), Some(checks)) = (pending, &self.checks) {
-            pending.append(checks.take());
+        if let Some(checks) = &self.checks {
+            let statement = checks.take();
+            if let Some(pending) = pending {
+                pending.append(statement);
+            }
         }
     }
 }
@@ -120,11 +130,19 @@ pub(super) fn prepare_select(
     super::compile_read(access, query, mode)
 }
 
+#[derive(Default)]
+pub(super) struct Expression {
+    // Constant controls diagnostic context, independently of plan reuse.
+    pub constant: bool,
+    pub immutable: bool,
+    pub simple: bool,
+}
+
 pub(super) enum Purpose<'a> {
-    Query,
+    Query(Option<&'a mut bool>),
     ReturnQuery,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
-    Expression(&'a mut bool),
+    Expression(&'a mut Expression),
 }
 
 /// A cursor may need an extra physical locator column. Expression callers
@@ -176,28 +194,66 @@ pub(super) fn prepare(
     .map_err(|err| parsed.locate(err))?;
     if let Purpose::Cursor(Some(locator)) = purpose {
         *locator = analyzed.cursor_locator()?;
-    } else if let Purpose::Expression(constant) = purpose {
-        // Only a constant can fail during PG's planning-time expression evaluation.
-        *constant = matches!(mode, Parameters::Simple)
-            && analyzed.query.relations.is_empty()
-            && analyzed.query.subqueries.is_empty()
-            && analyzed
-                .query
-                .projection
-                .iter()
-                .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
+    } else if let Purpose::Query(Some(reusable)) = purpose {
+        // Check the original query before the optimizer can simplify away
+        // dependencies. The physical plan must also be a single serial scan.
+        let query = &analyzed.query;
+        *reusable = matches!(query.relations.as_slice(), [query::RangeTableEntry::Table(table)]
+            if table.sampling.is_none() && table.snapshot.is_none() && table.partitions.is_none())
+            && query.subqueries.is_empty() && query.common_tables.is_empty()
+            && query.lock.is_none() && query.set.is_none() && query.warnings.is_empty()
+            && query.order.is_empty() && query.grouping.is_none() && query.having.is_empty()
+            && query.limit.is_none() && query.named_window_columns.is_empty()
+            && !query.options.calc_found_rows && !query.options.distinct
+            && query.projection.iter().all(|item| item.expression.is_immutable()
+                && !item.expression.contains_set_returning_call()
+                && !item.expression.contains_window() && !item.expression.contains_aggregate())
+            && query.filter.iter().all(query::Predicate::is_immutable)
+            && query.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER);
+    } else if let Purpose::Expression(expression) = purpose {
+        // Check before optimization can fold a subquery or prune a relation.
+        let query = &analyzed.query;
+        let standalone = query.relations.is_empty() && query.subqueries.is_empty();
+        expression.immutable = standalone && query.projection.iter()
+            .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
+        expression.constant = expression.immutable && matches!(mode, Parameters::Simple);
+        // Only a plain, single-target SELECT can use the scalar executor.
+        // A simplified physical plan cannot prove that the original query
+        // did not have its own execution or visibility requirements.
+        expression.simple = standalone
+            && query.warnings.is_empty()
+            && query.projection.len() == 1
+            && query.filter.is_empty()
+            && query.grouping.is_none()
+            && query.having.is_empty()
+            && query.order.is_empty()
+            && query.limit.is_none()
+            && query.lock.is_none()
+            && query.common_tables.is_empty()
+            && query.set.is_none()
+            && query.named_window_columns.is_empty()
+            && !query.options.distinct
+            && !query.options.calc_found_rows
+            && !query.options.values_list
+            && !query.projection[0].expression.contains_window()
+            && !query.projection[0].expression.contains_aggregate()
+            && !query.projection[0].expression.contains_set_returning_call();
     }
     let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
     Ok(Some(plan))
 }
 
-pub(super) fn assignment(
-    session: &Session,
+pub(super) enum Assignment {
+    Scalar(physical_expr::PreparedExpression),
+    General(std::sync::Arc<physical_expr::PhysicalExpr>),
+}
+
+pub(super) fn prepare_assignment(
     access: &Access<'_>,
     source: catalog::Oid,
     target: catalog::Oid,
-    value: &ScalarValue,
-) -> error::Result<ScalarValue> {
+    allow_scalar: bool,
+) -> error::Result<Assignment> {
     let catalog = binding::state::Binder::simple(access.resolver()?);
     let input = query::Expr::Parameter(query::BoundParameter::Value {
         index: 0,
@@ -205,6 +261,26 @@ pub(super) fn assignment(
     });
     let assigned = binding::assignment_expression(&catalog, input, target.sql_type())?;
     let program = plan_builder::build_row_assignment(&assigned, &[], target.sql_type())?;
+    // A user cast needs its own authorization and error context even if
+    // its SQL function can be inlined into an immutable expression.
+    if allow_scalar && !assigned.exceeds_volatility(Volatility::Immutable)
+        && assigned.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER)
+    {
+        if let Some(ScalarProgram::Builtins(plan)) =
+            crate::select::prepare_scalar(&program, &[Some(source.sql_type())], 0, &[])
+        {
+            return Ok(Assignment::Scalar(plan));
+        }
+    }
+    Ok(Assignment::General(program))
+}
+
+pub(super) fn run_assignment(
+    session: &Session,
+    access: &Access<'_>,
+    program: &physical_expr::PhysicalExpr,
+    value: &ScalarValue,
+) -> error::Result<ScalarValue> {
     let functions = Calls::new(session, access);
     let result = functions.evaluate(|ctx| {
         Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)

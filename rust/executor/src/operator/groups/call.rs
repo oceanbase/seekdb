@@ -19,10 +19,15 @@ use crate::operator::memory::Reservation;
 use physical_plan::AggregateCall;
 use sql_function::{AggregateState, FunctionContext};
 
-#[derive(Clone, Default)]
-pub(super) struct Accumulator(Option<AggregateState>);
+#[derive(Clone)]
+pub(super) struct Accumulator(AggregateState);
 
 impl Accumulator {
+    pub(super) fn new(call: &AggregateCall) -> Self {
+        Self(call.function().initial.clone())
+    }
+
+    #[inline]
     pub(super) fn advance(
         &mut self,
         call: &AggregateCall,
@@ -30,36 +35,34 @@ impl Accumulator {
         context: &FunctionContext<'_>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        // A heap-backed initial value belongs to the plan. Only a state
-        // saved by an earlier advance has charged this group.
-        let (previous, charged) = match self.0.take() {
-            Some(state) => {
-                let bytes = state.retained_bytes();
-                (state, bytes)
-            }
-            None => (call.function().initial.clone(), 0),
-        };
         let mut inputs = call
             .inputs()
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
         let first = inputs.next().transpose()?;
         let second = inputs.next().transpose()?;
-        let next = call
+        let before = self.0.retained_bytes();
+        let result = call
             .function()
-            .advance_inputs(previous, first, second, Some(context))
-            .map_err(Error::from)?;
-        let retained = next.retained_bytes();
-        if retained > charged {
-            memory.grow(retained - charged)?;
-        } else {
-            memory.release(charged - retained);
+            .advance_inputs(&mut self.0, first, second, context)
+            .map_err(|error| GroupError::Scalar(error.into()))
+            .and_then(|()| {
+                let after = self.0.retained_bytes();
+                if after > before {
+                    memory.grow(after - before)?;
+                } else {
+                    memory.release(before - after);
+                }
+                Ok(())
+            });
+        if result.is_err() {
+            // Discard any partially updated state and its original charge.
+            self.0 = AggregateState::Empty;
+            memory.release(before);
         }
-        self.0 = Some(next);
-        Ok(())
+        result
     }
 
     pub(super) fn finish(self, call: &AggregateCall) -> Result<ScalarValue, Error> {
-        let state = self.0.unwrap_or_else(|| call.function().initial.clone());
-        Ok(call.function().finish(state)?)
+        Ok(call.function().finish(self.0)?)
     }
 }

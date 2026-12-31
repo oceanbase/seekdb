@@ -1,0 +1,39 @@
+--disable_query_log
+--delimiter //
+-- A program can outlive its arguments and its last successful assignment.
+CREATE FUNCTION frame_value(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x smallint; result int;
+BEGIN
+  IF n = 0 THEN RETURN coalesce(x, -50); END IF;
+  x := n * 1000;
+  result := CASE WHEN x = 3000 THEN 77 ELSE 96000 / (x - 3000) END;
+  RETURN result;
+END $$//
+-- Bind the same body at several depths. Retain the caller's value across
+-- a nested call and initialize the inner block on each visit.
+CREATE FUNCTION frame_walk(n int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE total int := 0;
+BEGIN
+  FOR i IN 1..n LOOP
+    DECLARE saved int := frame_value(i % 5);
+    BEGIN
+      IF i = 2 THEN total := total + frame_walk(1); END IF;
+      total := total + saved;
+    END;
+  END LOOP;
+  RETURN total;
+END $$//
+--delimiter ;
+SELECT i, frame_value(i % 5) AS direct,
+       coalesce(frame_value(nullif(i, 2)), -99) AS nullable,
+       frame_walk(i) AS nested
+  FROM generate_series(1, 5) AS g(i) ORDER BY i;
+-- An error from the expression itself must survive reuse after two successes.
+--error 22003
+SELECT sum(frame_value(CASE WHEN i = 3 THEN 2147483647 ELSE i END))
+  FROM generate_series(1, 3) AS g(i);
+-- A later assignment still checks the target, then the next command starts clean.
+--error 22003
+SELECT sum(frame_value(30 + i)) FROM generate_series(1, 3) AS g(i);
+SELECT frame_walk(5) AS recovered, frame_value(0) AS initial;
+DROP FUNCTION frame_walk(int), frame_value(int);

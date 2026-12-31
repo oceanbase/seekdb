@@ -1,0 +1,9 @@
+i	direct	nested	recursive_call
+1	9	30	20
+2	18	60	50
+3	27	130	90
+4	36	220	140
+recovered	after_error
+108	12
+overflow_handled	after_overflow
+140000	10000

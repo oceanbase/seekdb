@@ -239,6 +239,19 @@ impl Snapshot {
         self.view.catalog_generation()
     }
 
+    /// Retaining this read must not pin history beyond the enclosing read.
+    pub fn retain_shared_read(&self, enclosing: &Self) -> Option<Self> {
+        Some(Self {
+            view: self.view.retain_shared_read(&enclosing.view)?,
+            tablets: self.tablets.clone(),
+        })
+    }
+
+    /// Check a previous read against a fresh snapshot, including the tablet store.
+    pub fn can_share_read_view(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tablets, &other.tablets) && self.view.can_share_read_view(&other.view)
+    }
+
     pub fn changed_by_owner(&self, tablet: TabletId, key: &[u8]) -> Result<bool, TransactionError> {
         self.view.changed_by_owner(tablet, key).map_err(TransactionError::classify)
     }
@@ -648,6 +661,13 @@ impl StorageEngine {
         self.engine
             .live_tablets()
             .map_err(TransactionError::classify)
+    }
+
+    #[inline]
+    pub fn snapshot_catalog_generation(
+        &self, tx: &Transaction, previous: &Snapshot,
+    ) -> Result<Option<u64>, TransactionError> {
+        self.engine.snapshot_catalog_generation(&tx.0, &previous.view).map_err(TransactionError::classify)
     }
 
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {

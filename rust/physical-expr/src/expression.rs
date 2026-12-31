@@ -17,38 +17,13 @@
 use crate::Error;
 use charset::TextCollation;
 use sql_function::FunctionInfo;
-use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, IntegerWidth, Oid, SqlType};
+use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, Oid, SqlType};
 use std::sync::Arc;
 use values::{OverflowPolicy, ScalarValue, Truth};
 
 mod layout;
 pub(crate) use layout::ResultTarget;
 pub use layout::{ExpressionGroup, WorkspaceLayout};
-
-/// Original member offsets allow collision checks with the selected SQL
-/// equality and retain the original expression for plan display.
-#[derive(Debug)]
-pub struct IntegerMembership {
-    pub(crate) equality: Oid,
-    pub(crate) buckets: std::collections::HashMap<i32, Vec<usize>>,
-    pub(crate) null: Option<usize>,
-}
-
-impl IntegerMembership {
-    pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
-        let mut index = Self { equality, buckets: Default::default(), null: None };
-        for (i, member) in members.iter().enumerate() {
-            match member.evaluate(&[]).ok()?.as_i64().ok()? {
-                None => index.null = Some(i),
-                Some(word) => {
-                    let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
-                    index.buckets.entry(hash).or_default().push(i);
-                }
-            }
-        }
-        Some(Arc::new(index))
-    }
-}
 
 /// Control forms reuse the selected comparison without reevaluating the subject.
 #[derive(Clone, Debug)]
@@ -109,14 +84,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Parameter {
         slot: usize,
     },
-    Like {
-        input: T,
-        pattern: T,
-        escape: T,
-        insensitive: bool,
-        binary: bool,
-        collation: Option<Oid>,
-    },
     ArrayComparison {
         input: T,
         array: T,
@@ -126,7 +93,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// The body has its own input slots and projection scope. Only the
     /// arguments are children in the caller's expression tree.
     SqlCall {
-        function: Oid, plpgsql: bool,
+        function: Oid, procedural: bool,
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
@@ -135,7 +102,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     MinMax {
         inputs: Vec<T>,
         greatest: bool,
-        collation: Option<TextCollation>,
     },
     Field {
         input: T,
@@ -157,7 +123,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Call {
         function: Arc<FunctionInfo>,
         arguments: Box<[T]>,
-        site: usize,
         volatility: sql_types::postgres::routines::Volatility,
     },
     /// Only for comparisons without a pg_operator (e.g. NULL-safe equality).
@@ -184,7 +149,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         negated: bool,
     },
     In {
-        index: Option<Arc<IntegerMembership>>,
+        index: Option<Arc<sql_function::HashedMembership>>,
         /// Build PostgreSQL scalar-array inputs before testing membership.
         evaluate_list: bool,
         operator: PreparedComparison,
@@ -202,41 +167,11 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     BinaryCast { input: T },
     /// COLLATE preserves the source type and typmod, changing only its collation.
     Collate { input: T, target: SqlType },
-    AssignFloating {
-        input: T,
-        target: SqlType,
-        overflow: OverflowPolicy,
-    },
-    AssignCharacter {
-        input: T,
-        target: SqlType,
-        overflow: OverflowPolicy,
-    },
-    AssignText {
-        input: T,
-        target: SqlType,
-        overflow: OverflowPolicy,
-    },
-    AssignBinary {
-        input: T,
-        max_bytes: u32,
-        overflow: OverflowPolicy,
-    },
+    Assign { input: T, operation: sql_function::assignment::Assignment, overflow: OverflowPolicy },
     ToBinary(T),
     ConvertCharset {
         input: T,
         target: TextCollation,
-    },
-    CastInteger {
-        input: T,
-        target: IntegerWidth,
-        overflow: OverflowPolicy,
-    },
-    AssignSqlValue { input: T, target: SqlType },
-    AssignDecimal {
-        input: T,
-        target: SqlType,
-        overflow: OverflowPolicy,
     },
     Case {
         selector: Option<CaseSelector<T>>,
@@ -265,14 +200,11 @@ impl<T> PhysicalExprKind<T> {
             Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
             Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
-            Self::Like { input, pattern, escape, binary, collation, insensitive } => PhysicalExprKind::Like {
-                input: map(input)?, pattern: map(pattern)?, escape: map(escape)?, binary, collation, insensitive,
-            },
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
-                function, plpgsql,
+            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, procedural } => PhysicalExprKind::SqlCall {
+                function, procedural,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, assertions, notices,
             },
@@ -281,10 +213,9 @@ impl<T> PhysicalExprKind<T> {
                 function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
             Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
-            Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
+            Self::MinMax { inputs, greatest } => PhysicalExprKind::MinMax {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 greatest,
-                collation,
             },
             Self::Field { input, slot, ty } => PhysicalExprKind::Field {
                 input: map(input)?,
@@ -309,8 +240,8 @@ impl<T> PhysicalExprKind<T> {
                 array: map(array)?, key: map(key)?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
-            Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
-                function, site, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
+            Self::Call { function, arguments, volatility } => PhysicalExprKind::Call {
+                function, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
             },
             Self::NativeCompare(operation, collation, left, right) =>
                 PhysicalExprKind::NativeCompare(operation, collation, map(left)?, map(right)?),
@@ -363,41 +294,11 @@ impl<T> PhysicalExprKind<T> {
             Self::BinaryCast { input } => PhysicalExprKind::BinaryCast { input: map(input)? },
             Self::Convert { input } => PhysicalExprKind::Convert { input: map(input)? },
             Self::Collate { input, target } => PhysicalExprKind::Collate { input: map(input)?, target },
-            Self::AssignFloating { input, target, overflow } => PhysicalExprKind::AssignFloating {
-                input: map(input)?,
-                target,
-                overflow,
-            },
-            Self::AssignCharacter { input, target, overflow } => PhysicalExprKind::AssignCharacter {
-                input: map(input)?,
-                target,
-                overflow,
-            },
-            Self::AssignText { input, target, overflow } => PhysicalExprKind::AssignText {
-                input: map(input)?,
-                target,
-                overflow,
-            },
-            Self::AssignBinary { input, max_bytes, overflow } => PhysicalExprKind::AssignBinary {
-                input: map(input)?,
-                max_bytes,
-                overflow,
+            Self::Assign { input, operation, overflow } => PhysicalExprKind::Assign {
+                input: map(input)?, operation, overflow,
             },
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
             Self::ConvertCharset { input, target } => PhysicalExprKind::ConvertCharset { input: map(input)?, target },
-            Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
-                input: map(input)?,
-                target,
-                overflow,
-            },
-            Self::AssignSqlValue { input, target } => PhysicalExprKind::AssignSqlValue {
-                input: map(input)?, target,
-            },
-            Self::AssignDecimal { input, target, overflow } => PhysicalExprKind::AssignDecimal {
-                input: map(input)?,
-                target,
-                overflow,
-            },
             Self::Case { selector, arms, otherwise, text_type } => PhysicalExprKind::Case {
                 selector: selector.map(|selector| Ok(CaseSelector { input: map(selector.input)?, comparisons: selector.comparisons })).transpose()?,
                 arms: arms.into_iter().map(|(condition, value)| Ok((map(condition)?, map(value)?))).collect::<Result<_, _>>()?,
@@ -415,11 +316,6 @@ impl<T> PhysicalExprKind<T> {
             | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
             Self::Call { arguments, .. } => arguments.iter().for_each(&mut visit),
-            Self::Like { input, pattern, escape, .. } => {
-                visit(input);
-                visit(pattern);
-                visit(escape);
-            }
             Self::Subscript { array, bounds, .. } => {
                 visit(array);
                 for value in bounds { visit(value); }
@@ -450,14 +346,8 @@ impl<T> PhysicalExprKind<T> {
             | Self::BinaryCast { input }
             | Self::Convert { input }
             | Self::Collate { input, .. }
-            | Self::AssignFloating { input, .. }
-            | Self::AssignCharacter { input, .. }
-            | Self::AssignText { input, .. }
-            | Self::AssignBinary { input, .. }
-            | Self::ConvertCharset { input, .. }
-            | Self::CastInteger { input, .. }
-            | Self::AssignSqlValue { input, .. }
-            | Self::AssignDecimal { input, .. } => {
+            | Self::Assign { input, .. }
+            | Self::ConvertCharset { input, .. } => {
                 visit(input);
             }
             Self::Between { input, lower, upper, .. } => {
@@ -489,60 +379,30 @@ impl<T> PhysicalExprKind<T> {
     }
 
     pub fn assignment(input: T, target: &SqlType, overflow: OverflowPolicy) -> Option<Self> {
-        Some(match target.oid() {
-            Oid::INT2 | Oid::INT4 | Oid::INT8 => Self::CastInteger {
-                input,
-                target: target.integer_width()?,
-                overflow,
-            },
-            Oid::NUMERIC => {
-                Self::AssignDecimal {
-                    input,
-                    target: target.clone(),
-                    overflow,
-                }
-            }
-            Oid::FLOAT4 | Oid::FLOAT8 => Self::AssignFloating {
-                input,
-                target: target.clone(),
-                overflow,
-            },
-            Oid::BPCHAR | Oid::VARCHAR if target.max_chars().is_some() => Self::AssignCharacter {
-                input,
-                target: target.clone(),
-                overflow,
-            },
-            Oid::TEXT if target.is_text_lob() => Self::AssignText {
-                input,
-                target: target.clone(),
-                overflow,
-            },
-            Oid::BYTEA if let Some(max_bytes) = target.max_bytes() => Self::AssignBinary {
-                input,
-                max_bytes,
-                overflow,
-            },
-            Oid::BOOL | Oid::OID | Oid::REGPROC | Oid::REGTYPE | Oid::BYTEA => {
-                Self::AssignSqlValue {
-                    input,
-                    target: target.clone(),
-                }
-            }
-            _ if target.is_text() => Self::AssignSqlValue {
-                input,
-                target: target.clone(),
-            },
-            _ => return None,
+        Some(Self::Assign {
+            input,
+            operation: sql_function::assignment::Assignment::bind(target)?,
+            overflow,
         })
+    }
+
+    pub fn column_assignment(input: T, target: &SqlType) -> Self {
+        use sql_function::assignment::{Assignment, Column};
+        Self::Assign {
+            input,
+            operation: Assignment::Column(Column::bind(target)),
+            overflow: OverflowPolicy::Error,
+        }
     }
 }
 
 pub(crate) const MAX_DEPTH: usize = 64;
-const MAX_EVALUATION_NODES: usize = 65_536;
+pub(super) const MAX_EVALUATION_NODES: usize = 65_536;
 
 /// An immutable executable expression. Each child is independently owned.
 #[derive(Clone, Debug)]
 pub struct PhysicalExpr {
+    compiled: crate::program::Compiled,
     kind: PhysicalExprKind,
     result_type: SqlType,
     projection_slot: Option<usize>,
@@ -561,7 +421,9 @@ impl PhysicalExpr {
 
     /// The memo slot does not affect the validated tree shape.
     pub fn with_memo_slot(mut self: Arc<Self>, slot: usize) -> Arc<Self> {
-        Arc::make_mut(&mut self).projection_slot = Some(slot);
+        let node = Arc::make_mut(&mut self);
+        node.compiled = Default::default();
+        node.projection_slot = Some(slot);
         self
     }
 
@@ -581,6 +443,9 @@ impl PhysicalExpr {
         result_type: SqlType,
         projection_slot: Option<usize>,
     ) -> Result<Arc<Self>, Error> {
+        if matches!(&kind, PhysicalExprKind::MinMax { inputs, .. } if inputs.is_empty()) {
+            return Err(Error::InvalidProgram);
+        }
         let mut depth = 1;
         let mut size = 1usize;
         kind.visit_children(|child| {
@@ -594,19 +459,29 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
+        Ok(Arc::new(Self { compiled: Default::default(), kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
     }
 
     pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { compiled: Default::default(), kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
     }
 
     pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { compiled: Default::default(), kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
     }
 
     pub fn result_type(&self) -> &SqlType {
         &self.result_type
+    }
+
+    /// Resolve the immutable program before charging a retained plan.
+    /// This does not read input values or invoke SQL functions.
+    pub fn prepare_program(&self) {
+        self.program();
+    }
+
+    pub(super) fn program(&self) -> &Arc<crate::program::Program> {
+        self.compiled.get(self)
     }
 
     /// Charge the tree and retained literal buffers to its cache entry.
@@ -619,9 +494,13 @@ impl PhysicalExpr {
     /// the owner has already accounted for it through another reference.
     pub fn retained_bytes_if(&self, include: &mut impl FnMut(&Self) -> bool) -> usize {
         if !include(self) { return 0; }
-        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>()
+            + self.compiled.retained_bytes() + self.target.retained_bytes();
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
+        }
+        if let PhysicalExprKind::In { index: Some(index), .. } = &self.kind {
+            bytes += index.retained_bytes();
         }
         if let PhysicalExprKind::SqlCall { body, assertions, notices, .. } = &self.kind {
             bytes += assertions.capacity() * size_of::<FunctionAssertion>();
@@ -649,6 +528,19 @@ impl PhysicalExpr {
         bytes
     }
 
+    /// Inspect one expression scope, stopping at the first rejected node.
+    /// A called SQL function's body has its own independent input contract.
+    pub fn all_nodes(&self, accepts: &impl Fn(&Self) -> bool) -> bool {
+        if !accepts(self) {
+            return false;
+        }
+        let mut valid = true;
+        self.kind.visit_children(|child| {
+            valid = valid && child.all_nodes(accepts);
+        });
+        valid
+    }
+
     pub fn visit_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
         if let Some(slot) = self.input_slot() { visit(slot); }
         self.kind.visit_children(|child| child.visit_inputs(visit));
@@ -666,8 +558,8 @@ impl PhysicalExpr {
         self.projection_slot
     }
 
-    pub(crate) fn target(&self) -> ResultTarget {
-        self.target
+    pub(crate) fn target(&self) -> &ResultTarget {
+        &self.target
     }
 
     pub fn input_slot(&self) -> Option<InputSlot> {

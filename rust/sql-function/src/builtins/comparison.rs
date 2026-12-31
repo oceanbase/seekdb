@@ -15,7 +15,84 @@
 use crate::{FunctionCall, FunctionError};
 use charset::TextCollation;
 use sql_types::{postgres::Comparison, Oid};
-use values::ScalarValue;
+use std::cmp::Ordering;
+use values::{Decimal, NullOrder, ScalarValue, ScalarValueView};
+
+fn jsonb_bytes(value: ScalarValueView<'_>) -> Option<&[u8]> {
+    match value {
+        ScalarValueView::Text {
+            bytes, declaration, ..
+        }
+        | ScalarValueView::Binary {
+            bytes, declaration, ..
+        } if declaration.oid() == Oid::JSONB => Some(bytes),
+        _ => None,
+    }
+}
+
+// Compare the JSON values, not their serialized byte strings.
+fn jsonb_order(
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+) -> Result<Option<Ordering>, FunctionError> {
+    let (Some(a), Some(b)) = (jsonb_bytes(left), jsonb_bytes(right)) else {
+        return Ok(None);
+    };
+    json::postgres::compare(
+        charset::decode_utf8(a).map_err(|_| FunctionError::InvalidText)?,
+        charset::decode_utf8(b).map_err(|_| FunctionError::InvalidText)?,
+    )
+    .map(Some)
+    .map_err(|_| FunctionError::InvalidText)
+}
+
+/// Sort keys are already coerced. Preserve the requested position of NULLs.
+pub fn compare_for_ordering(
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+    nulls: NullOrder,
+) -> Result<Ordering, FunctionError> {
+    if let (
+        ScalarValueView::Text {
+            declaration,
+            bytes: a,
+            ..
+        },
+        ScalarValueView::Text { bytes: b, .. },
+    ) = (left, right)
+    {
+        if let Some(fields) = declaration.record_fields() {
+            return crate::record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
+        }
+    }
+    match jsonb_order(left, right)? {
+        Some(order) => Ok(order),
+        None => Ok(left.compare_for_ordering(right, nulls)?),
+    }
+}
+
+/// Resolve comparisons requiring SQL numeric promotion or JSONB ordering.
+/// None leaves ordinary scalar and collated text comparisons to the caller.
+pub fn compare_promoted(
+    left: ScalarValueView<'_>,
+    right: ScalarValueView<'_>,
+) -> Result<Option<Ordering>, FunctionError> {
+    use ScalarValueView::{Decimal as DecimalValue, Float32, Float64, Signed};
+    let order = match (left, right) {
+        (Float32 { .. } | Float64 { .. }, _) | (_, Float32 { .. } | Float64 { .. }) => {
+            ScalarValueView::float64(left.to_double()?)
+                .compare(ScalarValueView::float64(right.to_double()?))?
+        }
+        (Signed { value, .. }, DecimalValue { value: decimal, .. }) => {
+            Decimal::from_integer(i128::from(value)).compare(decimal)
+        }
+        (DecimalValue { value: decimal, .. }, Signed { value, .. }) => {
+            decimal.compare(&Decimal::from_integer(i128::from(value)))
+        }
+        _ => return jsonb_order(left, right),
+    };
+    Ok(Some(order))
+}
 
 fn field_image(bytes: Vec<u8>, ty: &sql_types::SqlType) -> Result<Vec<u8>, FunctionError> {
     if ty.is_composite() || ty.record_fields().is_some() || ty.oid() == Oid::RECORD {
@@ -176,9 +253,7 @@ pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
     let left = call.view(0)?;
     let right = call.view(1)?;
-    if call.argument_type(0)?.oid() == Oid::JSONB && call.argument_type(1)?.oid() == Oid::JSONB {
-        let order = json::postgres::compare(&call.text(0)?, &call.text(1)?)
-            .map_err(|_| FunctionError::InvalidText)?;
+    if let Some(order) = jsonb_order(left, right)? {
         return Ok(ScalarValue::boolean(operation.test(order)));
     }
     let a = call.argument_type(0)?.oid();

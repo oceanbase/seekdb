@@ -421,7 +421,7 @@ impl Session {
         let mut offered = None;
         if let Some(handler) = handler {
             handler.validate(sql_spi::Validation::Function {
-                types: &super::language::Schema(resolver),
+                types: &super::language::Schema::new(resolver),
                 definition: sql_spi::Definition {
                     name: name.table, source: body.source, names, args, result,
                     returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,

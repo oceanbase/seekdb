@@ -34,6 +34,10 @@ pub(in crate::session) struct PlanChoice {
 }
 
 impl PlanChoice {
+    pub(in crate::session) fn reused(metadata: &PreparedMetadata) -> Self {
+        Self { usage: metadata.usage.clone(), generic: true, cost: None }
+    }
+
     pub(in crate::session) fn record(&self) {
         if let Some(cost) = self.cost {
             self.usage.record_cost(cost);

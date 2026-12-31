@@ -60,7 +60,7 @@ impl TraversalKey {
         let entry = crate::type_output(&self.entry(row, None)?, Oid::RECORD)?;
         let mut repeated = false;
         for item in &path {
-            if record::field_order(item.as_bytes(), entry.as_bytes(), self.fields.iter())?.is_eq() {
+            if sql_function::record::field_order(item.as_bytes(), entry.as_bytes(), self.fields.iter())?.is_eq() {
                 repeated = true;
                 break;
             }

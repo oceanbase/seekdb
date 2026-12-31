@@ -75,6 +75,7 @@ impl Session {
             || resolver.has_role_id(session, target, "SET")?)
     }
 
+    #[inline]
     pub(super) fn execution_settings(&self) -> &SessionSettings {
         match self.execution_roles.current.get() {
             None => &self.settings,

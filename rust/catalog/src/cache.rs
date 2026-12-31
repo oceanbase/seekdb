@@ -39,6 +39,12 @@ impl<T: Record> CacheValue for Option<T> {
     }
 }
 
+impl<T: Record> CacheValue for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<T>() + self.iter().map(Record::heap_bytes).sum::<usize>()
+    }
+}
+
 impl CacheValue for Relation {
     const MAX_BYTES: usize = GROUP_BYTES / 2;
 

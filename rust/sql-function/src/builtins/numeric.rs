@@ -533,6 +533,6 @@ pub fn numeric_series(arguments: &[ScalarValue]) -> Result<crate::SetRows, Funct
     // Overflow on the next step necessarily crosses the finite stop value.
     let rows = std::iter::successors(Some(start), move |x| x.add(&step, &ty).ok())
         .take_while(move |x| if descending { x.compare(&end).is_ge() } else { x.compare(&end).is_le() })
-        .map(|x| Ok(vec![ScalarValue::decimal(x)?]));
+        .map(|x| Ok(crate::SetRow::Scalar(ScalarValue::decimal(x)?)));
     Ok(Box::new(rows))
 }

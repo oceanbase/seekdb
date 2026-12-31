@@ -442,8 +442,8 @@ struct SnapshotPins {
 }
 
 impl SnapshotReservations {
-    fn reserve(self: &Arc<Self>, version: u64) -> Arc<SnapshotReservation> {
-        Arc::new(self.reserve_before(version, None).expect("unlimited reservation"))
+    fn reserve(self: &Arc<Self>, version: u64) -> SnapshotReservation {
+        self.reserve_before(version, None).expect("unlimited reservation")
     }
 
     fn reserve_before(
@@ -473,6 +473,7 @@ impl SnapshotReservations {
             version,
             deadline,
             current: AtomicBool::new(false),
+            catalog_generation: 0,
             xids: OnceLock::new(),
         }
     }
@@ -497,6 +498,8 @@ impl SnapshotReservations {
 struct SnapshotReservation {
     xids: OnceLock<Arc<xid::Frontier>>,
     current: AtomicBool,
+    // Valid only while current is true. Published with the shared pin.
+    catalog_generation: u64,
     reservations: Arc<SnapshotReservations>,
     shard: usize,
     version: u64,
@@ -697,9 +700,43 @@ impl Snapshot {
         self.visible_generation(|live| live.generations.get(&slot).copied().unwrap_or(0))
     }
 
+    fn shared_access(&self) -> Option<&Arc<SnapshotAccess>> {
+        if self.statement.is_some() || self.branch.is_some() || self.private_catalog {
+            return None;
+        }
+        match &self.handles {
+            SnapshotHandles::Shared(access) => Some(access),
+            SnapshotHandles::Owned(_) => None,
+        }
+    }
+
+    /// Keep an ordinary shared read only while the enclosing reader already
+    /// pins its history. The two readers may have different private writes.
+    pub fn retain_shared_read(&self, enclosing: &Self) -> Option<Self> {
+        self.shared_access()?;
+        Arc::ptr_eq(&self._reservation, &enclosing._reservation).then(|| self.clone())
+    }
+
+    /// Can a read bound to this snapshot serve a newly acquired snapshot?
+    /// Limit reuse to ordinary reads with shared transaction handles. A
+    /// data-only commit can change the view without changing the catalog.
+    pub fn can_share_read_view(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self._reservation, &other._reservation)
+            && self.view == other.view
+            && matches!(
+                (self.shared_access(), other.shared_access()),
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+            )
+    }
+
     /// Whole plans can depend on several catalog keys, including overloads.
     /// Data-only commits leave the catalog generation unchanged.
     pub fn catalog_generation(&self) -> Option<u64> {
+        // A commit retires current pins before publishing the new
+        // frontier. Past views still check for a newer invalidation.
+        if !self.private_catalog && self._reservation.current.load(Ordering::Acquire) {
+            return Some(self._reservation.catalog_generation);
+        }
         self.visible_generation(|live| live.last_invalidation)
     }
 
@@ -1274,7 +1311,7 @@ impl Statement {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ReadView {
     pub version: u64,
     pub transaction: Option<OwnWrites>,
@@ -1289,7 +1326,7 @@ impl ReadView {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct OwnWrites {
     pub tx: TxId,
     pub sequence: u64,
@@ -2520,7 +2557,7 @@ impl Reader {
         let pin = if view.version == state.latest_version {
             self.current_pin(state)
         } else {
-            self.snapshots.reserve(view.version)
+            Arc::new(self.snapshots.reserve(view.version))
         };
         self.pinned_snapshot(view, transaction, pin)
     }
@@ -3904,56 +3941,85 @@ impl Engine {
         Ok(true)
     }
 
+    fn read_operation<'a>(&self, tx: &'a Transaction) -> Result<MutexGuard<'a, TransactionOperation>> {
+        self.reader.check_owner(&tx.owner)?;
+        let mut operation = tx.operation.state.lock().unwrap();
+        match &*operation {
+            TransactionOperation::Idle | TransactionOperation::Unmodified(_) => {
+                self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
+            }
+            TransactionOperation::InstallingEffects => return Err(Error::EffectsPending),
+            TransactionOperation::Committing => return Err(Error::Finished),
+            TransactionOperation::RollbackRequired => return Err(TxFailure::RollbackRequired.into()),
+            TransactionOperation::Parallel(_) => return Err(Error::InvalidStatement),
+        }
+        if let TransactionOperation::Unmodified(Some((_, access))) = &*operation {
+            if access.transaction.as_ref().unwrap().visibility.outcome() != Outcome::Active {
+                return Err(Error::Finished);
+            }
+            if self.reader.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
+        }
+        Ok(operation)
+    }
+
+    /// Recheck the catalog as a new snapshot of this transaction would.
+    /// Only borrow the committed pin from the earlier read. Its owner,
+    /// statement and visibility of private writes can all be different.
+    pub fn snapshot_catalog_generation(
+        &self, tx: &Transaction, previous: &Snapshot,
+    ) -> Result<Option<u64>> {
+        let operation = self.read_operation(tx)?;
+        if let TransactionOperation::Unmodified(Some((reservation, _))) = &*operation {
+            let pin = &previous._reservation;
+            if reservation.as_ptr() == Arc::as_ptr(pin) && pin.current.load(Ordering::Acquire) {
+                return Ok(Some(pin.catalog_generation));
+            }
+        }
+        Ok(self.transaction_snapshot(tx, operation)?.catalog_generation())
+    }
+
     pub fn snapshot(&self, transaction: Option<&Transaction>) -> Result<Snapshot> {
         if let Some(tx) = transaction {
-            self.reader.check_owner(&tx.owner)?;
-            let mut operation = tx.operation.state.lock().unwrap();
-            match &*operation {
-                TransactionOperation::Idle | TransactionOperation::Unmodified(_) => {
-                    self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
-                }
-                TransactionOperation::InstallingEffects => return Err(Error::EffectsPending),
-                TransactionOperation::Committing => return Err(Error::Finished),
-                TransactionOperation::RollbackRequired => return Err(TxFailure::RollbackRequired.into()),
-                TransactionOperation::Parallel(_) => return Err(Error::InvalidStatement),
-            }
-            if let TransactionOperation::Unmodified(Some((reservation, access))) = &*operation {
-                if access.transaction.as_ref().unwrap().visibility.outcome() != Outcome::Active {
-                    return Err(Error::Finished);
-                }
-                if self.reader.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
-                if let Some(pin) = reservation.upgrade().filter(|pin| pin.current.load(Ordering::Acquire)) {
-                    return Ok(Snapshot {
-                        handles: SnapshotHandles::Shared(Arc::clone(access)),
-                        view: ReadView { version: pin.version, transaction: Some(OwnWrites {
-                            tx: tx.id, sequence: 0, view_clock: 0,
-                        }) },
-                        statement: None, branch: None, private_catalog: false, _reservation: pin,
-                    });
-                }
-            }
-            let state = self.reader.state.read().unwrap();
-            state.running()?;
-            self.pin_transaction_snapshot(&state, tx)?;
-            let mut snapshot = self.snapshot_locked(&state, transaction)?;
-            if matches!(*operation, TransactionOperation::Unmodified(_))
-                && tx.isolation == Isolation::ReadCommitted &&
-               snapshot.view.transaction.is_some_and(|own| own.sequence == 0 && own.view_clock == 0) {
-                // The cache holds no history while the transaction is idle. Mutating
-                // operations clear it before they can change the transaction view.
-                let access = match snapshot.handles {
-                    SnapshotHandles::Owned(access) => Arc::new(access),
-                    SnapshotHandles::Shared(access) => access,
-                };
-                snapshot.handles = SnapshotHandles::Shared(Arc::clone(&access));
-                *operation = TransactionOperation::Unmodified(Some((Arc::downgrade(&snapshot._reservation), access)));
-            }
-            Ok(snapshot)
+            self.transaction_snapshot(tx, self.read_operation(tx)?)
         } else {
             let state = self.reader.state.read().unwrap();
             state.running()?;
             self.snapshot_locked(&state, None)
         }
+    }
+
+    fn transaction_snapshot(
+        &self, tx: &Transaction, mut operation: MutexGuard<'_, TransactionOperation>,
+    ) -> Result<Snapshot> {
+        if let TransactionOperation::Unmodified(Some((reservation, access))) = &*operation {
+            if let Some(pin) = reservation.upgrade().filter(|pin| pin.current.load(Ordering::Acquire)) {
+                return Ok(Snapshot {
+                    handles: SnapshotHandles::Shared(Arc::clone(access)),
+                    view: ReadView { version: pin.version, transaction: Some(OwnWrites {
+                        tx: tx.id, sequence: 0, view_clock: 0,
+                    }) },
+                    statement: None, branch: None, private_catalog: false, _reservation: pin,
+                });
+            }
+        }
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        self.pin_transaction_snapshot(&state, tx)?;
+        let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
+        if matches!(*operation, TransactionOperation::Unmodified(_))
+            && tx.isolation == Isolation::ReadCommitted
+            && snapshot.view.transaction.is_some_and(|own| own.sequence == 0 && own.view_clock == 0)
+        {
+            // The cache holds no history while the transaction is idle. Mutating
+            // operations clear it before they can change the transaction view.
+            let access = match snapshot.handles {
+                SnapshotHandles::Owned(access) => Arc::new(access),
+                SnapshotHandles::Shared(access) => access,
+            };
+            snapshot.handles = SnapshotHandles::Shared(Arc::clone(&access));
+            *operation = TransactionOperation::Unmodified(Some((Arc::downgrade(&snapshot._reservation), access)));
+        }
+        Ok(snapshot)
     }
 
     /// Include the durable applied WAL interval after the last commit.
@@ -3994,6 +4060,9 @@ impl Engine {
     /// complete commands. Explicit catalog scans keep the SQL snapshot.
     pub fn invalidate_on_commit(&self, tx: &Transaction, slots: &[u16]) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
+        // Catalog invalidation can precede the first row write. Retire
+        // a shared read before the transaction has a private catalog.
+        let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
         if entry.outcome() != Outcome::Active {
@@ -4782,7 +4851,7 @@ impl Engine {
             {
                 return Err(Error::SnapshotNotYetReadable);
             }
-            Some(self.reader.snapshots.reserve(version))
+            Some(Arc::new(self.reader.snapshots.reserve(version)))
         } else {
             None
         };

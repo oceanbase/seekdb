@@ -33,6 +33,7 @@ impl<'s> Resolver<'s, '_> {
         Ok(collation.collname)
     }
 
+    #[inline]
     pub fn with_literal_output(mut self, format: &'s dyn super::ILiteralOutput) -> Self {
         self.literal_output = Some(format);
         self
@@ -42,9 +43,8 @@ impl<'s> Resolver<'s, '_> {
         self.literal_output.map_or("postgres", |output| output.interval_style())
     }
 
-    pub fn with_date_style(mut self, style: &str) -> Self {
-        self.date_style = super::DateStyle::parse(style);
-        self
+    pub(super) fn date_style(&self) -> super::DateStyle {
+        self.literal_output.map_or(super::DateStyle::Iso, |output| output.date_style())
     }
 
     pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
@@ -1577,23 +1577,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Membership { subject, values, negated, .. } => {
                 format!("({} {}IN ({}))", self.expr(subject)?, not(*negated), self.args(values)?)
             }
-            Like { operands: [left, right, escape], insensitive } => {
-                if self.show_operators && (matches!(escape, Expr::Null)
-                    || matches!(escape, Expr::Literal(l) if l.bytes.as_ref() == b"\\"))
-                {
-                    let cast = if matches!(right, Expr::Literal(l) if matches!(l.form, LiteralForm::Text)) {
-                        "::text"
-                    } else { "" };
-                    let op = if *insensitive { "~~*" } else { "~~" };
-                    return Ok(format!("({} {op} {}{cast})", self.expr(left)?, self.expr(right)?));
-                }
-                let keyword = if *insensitive { "ILIKE" } else { "LIKE" };
-                let mut sql = format!("{} {keyword} {}", self.expr(left)?, self.expr(right)?);
-                if !matches!(escape, Expr::Null) {
-                    sql.push_str(&format!(" ESCAPE {}", self.expr(escape)?));
-                }
-                format!("({sql})")
-            }
             _ => return Err(Error::UnsupportedView),
         })
     }
@@ -1696,6 +1679,21 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn expr(&mut self, e: &'a Expr) -> Result<String> {
+        if let Some((symbol, [left, right])) = e.pattern_operator() {
+            let positive = symbol.trim_start_matches('!');
+            let test = if self.show_operators {
+                let cast = if matches!(right, Expr::Literal(l) if l.form == LiteralForm::Text) {
+                    "::text"
+                } else { "" };
+                format!("({} {positive} {}{cast})", self.expr(left)?, self.expr(right)?)
+            } else {
+                let keyword = if positive == "~~*" { "ILIKE" } else { "LIKE" };
+                format!("({} {keyword} {} ESCAPE '\\')", self.expr(left)?, self.expr(right)?)
+            };
+            return Ok(if !symbol.starts_with('!') { test }
+                else if self.write_params.is_some() { format!("(NOT {test})") }
+                else { format!("NOT ({test})") });
+        }
         Ok(match e {
             Expr::Null => "NULL".into(),
             Expr::Boolean(b) => b.to_string(),
@@ -1998,7 +1996,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
-                            if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {
+                            if let Some(text) = date_literal(self.resolver.date_style(), &literal.bytes) {
                                 return Ok(format!("'{text}'::date"));
                             }
                         }
@@ -2266,7 +2264,7 @@ fn temporal(literal: &query::Literal, resolver: Resolver<'_, '_>) -> Result<Stri
     let zone_at = |seconds| resolver.literal_output.and_then(|output| output.zone_at(seconds))
         .or_else(|| Some((0, "UTC".into())));
     if oid.is_calendar_array() {
-        return values::array::calendar_text(utf8(&literal.bytes)?, oid, resolver.date_style, zone_at)
+        return values::array::calendar_text(utf8(&literal.bytes)?, oid, resolver.date_style(), zone_at)
             .ok_or(Error::InvalidCatalog);
     }
     if matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIME_ARRAY) {
@@ -2275,8 +2273,8 @@ fn temporal(literal: &query::Literal, resolver: Resolver<'_, '_>) -> Result<Stri
     let value = i64::from_le_bytes(literal.bytes.as_ref().try_into().map_err(|_| Error::InvalidCatalog)?);
     if oid == Oid::DATE {
         let day = i32::try_from(value).ok().and_then(DateValue::from_days).ok_or(Error::InvalidCatalog)?;
-        return Ok(day.text(resolver.date_style));
+        return Ok(day.text(resolver.date_style()));
     }
-    values::text_output::timestamp_output(value, oid == Oid::TIMESTAMPTZ, resolver.date_style, zone_at)
+    values::text_output::timestamp_output(value, oid == Oid::TIMESTAMPTZ, resolver.date_style(), zone_at)
         .ok_or(Error::InvalidCatalog)
 }

@@ -41,7 +41,7 @@ pub(super) fn comparison_layout<'a, 'k>(
         if ty.is_composite() {
             let fields = eval.functions.services.composite_types(ty.oid())?;
             let descriptor = sql_types::SqlType::anonymous_record(
-                fields.into_iter().map(|field| (String::new(), field)).collect(),
+                fields.iter().map(|field| (String::new(), field.clone())).collect(),
             ).ok_or(Error::TypeMismatch)?;
             columns.get_or_insert_with(|| layout.columns().to_vec())[key.slot.0].sql_type = descriptor;
         }
@@ -249,7 +249,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
                     key_memory.resize(row_bytes(&values))?;
                     key = Some(values);
                 }
-                group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
+                group.accumulate::<E>(row, expressions, layout, &eval, &mut state_memory)?;
                 buffered += bytes(row);
                 rows.push(pending.next().unwrap());
                 if let Some((budget, _)) = spill.filter(|(_, target)| buffered > *target) {
@@ -459,12 +459,13 @@ impl Group {
         )
     }
 
+    #[inline]
     fn accumulate<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: physical_expr::EvalContext<'_>,
+        eval: &physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
         self.advance_except(row, expressions, layout, eval, memory, &[])
@@ -476,11 +477,13 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: physical_expr::EvalContext<'_>,
+        eval: &physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
         retained: &[bool],
     ) -> Result<(), GroupError> {
-        for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
+        for index in 0..expressions.len().min(self.states.len()) {
+            let expr = &expressions[index];
+            let state = &mut self.states[index];
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
                 AggregateExpr::SharedFinal { .. } => continue,
@@ -526,9 +529,9 @@ impl Group {
                         _ => return Err(Error::InvalidProgram.into()),
                     };
                     if *presorted && *distinct {
-                        acc.advance_distinct(program, row, *slot, *filter, order, layout, eval)?;
+                        acc.advance_distinct(program, row, *slot, *filter, order, layout, *eval)?;
                     } else {
-                        acc.advance(program,row,*slot,*filter,eval)?;
+                        acc.advance(program,row,*slot,*filter,*eval)?;
                     }
                     memory.grow(acc.bytes())?;
                     *state = State::User(acc);
@@ -602,7 +605,7 @@ impl Group {
                         *last = Some(value.clone());
                     }
                     if let State::Json { data, .. } = state {
-                        data.push(expr, row, layout, eval, memory)?;
+                        data.push(expr, row, layout, *eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
@@ -656,7 +659,10 @@ impl Group {
                 }
                 AggregateExpr::Call(call) => {
                     if matches!(state, State::Empty) {
-                        *state = State::Call(call::Accumulator::default());
+                        // The group reserves the state slots. A nonempty seed
+                        // can also own heap storage before the first input.
+                        memory.grow(call.function().initial.retained_bytes())?;
+                        *state = State::Call(call::Accumulator::new(call));
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
                     accumulator.advance(call, row, &eval.functions, memory)?;
@@ -733,7 +739,7 @@ impl Group {
                     let calls = std::slice::from_ref(call.as_ref());
                     let mut group = Group::new(&[], &[], calls)?;
                     buffer.visit(*start, keys, *distinct, *presorted, layout, memory, check, |values, memory| {
-                        group.accumulate(values, calls, tuple, eval, memory)
+                        group.accumulate(values, calls, tuple, &eval, memory)
                     })?;
                     *state = group.states.pop().ok_or(Error::InvalidProgram)?;
                 }
@@ -806,7 +812,7 @@ impl Group {
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
                 let accumulator = match state {
-                    State::Empty => call::Accumulator::default(),
+                    State::Empty => call::Accumulator::new(call),
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };
@@ -1172,7 +1178,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
                     if cursor.is_multiple_of(1024) { check()?; }
                     let values = row.values()?;
                     if !same_group(&group.key, values, &bound[..keys.len()])? { break; }
-                    group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
+                    group.accumulate::<E>(values, exprs, layout, &eval, &mut memory)?;
                     cursor += 1;
                 }
                 out.push(group.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
@@ -1231,10 +1237,10 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
                             let bytes = group.bytes();
                             Ok((group, bytes))
                         })?;
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                        group.accumulate::<E>(&row, exprs, layout, &eval, &mut payload)?;
                     }
                     for group in &mut totals {
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                        group.accumulate::<E>(&row, exprs, layout, &eval, &mut payload)?;
                     }
                 }
             }
@@ -1276,16 +1282,17 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
         while out.len() < max.get() {
             let Some(row) = pending.next() else {
                 check()?;
-                if let Some(batch) = child(max)? {
+                // Finish each input before requesting the next one. In a
+                // plain aggregate a failing transition must precede later
+                // argument errors and volatile effects.
+                let demand = if keys.is_empty() { std::num::NonZeroUsize::MIN } else { max };
+                if let Some(batch) = child(demand)? {
                     pending = batch.into_iter();
                     continue;
                 }
                 end = true;
                 if group.is_none() && keys.is_empty() {
-                    group = Some(Group {
-                        key: Vec::new(),
-                        states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                    });
+                    group = Some(Group::new(&[], keys, exprs)?);
                 }
                 if let Some(last) = group.take() {
                     out.push(last.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
@@ -1306,7 +1313,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 memory.resize(new.bytes())?;
                 group = Some(new);
             }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,eval,&mut memory)?;
+            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&eval,&mut memory)?;
         }
         Ok((!out.is_empty()).then_some(out))
     })

@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE AGGREGATE ordered_step(int) (sfunc=int4pl, stype=int4, initcond='2147483647');
+CREATE SEQUENCE step_counter;
+--error 22003
+SELECT ordered_step(1 / (2-i)) FROM generate_series(1,3) s(i);
+--error 22003
+SELECT ordered_step(nextval('step_counter')::int) FROM generate_series(1,65) s(i);
+SELECT currval('step_counter') AS consumed;
+-- INSERT requests a batch. The first failing transition must stop the projection.
+CREATE TABLE step_output(v int);
+--error 22003
+INSERT INTO step_output
+  SELECT ordered_step(nextval('step_counter')::int) FROM generate_series(1,65) s(i);
+SELECT currval('step_counter') AS after_insert, count(*) AS inserted FROM step_output;
+DROP TABLE step_output;
+SELECT count(*) AS n, sum(i+1) AS total, ordered_step(i) AS seed FROM generate_series(1,0) s(i);
+SELECT sum(i+1) AS total, count(NULLIF(i,5)) AS nonnull FROM generate_series(1,65) s(i);
+SELECT sum(NULLIF(i%3, 0) + i%3 + 1) AS projected FROM generate_series(1,65) s(i);
+SELECT sum(12 / (4-i)) FILTER (WHERE i <> 4) AS guarded FROM generate_series(1,5) s(i);
+SELECT ordered_step(0) AS recovered FROM generate_series(1,3) s(i);
+DROP SEQUENCE step_counter;
+DROP AGGREGATE ordered_step(int);

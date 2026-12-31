@@ -1,0 +1,58 @@
+--disable_query_log
+-- Two sites on the same line must read their own current parameters.
+-- The second pass sees both this invocation's write and a shadowing variable.
+CREATE TABLE site_input(k int PRIMARY KEY, v int);
+INSERT INTO site_input VALUES (1, 3), (2, 7);
+--delimiter //
+CREATE FUNCTION site_reads() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE a int; b int; n int := 0;
+BEGIN
+  FOR i IN 1..2 LOOP
+    SELECT v INTO a FROM site_input WHERE k = i; SELECT v INTO b FROM site_input WHERE k = 3 - i;
+    n := n * 100 + a * 10 + b;
+    DECLARE i int := 1;
+    BEGIN
+      SELECT v INTO a FROM site_input WHERE k = i;
+      n := n * 10 + a;
+    END;
+    UPDATE site_input SET v = v + 1 WHERE k = 1;
+  END LOOP;
+  RETURN n;
+END $$//
+--delimiter ;
+BEGIN;
+SELECT site_reads() AS first_pass;
+ROLLBACK;
+SELECT site_reads() AS after_rollback;
+DROP FUNCTION site_reads();
+DROP TABLE site_input;
+
+CREATE TABLE routine_input(v int);
+INSERT INTO routine_input VALUES (10);
+--delimiter //
+CREATE FUNCTION read_input(i int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE x int;
+BEGIN
+  SELECT v INTO x FROM routine_input;
+  RETURN i + x;
+END $$//
+CREATE FUNCTION add_one(i int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN i + 1;
+END $$//
+--delimiter ;
+SELECT sum(read_input(i)), sum(add_one(i)) FROM generate_series(1, 3) AS g(i);
+BEGIN;
+CREATE TEMP TABLE routine_input(v int);
+INSERT INTO routine_input VALUES (20);
+SELECT sum(read_input(i)), sum(add_one(i)) FROM generate_series(1, 3) AS g(i);
+ROLLBACK;
+SELECT sum(read_input(i)), sum(add_one(i)) FROM generate_series(1, 3) AS g(i);
+CREATE TEMP TABLE routine_input(v int);
+INSERT INTO routine_input VALUES (30);
+SELECT sum(read_input(i)), sum(add_one(i)) FROM generate_series(1, 3) AS g(i);
+DISCARD TEMP;
+SELECT sum(read_input(i)), sum(add_one(i)) FROM generate_series(1, 3) AS g(i);
+DROP FUNCTION read_input(int);
+DROP FUNCTION add_one(int);
+DROP TABLE routine_input;

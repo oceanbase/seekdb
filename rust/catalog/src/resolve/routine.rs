@@ -162,10 +162,9 @@ impl Resolver<'_, '_> {
         Ok(def)
     }
 
-    pub fn plpgsql_source(self, oid: Oid) -> Result<String> {
+    pub fn routine_source(self, oid: Oid) -> Result<(Oid, String)> {
         let row = self.reader.require::<Proc>(oid)?;
-        if row.prolang != Proc::PLPGSQL { return Err(Error::InvalidCatalog); }
-        Ok(row.prosrc)
+        Ok((row.prolang, row.prosrc))
     }
 
     pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {

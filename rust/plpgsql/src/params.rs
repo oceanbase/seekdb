@@ -31,12 +31,6 @@ pub(crate) struct CaseOperand<'a> {
     pub value: ScalarValue,
 }
 
-#[derive(PartialEq)]
-enum Parameter {
-    Local(SlotRef),
-    CaseOperand,
-}
-
 pub(crate) enum Bindings<'a, 'p> {
     Locals(&'a Frame<'p>, Scope),
     Case(&'a Frame<'p>, Scope, &'a CaseOperand<'a>),
@@ -48,7 +42,7 @@ struct Locals<'a, 'p> {
     frame: &'a Frame<'p>,
     scope: Scope,
     operand: Option<&'a CaseOperand<'a>>,
-    parameters: Vec<Parameter>,
+    members: Vec<(usize, Member)>,
 }
 
 impl Bindings<'_, '_> {
@@ -63,12 +57,22 @@ impl Bindings<'_, '_> {
             frame,
             scope,
             operand,
-            parameters: Vec::new(),
+            members: Vec::new(),
         }))
     }
 }
 
 impl Parameters for Locals<'_, '_> {
+    fn scalar(&self, id: usize) -> Option<&ScalarValue> {
+        // Member IDs are local to this binding. A NULL composite can also
+        // look like an ordinary NULL until its fields have been populated.
+        let ns = &self.frame.program.namespace;
+        if ns.layouts.contains_key(ns.types.get(id)?) {
+            return None;
+        }
+        self.frame.scalar_at(id)
+    }
+
     fn conflict(&self) -> NameConflict<'static> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {
@@ -100,28 +104,32 @@ impl Parameters for Locals<'_, '_> {
     }
 
     fn resolve(&mut self, path: &[&str]) -> Option<usize> {
-        let slot = match path {
-            [name] if self.operand.is_some_and(|operand| operand.name == *name) => {
-                Parameter::CaseOperand
+        if let [name] = path {
+            if self.operand.is_some_and(|operand| operand.name == *name) {
+                return Some(self.frame.slots.len());
             }
-            [name] => Parameter::Local(self.lookup(None, name, None)?),
-            [label, name] => Parameter::Local(self.lookup(Some(label), name, None)?),
-            [label, name, field] => Parameter::Local(self.lookup(Some(label), name, Some(field))?),
-            _ => return None,
-        };
-        if let Some(id) = self.parameters.iter().position(|s| *s == slot) {
-            return Some(id);
         }
-        let id = self.parameters.len();
-        self.parameters.push(slot);
-        Some(id)
+        let (slot, member) = match path {
+            [name] => self.lookup(None, name, None),
+            [label, name] => self.lookup(Some(label), name, None),
+            [label, name, field] => self.lookup(Some(label), name, Some(field)),
+            _ => None,
+        }?;
+        // Only ordinary variables use fixed frame IDs. A CASE operand and
+        // record members belong to this binding and follow the frame.
+        let Some(member) = member else { return Some(slot) };
+        let key = (slot, member);
+        let index = self.members.iter().position(|entry| *entry == key).unwrap_or_else(|| {
+            self.members.push(key);
+            self.members.len() - 1
+        });
+        Some(self.member_base() + index)
     }
     fn value(&self, id: usize, store: bool) -> error::Result<(SqlType, ScalarValue)> {
-        let Parameter::Local((slot, field)) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)? else {
-            let operand = self.operand.ok_or_else(sql_error::invalid_row)?;
+        if let Some(operand) = self.case_operand(id) {
             return Ok((operand.ty.clone(), operand.value.clone()));
-        };
-        let slot = *slot;
+        }
+        let (slot, field) = self.parameter(id)?;
         let frame = self.frame;
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
@@ -194,11 +202,10 @@ impl Parameters for Locals<'_, '_> {
         Ok((ty, value))
     }
     fn name(&self, id: usize) -> error::Result<(usize, String)> {
-        let Parameter::Local((slot, field)) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)? else {
-            let operand = self.operand.ok_or_else(sql_error::invalid_row)?;
+        if let Some(operand) = self.case_operand(id) {
             return Ok((id, operand.name.to_owned()));
-        };
-        let slot = *slot;
+        }
+        let (slot, field) = self.parameter(id)?;
         let (order, name) = self
             .frame
             .program
@@ -227,6 +234,22 @@ impl Parameters for Locals<'_, '_> {
 }
 
 impl Locals<'_, '_> {
+    fn case_operand(&self, id: usize) -> Option<&CaseOperand<'_>> {
+        self.operand.filter(|_| id == self.frame.slots.len())
+    }
+
+    fn member_base(&self) -> usize {
+        self.frame.slots.len() + usize::from(self.operand.is_some())
+    }
+
+    fn parameter(&self, id: usize) -> error::Result<(usize, Option<&Member>)> {
+        let Some(index) = id.checked_sub(self.member_base()) else {
+            return Ok((id, None));
+        };
+        let (slot, member) = self.members.get(index).ok_or_else(sql_error::invalid_row)?;
+        Ok((*slot, Some(member)))
+    }
+
     fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef> {
         let frame = self.frame;
         let scope = self.scope;

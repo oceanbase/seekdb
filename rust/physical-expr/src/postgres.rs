@@ -27,23 +27,8 @@ pub fn input(value: String, target: Oid, modifier: i32) -> Result<ScalarValue, E
     )?)
 }
 
-/// Array elements are already in storage format. A stored timestamptz is
-/// UTC and must never be interpreted as a local timestamp a second time.
 pub fn array_element(value: &str, element: Oid) -> Result<ScalarValue, Error> {
-    if matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
-        return values::array::calendar_value(value, element)
-            .map(ScalarValue::bigint).ok_or(Error::InvalidText);
-    }
-    if let Some(number) = values::array::signed_value(value, element) {
-        return Ok(number);
-    }
-    if element == Oid::CHAR {
-        return Ok(ScalarValue::binary([sql_types::postgres::parse_char(value.as_bytes())].into()));
-    }
-    if element.is_reg_type() {
-        return value.parse::<u32>().map(|id| ScalarValue::bigint(id.into())).map_err(|_| Error::InvalidText);
-    }
-    input(value.to_owned(), element, -1)
+    Ok(sql_function::array::stored_element(value, element)?)
 }
 
 pub(super) fn text(value: String) -> ScalarValue {
@@ -56,8 +41,7 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
 }
 
 pub fn array_item_text(value: &ScalarValue, element: Oid) -> Result<String, Error> {
-    value.check_record_output()?;
-    Ok(values::array::storage_text(value, element).map_err(sql_function::FunctionError::from)?)
+    Ok(sql_function::array::storage_text(value, element)?)
 }
 
 pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Error> {
@@ -218,156 +202,10 @@ pub(super) fn assign_array_1d(
     Ok(text(array.to_string()))
 }
 
-/// Bound array arguments are stable across the rows of one execution.
-/// Keep the index out of the plan so rebinding cannot reuse an earlier set.
-#[derive(Default)]
-pub(super) struct ArrayMembership {
-    entries: std::cell::RefCell<std::collections::HashMap<usize, Members>>,
-}
-
-struct Members {
-    source: ScalarValue,
+pub(super) fn array_item(
     ty: Oid,
-    keys: std::collections::HashSet<String>,
-    has_null: bool,
-}
-
-impl ArrayMembership {
-    pub(super) fn lookup(
-        &self,
-        slot: usize,
-        ty: Oid,
-        array: &ScalarValue,
-        key: &ScalarValue,
-    ) -> Result<ScalarValue, Error> {
-        let Some(bytes) = array.as_bytes()? else {
-            return Ok(ScalarValue::NULL);
-        };
-        let mut entries = self.entries.borrow_mut();
-        // A nested execution can use the same slot with different parameters.
-        // Retaining the source also keeps shared byte storage alive.
-        let matches = entries.get(&slot).is_some_and(|entry| {
-            entry.ty == ty
-                && entry
-                    .source
-                    .as_bytes()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|old| std::ptr::eq(old, bytes) || old == bytes)
-        });
-        if !matches {
-            let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-            let values = Array::parse(literal, ty)
-                .ok_or(Error::InvalidText)?
-                .elements;
-            let has_null = values.iter().any(Option::is_none);
-            let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-            let keys = values.into_iter().flatten().map(|value| {
-                let key = Array::element_key(element, &value);
-                if key == value { value } else { key.to_owned() }
-            }).collect();
-            entries.insert(
-                slot,
-                Members {
-                    source: array.clone(),
-                    ty,
-                    keys,
-                    has_null,
-                },
-            );
-        }
-        let set = &entries[&slot];
-        membership_result(
-            ty,
-            key,
-            set.keys.is_empty() && !set.has_null,
-            set.has_null,
-            |item| set.keys.contains(item),
-        )
-    }
-}
-
-fn membership_result(
-    ty: Oid,
+    array: &ScalarValue,
     key: &ScalarValue,
-    empty: bool,
-    has_null: bool,
-    contains: impl FnOnce(&str) -> bool,
 ) -> Result<ScalarValue, Error> {
-    if empty {
-        return Ok(ScalarValue::boolean(false));
-    }
-    if key.is_null() {
-        return Ok(ScalarValue::NULL);
-    }
-    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-    // For numeric = ANY(integer[]), equality promotes the array elements
-    // to numeric. Only an exact integer can match a key in the cached set.
-    let matched = match (element, key.as_decimal()) {
-        (Oid::INT2 | Oid::INT4 | Oid::INT8, Ok(Some(value))) => value
-            .truncated_coefficient_i64(0)
-            .filter(|n| value.compare(&values::Decimal::from_integer((*n).into())).is_eq())
-            .is_some_and(|n| contains(&n.to_string())),
-        _ => contains(Array::element_key(element, &render(key, element)?)),
-    };
-    Ok(if matched {
-        ScalarValue::boolean(true)
-    } else if has_null {
-        ScalarValue::NULL
-    } else {
-        ScalarValue::boolean(false)
-    })
-}
-
-pub(super) fn array_access(
-    ty: Oid,
-    left: &ScalarValue,
-    right: &ScalarValue,
-    membership: bool,
-) -> Result<ScalarValue, Error> {
-    let Some(bytes) = left.as_bytes()? else {
-        return Ok(ScalarValue::NULL);
-    };
-    let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-    let array = Array::parse(literal, ty).ok_or(Error::InvalidText)?;
-    if !membership && array.dimensions.len() > 1 { return Ok(ScalarValue::NULL); }
-    let lower = array.lower();
-    let values = array.elements;
-    if membership {
-        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-        membership_result(
-            ty,
-            right,
-            values.is_empty(),
-            values.iter().any(Option::is_none),
-            |needle| values.iter().flatten().any(|item| Array::element_key(element, item) == needle),
-        )
-    } else {
-        let Some(index) = right.as_i64()? else {
-            return Ok(ScalarValue::NULL);
-        };
-        let Some(offset) = index
-            .checked_sub(i64::from(lower))
-            .and_then(|n| usize::try_from(n).ok())
-        else {
-            return Ok(ScalarValue::NULL);
-        };
-        let Some(Some(value)) = values.get(offset) else {
-            return Ok(ScalarValue::NULL);
-        };
-        array_element(value, ty.array_element().ok_or(Error::InvalidProgram)?)
-    }
-}
-
-use values::ScalarValueView;
-pub(super) fn jsonb_bytes(value: ScalarValueView<'_>) -> Option<&[u8]> {
-    match value {
-        ScalarValueView::Text {
-            bytes, declaration, ..
-        }
-        | ScalarValueView::Binary {
-            bytes, declaration, ..
-        } if declaration.oid() == Oid::JSONB => Some(bytes),
-        _ => None,
-    }
+    Ok(sql_function::array::ArrayReader::Builtin(ty).get(array, key)?)
 }

@@ -258,7 +258,8 @@ pub fn execute<R: StatementReader>(
         None => MemoryBudget::from_context(control),
     };
     let execution = control.execution();
-    let eval = eval.with_control(&execution);
+    let poll = control.expression_poll();
+    let eval = EvalContext { interrupt_poll: poll.as_ref(), ..eval.with_control(&execution) };
     let ordered = crate::operator::projection::needs_row_order(&plan.root);
     let slots = crate::operator::projection::scan_slots(&plan.root);
     let inputs = Inputs { parameters, worker: None, scan_slots: slots.as_deref(), constants: &apply::Constants::default() };
@@ -403,7 +404,7 @@ fn instantiate_node<R: StatementReader>(
         _ => control.with_sort_bound(None),
     };
     let params = inputs.parameters;
-    let check = || control.check().map_err(R::Error::from);
+    let check = || control.check_with_poll(eval.interrupt_poll).map_err(R::Error::from);
     if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
         let count_rows = match expressions.as_slice() {
             [physical_plan::AggregateExpr::CountAll] => true,
@@ -585,7 +586,7 @@ fn instantiate_node<R: StatementReader>(
             send_rows(
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(next_function_row(&mut rows)?.map(physical_expr::SetRow::into_values))
                 }),
                 run,
             )
@@ -734,7 +735,7 @@ fn instantiate_node<R: StatementReader>(
                             // was discarded. Retry only its own budget failure.
                             Err(_) if exhausted.load(Ordering::Relaxed) => {
                                 control.check()?;
-                                return eager::rescan(plan, *key, child, reader, control, memory, run);
+                                return eager::rescan(plan, *key, child, reader, control, &eval.functions, memory, run);
                             }
                             Err(error) => return Err(error),
                         }
@@ -1185,11 +1186,11 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::operator::MemoryLimit>>(
                 crate::operator::groups::distinct(child, keys, &layout, memory, run)
             })
         }
-        Operator::Aggregate { input, input_layout, keys, sets, expressions, hashed, .. } => {
+        Operator::Aggregate { input_layout, keys, sets, expressions, hashed, .. } => {
             // One aggregate result consumes the complete input. A single
             // output slot should not reduce all input batches to one row.
             let consume_all = keys.is_empty() && sets.is_empty()
-                && !crate::operator::projection::needs_row_order(input);
+                && !crate::operator::projection::needs_row_order(node);
             open(&mut |source| {
                 let child = &mut |max: NonZeroUsize| {
                     source(if consume_all { max.max(INPUT_BATCH) } else { max })
@@ -1894,6 +1895,15 @@ fn execute_probe<R: StatementReader>(
     })
 }
 
+/// Preserve lazy function errors at the scan boundary without wrapping
+/// every source in a second boxed iterator.
+#[inline]
+fn next_function_row(
+    rows: &mut physical_expr::SetRows,
+) -> Result<Option<physical_expr::SetRow>, Error> {
+    Ok(rows.next().transpose()?)
+}
+
 fn function_rows(
     functions: &[physical_plan::RangeFunction],
     ordinality: bool,
@@ -1913,6 +1923,7 @@ fn open_function_rows(
     ordinality: bool,
     mut open: impl FnMut(usize, &physical_plan::RangeFunction) -> Result<physical_expr::SetRows, physical_expr::Error>,
 ) -> Result<physical_expr::SetRows, physical_expr::Error> {
+    use physical_expr::SetRow;
     let rows: physical_expr::SetRows = if let [function] = functions {
         open(0, function)?
     } else {
@@ -1927,25 +1938,34 @@ fn open_function_rows(
             let mut emitted = false;
             for (stream, count) in &mut streams {
                 match stream.next() {
-                    Some(Ok(values)) if values.len() == *count => {
-                        row.extend(values);
+                    Some(Ok(values)) if values.as_slice().len() == *count => {
+                        match values {
+                            SetRow::Scalar(value) => row.push(value),
+                            SetRow::Tuple(fields) => row.extend(fields),
+                        }
                         emitted = true;
                     }
-                    Some(Ok(_)) => return Some(Err(physical_expr::Error::InvalidRow)),
+                    Some(Ok(_)) => return Some(Err(sql_function::FunctionError::InvalidRow)),
                     Some(Err(error)) => return Some(Err(error)),
                     None => row.resize(row.len() + *count, ScalarValue::NULL),
                 }
             }
-            emitted.then_some(Ok(row))
+            emitted.then_some(Ok(SetRow::Tuple(row)))
         }))
     };
     if !ordinality {
         return Ok(rows);
     }
     Ok(Box::new((1_i64..).zip(rows).map(|(number, row)| {
-        let mut row = row?;
-        row.push(ScalarValue::bigint(number));
-        Ok(row)
+        let number = ScalarValue::bigint(number);
+        let fields = match row? {
+            SetRow::Scalar(value) => vec![value, number],
+            SetRow::Tuple(mut fields) => {
+                fields.push(number);
+                fields
+            }
+        };
+        Ok(SetRow::Tuple(fields))
     })))
 }
 

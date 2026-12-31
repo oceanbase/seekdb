@@ -36,7 +36,6 @@ impl LoopKind {
 
 impl Execution<'_> {
     pub(super) fn run_loop(&mut self, spec: &Loop, stmt: &Statement) -> error::Result<Flow> {
-        let control = self.host;
         match &spec.kind {
             LoopKind::Cursor(target, open) => self.with_cursor(open, stmt, Some((spec, target))),
             LoopKind::Query(target, query) => {
@@ -54,7 +53,6 @@ impl Execution<'_> {
                 let mut flow = Flow::Next;
                 let mut found = false;
                 while if range.reverse { i >= end } else { i <= end } {
-                    control.check()?;
                     found = true;
                     self.frame.slots[range.slot] =
                         Datum::Scalar(Oid::INT4, ScalarValue::bigint(i.into()));
@@ -71,8 +69,8 @@ impl Execution<'_> {
                 Ok(flow)
             }
             LoopKind::Loop | LoopKind::While(_) => loop {
-                control.check()?;
                 if let LoopKind::While(expr) = &spec.kind {
+                    self.host.check()?;
                     if !self.condition(expr, stmt)? {
                         return Ok(Flow::Next);
                     }

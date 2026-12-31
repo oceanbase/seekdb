@@ -25,7 +25,7 @@ pub(super) struct Environment<'a> {
     pub(super) attempt: &'a AttemptSettings,
 }
 
-impl Environment<'_> {
+impl<'a> Environment<'a> {
     pub(super) fn transaction(&self) -> &engine::Transaction {
         self.restarted.as_deref().unwrap_or(self.tx)
     }
@@ -47,7 +47,27 @@ impl Environment<'_> {
     }
 
     pub(super) fn access_at(&self, snapshot: engine::Snapshot) -> Access<'_> {
-        let settings = self.settings();
+        self.access_with(snapshot, self.settings(), self.transaction())
+    }
+
+    // Only the session's own settings can outlive this environment. A staged
+    // settings image belongs to the current operation.
+    pub(super) fn session_access(&self, snapshot: engine::Snapshot) -> Option<Access<'a>> {
+        // A replacement transaction belongs to this environment, not the session.
+        (self.current.is_none() && self.restarted.is_none()).then(|| {
+            self.access_with(snapshot, self.session.execution_settings(), self.tx)
+        })
+    }
+
+    fn access_with<'s>(
+        &self,
+        snapshot: engine::Snapshot,
+        settings: &'s variables::SessionSettings,
+        owner: &'s engine::Transaction,
+    ) -> Access<'s>
+    where
+        'a: 's,
+    {
         Access {
             memory: &self.session.memory,
             statement: None, prepared: Some(&self.session.statements),
@@ -58,7 +78,7 @@ impl Environment<'_> {
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
             bindings: Default::default(),
-            owner: Some(self.transaction()),
+            owner: Some(owner),
             reads: None,
             instance: &self.session.instance,
             snapshot,
@@ -67,9 +87,17 @@ impl Environment<'_> {
 }
 
 impl Session {
+    #[inline]
+    pub(super) fn path_for_user<'a>(
+        &'a self, schemas: &'a [String], user: &'a str,
+    ) -> catalog::SearchPath<'a> {
+        let temporary = self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get());
+        catalog::SearchPath::new(schemas, user).with_temporary(temporary)
+    }
+
+    #[inline]
     pub(super) fn path_for<'a>(&'a self, settings: &'a variables::SessionSettings) -> catalog::SearchPath<'a> {
-        catalog::SearchPath::new(settings.search_path(), settings.current_user())
-            .with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+        self.path_for_user(settings.search_path(), settings.current_user())
     }
 
     pub(super) fn environment<'a>(
@@ -87,6 +115,7 @@ impl Session {
         }
     }
 
+    #[inline]
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
         self.path_for(self.execution_settings())
     }

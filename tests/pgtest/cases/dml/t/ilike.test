@@ -13,3 +13,15 @@ SELECT 'A_b' ILIKE 'a\_B' AS escaped,'A_b' ILIKE 'a\_B' ESCAPE '' AS unescaped;
 UPDATE ci_messages SET seen=true WHERE body ILIKE '%ABC%' AND body ILIKE '%_x%';
 SELECT id,seen FROM ci_messages ORDER BY id;
 DROP TABLE ci_messages;
+--error 22025
+SELECT NULL::text ILIKE 'abc' ESCAPE 'xy';
+SELECT 'a_b' LIKE 'a!_b' ESCAPE '!' AS escaped, 'a_b' NOT ILIKE 'A!_B' ESCAPE '!' AS negated;
+CREATE VIEW bind_like AS SELECT 'Alpha' LIKE 'A%' AS a, 'Alpha' NOT ILIKE 'a%x' AS b, 'Alpha' ILIKE 'a!!%' ESCAPE '!' AS esc;
+SELECT * FROM bind_like;
+SELECT pg_get_viewdef('bind_like'::regclass) AS definition;
+DROP VIEW bind_like;
+CREATE FUNCTION custom_like(a int, b int) RETURNS bool LANGUAGE SQL IMMUTABLE AS $$SELECT a < b$$;
+CREATE OPERATOR public.~~ (LEFTARG=int, RIGHTARG=int, PROCEDURE=custom_like);
+SELECT (2 LIKE 3) AS yes, (3 LIKE 2) AS no;
+DROP OPERATOR public.~~ (int, int);
+DROP FUNCTION custom_like(int, int);

@@ -26,6 +26,7 @@ pub(super) fn rescan<R: StatementReader>(
     child: &mut Pull<'_, R::Error>,
     reader: &R,
     control: ExecContext<'_>,
+    functions: &sql_function::FunctionContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
@@ -74,7 +75,8 @@ pub(super) fn rescan<R: StatementReader>(
                         Ok::<_, Error>(row.value(slot, &column.sql_type)?.into_owned())
                     }).transpose()?;
                     let function = call.function();
-                    let state = function.advance(function.initial.clone(), argument.as_ref())
+                    let mut state = function.initial.clone();
+                    function.advance_inputs(&mut state, argument.as_ref(), None, functions)
                         .map_err(Error::from)?;
                     partial.push(function.finish(state).map_err(Error::from)?);
                 }

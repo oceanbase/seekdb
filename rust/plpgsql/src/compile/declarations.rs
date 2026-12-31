@@ -15,7 +15,7 @@
 use super::{Compiler, Diagnostic, Local, Namespace, Oid, Scope, SqlState, SqlType};
 use crate::syntax::{BlockDeclaration, BlockDeclarationKind, BlockVariable, BlockVariableType};
 use sql_types::query::Span;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, sync::Arc};
 
 impl Namespace {
     pub(super) fn check_assignable(&self, slot: usize, offset: usize) -> error::Result<()> {
@@ -188,7 +188,7 @@ impl Compiler<'_, '_> {
     }
 
     fn declaration_type(
-        &self,
+        &mut self,
         scope: Scope,
         var: &BlockVariable,
         offset: usize,
@@ -201,6 +201,7 @@ impl Compiler<'_, '_> {
                 if let Some(modifier) = &var.modifier {
                     return Err(self.invalid_type(var.type_span, modifier.open, modifier.open + 1));
                 }
+                self.type_names = None;
                 self.reference_type(scope, path, offset)
             }
             BlockVariableType::Named {
@@ -234,6 +235,17 @@ impl Compiler<'_, '_> {
                         )
                         .at_offset(start)
                     })?;
+                // Record the name we actually resolved, before applying a
+                // modifier or array dimensions. With the same built-in type
+                // and declaration text those have a fixed meaning. A later
+                // search path can still shadow the name.
+                if schema.is_some() || *rowtype || !oid.is_builtin() {
+                    self.type_names = None;
+                } else if let Some(names) = &mut self.type_names {
+                    if !names.iter().any(|(key, _)| key == name) {
+                        names.push((name.clone(), oid));
+                    }
+                }
                 if let Some(modifier) = &var.modifier {
                     if oid == Oid::NUMERIC && !rowtype {
                         let spelling = std::str::from_utf8(&self.source[start..var.type_span.end])?;
@@ -300,7 +312,7 @@ impl Compiler<'_, '_> {
         &mut self,
         declarations: Vec<BlockDeclaration>,
         scope: &mut Scope,
-        label: &Option<Rc<str>>,
+        label: &Option<Arc<str>>,
     ) -> error::Result<Vec<Local>> {
         let mut names = BTreeSet::new();
         let mut locals = Vec::new();
@@ -324,6 +336,7 @@ impl Compiler<'_, '_> {
                     continue;
                 }
                 BlockDeclarationKind::Cursor(cursor) => {
+                    self.type_names = None;
                     self.declare_cursor(&name, cursor, *scope)?;
                     let slot = self.namespace.types.len();
                     locals.push(Local {

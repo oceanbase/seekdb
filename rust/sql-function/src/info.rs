@@ -66,6 +66,12 @@ impl Hash for FunctionInfo {
 }
 
 impl FunctionInfo {
+    /// The shared descriptor and the bound argument types owned by this call.
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + 2 * size_of::<usize>()
+            + size_of_val(self.description.argument_types.as_ref())
+    }
+
     pub fn oid(&self) -> Oid { self.description.function_oid }
 
     /// The resolved call collation can differ from the declared collation

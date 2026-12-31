@@ -199,6 +199,14 @@ impl catalog::ILiteralOutput for Access<'_> {
         zone.wall_clock_zone(unix_seconds)
     }
 
+    fn date_style(&self) -> sql_types::postgres::DateStyle {
+        use sql_types::postgres::DateStyle;
+        match self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
+            Some(variables::Value::Text(style)) => DateStyle::parse(style),
+            _ => DateStyle::Iso,
+        }
+    }
+
     fn interval_style(&self) -> &str {
         match self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
             Some(variables::Value::Text(style)) => style,
@@ -357,11 +365,16 @@ impl Access<'_> {
         }
     }
 
+    #[inline]
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
-        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
-        if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
-            resolver = resolver.with_date_style(style);
-        }
+        self.resolver_for(self.path)
+    }
+
+    #[inline]
+    pub fn resolver_for<'p>(
+        &self, path: catalog::SearchPath<'p>,
+    ) -> error::Result<catalog::Resolver<'_, 'p>> {
+        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(path);
         if self.settings.is_some() {
             resolver = resolver.with_literal_output(self);
         }
@@ -500,7 +513,7 @@ impl Access<'_> {
     ) -> error::Result<Option<Relation>> {
         Ok(self
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
-                // Point plans only store a relation version. Rebind the
+                // A cached scan stores only the relation version. Rebind the
                 // projection and predicate when grants are column-specific.
                 if r.policy_actor(self.actor()?, None)?.is_some() || r.is_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()

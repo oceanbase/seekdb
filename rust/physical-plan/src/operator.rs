@@ -192,13 +192,7 @@ pub struct SortKey {
 pub struct BoundSortKey<'a> {
     pub key: SortKey,
     pub declaration: &'a SqlType,
-    comparison: BoundComparison,
-}
-
-enum BoundComparison {
-    Signed,
-    Text(charset::TextCollation),
-    General,
+    comparison: sql_function::ordering::ScalarOrder,
 }
 
 impl BoundSortKey<'_> {
@@ -209,13 +203,8 @@ impl BoundSortKey<'_> {
         &self,
         left: &ScalarValue,
         right: &ScalarValue,
-    ) -> Result<Option<std::cmp::Ordering>, values::Error> {
-        Ok(match self.comparison {
-            BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
-            BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
-                .map(|(a, b)| rule.compare(a, b)),
-            BoundComparison::General => None,
-        })
+    ) -> Result<Option<std::cmp::Ordering>, sql_function::FunctionError> {
+        self.comparison.simple_order(left, right)
     }
 }
 
@@ -227,13 +216,11 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(physical_expr::Error::MissingInput)?;
-                use sql_types::{query::SortComparison, Oid};
                 let declaration = &column.sql_type;
-                let comparison = match (key.comparison, declaration.builtin()) {
-                    (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
-                    (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
-                        .map_or(BoundComparison::General, BoundComparison::Text),
-                    _ => BoundComparison::General,
+                let comparison = if key.comparison == sql_types::query::SortComparison::Default {
+                    sql_function::ordering::ScalarOrder::bind(declaration)
+                } else {
+                    sql_function::ordering::ScalarOrder::General
                 };
                 Ok(BoundSortKey { key, declaration, comparison })
             })
@@ -562,7 +549,7 @@ impl Projection {
         let mut layout = WorkspaceLayout::default();
         let items = items.into_iter().enumerate().map(|(slot, item)| match item {
             ProjectionItem::Compute { expr, result_type } => ProjectionItem::Compute {
-                expr: layout.bind_output(expr, slot),
+                expr: layout.bind_projection(expr, slot, &result_type),
                 result_type,
             },
             other => other,
@@ -612,7 +599,7 @@ impl Projection {
                         ProjectionItem::Forward(slot)
                     }
                     physical_expr::PhysicalExprKind::Constant(value) => {
-                        validate_projection_result(value, expr.result_type(), result_type)?;
+                        expr.validate_constant(value, result_type)?;
                         ProjectionItem::Constant(value.clone())
                     }
                     _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
@@ -621,26 +608,6 @@ impl Projection {
             .collect::<Result<_, physical_expr::Error>>()?;
         Ok(Self::from_items(items, memo_slots))
     }
-}
-
-pub fn validate_projection_result(
-    value: &ScalarValue,
-    source: &SqlType,
-    target: &SqlType,
-) -> Result<(), physical_expr::Error> {
-    // Aliases and size modifiers can share a payload within a SQL family.
-    // A different family or comparison rule needs an explicit expression.
-    if !value.is_null() && source != target {
-        let same_family = (source.is_integer() && target.is_integer())
-            || (source.is_decimal() && target.is_decimal())
-            || (source.is_binary_string() && target.is_binary_string())
-            || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
-        if !same_family {
-            return Err(physical_expr::Error::TypeMismatch);
-        }
-    }
-    value.validate_type(target)?;
-    Ok(())
 }
 
 pub struct PhysicalPlan<T, I> {

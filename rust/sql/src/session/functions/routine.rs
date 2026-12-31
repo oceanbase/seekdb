@@ -14,8 +14,24 @@
 
 //! Language dispatch lives here. Expression evaluation only knows the bound
 //! routine signature and whether the destination accepts a set.
-use super::{Calls, ScalarValue};
+use super::{Access, AttemptSettings, Calls, ScalarValue};
 use sql_types::postgres::routines::{RoutineCall, RoutineLanguage};
+
+/// A routine can run from a SQL expression or directly from a DDL operation.
+/// Keep access, the active attempt and any shareable services together.
+pub(in crate::session) enum RoutineCaller<'a> {
+    Statement(&'a Calls<'a>),
+    Standalone(&'a Access<'a>, &'a AttemptSettings),
+}
+
+impl<'a> RoutineCaller<'a> {
+    pub(in crate::session) fn parts(self) -> (&'a Access<'a>, &'a AttemptSettings, Option<&'a Calls<'a>>) {
+        match self {
+            Self::Statement(calls) => (calls.access, calls.attempt(), Some(calls)),
+            Self::Standalone(access, settings) => (access, settings, None),
+        }
+    }
+}
 
 impl Calls<'_> {
     pub(super) fn invoke_routine(
@@ -36,13 +52,12 @@ impl Calls<'_> {
             ),
             language => self.session.invoke_language(
                 language,
-                self.access,
+                RoutineCaller::Statement(self),
                 call.oid,
                 call.types,
                 args,
                 None,
                 pending.as_deref_mut(),
-                self.attempt(),
             ),
         }
     }
@@ -98,7 +113,7 @@ impl Calls<'_> {
         }
         self.session.invoke_language(
             call.language,
-            self.access,
+            RoutineCaller::Statement(self),
             call.oid,
             call.types,
             args,
@@ -110,7 +125,6 @@ impl Calls<'_> {
                 &mut rows,
             )),
             pending.as_deref_mut(),
-            self.attempt(),
         )?;
         Ok(rows)
     }

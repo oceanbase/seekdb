@@ -18,15 +18,81 @@ use super::*;
 use catalog::Resolver;
 use sql_spi::{ColumnType, Slot, Types};
 
-pub(in crate::session::ddl) struct Schema<'a, 'b>(pub(in crate::session::ddl) Resolver<'a, 'b>);
+// The statement's routine entry already guards the catalog generation,
+// caller role and absence of a temporary namespace. Record settings only
+// if the compiler asks for an unqualified name.
+#[derive(Default)]
+pub(super) struct TypeNames {
+    settings: OnceCell<variables::PlanSettings>,
+    entries: RefCell<Vec<(Box<str>, Oid)>>,
+}
+
+pub(in crate::session::ddl) struct Schema<'a, 'b> {
+    source: Source<'a, 'b>,
+    names: Option<(&'b TypeNames, &'b variables::SessionSettings)>,
+}
+
+enum Source<'a, 'b> {
+    Resolved(Resolver<'a, 'b>),
+    Routine(&'a Access<'a>, catalog::SearchPath<'b>),
+}
+
+impl<'a, 'b> Schema<'a, 'b> {
+    pub(in crate::session::ddl) fn new(resolver: Resolver<'a, 'b>) -> Self {
+        Self { source: Source::Resolved(resolver), names: None }
+    }
+
+    // A bound program may only need cached type names. Capture the entry
+    // path now, but construct a resolver only for a catalog lookup.
+    pub(super) fn for_routine(
+        access: &'a Access<'a>,
+        path: catalog::SearchPath<'b>,
+        names: &'b TypeNames,
+        settings: &'b variables::SessionSettings,
+    ) -> Self {
+        Self { source: Source::Routine(access, path), names: Some((names, settings)) }
+    }
+
+    fn resolver(&self) -> error::Result<Resolver<'a, 'b>> {
+        match self.source {
+            Source::Resolved(resolver) => Ok(resolver),
+            Source::Routine(access, path) => access.resolver_for(path),
+        }
+    }
+}
 
 trait Lookup {
     fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T>;
+
+    fn named_type(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        self.lookup(|r| Ok(r.type_oid(schema, name)?))
+    }
 }
 
 impl Lookup for Schema<'_, '_> {
     fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T> {
-        f(self.0)
+        f(self.resolver()?)
+    }
+
+    fn named_type(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        let Some((names, _)) = self.names.filter(|(names, settings)| {
+            schema.is_none()
+                && names.settings.get_or_init(|| settings.plan_settings()).matches(settings)
+        }) else {
+            return Ok(self.resolver()?.type_oid(schema, name)?);
+        };
+        if let Some((_, oid)) = names.entries.borrow().iter().find(|(n, _)| n.as_ref() == name) {
+            return Ok(Some(*oid));
+        }
+        // Release the borrow before catalog and privilege checks.
+        let oid = self.resolver()?.type_oid(schema, name)?;
+        if let Some(id) = oid.filter(|id| id.is_builtin()) {
+            let mut entries = names.entries.borrow_mut();
+            if entries.len() < 16 && name.len() <= 63 {
+                entries.push((name.into(), id));
+            }
+        }
+        Ok(oid)
     }
 }
 
@@ -89,7 +155,7 @@ macro_rules! implement_types {
                 })
             }
             fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
-                self.lookup(|r| Ok(r.type_oid(schema, name)?))
+                self.named_type(schema, name)
             }
             fn namespace_oid(&self, name: &str) -> error::Result<Option<Oid>> {
                 self.lookup(|r| Ok(r.namespace_oid(name)?))

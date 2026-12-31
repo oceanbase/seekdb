@@ -1,0 +1,55 @@
+--disable_query_log
+CREATE TABLE plan_inputs(id int PRIMARY KEY, val int);
+INSERT INTO plan_inputs VALUES (1, 2);
+--let $n = 128
+--disable_result_log
+while ($n != 0) {
+  --eval PREPARE read_$n AS SELECT val + id AS result FROM plan_inputs WHERE val > 0
+  --eval EXECUTE read_$n
+  --dec $n
+}
+--enable_result_log
+
+--let $body = `SELECT repeat('x:=x+1; ', 1150)`
+--eval CREATE FUNCTION conditional_increment(x int) RETURNS int LANGUAGE plpgsql AS 'BEGIN IF x < 0 THEN $body END IF; RETURN x + 1; END'
+SELECT sum(conditional_increment(i)) AS result FROM generate_series(1, 64) g(i);
+SELECT sum(conditional_increment(i)) AS result FROM generate_series(-1, 62) g(i);
+DROP FUNCTION conditional_increment(int);
+
+--let $n = 17
+while ($n != 0) {
+  --eval CREATE FUNCTION rotate_$n(v int) RETURNS int LANGUAGE plpgsql AS 'DECLARE x int; BEGIN x := v + $n; RETURN x; END'
+  --dec $n
+}
+--let $arms = `SELECT string_agg('WHEN ' || i || ' THEN rotate_' || i || '(v)', ' ') FROM generate_series(1, 17) g(i)`
+--eval SELECT sum(CASE v%17 + 1 $arms END) AS result FROM generate_series(0,1019) g(v)
+--eval SELECT sum(CASE v/60 + 1 $arms END) AS result FROM generate_series(0,1019) g(v)
+--let $n = 17
+while ($n != 0) {
+  --eval DROP FUNCTION rotate_$n(int)
+  --dec $n
+}
+
+--let $body = `SELECT repeat('x := x + 1; ', 2048)`
+--eval CREATE FUNCTION increment(x int) RETURNS int LANGUAGE plpgsql AS 'BEGIN $body RETURN x; END'
+SELECT increment(1) AS result;
+BEGIN;
+UPDATE plan_inputs SET val = 9;
+EXECUTE read_128;
+EXECUTE read_1;
+--delimiter //
+CREATE OR REPLACE FUNCTION increment(x int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN x + 2;
+END $$//
+--delimiter ;
+SELECT increment(1) AS result;
+ROLLBACK;
+SELECT increment(1) AS result;
+DISCARD PLANS;
+EXECUTE read_1;
+EXECUTE read_128;
+SELECT increment(2) AS result;
+DEALLOCATE ALL;
+DROP FUNCTION increment(int);
+DROP TABLE plan_inputs;
