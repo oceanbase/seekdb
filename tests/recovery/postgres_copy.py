@@ -286,6 +286,29 @@ def check_copy_snapshot(db):
     assert db.execute("SELECT i FROM h ORDER BY i").fetchall() == original
 
 
+def check_reindexed_partition(db, writer):
+    db.execute("""
+        CREATE TABLE copy_parent(id int PRIMARY KEY) PARTITION BY RANGE(id);
+        CREATE TABLE copy_leaf PARTITION OF copy_parent DEFAULT;
+        INSERT INTO copy_parent VALUES (1);
+    """)
+    db.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+    db.execute("SELECT oid FROM pg_class WHERE relname='copy_leaf'")
+    writer.execute("UPDATE copy_parent SET id=2; REINDEX INDEX copy_leaf_pkey")
+    for table in ("copy_leaf", "copy_parent"):
+        assert db.execute(f"SELECT id FROM {table}").fetchall() == [(1,)]
+        assert read(db, f"COPY {table} TO STDOUT", 1) == b"1\n"
+    db.execute("COMMIT")
+    assert read(db, "COPY copy_parent TO STDOUT", 1) == b"2\n"
+
+    # Detaching a rebuilt leaf changes its membership, not its row store.
+    db.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+    db.execute("SELECT oid FROM pg_class WHERE relname='copy_leaf'")
+    writer.execute("REINDEX INDEX copy_leaf_pkey; ALTER TABLE copy_parent DETACH PARTITION copy_leaf")
+    assert read(db, "COPY copy_leaf TO STDOUT", 1) == b"2\n"
+    db.execute("COMMIT")
+
+
 def check_instead_of(db):
     db.execute("""
         BEGIN;
@@ -443,6 +466,8 @@ def main(binary):
         with server(binary, work, None, work / "log", signal.SIGTERM) as port, connect(port, None) as db:
             exercise(db, root)
             exercise_csv(db)
+            with connect(port, None) as writer:
+                check_reindexed_partition(db, writer)
         del os.environ["SEEKDB_COPY_ROOT"]
         with server(binary, work, None, work / "restart", signal.SIGTERM) as port, connect(port, None) as db:
             with fails("42501"):

@@ -95,6 +95,7 @@ impl Class {
             relispopulated: 1,
             _revision: 1,
             _index_revisions: 0,
+            _storage_origin: i64::from(filenode.0),
             _generation: 0,
             _ranges: Vec::new(),
         }

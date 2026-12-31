@@ -849,6 +849,7 @@ relations! {
         relpages: INT4, relallvisible: INT4, relallfrozen: INT4, relfrozenxid: XID, relminmxid: XID,
         _revision: HiddenInt,
         _index_revisions: HiddenInt,
+        _storage_origin: HiddenInt,
         _generation: HiddenInt,
         _ranges: HiddenBytes,
     }

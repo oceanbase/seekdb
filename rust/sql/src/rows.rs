@@ -507,7 +507,7 @@ impl Access<'_> {
                 {
                     Ok(None)
                 } else {
-                    Ok(Some(r.open_for_scan()?))
+                    Ok(Some(r.open_for_data(self.resolver()?)?))
                 }
             })?
             .flatten())
@@ -528,7 +528,8 @@ impl Access<'_> {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                     "WHERE CURRENT OF on a view is not implemented").into());
             }
-            if positioned { Ok(r.open_for_scan()?) } else { Ok(r.open()?) }
+            let data = self.resolver()?;
+            if positioned { Ok(r.open_for_scan(data)?) } else { Ok(r.open_for_data(data)?) }
         })
     }
 
@@ -556,7 +557,8 @@ impl Access<'_> {
                 return Err(error.into());
             }
             let actor = r.policy_actor(self.actor()?, None)?;
-            Ok((self.resolver()?.secure_rows(r.open()?, actor, self.row_security())?, access))
+            let data = self.resolver()?;
+            Ok((data.secure_rows(r.open_for_data(data)?, actor, self.row_security())?, access))
         })
     }
 
@@ -644,15 +646,15 @@ impl Access<'_> {
                 views = route.views;
                 return Ok(route.base);
             }
+            let data = self.resolver()?;
             if !insert && relation.has_ordinary_children()? {
                 if let Some(children) = descendants {
-                    let family = relation.open_for_scan()?;
+                    let family = relation.open_for_scan(data)?;
                     children.extend(family.leaves().iter().skip(1).cloned());
                 }
             }
             let actor = relation.policy_actor(self.actor()?, None)?;
             let action = kind.map(views::privilege).unwrap_or_default();
-            let data = self.resolver()?;
             Ok(ModifyTarget::Table(data.secure_write(
                 relation.open_for_write(data)?, actor, action, self.row_security(),
             )?))

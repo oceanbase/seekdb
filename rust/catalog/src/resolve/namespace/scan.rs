@@ -228,10 +228,10 @@ impl ScanSource {
             reader.with_descendants(root)?
         };
         if let Some(view) = earlier {
-            root.restrict_scan_indexes(view)?;
+            root.restrict_scan_indexes(reader, view)?;
             if let Some(family) = &mut root.family {
                 for leaf in std::sync::Arc::make_mut(family) {
-                    leaf.restrict_scan_indexes(view)?;
+                    leaf.restrict_scan_indexes(reader, view)?;
                 }
             }
         }

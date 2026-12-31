@@ -110,7 +110,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let root = self.stage_table_roots(&catalog, edit.table().schema(), 0)?[0];
                 let old = edit.replace_primary_root(root)?;
                 self.storage.rebuild_primary(old, edit.table().write_target())?;
-                catalog.stage_table(edit, TableChange::Storage)?;
+                catalog.stage_table(edit, TableChange::ReindexPrimary)?;
                 self.retire(&[old])?;
             }
             Ok(())
