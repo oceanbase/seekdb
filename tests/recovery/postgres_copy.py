@@ -110,6 +110,25 @@ def check_binary(db):
     assert read(db, "COPY BINARY binary_rows TO STDOUT", 1) == payload
     assert read(db, "COPY (SELECT k,v,b FROM binary_rows) TO STDOUT (FORMAT binary)", 1) == payload
 
+    # UUIDs use 16 raw bytes, including NUL and non-UTF8 octets.
+    db.execute("CREATE TEMP TABLE uuid_rows(k int, v uuid)")
+    load = "COPY uuid_rows FROM STDIN (FORMAT binary, ENCODING 'LATIN1')"
+    value = bytes.fromhex("00112233445566778899aabbccddeeff")
+    row = struct.pack("!hiii16s", 2, 4, 1, 16, value)
+    null_row = struct.pack("!hiii", 2, 4, 2, -1)
+    trailer = struct.pack("!h", -1)
+    payload = header + row + null_row + trailer
+    assert send(db, load, payload) == 2
+    assert db.execute("SELECT v::text FROM uuid_rows ORDER BY k").fetchall() == [
+        ("00112233-4455-6677-8899-aabbccddeeff",), (None,)
+    ]
+    for size, state in ((0, "08P01"), (15, "08P01"), (17, "22P03")):
+        # A valid row before the bad field must also roll back.
+        bad = struct.pack("!hiii", 2, 4, 3, size) + bytes(size)
+        rejected(db, load, header + row + bad + trailer, state)
+    output = "COPY (SELECT k,v FROM uuid_rows ORDER BY k) TO STDOUT (FORMAT binary, ENCODING 'LATIN1')"
+    assert read(db, output, 2) == payload
+
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
