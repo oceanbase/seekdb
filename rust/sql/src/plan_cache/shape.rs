@@ -56,6 +56,9 @@ pub(super) enum Candidate {
     Bypass,
     Direct { qualified: bool },
     Block,
+    // Reuse binding only. Re-expand views and resolve partition and policy
+    // scans with the executing role, snapshot and parameter values.
+    Replan,
 }
 
 // Bound retained metadata even for SELECT * and RETURNING *.

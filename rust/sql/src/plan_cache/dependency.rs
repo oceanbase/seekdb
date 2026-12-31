@@ -46,6 +46,7 @@ impl NamedTable {
 // as written, even when the optimizer has eliminated a scan or reordered it.
 pub(super) enum ReadDependency {
     Single(NamedTable),
+    Replan(Arc<[NamedTable]>),
     Block { names: Arc<[NamedTable]>, slots: Box<[usize]> },
 }
 
@@ -61,7 +62,7 @@ impl ReadDependency {
     pub(super) fn sources(&self) -> impl ExactSizeIterator<Item = (TableReference<'_>, catalog::RelationVersion)> {
         let names: &[NamedTable] = match self {
             Self::Single(name) => std::slice::from_ref(name),
-            Self::Block { names, .. } => names,
+            Self::Replan(names) | Self::Block { names, .. } => names,
         };
         names.iter().map(|name| (TableReference {
             schema: name.schema.as_deref().map(str::as_bytes),
@@ -83,11 +84,13 @@ impl ReadDependency {
         match self {
             Self::Single(name) => Candidate::Direct { qualified: name.schema.is_some() },
             Self::Block { .. } => Candidate::Block,
+            Self::Replan(_) => Candidate::Replan,
         }
     }
 
     pub(super) fn rebind(&self, access: &Access<'_>, locks_rows: bool) -> error::Result<bool> {
         match self {
+            Self::Replan(_) => return Ok(false),
             Self::Single(name) => {
                 let Some(table) = name.resolve(access, locks_rows)? else { return Ok(false) };
                 access.bind(table);

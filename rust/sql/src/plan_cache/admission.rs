@@ -44,13 +44,18 @@ impl Admission {
     pub(super) fn capture(
         candidate: Candidate, read: &AnalyzedSelect<'_, &Access<'_>>, metadata: &PreparedMetadata, capture_query: bool,
     ) -> Self {
+        let candidate = match candidate {
+            Candidate::Bypass => Candidate::Bypass,
+            _ if !read.ordinary_sources() => Candidate::Replan,
+            other => other,
+        };
         let query = match candidate {
             Candidate::Bypass => None,
             _ if !capture_query => None,
             _ => CachedRead::capture(read, metadata, candidate).map(Arc::new),
         };
         let candidate = match candidate {
-            Candidate::Block if query.is_none() => Candidate::Bypass,
+            Candidate::Block | Candidate::Replan if query.is_none() => Candidate::Bypass,
             other => other,
         };
         Self { candidate, query, fresh: true }
@@ -73,9 +78,9 @@ impl Admission {
                 let cost = cost.filter(|_| plan.matches_table(&table));
                 (ReadDependency::direct(&table, qualified), cost)
             }
-            Candidate::Block => {
-                let dependency = self.query.as_ref()?.dependencies(access)?;
-                let cost = cost.filter(|_| plan.reusable_block()
+            Candidate::Block | Candidate::Replan => {
+                let dependency = self.query.as_ref()?.dependencies(access, self.candidate)?;
+                let cost = cost.filter(|_| self.candidate == Candidate::Block && plan.reusable_block()
                     && plan.planning_memory().allocated_bytes <= MAX_BLOCK_PLAN_BYTES);
                 (dependency, cost)
             }
@@ -91,7 +96,7 @@ impl Admission {
 impl ReadPlan {
     pub(super) fn stable_path(&self, access: &Access<'_>, candidate: Candidate) -> bool {
         match candidate {
-            Candidate::Bypass => false,
+            Candidate::Bypass | Candidate::Replan => false,
             Candidate::Direct { .. } => parameterized_key(self)
                 && single_table(access).is_some_and(|table| self.matches_table(&table)),
             Candidate::Block => self.reusable_block(),

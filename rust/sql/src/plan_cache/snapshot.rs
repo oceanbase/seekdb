@@ -37,13 +37,13 @@ impl CachedRead {
     pub(super) fn capture(
         read: &AnalyzedSelect<'_, &Access<'_>>, metadata: &PreparedMetadata, candidate: Candidate,
     ) -> Option<Self> {
-        let block = candidate == Candidate::Block;
-        let tables = read.base_sources()?;
-        if tables.len() > MAX_TABLES { return None; }
+        let block = matches!(candidate, Candidate::Block | Candidate::Replan);
+        let count = read.source_count()?;
+        if count > MAX_TABLES { return None; }
         let q = &read.query;
         if block {
-            if !reusable(q) || (q.locks_rows() && tables.len() != 1) { return None; }
-        } else if tables.len() != 1 || !q.called_functions().is_empty()
+            if !reusable(q) || (q.locks_rows() && count != 1) { return None; }
+        } else if count != 1 || !q.called_functions().is_empty()
             || q.projection.iter().any(|p| !matches!(p.expression, query::Expr::Column(_)) || p.parameter_template.is_some())
         {
             return None;
@@ -55,13 +55,15 @@ impl CachedRead {
             }
             Some(())
         })?;
-        if block && names.len() != tables.len() { return None; }
+        if block && names.len() != count { return None; }
         let names = block.then(|| Arc::from(names));
         Some(Self { query, names, parallel: read.parallel(), parameters: metadata.parameters.clone() })
     }
 
-    pub(super) fn dependencies(&self, access: &Access<'_>) -> Option<ReadDependency> {
-        ReadDependency::block(self.names.as_ref()?, access)
+    pub(super) fn dependencies(&self, access: &Access<'_>, candidate: Candidate) -> Option<ReadDependency> {
+        let names = self.names.as_ref()?;
+        if candidate == Candidate::Replan { return Some(ReadDependency::Replan(names.clone())); }
+        ReadDependency::block(names, access)
     }
 
     pub(super) fn revalidate<'a, 'db>(
