@@ -23,21 +23,8 @@ pub struct NativeExtension {
     pub name: &'static str,
     pub version: &'static str,
     pub description: &'static str,
-    members: Members,
-}
-
-#[derive(Clone, Copy)]
-enum Members {
-    Functions(&'static [(&'static str, Oid)]),
-    Trigram(&'static [(&'static str, Oid)]),
-}
-
-impl Members {
-    fn functions(self) -> &'static [(&'static str, Oid)] {
-        match self {
-            Self::Functions(functions) | Self::Trigram(functions) => functions,
-        }
-    }
+    function: (&'static str, Oid),
+    gin_trgm_ops: bool,
 }
 
 // The dependency identifies the member even after RENAME or SET SCHEMA.
@@ -58,22 +45,24 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
         name: "pgcrypto",
         version: "native-uuid-1",
         description: "Native cryptographic UUID generation (gen_random_uuid)",
-        members: Members::Functions(&[("gen_random_uuid", GEN_RANDOM_UUID)]),
+        function: ("gen_random_uuid", GEN_RANDOM_UUID),
+        gin_trgm_ops: false,
     },
     NativeExtension {
         name: "pg_trgm",
         version: "native-gin-2",
         description: "Native trigram similarity and GIN indexing for LIKE and ILIKE (gin_trgm_ops)",
-        members: Members::Trigram(&[("similarity", PG_TRGM_SIMILARITY)]),
+        function: ("similarity", PG_TRGM_SIMILARITY),
+        gin_trgm_ops: true,
     },
 ];
 
 impl NativeExtension {
-    // Each installed version has an exact membership contract, including on restart.
-    fn members_at(&self, version: &str) -> Result<Members, Error> {
+    // The original pg_trgm version owns the GIN objects but no function.
+    fn kernel_at(&self, version: &str) -> Result<Option<Oid>, Error> {
         match (self.name, version) {
-            (_, v) if v == self.version => Ok(self.members),
-            ("pg_trgm", "native-gin-1") => Ok(Members::Trigram(&[])),
+            (_, v) if v == self.version => Ok(Some(self.function.1)),
+            ("pg_trgm", "native-gin-1") => Ok(None),
             _ => Err(Error::InvalidCatalog),
         }
     }
@@ -167,28 +156,25 @@ impl CatalogEdit<'_> {
         let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
             return Ok(false);
         };
-        if let Members::Trigram(_) = module.members {
+        if module.gin_trgm_ops {
             self.install_trigram(namespace, ObjectAddress::whole(Extension::DEF.oid, oid))?;
         }
-        self.install_functions(module, oid, schema)?;
+        self.install_function(module, oid, schema)?;
         Ok(true)
     }
 
-    fn install_functions(&self, module: &NativeExtension, oid: Oid, schema: &str) -> Result<(), Error> {
-        for &(table, function) in module.members.functions() {
-            self.stage_function(TableName { schema, table }, exported_function(function)?, Some(oid))?;
-        }
+    fn install_function(&self, module: &NativeExtension, oid: Oid, schema: &str) -> Result<(), Error> {
+        let (table, kernel) = module.function;
+        self.stage_function(TableName { schema, table }, exported_function(kernel)?, Some(oid))?;
         Ok(())
     }
 
     pub fn update_extension(&self, module: &NativeExtension) -> Result<bool, Error> {
         let Some(row) = self.locked_extension(module.name)? else { return Ok(false) };
-        if row.extversion != module.version {
-            // The only upgrade adds functions to the original GIN-only installation.
-            module.members_at(&row.extversion)?;
+        if module.kernel_at(&row.extversion)?.is_none() {
             let w = self.writer();
             let ns = w.read.require::<Namespace>(row.extnamespace)?;
-            self.install_functions(module, row.oid, &ns.nspname)?;
+            self.install_function(module, row.oid, &ns.nspname)?;
             let updated = Extension { extversion: module.version.into(), ..row.clone() };
             w.change_owned(Some(&row), Some(&updated))?;
         }
@@ -231,7 +217,11 @@ impl Reader<'_> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
             let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
-            let members = module.map(|m| m.members_at(&row.extversion)).transpose()?;
+            let gin_trgm_ops = module.is_some_and(|m| m.gin_trgm_ops);
+            let mut kernel = match module {
+                Some(m) => m.kernel_at(&row.extversion)?,
+                None => None,
+            };
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);
@@ -242,7 +232,6 @@ impl Reader<'_> {
             }) {
                 return Err(Error::InvalidCatalog);
             }
-            let mut pending = members.map(|m| m.functions().to_vec());
             let mut class = None;
             let mut family = None;
             for dep in self.incoming(group)? {
@@ -254,31 +243,29 @@ impl Reader<'_> {
                     return Err(Error::InvalidCatalog);
                 }
                 let id = edge.dependent.object_id;
-                match (members, edge.dependent.class_id) {
-                    (_, ty) if ty == Proc::DEF.oid => {
+                match edge.dependent.class_id {
+                    ty if ty == Proc::DEF.oid => {
                         let proc = self.require::<Proc>(id)?;
                         if !proc.user_defined() {
                             return Err(Error::InvalidCatalog);
                         }
-                        if let Some(functions) = &mut pending {
-                            let pos = functions.iter().position(|&(_, oid)| matches_signature(&proc, oid))
-                                .ok_or(Error::InvalidCatalog)?;
-                            functions.swap_remove(pos);
+                        if module.is_some() && !kernel.take().is_some_and(|oid| matches_signature(&proc, oid)) {
+                            return Err(Error::InvalidCatalog);
                         }
                     }
-                    (Some(Members::Trigram(_)), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                    ty if gin_trgm_ops && ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
                     }
-                    (Some(Members::Trigram(_)), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                    ty if gin_trgm_ops && ty == OperatorFamily::DEF.oid && family.is_none() => {
                         family = Some(self.require::<OperatorFamily>(id)?);
                     }
                     _ => return Err(Error::InvalidCatalog),
                 }
             }
-            if pending.is_some_and(|functions| !functions.is_empty()) {
+            if kernel.is_some() {
                 return Err(Error::InvalidCatalog);
             }
-            if let Some(Members::Trigram(_)) = members {
+            if gin_trgm_ops {
                 let class = class.ok_or(Error::InvalidCatalog)?;
                 let family = family.ok_or(Error::InvalidCatalog)?;
                 if !class.is_trigram()
