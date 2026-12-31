@@ -29,3 +29,48 @@ DEALLOCATE trailing_unused;
 DEALLOCATE leading_unused;
 RESET plan_cache_mode;
 DROP TABLE signed_keys;
+
+-- Identical SQL text can have different declared signatures. A generic
+-- plan must still use the current argument, including a typed NULL.
+PREPARE as_int(int) AS SELECT $1 AS value;
+PREPARE as_text(text) AS SELECT $1 AS value;
+EXECUTE as_int('001');
+EXECUTE as_text('001');
+EXECUTE as_int('002');
+EXECUTE as_text('002');
+EXECUTE as_int('003');
+EXECUTE as_text('003');
+EXECUTE as_int('004');
+EXECUTE as_text('004');
+EXECUTE as_int('005');
+EXECUTE as_text('005');
+EXECUTE as_int('006');
+EXECUTE as_text('006');
+EXECUTE as_text(NULL);
+SELECT name,generic_plans,custom_plans FROM pg_prepared_statements
+  WHERE name IN ('as_int','as_text') ORDER BY name;
+DEALLOCATE as_int;
+DEALLOCATE as_text;
+
+CREATE TABLE pc_typed (id int PRIMARY KEY, label text, active boolean, since date);
+PREPARE add_typed(int,text,boolean,date) AS
+  INSERT INTO pc_typed VALUES ($1,$2,$3,$4);
+PREPARE find_typed(varchar,boolean,date) AS
+  SELECT id FROM pc_typed WHERE (label LIKE $1 OR active=$2) AND since>=$3 ORDER BY id;
+PREPARE change_typed(text,boolean,int,int) AS
+  UPDATE pc_typed SET label=$1,active=$2 WHERE id IN ($3,$4) RETURNING id,label,active;
+SET plan_cache_mode=force_generic_plan;
+EXECUTE add_typed(1,'alpha',true,'2024-02-29');
+EXECUTE add_typed(2,'beta',false,'2024-03-01');
+EXECUTE add_typed(3,NULL,true,'2024-01-01');
+EXECUTE find_typed('a%',false,'2024-01-01');
+EXECUTE find_typed('b%',true,'2024-03-01');
+EXECUTE find_typed(NULL,true,'2024-02-01');
+EXECUTE change_typed('gamma',false,1,NULL);
+EXECUTE change_typed(NULL,true,4,2);
+EXECUTE find_typed('g%',true,'2024-02-01');
+SET plan_cache_mode=force_custom_plan;
+EXECUTE find_typed('g%',NULL,'2024-02-01');
+RESET plan_cache_mode;
+DEALLOCATE ALL;
+DROP TABLE pc_typed;

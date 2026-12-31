@@ -14,3 +14,48 @@ v
 name	parameter_types	generic_plans	custom_plans
 leading_unused	{integer,integer}	2	0
 trailing_unused	{integer,integer}	2	0
+value
+1
+value
+001
+value
+2
+value
+002
+value
+3
+value
+003
+value
+4
+value
+004
+value
+5
+value
+005
+value
+6
+value
+006
+value
+NULL
+name	generic_plans	custom_plans
+as_int	1	5
+as_text	2	5
+id
+1
+2
+id
+2
+id
+1
+id	label	active
+1	gamma	f
+id	label	active
+2	NULL	t
+id
+1
+2
+id
+1
