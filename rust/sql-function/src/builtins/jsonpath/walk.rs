@@ -15,114 +15,66 @@
 //! Walk one branch to completion before requesting its next sibling. The
 //! consumer returns true when it has enough results (lax existence).
 use super::*;
-use serde_json::value::RawValue;
 
 // PostgreSQL keyvalue() IDs combine the base document number with
 // the byte offset in a single jsonb datum. The former can exceed usize.
 const STRIDE: u64 = 10_000_000_000;
 
-fn token<'a>(input: &mut &'a str) -> Result<&'a RawValue> {
-    let mut stream = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
-    let value = stream
-        .next()
-        .ok_or(Error::InvalidText)?
-        .map_err(|_| Error::InvalidText)?;
-    *input = input[stream.byte_offset()..].trim_start();
-    Ok(value)
-}
-
 impl<'d> Execution<'d> {
-    // Input is normalized jsonb. Retain the original token slices and order.
-    fn children<'s>(
-        &self,
-        raw: &'s str,
-        mut visit: impl FnMut(Option<&'s str>, &'s RawValue) -> Result<bool>,
-    ) -> Result<bool> {
-        let mut rest = raw[1..raw.len() - 1].trim();
-        while !rest.is_empty() {
-            self.check()?;
-            let key = if raw.starts_with('{') {
-                let k = token(&mut rest)?;
-                rest = rest
-                    .strip_prefix(':')
-                    .ok_or(Error::InvalidText)?
-                    .trim_start();
-                Some(k.get())
-            } else {
-                None
-            };
-            let value = token(&mut rest)?;
-            if visit(key, value)? {
-                return Ok(true);
-            }
-            if !rest.is_empty() {
-                rest = rest
-                    .strip_prefix(',')
-                    .ok_or(Error::InvalidText)?
-                    .trim_start();
-            }
-        }
-        Ok(false)
-    }
-
     pub(super) fn child_count(&self, item: &Item<'_>) -> Result<usize> {
-        if let Content::Container(node) = item.value {
-            return Ok(node.count());
+        match &item.value {
+            Content::Container(node) => Ok(node.count()),
+            Content::Pair(_) => Ok(3),
+            _ => Err(Error::InvalidProgram),
         }
-        let raw = item.scalar()?;
-        let mut count = 0;
-        self.children(raw, |_, _| {
-            count += 1;
-            Ok(false)
-        })?;
-        Ok(count)
     }
 
     fn each(
         &self,
         value: &Item<'d>,
-        visit: &mut dyn FnMut(Option<&str>, Item<'d>) -> Result<bool>,
+        visit: &mut dyn FnMut(Option<&'d str>, Item<'d>) -> Result<bool>,
     ) -> Result<bool> {
-        let raw = match &value.value {
-            Content::Container(node) => {
-                for i in 0..node.count() {
-                    self.check()?;
-                    if visit(None, Item::from_node(node.child(i).map_err(invalid)?)?)? {
-                        return Ok(true);
-                    }
+        let node = match &value.value {
+            Content::Container(node) => *node,
+            Content::Pair(p) => {
+                let id = p.id.to_string();
+                let offset = pg::jsonb::pair_value_offset(&id, p.key);
+                if visit(Some("id"), Item::new(id))? || visit(Some("key"), Item::new(quote(p.key)))?
+                {
+                    return Ok(true);
                 }
-                return Ok(false);
+                let mut child = p.value.clone();
+                child.id = value.id + offset as u64;
+                return visit(Some("value"), child);
             }
-            Content::Text(raw) => raw,
+            _ => return Err(Error::InvalidProgram),
         };
-        let base = value.id / STRIDE * STRIDE;
-        let mut offset = (value.id % STRIDE) as usize;
-        if self.ids {
-            offset += 4;
-            self.children(raw, |key, _| {
-                offset += match key {
-                    Some(k) => 8 + decode(k)?.len(),
-                    None => 4,
-                };
-                Ok(false)
-            })?;
-        }
-        let mut emit = |key: Option<&str>, child: &RawValue, raw: Cow<'d, str>| {
-            let mut next = Item::new(raw);
+        let mut offset = if self.ids {
+            node.pg_values_start((value.id % STRIDE) as usize)
+                .map_err(invalid)?
+        } else {
+            0
+        };
+        for i in 0..node.count() {
+            self.check()?;
+            let child = node.child(i).map_err(invalid)?;
+            let mut item = Item::from_node(child)?;
+            let key = if self.ids && node.kind() == "object" {
+                Some(node.key(i).map_err(invalid)?)
+            } else {
+                None
+            };
             if self.ids {
-                next.id = base + offset.next_multiple_of(4) as u64;
-                offset = pg::end_offset(child, offset, 0).map_err(|_| Error::InvalidText)?;
+                item.id = value.id / STRIDE * STRIDE + offset.next_multiple_of(4) as u64;
             }
-            visit(key, next)
-        };
-        match raw {
-            Cow::Borrowed(source) => {
-                self.children(source, |k, v| emit(k, v, Cow::Borrowed(v.get())))
+            if visit(key, item)? {
+                return Ok(true);
             }
-            Cow::Owned(source) => {
-                self.children(source, |k, v| emit(k, v, Cow::Owned(v.get().to_owned())))
+            if self.ids && i + 1 < node.count() {
+                offset = child.pg_end(offset).map_err(invalid)?;
             }
         }
+        Ok(false)
     }
 
     pub(super) fn visit(
@@ -140,31 +92,27 @@ impl<'d> Execution<'d> {
                 scope.last.ok_or(Error::InvalidProgram)?.to_string(),
             )),
             Op::Variable(name) => {
-                if let Content::Container(vars) = self.vars.value {
-                    let item = vars
-                        .get(pg::Subscript::Field(name))
-                        .map_err(invalid)?
-                        .ok_or_else(|| {
-                            fail(
-                                SqlState::UNDEFINED_OBJECT,
-                                format!(r#"could not find jsonpath variable "{name}""#),
-                            )
-                        })?;
-                    return emit(Item::from_node(item)?);
-                }
-                let wanted = quote(name);
-                let mut id = 0;
                 let mut var = None;
-                self.each(&self.vars, &mut |key, mut value| {
-                    id += 1;
-                    if key == Some(&wanted) {
-                        value.id = id * STRIDE;
-                        var = Some(value);
-                        Ok(true)
+                if let Some(vars) = self.vars {
+                    if self.ids {
+                        // PostgreSQL assigns one base ID to the entire vars object.
+                        let mut root = Item::from_node(vars)?;
+                        root.id = STRIDE;
+                        self.each(&root, &mut |key, child| {
+                            if key == Some(name) {
+                                var = Some(child);
+                                return Ok(true);
+                            }
+                            Ok(false)
+                        })?;
                     } else {
-                        Ok(false)
+                        var = vars
+                            .get(pg::Subscript::Field(name))
+                            .map_err(invalid)?
+                            .map(Item::from_node)
+                            .transpose()?;
                     }
-                })?;
+                }
                 emit(var.ok_or_else(|| {
                     fail(
                         SqlState::UNDEFINED_OBJECT,
@@ -278,27 +226,13 @@ impl<'d> Execution<'d> {
                 "jsonpath array accessor can only be applied to an array",
             ));
         }
-        // Lax literal ranges can stop as soon as the upper bound is
-        // reached. Only strict bounds and expressions using last need
-        // the cardinality before the first result.
-        let length = if !array {
-            Some(1)
-        } else if let Content::Container(node) = v.value {
-            Some(node.count() as i64)
-        } else if self.lax
-            && indexes.clone().all(|pair| {
-                pair.is_ok_and(|(lo, hi)| {
-                    matches!(lo.read(), Ok(Op::Literal(_)))
-                        && hi.is_none_or(|s| matches!(s.read(), Ok(Op::Literal(_))))
-                })
-            })
-        {
-            None
+        let length = if array {
+            self.child_count(v)? as i64
         } else {
-            Some(self.child_count(&v)? as i64)
+            1
         };
         let scope = Scope {
-            last: length.map(|n| n - 1),
+            last: Some(length - 1),
             ..scope
         };
         for index in indexes {
@@ -309,13 +243,13 @@ impl<'d> Execution<'d> {
             } else {
                 lo
             };
-            if !self.lax && (lo < 0 || length.is_some_and(|n| hi >= n) || lo > hi) {
+            if !self.lax && (lo < 0 || hi >= length || lo > hi) {
                 return Err(fail(
                     SqlState::INVALID_SQL_JSON_SUBSCRIPT,
                     "jsonpath array subscript is out of bounds",
                 ));
             }
-            if hi < 0 || length.is_some_and(|n| lo >= n) || lo > hi {
+            if hi < 0 || lo >= length || lo > hi {
                 continue;
             }
             if !array {
@@ -324,7 +258,10 @@ impl<'d> Execution<'d> {
                 }
                 continue;
             }
-            if let Content::Container(node) = v.value {
+            if !self.ids {
+                let Content::Container(node) = v.value else {
+                    return Err(Error::InvalidProgram);
+                };
                 for i in lo.max(0)..=hi.min(node.count() as i64 - 1) {
                     self.check()?;
                     if emit(Item::from_node(node.child(i as usize).map_err(invalid)?)?)? {
@@ -359,11 +296,7 @@ impl<'d> Execution<'d> {
     ) -> Result<bool> {
         let _frame = self.enter()?;
         let container = matches!(v.kind(), "object" | "array");
-        let leaf = !container
-            || match &v.value {
-                Content::Text(s) => s.len() == 2,
-                Content::Container(n) => n.count() == 0,
-            };
+        let leaf = !container || self.child_count(&v)? == 0;
         if (level >= from || (from == u32::MAX && leaf)) && level <= to && emit(v.clone())? {
             return Ok(true);
         }
@@ -404,14 +337,16 @@ impl<'d> Execution<'d> {
             Access::Field(key) => {
                 let mut seen = false;
                 let mut done = false;
-                if let Content::Container(node) = v.value {
+                if !self.ids && kind == "object" {
+                    let Content::Container(node) = v.value else {
+                        return Err(Error::InvalidProgram);
+                    };
                     if let Some(child) = node.get(pg::Subscript::Field(key)).map_err(invalid)? {
                         return next(Item::from_node(child)?);
                     }
                 } else if kind == "object" {
-                    let wanted = quote(key);
                     self.each(&v, &mut |k, child| {
-                        if k != Some(&wanted) {
+                        if k != Some(key) {
                             return Ok(false);
                         }
                         seen = true;
@@ -469,18 +404,20 @@ impl<'d> Execution<'d> {
                     ));
                 }
                 self.each(&v, &mut |key, c| {
-                    let id = v.id;
-                    let key = key.ok_or(Error::InvalidProgram)?;
-                    let mut pair = Item::new(format!(
-                        r#"{{"id": {id}, "key": {key}, "value": {}}}"#,
-                        c.text()?
-                    ));
-                    pair.id = self.next_id.get() as u64 * STRIDE;
+                    let pair = Item {
+                        value: Content::Pair(std::rc::Rc::new(Pair {
+                            id: v.id,
+                            key: key.ok_or(Error::InvalidProgram)?,
+                            value: c,
+                        })),
+                        id: self.next_id.get() as u64 * STRIDE,
+                        date: None,
+                    };
                     self.next_id.set(self.next_id.get() + 1);
                     next(pair)
                 })
             }
-            Access::Method(name, args) => next(self.method(v, name, &args)?),
+            Access::Method(name, args) => next(self.method(v, name, args.as_slice())?),
         }
     }
 }

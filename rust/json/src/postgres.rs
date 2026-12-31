@@ -407,38 +407,7 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
 /// keys precede all values, with one four-byte JEntry for each key and value.
 /// Root scalars are stored in a one-element container.
 pub fn binary_size(input: &str) -> Result<usize, Error> {
-    let raw: &RawValue = serde_json::from_str(input)?;
-    let start = if matches!(raw.get().as_bytes()[0], b'{' | b'[') { 4 } else { 12 };
-    end_offset(raw, start, 0)
-}
-
-pub fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {
-    if depth > super::DEFAULT_MAX_DEPTH {
-        return Err(Error::Depth);
-    }
-    let raw = value.get();
-    match raw.as_bytes()[0] {
-        b'{' => {
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
-            let mut end = offset.next_multiple_of(4) + 4 + fields.len() * 8;
-            end += fields.iter().map(|(key, _)| key.len()).sum::<usize>();
-            for (_, child) in fields {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(raw)?;
-            let mut end = offset.next_multiple_of(4) + 4 + items.len() * 4;
-            for child in items {
-                end = end_offset(child, end, depth + 1)?;
-            }
-            Ok(end)
-        }
-        b'"' => Ok(offset + serde_json::from_str::<String>(raw)?.len()),
-        b't' | b'f' | b'n' => Ok(offset),
-        _ => Ok(offset.next_multiple_of(4) + numeric_size(raw)),
-    }
+    jsonb::Node::root(&jsonb::encode(input)?)?.pg_size()
 }
 
 // Numeric groups four decimal digits per base-10000 digit. Leading and

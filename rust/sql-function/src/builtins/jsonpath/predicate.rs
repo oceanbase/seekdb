@@ -157,14 +157,7 @@ impl<'d> Execution<'d> {
                 let mut held = self.reserve(0)?;
                 let mut rhs = Vec::new();
                 let mut save = |v: Item<'d>| {
-                    held.add(
-                        size_of::<Item>()
-                            + if let Content::Text(Cow::Owned(ref s)) = v.value {
-                                s.len()
-                            } else {
-                                0
-                            },
-                    )?;
+                    held.add(size_of::<Item>() + v.retained())?;
                     rhs.push(v);
                     Ok(false)
                 };

@@ -221,7 +221,20 @@ pub enum Access<'a> {
     Descend(u32, u32),
     Index(Ranges<'a>),
     Filter(Node<'a>),
-    Method(&'static str, Vec<String>),
+    Method(&'static str, Arguments<'a>),
+}
+
+/// Methods accept at most two arguments. Borrow both from the program,
+/// including for a method invoked once per array element.
+pub struct Arguments<'a> {
+    values: [&'a str; 2],
+    count: usize,
+}
+
+impl<'a> Arguments<'a> {
+    pub fn as_slice(&self) -> &[&'a str] {
+        &self.values[..self.count]
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -322,7 +335,10 @@ impl<'a> Node<'a> {
                         Access::Fields => Step::Fields,
                         Access::Elements => Step::Elements,
                         Access::Descend(a, b) => Step::Descend(a, b),
-                        Access::Method(name, args) => Step::Method(name, args),
+                        Access::Method(name, args) => Step::Method(
+                            name,
+                            args.as_slice().iter().map(|s| (*s).to_owned()).collect(),
+                        ),
                         Access::Filter(n) => Step::Filter(child(n)?),
                         Access::Index(ranges) => {
                             let mut pairs = Vec::new();
@@ -357,14 +373,18 @@ impl<'a> Steps<'a> {
             5 => Access::Filter(Node(r.0)),
             6 => {
                 let method = r.name(METHODS)?;
-                let mut args = Vec::new();
+                let mut args = Arguments {
+                    values: [""; 2],
+                    count: 0,
+                };
                 while !r.0.is_empty() {
-                    if args.len() == 2 {
+                    if args.count == 2 {
                         return Err(Error::Syntax);
                     }
-                    args.push(r.string()?.to_owned());
+                    args.values[args.count] = r.string()?;
+                    args.count += 1;
                 }
-                if matches!(method, "replace" | "split_part") && args.len() != 2 {
+                if matches!(method, "replace" | "split_part") && args.count != 2 {
                     return Err(Error::Syntax);
                 }
                 Access::Method(method, args)

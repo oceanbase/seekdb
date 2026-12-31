@@ -14,7 +14,6 @@
 
 //! PostgreSQL item sequences. An empty sequence, a JSON null and a
 //! suppressed error have distinct SQL results.
-use super::extended::stored_text;
 use crate::{FunctionCall, FunctionContext, FunctionError as Error, SetRows};
 use json::postgres::{
     self as pg,
@@ -142,6 +141,14 @@ fn invalid(_: pg::Error) -> Error {
 enum Content<'d> {
     Text(Cow<'d, str>),
     Container(Document<'d>),
+    // keyvalue() can itself be traversed. Keep the original value borrowed.
+    Pair(std::rc::Rc<Pair<'d>>),
+}
+
+struct Pair<'d> {
+    id: u64,
+    key: &'d str,
+    value: Item<'d>,
 }
 
 #[derive(Clone)]
@@ -169,21 +176,18 @@ impl<'d> Item<'d> {
         })
     }
 
-    fn argument(value: &'d ScalarValue, ids: bool) -> Result<Self> {
-        // keyvalue() reports byte positions in PostgreSQL's layout. Its
-        // offset calculation uses the canonical spelling of the whole datum.
-        if !ids {
-            if let Some(data) = value.packed_json(Oid::JSONB) {
-                return Self::from_node(Document::root(data).map_err(invalid)?);
-            }
+    fn retained(&self) -> usize {
+        match &self.value {
+            Content::Text(Cow::Owned(s)) => s.capacity(),
+            Content::Pair(p) => size_of::<Pair>() + p.value.retained(),
+            _ => 0,
         }
-        Ok(Self::new(stored_text(value)?))
     }
 
     fn scalar(&self) -> Result<&str> {
         match &self.value {
             Content::Text(s) => Ok(s),
-            Content::Container(_) => Err(Error::InvalidProgram),
+            _ => Err(Error::InvalidProgram),
         }
     }
 
@@ -191,12 +195,19 @@ impl<'d> Item<'d> {
         match &self.value {
             Content::Text(s) => Ok(Cow::Borrowed(s)),
             Content::Container(n) => Ok(Cow::Owned(n.text().map_err(invalid)?)),
+            Content::Pair(p) => Ok(Cow::Owned(format!(
+                r#"{{"id": {}, "key": {}, "value": {}}}"#,
+                p.id,
+                quote(p.key),
+                p.value.text()?
+            ))),
         }
     }
 
     fn kind(&self) -> &'static str {
         let raw = match &self.value {
             Content::Container(node) => return node.kind(),
+            Content::Pair(_) => return "object",
             Content::Text(s) => s,
         };
         match raw.as_bytes().first().copied().unwrap_or_default() {
@@ -226,7 +237,7 @@ struct Scope<'a, 'd> {
 struct Execution<'a> {
     context: FunctionContext<'a>,
     root: Item<'a>,
-    vars: Item<'a>,
+    vars: Option<Document<'a>>,
     lax: bool,
     tz: bool,
     ids: bool,
@@ -329,11 +340,14 @@ fn run(
         return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
     }
     let path = Program::read(&bytes).map_err(invalid)?;
-    let vars = match vars {
-        Some(v) => Item::argument(v, path.needs_ids)?,
-        None => Item::new("{}"),
-    };
-    if vars.kind() != "object" {
+    let document = doc.json_storage(Oid::JSONB)?;
+    let vars = vars.map(|v| v.json_storage(Oid::JSONB)).transpose()?;
+    let vars = vars
+        .as_deref()
+        .map(Document::root)
+        .transpose()
+        .map_err(invalid)?;
+    if vars.is_some_and(|v| v.kind() != "object") {
         return Err(input_detail(
             SqlState::INVALID_PARAMETER_VALUE,
             r#""vars" argument is not an object"#,
@@ -342,19 +356,16 @@ fn run(
     }
     let exec = Execution {
         context,
-        root: Item::argument(doc, path.needs_ids)?,
+        root: Item::from_node(Document::root(&document).map_err(invalid)?)?,
         vars,
         lax: path.lax,
         tz,
         ids: path.needs_ids,
-        next_id: Cell::new(1),
+        next_id: Cell::new(1 + usize::from(vars.is_some())),
         available: Cell::new(budget - bytes.len()),
         ticks: Cell::new(0),
         depth: Cell::new(0),
     };
-    if exec.ids {
-        exec.next_id.set(1 + exec.child_count(&exec.vars)?);
-    }
     if matches!(mode, Mode::Exists) {
         return match exec.exists(path.expr, Scope::default()) {
             Ok(found) => Ok(ScalarValue::boolean(found)),

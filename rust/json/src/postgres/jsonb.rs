@@ -297,6 +297,56 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// PostgreSQL's uncompressed size is observable through pg_column_size
+    /// and the IDs produced by keyvalue(). Its JEntries precede all values,
+    /// and numeric and nested container data begin on four-byte boundaries.
+    pub fn pg_size(self) -> Result<usize, Error> {
+        self.pg_end(if matches!(self.tag, OBJECT | ARRAY) {
+            4
+        } else {
+            12
+        })
+    }
+
+    pub fn pg_values_start(self, offset: usize) -> Result<usize, Error> {
+        let header = offset.next_multiple_of(4) + 4;
+        match self.tag {
+            OBJECT => {
+                let keys = if self.count == 0 {
+                    0
+                } else {
+                    word(self.data, self.count * 4)?
+                };
+                Ok(header + self.count * 8 + keys)
+            }
+            ARRAY => Ok(header + self.count * 4),
+            _ => Err(Error::Syntax),
+        }
+    }
+
+    pub fn pg_end(self, offset: usize) -> Result<usize, Error> {
+        self.pg_end_at(offset, 0)
+    }
+
+    fn pg_end_at(self, offset: usize, depth: u32) -> Result<usize, Error> {
+        if depth > crate::DEFAULT_MAX_DEPTH {
+            return Err(Error::Depth);
+        }
+        match self.tag {
+            OBJECT | ARRAY => {
+                let mut end = self.pg_values_start(offset)?;
+                for i in 0..self.count {
+                    end = self.child(i)?.pg_end_at(end, depth + 1)?;
+                }
+                Ok(end)
+            }
+            NUMBER => Ok(offset.next_multiple_of(4)
+                + super::numeric_size(self.scalar()?.ok_or(Error::Syntax)?)),
+            STRING => Ok(offset + serde_json::from_slice::<String>(self.data)?.len()),
+            _ => Ok(offset),
+        }
+    }
+
     pub fn to_bytes(self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.data.len() + 2);
         out.extend_from_slice(&[VERSION, self.tag]);
@@ -333,4 +383,11 @@ impl<'a> Node<'a> {
         out.push(if object { '}' } else { ']' });
         Ok(())
     }
+}
+
+/// Within a generated keyvalue() object the fields in storage order are
+/// "id", "key", "value". Only the last can itself contain another object.
+pub fn pair_value_offset(id: &str, key: &str) -> usize {
+    let header = 4usize + 3 * 8 + "idkeyvalue".len();
+    (header.next_multiple_of(4) + super::numeric_size(id) + key.len()).next_multiple_of(4)
 }

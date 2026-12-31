@@ -589,8 +589,11 @@ pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 
     let width = match source {
         Oid::JSONB => {
-            let raw = stored_text(value)?;
-            json::postgres::binary_size(raw).map_err(|_| Error::InvalidText)?
+            if let Some(node) = jsonb_root(value)? {
+                node.pg_size().map_err(|_| Error::InvalidText)?
+            } else {
+                json::postgres::binary_size(stored_text(value)?).map_err(|_| Error::InvalidText)?
+            }
         }
         Oid::JSON | Oid::TEXT | Oid::VARCHAR | Oid::BYTEA => {
             4 + value.as_bytes()?.ok_or(Error::TypeMismatch)?.len()
@@ -933,8 +936,18 @@ fn key_array(call: &FunctionCall<'_>) -> Result<Array, Error> {
 }
 
 fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, Error> {
-    let input = stored_text(call.value(0)?)?;
     let keys = key_array(call)?;
+    if let Some(node) = jsonb_root(call.value(0)?)? {
+        if node.kind() == "object" {
+            for key in keys.elements.iter().flatten() {
+                if node.exists(key).map_err(|_| Error::InvalidText)? != all {
+                    return Ok(ScalarValue::boolean(!all));
+                }
+            }
+            return Ok(ScalarValue::boolean(all));
+        }
+    }
+    let input = stored_text(call.value(0)?)?;
     let mut names = std::collections::HashSet::<String>::new();
     match input.as_bytes().first() {
         Some(b'{') => {

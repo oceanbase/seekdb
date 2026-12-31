@@ -30,6 +30,30 @@ CREATE TEMP TABLE doc_path (j json, b jsonb, p jsonpath);
 INSERT INTO doc_path VALUES ('{"x":1, "x":2.00}','{"x":1, "x":2.00}','$.x');
 SELECT j, b, p, jsonb_path_query_array(b,p) FROM doc_path;
 DROP TABLE doc_path;
+CREATE TABLE path_orders (id int PRIMARY KEY, doc jsonb, rule jsonpath);
+INSERT INTO path_orders VALUES
+(1, '{"0":"零","items":[{"n":0,"n":9007199254740993.00},{"n":2}]}', '$.items[*] ? (@.n >= $min).n'),
+(2, '{"items":[{"n":null},{"n":3}],"0":"一"}', 'strict $.items[last,0].n'),
+(3, '{}', NULL);
+SELECT id, doc #>> '{0}' AS name, doc #> '{items,-1,n}' AS tail,
+       jsonb_path_query_array(doc,rule,'{"min":100}') AS matches
+FROM path_orders WHERE rule IS NOT NULL ORDER BY id;
+PREPARE order_filter(jsonpath) AS SELECT id FROM path_orders WHERE doc @? $1 ORDER BY id;
+EXECUTE order_filter('$.items[*] ? (@.n == 3)');
+BEGIN;
+UPDATE path_orders SET doc = '{"items":[{"n":3}]}', rule = '$.items[0].n' WHERE id = 1;
+SELECT id, jsonb_path_query_first(doc,rule) AS n FROM path_orders WHERE id = 1;
+ROLLBACK;
+EXECUTE order_filter('$.items[*] ? (@.n > 100)');
+DEALLOCATE order_filter;
+SELECT count(*) AS missing FROM path_orders WHERE rule IS NULL;
+DROP TABLE path_orders;
+SELECT jsonb_path_query_array('{"a":[1,"x",{"xy":{"x":2.00}}],"b":23}',
+                              'strict $.a[2].xy.keyvalue()') AS nested;
+SELECT jsonb_path_query_array('{}', '$other.keyvalue()', '{"z":1,"other":{"a":2}}') AS variable;
+SELECT jsonb_path_query_array('{"a":{"abc":{"x":"中"}}}',
+                              '$.keyvalue().value.keyvalue().value.keyvalue()') AS generated;
+SELECT '{"k":7}'::jsonb @@ '$.keyvalue().keyvalue().id == 10000000000' AS operator_id;
 SET TIME ZONE 'America/New_York';
 SELECT jsonb_path_query_array_tz('["2026-01-01","2026-07-01"]', '$[*].timestamp_tz()');
 --error 0A000

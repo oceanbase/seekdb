@@ -188,12 +188,7 @@ impl Temporal {
     }
 }
 
-pub(super) fn parse(
-    raw: &str,
-    name: &str,
-    args: &[String],
-    cx: &Execution<'_>,
-) -> Result<Temporal> {
+pub(super) fn parse(raw: &str, name: &str, args: &[&str], cx: &Execution<'_>) -> Result<Temporal> {
     let invalid = || {
         let mut d = Diagnostic::error(
             SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION,

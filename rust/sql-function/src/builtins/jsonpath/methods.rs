@@ -37,7 +37,7 @@ pub(super) fn calculate(op: &str, a: &Decimal, b: &Decimal) -> Result<Decimal> {
     .map_err(overflow)
 }
 
-fn numeric(name: &str, raw: &str, quoted: bool, args: &[String]) -> Result<String> {
+fn numeric(name: &str, raw: &str, quoted: bool, args: &[&str]) -> Result<String> {
     let bad = |ty: &str| {
         fail(
             SqlState::NON_NUMERIC_SQL_JSON_ITEM,
@@ -140,7 +140,7 @@ fn numeric(name: &str, raw: &str, quoted: bool, args: &[String]) -> Result<Strin
 }
 
 impl<'d> Execution<'d> {
-    pub(super) fn method(&self, v: Item<'d>, name: &str, args: &[String]) -> Result<Item<'d>> {
+    pub(super) fn method(&self, v: Item<'d>, name: &str, args: &[&str]) -> Result<Item<'d>> {
         let wrong = |code, kind| {
             fail(
                 code,
@@ -228,7 +228,7 @@ impl<'d> Execution<'d> {
                     return Err(wrong(invalid, "a string"));
                 }
                 let s = decode(v.scalar()?)?;
-                let set = args.first().map_or(" ", String::as_str);
+                let set = args.first().copied().unwrap_or(" ");
                 match name {
                     "lower" => quote(&s.to_ascii_lowercase()),
                     "upper" => quote(&s.to_ascii_uppercase()),
@@ -237,7 +237,7 @@ impl<'d> Execution<'d> {
                         quote(string::trim(&s, set, name != "rtrim", name != "ltrim"))
                     }
                     "replace" => {
-                        let to = &args[1];
+                        let to = args[1];
                         let mut len = s.len();
                         if !set.is_empty() {
                             for _ in s.matches(set) {
