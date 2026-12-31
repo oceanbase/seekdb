@@ -271,7 +271,7 @@ impl Drop for RunningServer {
     }
 }
 
-fn expect_startup_failure(extra_args: &[&str], expected_substring: &str) {
+fn expect_startup_failure(extra_args: &[&str], expected_substring: &str) -> String {
     let dir = TempDir::new().expect("create startup failure dir");
     let start = Instant::now();
     let mut child = Command::new(SEEKDB_BIN)
@@ -313,6 +313,17 @@ fn expect_startup_failure(extra_args: &[&str], expected_substring: &str) {
         stderr.contains(expected_substring),
         "expected stderr to contain {expected_substring:?}, got:\n{stderr}"
     );
+    let mut diagnostics = stderr;
+    let log_dir = dir.path().join("log");
+    if let Ok(entries) = fs::read_dir(log_dir) {
+        for entry in entries.flatten() {
+            if let Ok(contents) = fs::read_to_string(entry.path()) {
+                diagnostics.push('\n');
+                diagnostics.push_str(&contents);
+            }
+        }
+    }
+    diagnostics
 }
 
 #[derive(Debug)]
@@ -607,6 +618,51 @@ fn startup_rejects_invalid_and_insecure_tls_configurations() {
         "contains no supported unencrypted private key",
     );
 
+    // Single-line / unterminated PEM private keys must fail without leaking raw
+    // key bytes (neither ASCII nor rustls-pki-types Vec<u8> Debug format) to stderr or logs.
+    let sentinel = "SENTINEL_PRIVATE_KEY_99421";
+    let sentinel_bytes = sentinel
+        .as_bytes()
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let single_line_key = scratch.path().join("single_line.key");
+    fs::write(
+        &single_line_key,
+        format!("-----BEGIN PRIVATE KEY-----{sentinel}"),
+    )
+    .unwrap();
+    let unterminated_key = scratch.path().join("unterminated.key");
+    fs::write(
+        &unterminated_key,
+        format!("-----BEGIN PRIVATE KEY-----{sentinel}-----END PRIVATE KEY-----"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        set_mode(&single_line_key, 0o600);
+        set_mode(&unterminated_key, 0o600);
+    }
+    for (bad_key, expected_reason) in [
+        (&single_line_key, "malformed PEM section header"),
+        (&unterminated_key, "missing PEM section end marker"),
+    ] {
+        let diagnostics = expect_startup_failure(
+            &[
+                "--ssl-cert-file",
+                pki.server_cert.to_str().unwrap(),
+                "--ssl-key-file",
+                bad_key.to_str().unwrap(),
+            ],
+            expected_reason,
+        );
+        assert!(
+            !diagnostics.contains(sentinel) && !diagnostics.contains(&sentinel_bytes),
+            "private key sentinel leaked in startup diagnostics:\n{diagnostics}"
+        );
+    }
+
     // Mismatched certificate and private key pair.
     expect_startup_failure(
         &[
@@ -755,6 +811,36 @@ fn optional_tls_supports_queries_extended_copy_errors_and_plaintext() {
         assert_eq!(
             simple_query(&mut tls, "SHOW ssl_require").await.unwrap(),
             vec![vec![Some("off".to_owned())]]
+        );
+        let set_err = simple_query(&mut tls, "SET ssl_require = on")
+            .await
+            .unwrap_err();
+        assert_eq!(set_err.get(&b'C').map(String::as_str), Some("55P02"));
+        assert_eq!(
+            simple_query(
+                &mut tls,
+                "SELECT name, setting, context FROM pg_settings WHERE name LIKE 'ssl%' ORDER BY name",
+            )
+            .await
+            .unwrap(),
+            vec![
+                vec![Some("ssl".into()), Some("on".into()), Some("internal".into())],
+                vec![
+                    Some("ssl_cert_file".into()),
+                    Some(pki.server_cert.display().to_string()),
+                    Some("postmaster".into()),
+                ],
+                vec![
+                    Some("ssl_key_file".into()),
+                    Some(pki.server_key.display().to_string()),
+                    Some("postmaster".into()),
+                ],
+                vec![
+                    Some("ssl_require".into()),
+                    Some("off".into()),
+                    Some("postmaster".into()),
+                ],
+            ]
         );
 
         // Simple query, DML, and multi-row result streaming over TLS.

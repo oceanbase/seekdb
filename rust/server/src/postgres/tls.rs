@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pgwire::tokio::tokio_rustls::rustls;
-use pgwire::tokio::tokio_rustls::rustls::pki_types::pem::PemObject;
+use pgwire::tokio::tokio_rustls::rustls::pki_types::pem::{self, PemObject};
 use pgwire::tokio::tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use pgwire::tokio::TlsAcceptor;
 use variables::{Key, Settings};
@@ -63,14 +63,15 @@ impl TlsConfig {
         }
 
         let cert_bytes = read_pem_file(Path::new(cert_path), "certificate", false)?;
-        let mut key_bytes = read_pem_file(Path::new(key_path), "private key", true)?;
-
         let certs = CertificateDer::pem_slice_iter(&cert_bytes)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("invalid TLS certificate file \"{cert_path}\": {error}"),
+                    format!(
+                        "invalid TLS certificate file \"{cert_path}\": {}",
+                        pem_error_reason(&error)
+                    ),
                 )
             })?;
         if certs.is_empty() {
@@ -80,12 +81,16 @@ impl TlsConfig {
             ));
         }
 
+        let mut key_bytes = read_pem_file(Path::new(key_path), "private key", true)?;
         let keys_result = PrivateKeyDer::pem_slice_iter(&key_bytes).collect::<Result<Vec<_>, _>>();
         key_bytes.fill(0);
         let mut keys = keys_result.map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("invalid TLS private key file \"{key_path}\": {error}"),
+                format!(
+                    "invalid TLS private key file \"{key_path}\": {}",
+                    pem_error_reason(&error)
+                ),
             )
         })?;
         if keys.is_empty() {
@@ -158,14 +163,15 @@ fn read_pem_file(path: &Path, kind: &str, check_key_permissions: bool) -> io::Re
     }
 
     let mut bytes = Vec::new();
-    file.take(MAX_PEM_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("read TLS {kind} file \"{}\": {error}", path.display()),
-            )
-        })?;
+    if let Err(error) = file.take(MAX_PEM_FILE_BYTES + 1).read_to_end(&mut bytes) {
+        if check_key_permissions {
+            bytes.fill(0);
+        }
+        return Err(io::Error::new(
+            error.kind(),
+            format!("read TLS {kind} file \"{}\": {error}", path.display()),
+        ));
+    }
     if bytes.len() as u64 > MAX_PEM_FILE_BYTES {
         bytes.fill(0);
         return Err(io::Error::new(
@@ -177,6 +183,18 @@ fn read_pem_file(path: &Path, kind: &str, check_key_permissions: bool) -> io::Re
         ));
     }
     Ok(bytes)
+}
+
+fn pem_error_reason(error: &pem::Error) -> &'static str {
+    // Map PEM errors to static strings so raw file bytes carried by
+    // rustls-pki-types (IllegalSectionStart/MissingSectionEnd) never enter logs.
+    match error {
+        pem::Error::MissingSectionEnd { .. } => "missing PEM section end marker",
+        pem::Error::IllegalSectionStart { .. } => "malformed PEM section header",
+        pem::Error::Base64Decode(_) => "invalid PEM base64 encoding",
+        pem::Error::SectionTooLarge => "PEM section exceeds maximum size",
+        _ => "malformed PEM encoding",
+    }
 }
 
 fn open_nonblocking(path: &Path) -> io::Result<File> {
