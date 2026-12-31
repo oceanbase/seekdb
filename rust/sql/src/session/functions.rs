@@ -1160,16 +1160,34 @@ Ok(self.access.resolver()?.constraint_definition(
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
                 let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
+                let timeout = rest.first().and_then(|v| v.as_i64().ok().flatten()).unwrap_or(0);
+                if timeout < 0 {
                     return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
                         "\"timeout\" must not be negative").into());
                 }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
+                let Some((owner, target)) = self.access.instance.backends.target(pid) else {
+                    self.session.notices.borrow_mut().push(super::Notice::new(
+                        "WARNING", SqlState::WARNING, format!("PID {pid} is not a PostgreSQL backend process"),
+                    ));
                     return Ok(ScalarValue::boolean(false));
                 };
                 self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+                target.terminate();
+                if pid == self.session.client_id as i32 {
+                    return Err(Diagnostic::admin_shutdown().into());
+                }
+                if timeout > 0 && !target.wait_for_exit(std::time::Duration::from_millis(timeout as u64), || {
+                    self.control.check().map_err(physical_expr::Error::Interrupted)?;
+                    Ok(())
+                })? {
+                    let unit = if timeout == 1 { "millisecond" } else { "milliseconds" };
+                    self.session.notices.borrow_mut().push(super::Notice::new(
+                        "WARNING", SqlState::WARNING,
+                        format!("backend with PID {pid} did not terminate within {timeout} {unit}"),
+                    ));
+                    return Ok(ScalarValue::boolean(false));
+                }
+                Ok(ScalarValue::boolean(true))
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {

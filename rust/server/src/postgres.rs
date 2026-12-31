@@ -24,6 +24,7 @@ mod types;
 
 use std::io;
 use std::net::{IpAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
@@ -97,11 +98,24 @@ impl Server {
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
+        let terminating = Arc::new(AtomicBool::new(false));
+        let requested = terminating.clone();
+        let wake = Arc::downgrade(&stream);
+        let interrupt = Arc::new(move || {
+            // 唤醒等待下一条消息的连接, 保留写端供协议线程发送 FATAL。
+            if !requested.swap(true, Ordering::AcqRel) {
+                if let Some(socket) = wake.upgrade() {
+                    let _ = socket.shutdown(std::net::Shutdown::Read);
+                }
+            }
+        });
+        let stopping = terminating.clone();
         let session = Session::new(
             self.instance.clone(),
             Arc::clone(&self.config),
             move || {
-                crate::shutdown::requested()
+                stopping.load(Ordering::Acquire)
+                    || crate::shutdown::requested()
                     || closed(&peer)
                     || interrupted
                         .lock()
@@ -117,7 +131,8 @@ impl Server {
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
-            session: Arc::new(ProtocolSession::new(session)),
+            terminating,
+            session: Arc::new(ProtocolSession::new(session, interrupt)),
             output: stream,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -248,6 +263,7 @@ struct QueryHandler {
     cancellations: Arc<ConnectionManager>,
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
+    terminating: Arc<AtomicBool>,
     session: Arc<ProtocolSession>,
     output: Arc<TcpStream>,
 }
@@ -309,6 +325,8 @@ impl QueryHandler {
                     }
                 }
             };
+            // 队列中可能残留客户端提前发来的请求。终止一旦生效就不能再执行。
+            if self.terminating.load(Ordering::Acquire) { break; }
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
@@ -352,6 +370,7 @@ impl QueryHandler {
                 )
                 .await
             };
+            if self.terminating.load(Ordering::Acquire) { break; }
             if let Err(mut error) = result {
                 self.on_error(&socket, &mut error);
                 let fatal = error.is_fatal();
@@ -360,6 +379,12 @@ impl QueryHandler {
                 if fatal { break; }
             }
             if cancelling { break; }
+        }
+        if self.terminating.load(Ordering::Acquire) {
+            let mut error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
+            errors::ProtocolErrors.on_error(&socket, &mut error);
+            // 客户端不再读取时也要及时释放事务。
+            let _ = tokio::time::timeout(Duration::from_millis(100), process_error(&mut socket, error, true)).await;
         }
         Ok(())
     }
@@ -395,7 +420,6 @@ impl QueryHandler {
     async fn start_query(&self, client: &impl ClientInfo) {
         let (handle, _) = self.registration.get_or_init(|| {
             let (pid, secret) = client.pid_and_secret_key();
-            self.session.lock().register_backend(pid);
             self.cancellations.register(pid, secret)
         });
         let signal = handle.start_query().await;

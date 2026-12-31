@@ -22,7 +22,10 @@ pub(crate) struct Provider;
 impl ServerParameterProvider for Provider {
     fn server_parameters<C: ClientInfo>(&self, client: &C) -> Option<HashMap<String, String>> {
         let session = client.session_extensions().get::<Arc<ProtocolSession>>()?;
-        let params = session.lock().parameter_changes();
+        // 此时认证已完成且 PID 已分配, 但客户端还没有收到 BackendKeyData。
+        let mut sql = session.lock();
+        sql.register_backend(client.pid_and_secret_key().0, session.interrupt.clone());
+        let params = sql.parameter_changes();
         Some(
             params
                 .into_iter()

@@ -204,6 +204,7 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     LOCK_NOT_AVAILABLE => "55P03";
     UNSAFE_NEW_ENUM_VALUE_USAGE => "55P04";
     QUERY_CANCELED => "57014";
+    ADMIN_SHUTDOWN => "57P01";
     IO_ERROR => "58030";
     INTERNAL_ERROR => "XX000";
     DATA_CORRUPTED => "XX001";
@@ -284,6 +285,11 @@ impl Diagnostic {
 
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
         LocatedDiagnostic { diagnostic: self, offset }
+    }
+
+    pub fn admin_shutdown() -> Self {
+        Self::new(Severity::Fatal, SqlState::ADMIN_SHUTDOWN,
+            "terminating connection due to administrator command")
     }
 
     pub fn idle_transaction_timeout() -> Self {
