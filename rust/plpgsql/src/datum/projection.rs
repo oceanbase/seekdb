@@ -104,7 +104,11 @@ fn project_field(
             }
             return Ok(bytes);
         }
-        let element = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
+        let element = match ty.domain_array_storage() {
+            None => SqlType::composite(element).ok_or_else(sql_error::invalid_row)?,
+            Some(Oid::TEXT_ARRAY) => resolver.resolve_type(element, -1, Oid::INVALID)?,
+            Some(_) => return Ok(bytes),
+        };
         for item in array.elements.iter_mut().flatten() {
             let raw = std::mem::take(item).into_bytes();
             let projected = project_field(resolver, layouts, &element, raw, depth + 1, deferred.as_deref_mut())?;

@@ -98,3 +98,13 @@ after_other_add
 {"item":{"title":"Bay","active":null,"size":null}}
 after_other_rename	other_shape
 {"item":{"name":null,"size":null}}	{"k":2,"item":null}
+Warnings:
+NOTICE	00000	more: record {"k":1,"items":[{"a":1,"b":2,"z":null},null],"lists":[[{"a":3,"b":4,"z":null}]],"none":null} (1,"{""(1,2,)"",NULL}","{""{\\""(3,4,)\\""}""}",)
+NOTICE	00000	more: variable [{"a":1,"b":2,"z":null},null] {"(1,2,)",NULL} [[{"a":3,"b":4,"z":null}]]
+NOTICE	00000	more: nested {"part":{"k":1,"items":[{"a":1,"b":2,"z":null},null],"lists":[[{"a":3,"b":4,"z":null}]],"none":null},"items":[{"a":1,"b":2,"z":null},null]}
+NOTICE	00000	same: record {"k":1,"items":[{"b":2,"z":null},null],"lists":[[{"b":4,"z":null}]],"none":null} (1,"{""(2,)"",NULL}","{""{\\""(4,)\\""}""}",)
+NOTICE	00000	same: variable [{"b":2,"z":null},null] {"(2,)",NULL} [[{"b":4,"z":null}]]
+NOTICE	00000	same: nested {"part":{"k":1,"items":[{"b":2,"z":null},null],"lists":[[{"b":4,"z":null}]],"none":null},"items":[{"b":2,"z":null},null]}
+NOTICE	00000	fewer: record {"k":1,"items":[{"b":2},null],"lists":[[{"b":4}]],"none":null} (1,"{(2),NULL}","{""{(4)}""}",)
+NOTICE	00000	fewer: variable [{"b":2},null] {(2),NULL} [[{"b":4}]]
+NOTICE	00000	fewer: nested {"part":{"k":1,"items":[{"b":2},null],"lists":[[{"b":4}]],"none":null},"items":[{"b":2},null]}

@@ -48,13 +48,25 @@ fn with_layouts(
     row.with_nested_records(nested.into_boxed_slice()).map_err(|_| sql_error::invalid_row())
 }
 
+// A dropped domain can still be the declared element type of a NULL
+// field. Reading an actual element reports the missing type later.
+fn layouts_of<'a>(
+    resolver: Resolver<'_>,
+    types: impl IntoIterator<Item = &'a SqlType>,
+    slots: impl FnMut(Oid) -> error::Result<Vec<sql_spi::Slot>>,
+) -> error::Result<sql_spi::RecordLayouts> {
+    sql_spi::RecordLayouts::capture_with_domains(types, slots, |oid| {
+        Ok(resolver.domain_type(oid).unwrap_or_default())
+    })
+}
+
 fn capture_layouts(
     resolver: Resolver<'_>,
     ty: &SqlType,
     prior: &sql_spi::RecordLayouts,
     value: &ScalarValue,
 ) -> error::Result<sql_spi::RecordLayouts> {
-    sql_spi::RecordLayouts::capture([ty], |oid| {
+    layouts_of(resolver, [ty], |oid| {
         if let Some(slots) = prior.slots(oid) {
             return Ok(slots.to_vec());
         }
@@ -83,7 +95,7 @@ impl Datum {
                 continue;
             }
             let source = layouts.field(index);
-            let saved = sql_spi::RecordLayouts::capture([&field.ty], |oid| match source.slots(oid) {
+            let saved = layouts_of(resolver, [&field.ty], |oid| match source.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
@@ -192,8 +204,7 @@ impl Datum {
             return Ok(Self::Scalar(ty, value));
         }
         if ty.record_element().is_some() {
-            let layouts =
-                sql_spi::RecordLayouts::capture([&ty], |oid| resolver.composite_slots(oid))?;
+            let layouts = layouts_of(resolver, [&ty], |oid| resolver.composite_slots(oid))?;
             return Ok(Self::Container(ty.oid(), value, layouts));
         }
         if ty.is_named_enum() || ty.range_subtype().is_some() {
@@ -230,7 +241,7 @@ impl Datum {
         }
         if ty.record_element().is_some() {
             let value = crate::text(text);
-            let saved = sql_spi::RecordLayouts::capture([ty], |oid| match layouts.slots(oid) {
+            let saved = layouts_of(resolver, [ty], |oid| match layouts.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
