@@ -1,6 +1,23 @@
 # Native scalar extensions
 
 The Linux server loads trusted, administrator-installed Rust `cdylib` packages.
+
+## Quick demo
+
+From the repository root, run the following command with Python 3.8+, Cargo
+and the PostgreSQL client (`psql`) installed.
+
+```sh
+./extensions/demo.py -i
+```
+
+The script builds the server and math library, starts a password-protected
+temporary instance on an available port, and runs example queries. Try
+`SELECT add(a, b) FROM samples;` at the prompt. Enter `\q` to stop the server
+and delete the temporary data. Omit `-i` to exit automatically after the demo.
+
+## Manual installation
+
 Build the example independently from the repository root.
 
 ```sh
