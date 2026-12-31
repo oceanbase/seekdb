@@ -2622,6 +2622,257 @@ def run_concurrent_clients(binary, work):
             assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
+def run_terminate_backend(binary, work):
+    password = secrets.token_hex(16)
+    user_pw = secrets.token_hex(16)
+    directory = work / "terminate-backend"
+    log = work / "terminate-backend.log"
+
+    def connect_as(port, user, pw, database="term_test"):
+        return psycopg.connect(
+            host="127.0.0.1", port=port, user=user, password=pw,
+            dbname=database, sslmode="disable", autocommit=True,
+            connect_timeout=3, prepare_threshold=None,
+        )
+
+    def expect_terminated(fn):
+        try:
+            fn()
+        except psycopg.errors.AdminShutdown as error:
+            assert error.sqlstate == "57P01", error
+        except psycopg.OperationalError:
+            pass
+        else:
+            raise AssertionError("terminated backend query succeeded")
+
+    def wait_absent(observer, pid):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if observer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone() == (0,):
+                return
+            time.sleep(0.01)
+        raise AssertionError(f"backend {pid} stayed in pg_stat_activity")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as root_main:
+            root_main.execute("CREATE DATABASE term_test")
+            for role in ("term_alice", "term_bob", "term_signaler"):
+                root_main.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{user_pw}'")
+            root_main.execute("GRANT pg_signal_backend TO term_signaler")
+
+        with ThreadPoolExecutor(max_workers=2) as pool, ExitStack() as stack:
+            admin = stack.enter_context(closing(connect(port, password, "term_test")))
+            survivor = stack.enter_context(closing(connect(port, password, "term_test")))
+            admin.execute("CREATE TABLE term_items(id int PRIMARY KEY, val int)")
+            admin.execute("INSERT INTO term_items VALUES (1, 100)")
+            assert survivor.execute("SELECT val FROM term_items WHERE id=1").fetchone() == (100,)
+
+            # Missing targets, strict NULL handling, and invalid negative timeout.
+            assert admin.execute("SELECT pg_terminate_backend(999999999)").fetchone() == (False,)
+            assert admin.execute("SELECT pg_terminate_backend(999999999, 1000)").fetchone() == (False,)
+            assert admin.execute("SELECT pg_terminate_backend(NULL)").fetchone() == (None,)
+            assert admin.execute("SELECT pg_terminate_backend(pg_backend_pid(), NULL)").fetchone() == (None,)
+            expect_error(admin, "SELECT pg_terminate_backend(999999999, -1)", "22003", '"timeout" must not be negative')
+            expect_error(admin, "SELECT pg_terminate_backend(pg_backend_pid(), -1)", "22003", '"timeout" must not be negative')
+
+            # Freshly connected idle session (never ran any SQL statement).
+            fresh_idle = connect(port, password, "term_test")
+            try:
+                fresh_pid = fresh_idle.info.backend_pid
+                assert admin.execute(
+                    "SELECT state FROM pg_stat_activity WHERE pid=%s", (fresh_pid,)
+                ).fetchone() == ("idle",)
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (fresh_pid,)).fetchone() == (True,)
+                expect_idle_timeout(fresh_idle, code=b"57P01")
+                assert admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (fresh_pid,)).fetchone() == (0,)
+                expect_terminated(lambda: fresh_idle.execute("SELECT 1"))
+            finally:
+                fresh_idle.close()
+
+            # Default timeout=0 on an idle session returns immediately and terminates it.
+            idle_nowait = connect(port, password, "term_test")
+            try:
+                idle_pid = idle_nowait.info.backend_pid
+                assert admin.execute("SELECT pg_terminate_backend(%s)", (idle_pid,)).fetchone() == (True,)
+                expect_idle_timeout(idle_nowait, code=b"57P01")
+                wait_absent(admin, idle_pid)
+            finally:
+                idle_nowait.close()
+
+            # Idle-in-transaction holding uncommitted writes, row lock, advisory lock, and temp schema.
+            holder = connect(port, password, "term_test")
+            try:
+                holder_pid = holder.info.backend_pid
+                holder.execute("BEGIN")
+                holder.execute("INSERT INTO term_items VALUES (2, 200)")
+                holder.execute("UPDATE term_items SET val=999 WHERE id=1")
+                holder.execute("SELECT pg_advisory_lock(778899)")
+                holder.execute("CREATE TEMP TABLE holder_tmp(x int)")
+                temp_schema, = holder.execute("SELECT nspname FROM pg_namespace WHERE oid=pg_my_temp_schema()").fetchone()
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (holder_pid,)).fetchone() == (True,)
+                expect_idle_timeout(holder, code=b"57P01")
+                assert admin.execute("SELECT id, val FROM term_items ORDER BY id").fetchall() == [(1, 100)]
+                admin.execute("SET lock_timeout='1s'")
+                admin.execute("UPDATE term_items SET val=101 WHERE id=1")
+                admin.execute("RESET lock_timeout")
+                assert admin.execute("SELECT pg_try_advisory_lock(778899)").fetchone() == (True,)
+                assert admin.execute("SELECT pg_advisory_unlock(778899)").fetchone() == (True,)
+                assert admin.execute("SELECT count(*) FROM pg_namespace WHERE nspname=%s", (temp_schema,)).fetchone() == (0,)
+            finally:
+                holder.close()
+
+            # Active pg_sleep query holding uncommitted work.
+            sleeper = connect(port, password, "term_test")
+            try:
+                sleeper_pid = sleeper.info.backend_pid
+                sleeper.execute("BEGIN")
+                sleeper.execute("INSERT INTO term_items VALUES (3, 300)")
+                sleeping = pool.submit(sleeper.execute, "SELECT pg_sleep(60)")
+                deadline = time.monotonic() + 5
+                while not admin.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE pid=%s AND state='active' "
+                    "AND wait_event_type='Timeout' AND wait_event='PgSleep'", (sleeper_pid,)
+                ).fetchone():
+                    if sleeping.done():
+                        raise AssertionError(("pg_sleep exited early", sleeping.result()))
+                    assert time.monotonic() < deadline, "did not observe active PgSleep"
+                    time.sleep(0.01)
+                started = time.monotonic()
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (sleeper_pid,)).fetchone() == (True,)
+                assert time.monotonic() - started < 5
+                expect_terminated(lambda: sleeping.result(timeout=5))
+                assert admin.execute("SELECT id, val FROM term_items ORDER BY id").fetchall() == [(1, 101)]
+            finally:
+                sleeper.close()
+
+            # PL/pgSQL EXCEPTION handlers must not catch backend termination.
+            pl_sleeper = connect(port, password, "term_test")
+            try:
+                pl_pid = pl_sleeper.info.backend_pid
+                pl_sql = (
+                    "DO $$ BEGIN PERFORM pg_sleep(60); "
+                    "EXCEPTION WHEN query_canceled THEN INSERT INTO term_items VALUES (99, 999); "
+                    "WHEN OTHERS THEN INSERT INTO term_items VALUES (98, 998); END $$"
+                )
+                pl_future = pool.submit(pl_sleeper.execute, pl_sql)
+                deadline = time.monotonic() + 5
+                while not admin.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE pid=%s AND state='active' "
+                    "AND wait_event_type='Timeout' AND wait_event='PgSleep'", (pl_pid,)
+                ).fetchone():
+                    if pl_future.done():
+                        raise AssertionError(("PL/pgSQL sleep exited early", pl_future.result()))
+                    assert time.monotonic() < deadline, "did not observe active PL/pgSQL PgSleep"
+                    time.sleep(0.01)
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pl_pid,)).fetchone() == (True,)
+                expect_terminated(lambda: pl_future.result(timeout=5))
+                assert admin.execute("SELECT id, val FROM term_items ORDER BY id").fetchall() == [(1, 101)]
+            finally:
+                pl_sleeper.close()
+
+            # Active query blocked on a row lock.
+            blocker = connect(port, password, "term_test")
+            waiter = connect(port, password, "term_test")
+            try:
+                waiter_pid = waiter.info.backend_pid
+                blocker.execute("BEGIN")
+                blocker.execute("UPDATE term_items SET val=102 WHERE id=1")
+                pending = pool.submit(waiter.execute, "UPDATE term_items SET val=103 WHERE id=1")
+                wait_for_blocker(admin, blocker, waiter, pending)
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (waiter_pid,)).fetchone() == (True,)
+                expect_terminated(lambda: pending.result(timeout=5))
+                blocker.execute("COMMIT")
+                assert admin.execute("SELECT val FROM term_items WHERE id=1").fetchone() == (102,)
+            finally:
+                waiter.close()
+                blocker.close()
+
+            # Session waiting for COPY FROM STDIN input.
+            copier = connect(port, password, "term_test")
+            try:
+                copier_pid = copier.info.backend_pid
+                with socket.socket(fileno=os.dup(copier.pgconn.socket)) as sock:
+                    sock.settimeout(5)
+                    with sock.makefile("rb") as reader:
+                        sock.sendall(frame(b"Q", b"COPY term_items FROM STDIN\0"))
+                        tag, length = struct.unpack("!cI", reader.read(5))
+                        assert tag == b"G", tag
+                        reader.read(length - 4)
+                        assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (copier_pid,)).fetchone() == (True,)
+                        tag, length = struct.unpack("!cI", reader.read(5))
+                        assert tag == b"E", tag
+                        fields = reader.read(length - 4).split(b"\0")
+                        assert b"SFATAL" in fields and b"C57P01" in fields, fields
+                        assert reader.read(1) == b""
+            finally:
+                copier.close()
+
+            # Self-termination (with timeout > 0 and timeout = 0) must not hang and must roll back.
+            for sql in ("SELECT pg_terminate_backend(pg_backend_pid(), 5000)",
+                        "SELECT pg_terminate_backend(pg_backend_pid())"):
+                victim = connect(port, password, "term_test")
+                try:
+                    victim_pid = victim.info.backend_pid
+                    victim.execute("BEGIN")
+                    victim.execute("INSERT INTO term_items VALUES (4, 400)")
+                    victim.execute("SELECT pg_advisory_lock(778900)")
+                    started = time.monotonic()
+                    expect_terminated(lambda: victim.execute(sql))
+                    assert time.monotonic() - started < 3
+                    wait_absent(admin, victim_pid)
+                    assert admin.execute("SELECT id, val FROM term_items ORDER BY id").fetchall() == [(1, 102)]
+                    assert admin.execute("SELECT pg_try_advisory_lock(778900)").fetchone() == (True,)
+                    assert admin.execute("SELECT pg_advisory_unlock(778900)").fetchone() == (True,)
+                finally:
+                    victim.close()
+
+            # Role permission checks across real non-superuser SCRAM logins.
+            alice1 = connect_as(port, "term_alice", user_pw)
+            alice2 = connect_as(port, "term_alice", user_pw)
+            bob = connect_as(port, "term_bob", user_pw)
+            signaler = connect_as(port, "term_signaler", user_pw)
+            try:
+                expect_error(bob, f"SELECT pg_terminate_backend({alice1.info.backend_pid})", "42501")
+                assert alice1.execute("SELECT 1").fetchone() == (1,)
+
+                expect_error(signaler, f"SELECT pg_terminate_backend({admin.info.backend_pid})", "42501")
+                assert admin.execute("SELECT 1").fetchone() == (1,)
+
+                # Same role can terminate its own other backend.
+                assert alice1.execute("SELECT pg_terminate_backend(%s, 5000)", (alice2.info.backend_pid,)).fetchone() == (True,)
+                expect_idle_timeout(alice2, code=b"57P01")
+
+                # pg_signal_backend can terminate non-superuser backends.
+                assert signaler.execute("SELECT pg_terminate_backend(%s, 5000)", (alice1.info.backend_pid,)).fetchone() == (True,)
+                expect_idle_timeout(alice1, code=b"57P01")
+
+                # Superuser can terminate non-superuser backends.
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (bob.info.backend_pid,)).fetchone() == (True,)
+                expect_idle_timeout(bob, code=b"57P01")
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (signaler.info.backend_pid,)).fetchone() == (True,)
+                expect_idle_timeout(signaler, code=b"57P01")
+            finally:
+                for client in (alice1, alice2, bob, signaler):
+                    client.close()
+
+            # Unrelated connection stayed healthy throughout.
+            assert survivor.execute("SELECT val FROM term_items WHERE id=1").fetchone() == (102,)
+
+        # Terminating the last connection to an isolated database allows immediate DROP DATABASE.
+        with closing(connect(port, password)) as root_main:
+            isolated = connect(port, password, "term_test")
+            try:
+                iso_pid = isolated.info.backend_pid
+                assert isolated.execute("SELECT current_database()").fetchone() == ("term_test",)
+                assert root_main.execute("SELECT pg_terminate_backend(%s, 5000)", (iso_pid,)).fetchone() == (True,)
+                expect_idle_timeout(isolated, code=b"57P01")
+                root_main.execute("DROP DATABASE term_test")
+            finally:
+                isolated.close()
+            for role in ("term_alice", "term_bob", "term_signaler"):
+                root_main.execute(f"DROP ROLE {role}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -2631,6 +2882,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_terminate_backend(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))

@@ -1,0 +1,34 @@
+missing_default	missing_wait	null_pid	null_timeout
+f	f	t	t
+survivor_before
+1
+terminated_idle
+t
+idle_remaining
+0
+holder_advisory
+t
+terminated_holder
+t
+holder_remaining
+0
+id	n
+1	10
+advisory_free	advisory_unlocked
+t	t
+terminated_sleeper
+t
+id	n
+1	11
+terminated_waiter
+t
+id	n
+1	12
+self_advisory
+t
+id	n
+1	12
+self_advisory_free	self_advisory_unlocked
+t	t
+id	n
+1	12

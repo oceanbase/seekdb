@@ -20,7 +20,8 @@ use values::ScalarValue;
 use variables::instance::Configuration;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
 
 /// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
@@ -118,12 +119,100 @@ impl Drop for QueryActivity {
 }
 
 #[derive(Default)]
+pub(crate) struct BackendControl {
+    terminated: AtomicBool,
+    state: Mutex<TerminationState>,
+    exited: Condvar,
+}
+
+#[derive(Default)]
+struct TerminationState {
+    exited: bool,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl BackendControl {
+    pub(crate) fn is_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_wake(&self, wake: Box<dyn FnOnce() + Send>) {
+        let immediate = {
+            let mut state = self.state.lock().unwrap();
+            if self.terminated.load(Ordering::Acquire) || state.exited {
+                Some(wake)
+            } else {
+                state.wake = Some(wake);
+                None
+            }
+        };
+        if let Some(wake) = immediate {
+            wake();
+        }
+    }
+
+    pub(crate) fn terminate(&self) -> bool {
+        let wake = {
+            let mut state = self.state.lock().unwrap();
+            if state.exited {
+                return false;
+            }
+            self.terminated.store(true, Ordering::Release);
+            state.wake.take()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        true
+    }
+
+    pub(crate) fn mark_exited(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.exited = true;
+        state.wake = None;
+        self.exited.notify_all();
+    }
+
+    pub(crate) fn wait_exit(
+        &self,
+        deadline: Option<Instant>,
+        mut check: impl FnMut() -> error::Result<()>,
+    ) -> error::Result<bool> {
+        const POLL_INTERVAL: Duration = Duration::from_millis(25);
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if state.exited {
+                return Ok(true);
+            }
+            let wait = match deadline {
+                Some(end) => {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(false);
+                    }
+                    remaining.min(POLL_INTERVAL)
+                }
+                None => POLL_INTERVAL,
+            };
+            let (next, _) = self.exited.wait_timeout(state, wait).unwrap();
+            if next.exited {
+                return Ok(true);
+            }
+            drop(next);
+            check()?;
+            state = self.state.lock().unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
 
 struct Backend {
     database: (sql_types::postgres::Oid, String),
     user: (sql_types::postgres::Oid, String),
     activity: Arc<BackendActivity>,
+    control: Arc<BackendControl>,
 }
 
 impl Backends {
@@ -131,23 +220,35 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
+        role: sql_types::postgres::Oid,
         user: &str,
         activity: Arc<BackendActivity>,
+        control: Arc<BackendControl>,
     ) {
-        // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (role, user.to_owned()),
             activity,
+            control,
         });
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    pub(crate) fn lookup(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendControl>)> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .map(|backend| (backend.user.0, Arc::clone(&backend.control)))
     }
 
-    pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+    pub(crate) fn remove(&self, pid: i32, control: &Arc<BackendControl>) {
+        let mut backends = self.0.lock().unwrap();
+        if backends
+            .get(&pid)
+            .is_some_and(|backend| Arc::ptr_eq(&backend.control, control))
+        {
+            backends.remove(&pid);
+        }
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {
