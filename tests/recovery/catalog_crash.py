@@ -563,6 +563,20 @@ def check_actions(binary, root):
                         db.execute("INSERT INTO events VALUES(2,33)")
                         assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == [(2,)]
                         assert db.execute("SELECT v FROM events WHERE id=2").fetchall() == [(33,)]
+                    if sql == leaf_reindex:
+                        # 父表顺序扫描无法证明叶分区二级索引里的定位值仍有效。
+                        db.execute("SET enable_seqscan=off")
+                        lookup = "SELECT id FROM early WHERE v=22"
+                        plan = db.execute("EXPLAIN (COSTS OFF) " + lookup).fetchall()
+                        assert any("by_value" in line for line, in plan), plan
+                        assert db.execute(lookup).fetchall() == [(1,)]
+                        db.execute("UPDATE early SET v=55 WHERE v=22")
+                        assert db.execute(lookup).fetchall() == []
+                        assert db.execute("SELECT id FROM early WHERE v=55").fetchall() == [(1,)]
+                        db.execute("DELETE FROM early WHERE v=55")
+                        assert db.execute("SELECT id FROM early WHERE v=55").fetchall() == []
+                        assert db.execute("SELECT id FROM early WHERE v=33").fetchall() == [(2,)]
+                        assert db.execute("SELECT * FROM events ORDER BY id").fetchall() == [(2, 33), (11, 44)]
                     if sql == drop_opclass and expected is before:
                         db.execute("INSERT INTO events VALUES(2,33)")
                         assert db.execute("SELECT id FROM early ORDER BY id").fetchall() == [(1,), (2,)]
