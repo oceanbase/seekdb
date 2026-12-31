@@ -617,7 +617,11 @@ impl ReadPlan {
         };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
-            match directory::read(item, lo, Probe::Through(hi))? {
+            let point = match bounds.1 {
+                Bound::Excluded(_) => super::bloom::point_prefix(lo, hi),
+                _ => None,
+            };
+            match directory::read(item, lo, Probe::Through { hi, point })? {
                 directory::Read::Done => return Ok(()),
                 directory::Read::Children(spans) => {
                     let count = spans.len();

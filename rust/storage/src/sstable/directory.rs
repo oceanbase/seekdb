@@ -96,15 +96,13 @@ impl Entries {
         if first == self.children.len() {
             return Ok(Read::Done);
         }
+        let misses = |row: &[u8]| {
+            let filter = &self.children[first].filter;
+            !super::bloom::may_contain(&self.keys[filter.start as usize..filter.end as usize], row)
+        };
         let end = match probe {
             Probe::First(point, visit) => {
-                let filter = &self.children[first].filter;
-                if point.is_some_and(|row| {
-                    !super::bloom::may_contain(
-                        &self.keys[filter.start as usize..filter.end as usize],
-                        row,
-                    )
-                }) {
+                if point.is_some_and(misses) {
                     return Ok(Read::Done);
                 }
                 if point.is_some() {
@@ -114,9 +112,15 @@ impl Entries {
                 first + 1
             }
             // Include the following child when a repeated physical key spans a fence.
-            Probe::Through(hi) => {
+            Probe::Through { hi, point } => {
                 let last = self.children.partition_point(|child| self.key(child) <= hi);
-                (last + 1).min(self.children.len())
+                let end = (last + 1).min(self.children.len());
+                // A version scan needs every candidate child. A miss on the
+                // first child alone cannot exclude versions across a fence.
+                if end == first + 1 && point.is_some_and(misses) {
+                    return Ok(Read::Done);
+                }
+                end
             }
         };
         if first == 0 && end == self.children.len() {
@@ -155,7 +159,7 @@ fn visit_point(
 
 pub(super) enum Probe<'a> {
     First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
-    Through(&'a [u8]),
+    Through { hi: &'a [u8], point: Option<&'a [u8]> },
 }
 
 pub(super) enum Read {

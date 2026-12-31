@@ -704,6 +704,17 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     for (snapshot, version) in [(&held, 37), (&db.snapshot(None).unwrap(), 95)] {
         let view = db.read(id, snapshot, None).unwrap();
         for reverse in [false, true] {
+            let mut point = view.scan(ScanRange {
+                lower: Bound::Included(b"k"),
+                upper: Bound::Included(b"k"),
+                reverse,
+                limit: 2,
+            }).unwrap();
+            let (key, row) = point.next().unwrap().unwrap();
+            assert_eq!(key, b"k");
+            assert_eq!(&*row.value, values[version]);
+            assert!(point.next().is_none());
+
             let mut expected = [
                 (keys[1022].as_slice(), 1022),
                 (keys[1023].as_slice(), 1023),
@@ -2987,6 +2998,22 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     }
     let pages = engine::thread_block_reads() - before;
     assert!(pages < 128, "512 absent keys read {pages} pages");
+    // A bitmap heap fetch scans all versions of a single locator. A
+    // different set of cold gaps must also avoid reading unrelated data.
+    let before = engine::thread_block_reads();
+    for i in (16u32..16_384).step_by(32) {
+        let key = (2 * i + 1).to_be_bytes();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Included(&key),
+            upper: Bound::Included(&key),
+            reverse: i & 32 != 0,
+            limit: usize::MAX,
+        }).unwrap();
+        assert!(rows.next().is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "512 absent version ranges read {pages} pages");
+
     // Revisit a subset that fits the small file-local cache.
     let hot = keys.iter().zip(&values).take(512);
     for (key, expected) in hot.clone() {
