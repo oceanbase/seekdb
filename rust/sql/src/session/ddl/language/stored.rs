@@ -15,6 +15,10 @@
 //! Procedural functions in index keys. The interpreter needs a session and a
 //! transaction, but the key must not depend on either: every call runs with
 //! built-in settings, a fixed search path and no access to user objects.
+//!
+//! A query calls the same function with the settings of its session. The check
+//! therefore rejects every form whose value depends on a setting. Otherwise an
+//! index scan and a table scan could return different rows.
 use super::*;
 use crate::temporal::DateOrder;
 use binding::state::Parameters;
@@ -38,48 +42,91 @@ fn is_dated(ty: Oid) -> bool {
     )
 }
 
-// These conversions read DateStyle, IntervalStyle or TimeZone, or accept a word
-// such as 'now'. Both can differ between two statements that touch the same row.
+// Names of catalog objects depend on search_path and change with the object.
+// The built-in text search configurations have fixed names.
+fn is_object_name(ty: Oid) -> bool {
+    matches!(
+        ty,
+        Oid::REGCLASS
+            | Oid::REGPROC
+            | Oid::REGPROCEDURE
+            | Oid::REGOPER
+            | Oid::REGOPERATOR
+            | Oid::REGTYPE
+            | Oid::REGROLE
+            | Oid::REGNAMESPACE
+            | Oid::REGCOLLATION
+            | Oid::REGDICTIONARY
+            | Oid::REGDATABASE
+    )
+}
+
+// These conversions read DateStyle, IntervalStyle, TimeZone or bytea_output, or
+// accept a word such as 'now'. A float cast does not read extra_float_digits,
+// which only formats results for the client.
 fn is_mutable_conversion(input: &Expr, source: Oid, target: Oid) -> bool {
-    let (source, target) = (element(source), element(target));
+    let (from, to) = (element(source), element(target));
     let text = |ty| {
         matches!(
             ty,
             Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::CHAR | Oid::UNKNOWN
         )
     };
-    let from_text = text(source) && (is_dated(target) || is_clock(target));
-    if !input.uses_parameter() {
-        // Default settings convert a constant, so only its words can vary.
-        return from_text
-            && match input {
-                Expr::Null => false,
-                Expr::Literal(literal) => names_relative_time(&literal.bytes),
-                _ => true,
-            };
+    if text(from) && (is_dated(to) || is_clock(to)) {
+        return match input {
+            Expr::Null => false,
+            Expr::Literal(literal) => !std::str::from_utf8(&literal.bytes)
+                .is_ok_and(|text| is_fixed_constant(text, &target.sql_type())),
+            _ => true,
+        };
     }
-    from_text
-        || is_dated(source) && text(target)
-        || source == Oid::TIMESTAMPTZ
-            && (is_clock(target) || matches!(target, Oid::DATE | Oid::TIMESTAMP))
-        || target == Oid::TIMESTAMPTZ && matches!(source, Oid::DATE | Oid::TIMESTAMP)
-        || source == Oid::TIME && target == Oid::TIME_WITH_TIME_ZONE
+    (is_dated(from) || from == Oid::BYTEA) && text(to)
+        || from == Oid::TIMESTAMPTZ && (is_clock(to) || matches!(to, Oid::DATE | Oid::TIMESTAMP))
+        || to == Oid::TIMESTAMPTZ && matches!(from, Oid::DATE | Oid::TIMESTAMP)
+        || from == Oid::TIME && to == Oid::TIME_WITH_TIME_ZONE
 }
 
-// Analysis resolves these words, so a stored key would depend on the time of
-// the call that computed it.
-fn names_relative_time(literal: &[u8]) -> bool {
-    let literal = literal.to_ascii_lowercase();
-    ["now", "today", "tomorrow", "yesterday"]
-        .iter()
-        .any(|word| {
-            literal
-                .windows(word.len())
-                .any(|part| part == word.as_bytes())
-        })
+/// Whether a date or time constant has one value in every session. Analysis
+/// resolves it again for each call, with the settings of the caller.
+fn is_fixed_constant(text: &str, target: &SqlType) -> bool {
+    let ty = element(target.oid());
+    let words = || {
+        text.split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|word| !word.is_empty())
+    };
+    let any_of = |word: &str, list: &[&str]| list.iter().any(|w| word.eq_ignore_ascii_case(w));
+    if words().any(|word| any_of(word, &["now", "today", "tomorrow", "yesterday"])) {
+        return false;
+    }
+    if ty == Oid::INTERVAL {
+        // With IntervalStyle sql_standard, a leading minus can apply to all fields.
+        let mut fields = text
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '@' | '{' | '}' | '"' | ','))
+            .filter(|field| !field.is_empty());
+        return !fields.next().is_some_and(|first| first.starts_with('-'))
+            || !fields.any(|field| field.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
+    }
+    // The session time zone can define the meaning of a zone abbreviation.
+    if matches!(ty, Oid::TIMESTAMPTZ | Oid::TIME_WITH_TIME_ZONE)
+        && !words().all(|word| any_of(word, &["t", "z", "utc", "epoch", "infinity"]))
+    {
+        return false;
+    }
+    let mut values = [DateOrder::Mdy, DateOrder::Dmy, DateOrder::Ymd]
+        .into_iter()
+        .flat_map(|order| [0, 14 * 3600].map(|east| (order, east)))
+        .map(|(order, east)| {
+            crate::temporal::Input::fixed(order, east)
+                .input(text, target)
+                .ok()
+                .flatten()
+        });
+    let first = values.next().flatten();
+    first.is_some() && values.all(|value| value == first)
 }
 
-/// Converts the constants of a function body and refuses relative times.
+/// Converts the constants of a function body and refuses those that depend on
+/// the caller. An invalid constant keeps its own error.
 struct FixedConstants(crate::temporal::Input);
 
 impl TemporalConverter for FixedConstants {
@@ -101,7 +148,8 @@ impl TemporalConverter for FixedConstants {
 
     fn input(&self, text: &str, target: &SqlType) -> error::Result<Option<Box<[u8]>>> {
         let ty = element(target.oid());
-        if (is_dated(ty) || is_clock(ty)) && names_relative_time(text.as_bytes()) {
+        if (is_dated(ty) || is_clock(ty)) && !is_fixed_constant(text, target) {
+            self.0.input(text, target)?;
             return Err(mutable());
         }
         self.0.input(text, target)
@@ -160,6 +208,12 @@ fn check_calls(value: &Expr) -> error::Result<()> {
         .is_some_and(|ty| ty.oid() == Oid::RECORD)
     {
         return Err(unsupported("row values"));
+    }
+    if value
+        .try_return_type()
+        .is_some_and(|ty| is_object_name(element(ty.oid())))
+    {
+        return Err(mutable());
     }
     if let Some((
         Function::Cast | Function::AssignmentCast | Function::CatalogCast { .. },
@@ -261,20 +315,23 @@ impl Invocation<'_, '_> {
 }
 
 impl Session {
-    /// Index expressions run as the given role, or as the current one.
+    /// Index expressions run as the given role, or as the current one, and use
+    /// the maintenance search path unless the caller compares another one.
     fn with_index_settings<T>(
         &self,
         tx: &engine::Transaction,
         snapshot: Option<&engine::Snapshot>,
         role: Option<&str>,
+        path: Option<variables::Value>,
         run: impl FnOnce(&Access<'_>, &functions::AttemptSettings) -> error::Result<T>,
     ) -> error::Result<T> {
         let run = || {
             self.restricted_operation(|| {
                 let mut settings = variables::SessionSettings::inherit(Default::default())
                     .with_execution_identity(self.execution_settings());
-                let path =
-                    variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+                let path = path.unwrap_or_else(|| {
+                    variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into())
+                });
                 settings.assign(variables::Key::SearchPath, Some(path), true, true);
                 let settings = functions::AttemptSettings::new(Some(Box::new(settings)));
                 let env = self.environment(tx, &settings);
@@ -306,7 +363,7 @@ impl Session {
             let SessionFunction::Stored(call) = function else {
                 return Err(sql_error::unsupported());
             };
-            self.with_index_settings(tx, snapshot, role, |access, settings| {
+            self.with_index_settings(tx, snapshot, role, None, |access, settings| {
                 self.invoke_language(
                     call.language,
                     access,
@@ -328,7 +385,23 @@ impl Session {
         tx: &engine::Transaction,
         oid: Oid,
     ) -> error::Result<()> {
-        self.with_index_settings(tx, None, None, |access, settings| {
+        // A user-defined function or operator can hide a built-in one from a
+        // query. Reject the function if that happens on the current path.
+        let current = self
+            .execution_settings()
+            .get(variables::Key::SearchPath)
+            .cloned();
+        self.check_index_routine_on(tx, oid, None)?;
+        self.check_index_routine_on(tx, oid, current)
+    }
+
+    fn check_index_routine_on(
+        &self,
+        tx: &engine::Transaction,
+        oid: Oid,
+        path: Option<variables::Value>,
+    ) -> error::Result<()> {
+        self.with_index_settings(tx, None, None, path, |access, settings| {
             let resolver = access.resolver()?;
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             self.check_index_body(tx, access, settings, oid, &signature)
