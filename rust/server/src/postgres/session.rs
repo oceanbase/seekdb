@@ -18,8 +18,9 @@ use async_trait::async_trait;
 use pgwire::api::portal::Format;
 use pgwire::api::results::FieldInfo;
 use pgwire::api::stmt::QueryParser;
-use pgwire::api::{ClientInfo, Type};
+use pgwire::api::{ClientInfo, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, Type};
 use pgwire::error::PgWireResult;
+use pgwire::messages::startup::SecretKey;
 use sql::{PreparedStatement, Session};
 use sql_error::SqlState;
 use sql_types::Oid;
@@ -30,15 +31,28 @@ pub(super) type Prepared = Arc<PreparedStatement>;
 
 /// Login, Parse, Describe and execution share one SQL session. pgwire can
 /// request a parser without retaining COPY state or a cancellation guard.
-pub(super) struct ProtocolSession(Mutex<Session>);
+pub(super) struct ProtocolSession {
+    inner: Mutex<Session>,
+    backend_ids: Arc<RandomPidSecretKeyGenerator>,
+}
 
 impl ProtocolSession {
-    pub(super) fn new(session: Session) -> Self {
-        Self(Mutex::new(session))
+    pub(super) fn new(session: Session, backend_ids: Arc<RandomPidSecretKeyGenerator>) -> Self {
+        Self { inner: Mutex::new(session), backend_ids }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
-        self.0.lock().expect("SQL session lock poisoned")
+        self.inner.lock().expect("SQL session lock poisoned")
+    }
+}
+
+impl PidSecretKeyGenerator for ProtocolSession {
+    fn generate(&self, client: &dyn ClientInfo) -> (i32, SecretKey) {
+        // Both login paths allocate from the listener before BackendKeyData
+        // and ReadyForQuery. An idle client may never send a first query.
+        let (pid, secret) = self.backend_ids.generate(client);
+        self.lock().register_backend(pid);
+        (pid, secret)
     }
 }
 

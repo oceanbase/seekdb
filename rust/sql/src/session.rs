@@ -491,7 +491,7 @@ impl Session {
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32, connection, &self.settings, active.clone(),
             );
         }
     }

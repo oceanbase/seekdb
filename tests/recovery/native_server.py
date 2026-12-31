@@ -260,6 +260,11 @@ def run_role_login(binary, work):
             rejected(port, first)
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
             with closing(fresh(port, first)) as user:
+                # The login role owns the backend even before its first statement.
+                assert admin.execute(
+                    "SELECT a.usename, r.rolname FROM pg_stat_activity a JOIN pg_roles r ON a.usesysid=r.oid "
+                    "WHERE a.pid=%s", (user.info.backend_pid,),
+                ).fetchone() == ("app_login", "app_login")
                 check_identity(user)
                 for query in ("SET ROLE root", "SET SESSION AUTHORIZATION root", "SELECT rolpassword FROM pg_authid"):
                     try:

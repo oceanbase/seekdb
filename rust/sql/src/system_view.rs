@@ -131,13 +131,12 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        settings: &variables::SessionSettings,
         activity: Arc<BackendActivity>,
     ) {
-        // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (sql_types::postgres::Oid(settings.session_role()), settings.session_user().to_owned()),
             activity,
         });
     }
