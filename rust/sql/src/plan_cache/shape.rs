@@ -61,12 +61,17 @@ pub(super) enum Candidate {
     Replan,
 }
 
+// Generic hits pass bound values directly to the executor. Object names
+// (including array elements) need fresh catalog resolution.
+fn reusable_parameter(oid: Oid) -> bool {
+    oid.supports_value() && !oid.pseudo() && !oid.array_element().unwrap_or(oid).is_reg_type()
+}
+
 // Bound retained metadata even for SELECT * and RETURNING *.
 pub(super) fn bounded(sql: &[u8], metadata: &PreparedMetadata) -> bool {
     sql.len() <= MAX_STATEMENT_BYTES && metadata.columns.len() <= MAX_COLUMNS
         && metadata.parameters.len() <= MAX_PARAMETERS
-        && metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
-            matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)))
+        && metadata.parameters.iter().all(|ty| ty.as_ref().and_then(|t| t.builtin()).is_some_and(reusable_parameter))
 }
 
 pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> Candidate {
@@ -79,28 +84,24 @@ pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) ->
     if query.set_query().is_some() || query.with_clause().is_recursive() || source.node.contains_query_lock() {
         return Candidate::Block;
     }
-    if let Some(query) = direct_read(source) {
-        if direct_predicate(query, metadata) { return Candidate::Direct { qualified: qualified(source) }; }
-        if !query.filter().is_some_and(|f| f.as_node().contains_subquery()) { return Candidate::Bypass; }
+    // The compact path recognizes integer key operands. Let the bound
+    // block validator decide whether every other predicate is reusable.
+    if direct_read(source).is_some_and(|q| direct_predicate(q, metadata)) {
+        return Candidate::Direct { qualified: qualified(source) };
     }
-    // The bound snapshot checks every nested block before anything is stored.
-    if query.sources().is_empty() && !query.projections().any(|p| p.expression().as_node().contains_subquery()) {
+    if query.sources().is_empty() && metadata.parameters.is_empty()
+        && !query.projections().any(|p| p.expression().as_node().contains_subquery())
+    {
         return Candidate::Bypass;
     }
-    let joined = query.sources().len() > 1
-        || query.sources().iter().any(|n| n.as_joined_table().is_some() || n.contains_subquery());
-    let complex = joined || query.grouping().is_some() || query.having().is_some()
-        || query.order().len() > 0 || query.contains_with_clause()
-        || query.projections().any(|p| {
-            let e = p.expression().as_node();
-            e.column_path().is_none() && e.wildcard_path().is_none()
-        })
-        || query.filter().is_some_and(|f| f.as_node().contains_subquery());
-    if complex { Candidate::Block } else { Candidate::Bypass }
+    Candidate::Block
 }
 
 fn direct_predicate(query: parser::query::Query<'_>, metadata: &PreparedMetadata) -> bool {
     let Some(filter) = query.filter() else { return metadata.parameters.is_empty() };
+    if !metadata.parameters.iter().flatten().all(|t| matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)) {
+        return false;
+    }
     if let Some((BinaryOperator::LogicalAnd, left, right)) = filter.binary() {
         return comparison(left) && comparison(right);
     }

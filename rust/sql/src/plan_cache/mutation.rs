@@ -85,9 +85,8 @@ impl WriteAttempt<'_> {
             return insert.rows.len() <= 32 && insert.rows.iter().all(|row| assignments(row));
         }
         assignments(bound.target_list()) && bound.filter().into_iter().flatten().all(|predicate| {
-            use query::ComparisonOperator::{Catalog, Native};
-            matches!(predicate, query::Predicate::Compare { operator: Catalog(_) | Native(_), .. }
-                | query::Predicate::NullTest { .. }) && !predicate.any_child(|expr| !safe(expr))
+            !matches!(predicate, query::Predicate::AutoIncrementNullTest { .. } | query::Predicate::Exists { .. })
+                && predicate.is_immutable() && !predicate.any_child(|expr| !safe(expr))
         })
     }
 }
