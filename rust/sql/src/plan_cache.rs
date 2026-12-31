@@ -21,6 +21,8 @@
 //! EXPLAIN shares the planner without writing entries.
 
 mod admission;
+mod common;
+pub(crate) use common::CommonAttempt;
 mod dependency;
 mod literal;
 mod planner;
@@ -99,8 +101,8 @@ pub(crate) fn record_dispatch(
     statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
 ) {
     if matches!(statement, crate::Statement::Write(_)) { return; }
-    if matches!(statement, crate::Statement::Select { query, explain: None } if !query.node.requires_cte_materialization() && candidate(*query, metadata) != Candidate::Bypass) {
-        return;
+    if let crate::Statement::Select { query, explain: None } = statement {
+        if query.node.requires_cte_materialization() || candidate(*query, metadata) != Candidate::Bypass { return; }
     }
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
 }

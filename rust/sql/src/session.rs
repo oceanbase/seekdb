@@ -1412,7 +1412,7 @@ impl Session {
         });
         match parsed.classify()? {
             Statement::Select { query, explain: None } => {
-                if !statement.metadata.write_targets.is_empty() {
+                if !statement.metadata.write_targets.is_empty() || query.node.materialized_with_clause().is_recursive() {
                     let prepared = Some((&statement.metadata, values.as_slice()));
                     if let Some(output) = explain {
                         let rows = self.explain_query(query, prepared, output)?;
@@ -1489,15 +1489,20 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
+        let mut cache = std::mem::take(&mut self.plan_cache);
+        let result = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let mut attempt = prepared.map(|(metadata, _)| cache.common_attempt(access, query, metadata)).transpose()?;
             let rows = session.execute_writable_query(access, writer, control, pending, query,
-                execution_parameters(prepared), write_targets(prepared))?;
+                execution_parameters(prepared), write_targets(prepared), attempt.as_mut())?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(&rows.0)?;
             }
             let labels = write::returning_labels(access, Some(&rows))?;
-            Ok((rows, labels))
-        })?;
+            Ok((rows, labels, attempt.map(|a| a.decision)))
+        });
+        self.plan_cache = cache;
+        let ((columns, rows), labels, decision) = result?;
+        if let Some(choice) = decision { choice.record(); }
         emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }

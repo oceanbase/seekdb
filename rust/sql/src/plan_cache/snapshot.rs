@@ -173,7 +173,7 @@ fn copy_set(
 
 // Binding can bake in session state. Restrict reuse to immutable built-ins
 // and ordinary table references validated on the executing snapshot.
-fn reusable(q: &Query<'_>) -> bool {
+pub(super) fn reusable(q: &Query<'_>) -> bool {
     use sql_types::postgres::routines::Volatility;
     if q.requires_transaction() || q.contains_volatile_calls()
         || q.called_functions().iter().any(|&id| id >= sql_types::Oid::FIRST_USER)

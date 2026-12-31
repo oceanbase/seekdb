@@ -480,7 +480,7 @@ impl<'a> NestedSql<'a> {
                     checks,
                     query,
                     params,
-                    &[],
+                    &[], None,
                 )?;
                 if let Some(limit) = row_limit {
                     rows.truncate(limit);

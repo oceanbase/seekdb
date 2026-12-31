@@ -25,6 +25,7 @@ pub(super) type StatementPlans = PlanStore<CachedStatement>;
 pub(super) enum CachedStatement {
     Read { dependency: ReadDependency, prepared: PreparedQuery<CachedRead, ReadPlan> },
     Write(Box<crate::write::WriteTemplate>),
+    Common(super::common::CommonTemplate),
 }
 
 impl CachedStatement {

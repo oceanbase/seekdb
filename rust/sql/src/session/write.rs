@@ -1799,7 +1799,7 @@ impl Session {
                 return Ok(result);
             }
             let expected = commands::check_streamed(access, writer, write.into(), expected)?;
-            let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
+            let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params, None)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
                 crate::WriteSource { node: &body, ..write }, params, expected, None);

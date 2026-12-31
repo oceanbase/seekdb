@@ -25,7 +25,7 @@ use ::plan_cache::TemplateCost;
 use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use std::sync::Arc;
 
-const MAX_BLOCK_PLAN_BYTES: usize = 256 * 1024;
+pub(super) const MAX_BLOCK_PLAN_BYTES: usize = 256 * 1024;
 
 /// An analyzed hit may add a template. It must never replace an existing
 /// template with a custom execution's input.
@@ -103,7 +103,7 @@ impl ReadPlan {
         }
     }
 
-    fn reusable_block(&self) -> bool {
+    pub(super) fn reusable_block(&self) -> bool {
         !self.requires_transaction && !self.expanded && self.records.is_empty()
             && self.timeout_hint_us().is_none()
     }
