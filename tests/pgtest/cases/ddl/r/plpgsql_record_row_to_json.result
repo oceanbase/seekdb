@@ -1,0 +1,66 @@
+Warnings:
+NOTICE	00000	enum field: {"m":"ok"}
+NOTICE	00000	domain field: {"p":7}
+NOTICE	00000	composite array field: {"arr":[{"a":1,"b":"x"},null]}
+NOTICE	00000	empty composite array field: {"arr":[]}
+NOTICE	00000	range field: {"r":"[1,5)"}
+NOTICE	00000	array domain field: {"di":[1,2]}
+NOTICE	00000	domain array field: {"pa":[1,2]}
+NOTICE	00000	subquery enum array: {"ma":["ok","sad"]}
+Warnings:
+NOTICE	00000	row_to_json: {"inner_rec":{"a":1,"b":"hi"},"k":42}
+NOTICE	00000	pretty: {"inner_rec":{"a":1,"b":"hi"},| "k":42}
+NOTICE	00000	to_json: {"inner_rec":{"a":1,"b":"hi"},"k":42}
+NOTICE	00000	to_jsonb: {"k": 42, "inner_rec": {"a": 1, "b": "hi"}}
+NOTICE	00000	json_build_object: {"x" : {"inner_rec":{"a":1,"b":"hi"},"k":42}}
+NOTICE	00000	jsonb_build_object: {"x": {"k": 42, "inner_rec": {"a": 1, "b": "hi"}}}
+NOTICE	00000	outer row: {"f1":{"inner_rec":{"a":1,"b":"hi"},"k":42},"f2":99}
+NOTICE	00000	json_agg: [{"inner_rec":{"a":1,"b":"hi"},"k":42}]
+NOTICE	00000	jsonb_agg: [{"k": 42, "inner_rec": {"a": 1, "b": "hi"}}]
+NOTICE	00000	assigned text: {"inner_rec":{"a":1,"b":"hi"},"k":42}
+NOTICE	00000	row constructor: {"f1":{"a":1,"b":"hi"},"f2":42}
+NOTICE	00000	nested anonymous: {"obj":{"f1":{"a":1,"b":"hi"},"f2":42},"k":7}
+NOTICE	00000	two levels: {"m":{"x":{"a":1,"b":"hi"},"y":true}}
+NOTICE	00000	escaping: {"inner_rec":{"a":1,"b":"q\"b\\s,()\nz"}}
+NOTICE	00000	for loop: {"inner_rec":{"a":5,"b":"loop"},"k":1}
+NOTICE	00000	forwarded: {"outer_r":{"inner_rec":{"a":5,"b":"loop"},"k":1},"tag":99}
+NOTICE	00000	variable in row: {"f1":{"inner_rec":{"a":5,"b":"loop"},"k":1},"f2":1}
+NOTICE	00000	case: {"obj":{"f1":1,"f2":"a"},"k":1}
+NOTICE	00000	function: {"obj":{"f1":1,"f2":"f"},"k":1}
+NOTICE	00000	field assigned: {"f":{"f1":1,"f2":2},"k":1}
+NOTICE	00000	field assigned text: ("(1,2)",1)
+NOTICE	00000	field assigned equal: t
+NOTICE	00000	named function: {"obj":{"a":1,"b":"g"},"k":1}
+NOTICE	00000	named result: {"a":1,"b":"g"}
+NOTICE	00000	zero columns: {}
+NOTICE	00000	nested zero columns: {"e":{},"k":1}
+Warnings:
+NOTICE	00000	null field: {"inner_rec":{"a":1,"b":null},"k":42}
+NOTICE	00000	all null fields: {"inner_rec":{"a":null,"b":null},"k":42}
+NOTICE	00000	empty text: {"inner_rec":{"a":1,"b":""},"k":42}
+NOTICE	00000	no row: {"inner_rec":null,"k":null}
+Warnings:
+NOTICE	00000	null inner row: {"inner_rec":null,"k":42}
+NOTICE	00000	null inside nested anonymous: {"obj":{"f1":null,"f2":42}}
+NOTICE	00000	null two levels: {"m":null,"k":1}
+Warnings:
+NOTICE	00000	field types: {"m":"ok","p":7,"d":{"a":1,"b":"d"},"ia":[1,null,3],"n":1.50,"f":"NaN","j":{"j": [1, 2]},"jb":{"a": 1, "b": 2},"ca":[{"a":1,"b":"x"},null],"rg":"[2,4)","da":[{"a":2,"b":"y"},null]}
+Warnings:
+NOTICE	00000	added: {"inner_rec":{"a":1,"b":"x","c":null},"k":42}
+NOTICE	00000	added forwarded: {"outer_r":{"inner_rec":{"a":1,"b":"x","c":null},"k":42},"tag":99}
+NOTICE	00000	added array: {"arr":[{"a":3,"b":"z","c":null},null],"empty":[],"da":[{"a":2,"b":"d","c":null}]}
+NOTICE	00000	added column: {"row_v":{"a":1,"b":"t","c":null},"k":1}
+NOTICE	00000	two versions: {"old_v":{"a":1,"b":"x","c":null},"new_v":{"a":4,"b":"w","c":5}}
+NOTICE	00000	dropped: {"inner_rec":{"a":1,"c":null},"k":42}
+NOTICE	00000	dropped two versions: {"old_v":{"a":1,"c":null},"new_v":{"a":4,"c":5}}
+NOTICE	00000	dropped array: {"arr":[{"a":3,"c":null},null],"empty":[],"da":[{"a":2,"c":null}]}
+NOTICE	00000	dropped column: {"row_v":{"a":1,"c":null},"k":1}
+NOTICE	00000	no attributes: {"one":{},"zero":{},"no_zero":null}
+NOTICE	00000	dropped type: {"dead":null,"k":42}
+NOTICE	00000	fresh: {"inner_rec":{"a":6,"c":7}}
+NOTICE	00000	fetched: {"inner_rec":{"a":8,"c":9},"k":1}
+NOTICE	00000	renamed: {"inner_rec":{"a2":8,"c":9},"k":1}
+Warnings:
+NOTICE	00000	row_to_json checked
+NOTICE	00000	to_jsonb checked
+NOTICE	00000	json_build_object checked

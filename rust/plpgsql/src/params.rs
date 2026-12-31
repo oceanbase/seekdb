@@ -143,6 +143,13 @@ impl Parameters for Locals<'_, '_> {
                 (ty.clone(), value)
             }
             None if ns.types[slot] == Oid::RECORD => {
+                if let Datum::Row(..) = value {
+                    // Fields assigned another row keep their own shape.
+                    let row = frame.composite_parameter(slot)?;
+                    if let Some(ty) = row.record_type() {
+                        return Ok((ty.clone(), row));
+                    }
+                }
                 let ty = match value {
                     Datum::Row(_, fields) => SqlType::anonymous_record(
                         fields

@@ -69,6 +69,16 @@ fn capture_layouts(
     })
 }
 
+// An array of domains over a composite follows the composite's layout.
+fn layout_type(resolver: Resolver<'_>, ty: &SqlType) -> error::Result<SqlType> {
+    match (ty.domain_array_storage(), ty.record_element()) {
+        (Some(Oid::TEXT_ARRAY), Some(element)) => {
+            Ok(resolver.resolve_type(element, -1, Oid::INVALID)?.base_type().clone())
+        }
+        _ => Ok(ty.clone()),
+    }
+}
+
 impl Datum {
     fn anonymous_row(
         resolver: Resolver<'_>,
@@ -115,6 +125,11 @@ impl Datum {
             let ty = if column.1.oid() == Oid::RECORD {
                 match value.record_type() {
                     Some(actual) => actual.clone(),
+                    // A function declared to return record can return a named row.
+                    None if value.named_record().is_some() => value
+                        .named_record()
+                        .and_then(|row| SqlType::composite(row.oid))
+                        .ok_or_else(sql_error::invalid_row)?,
                     None if value.is_null() && column.1.record_fields().is_none() => {
                         SqlType::anonymous_record(Vec::new()).ok_or_else(sql_error::invalid_row)?
                     }
@@ -192,8 +207,9 @@ impl Datum {
             return Ok(Self::Scalar(ty, value));
         }
         if ty.record_element().is_some() {
-            let layouts =
-                sql_spi::RecordLayouts::capture([&ty], |oid| resolver.composite_slots(oid))?;
+            let layouts = sql_spi::RecordLayouts::capture([&layout_type(resolver, &ty)?], |oid| {
+                resolver.composite_slots(oid)
+            })?;
             return Ok(Self::Container(ty.oid(), value, layouts));
         }
         if ty.is_named_enum() || ty.range_subtype().is_some() {
@@ -230,7 +246,7 @@ impl Datum {
         }
         if ty.record_element().is_some() {
             let value = crate::text(text);
-            let saved = sql_spi::RecordLayouts::capture([ty], |oid| match layouts.slots(oid) {
+            let saved = sql_spi::RecordLayouts::capture([&layout_type(resolver, ty)?], |oid| match layouts.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
@@ -529,7 +545,8 @@ impl Datum {
     pub(super) fn composite_parameter(&self, resolver: Resolver<'_>) -> error::Result<ScalarValue> {
         let mut types = Vec::new();
         let mut values = Vec::new();
-        for (_, ty, value) in self.fields(resolver)? {
+        let mut layout = Vec::new();
+        for (name, ty, value) in self.fields(resolver)? {
             let parameter = match value {
                 Self::Row(..) => value.composite_parameter(resolver)?,
                 Self::Named(..) if matches!(self, Self::Row(..)) => {
@@ -544,19 +561,32 @@ impl Datum {
                         with_layouts(row, saved.descriptors(true, |_| true))
                     })?
                 }
-                _ => value.parameter_value(resolver, ty.oid())?,
+                // A domain field holds a value of its base type.
+                _ => value.parameter_value(resolver, ty.base_type().oid())?,
             };
+            // Constructing the row keeps only the text of a nested record.
+            // Its field names survive only in the enclosing descriptor.
+            let field = match parameter.record_type() {
+                Some(actual) if ty.oid() == Oid::RECORD => actual.clone(),
+                _ => ty.clone(),
+            };
+            layout.push((name, field));
             values.push(parameter);
             types.push(ty);
         }
         let row = resolver.record(values, &types)?;
-        match self {
-            Self::Row(nulls, _) => with_layouts(
-                row,
-                nulls.descriptors(false, |oid| resolver.composite_slots(oid).is_err()),
-            ),
-            _ => Ok(row),
-        }
+        let Self::Row(nulls, _) = self else { return Ok(row) };
+        let row = match SqlType::anonymous_record(layout) {
+            // with_record_type ignores an empty descriptor, but a
+            // zero-column row knows its exact shape.
+            Some(ty) if ty.record_fields().is_some_and(<[_]>::is_empty) && row.nested_records().is_empty() => {
+                ScalarValue::record(row.into_bytes().map_err(|_| sql_error::invalid_row())?, ty)
+            }
+            Some(ty) => row.with_record_type(&ty).map_err(|_| sql_error::invalid_row())?,
+            // A field without a value codec leaves the row untyped.
+            None => row,
+        };
+        with_layouts(row, nulls.descriptors(false, |oid| resolver.composite_slots(oid).is_err()))
     }
 
     // A parameter, either a single field or part of a whole-row parameter,
@@ -568,6 +598,17 @@ impl Datum {
     ) -> error::Result<ScalarValue> {
         if target == Oid::RECORD && matches!(self, Self::Row(..)) {
             return self.composite_parameter(resolver);
+        }
+        if let Self::Container(oid, scalar, layouts) = self {
+            // Elements of a held composite array keep their old layout.
+            if *oid == target && target != Oid::RECORD && !layouts.is_current(|oid| resolver.composite_slots(oid)) {
+                let ty = resolver.resolve_type(*oid, -1, Oid::INVALID)?;
+                if ty.record_element().is_some() {
+                    let mut nested = layouts.descriptors(false, |oid| resolver.composite_slots(oid).is_err());
+                    let array = projection::project_array(resolver, layouts, &ty, scalar, Some(&mut nested))?;
+                    return with_layouts(array, nested);
+                }
+            }
         }
         let (Oid::RECORD, Self::Container(Oid::RECORD, scalar, layouts)) = (target, self) else {
             return self.clone().return_value(resolver, target);
@@ -625,6 +666,10 @@ impl Datum {
             }
         }
         let bytes = self.display(resolver)?.into_bytes().into();
+        if let (Oid::RECORD, Self::Named(oid, ..)) = (target, &self) {
+            let descriptor = record::Descriptor { oid: *oid, slots: resolver.composite_slots(*oid)?.into() };
+            return ScalarValue::binary(bytes).with_named_record(descriptor).map_err(|_| sql_error::invalid_row());
+        }
         if let (Oid::RECORD, Self::Row(_, fields)) = (target, self) {
             let layout = fields.into_iter().map(|f| (f.name, f.ty)).collect();
             // Some record producers still expose only a pseudo-type. A
