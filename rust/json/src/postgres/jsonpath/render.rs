@@ -12,8 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{parser::precedence, Expr, Path, Step};
+use super::{Expr, Path, Step};
 use std::fmt::{self, Write};
+
+fn precedence(op: &str) -> u8 {
+    match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with" | "like_regex" => 3,
+        "+" | "-" => 4,
+        "*" | "/" | "%" => 5,
+        _ => 6,
+    }
+}
 
 fn quote(s: &str) -> String {
     serde_json::to_string(s).expect("JSON string")

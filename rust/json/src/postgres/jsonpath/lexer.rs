@@ -12,82 +12,65 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! PostgreSQL string escapes and exact numeric literals used by the grammar.
 use super::{ParseError as Error, Result};
 
-#[derive(Debug, PartialEq)]
-pub(super) enum Token {
-    Name(String),
-    Variable(String),
-    Quoted(String),
-    Number(String),
-    Symbol(&'static str),
-    End,
+#[inline]
+pub(super) fn delimiter(ch: char) -> bool {
+    ch.is_ascii_whitespace() || (ch.is_ascii() && b"$@[](){},.*?+-/%!<>|&=\"".contains(&(ch as u8)))
 }
 
-impl Token {
-    pub fn error(&self) -> Error {
-        Error::Syntax(match self {
-            Self::Name(s) | Self::Variable(s) | Self::Number(s) => s.clone(),
-            Self::Quoted(_) => "\"".into(),
-            Self::Symbol(s) => s.to_string(),
-            Self::End => String::new(),
-        })
+// Keywords are case-insensitive unquoted identifiers. PostgreSQL recognizes
+// escapes within them, but escaped punctuation stays part of an identifier.
+pub(super) fn keyword(input: &str, word: &str) -> Option<usize> {
+    let first = *input.as_bytes().first()?;
+    if first != b'\\' && !first.eq_ignore_ascii_case(&word.as_bytes()[0]) {
+        return None;
     }
-}
-
-const SYMBOLS: &[&str] = &[
-    "**", "&&", "||", "==", "!=", "<>", "<=", ">=", "@", "[", "]", "(", ")", "{", "}", ",", ".",
-    "*", "?", "+", "-", "/", "%", "!", "<", ">", "=",
-];
-
-fn delimiter(ch: char) -> bool {
-    ch.is_ascii_whitespace() || "$@[](){},.*?+-/%!<>|&=\"".contains(ch)
-}
-
-pub(super) fn scan(source: &mut &str) -> Result<Token> {
-    loop {
-        *source = source.trim_start();
-        if let Some(comment) = source.strip_prefix("/*") {
-            *source = comment
-                .split_once("*/")
-                .ok_or_else(|| Error::Syntax("/*".into()))?
-                .1;
-        } else {
-            break;
+    if let Some((prefix, rest)) = input.split_at_checked(word.len()) {
+        if prefix.eq_ignore_ascii_case(word) && !rest.starts_with(|c| !delimiter(c)) {
+            return Some(word.len());
         }
     }
-    let Some(&first) = source.as_bytes().first() else {
-        return Ok(Token::End);
+    if !input.as_bytes()[..word.len().min(input.len())].contains(&b'\\') {
+        return None;
+    }
+    let mut rest = input;
+    string(&mut rest, false)
+        .ok()?
+        .eq_ignore_ascii_case(word)
+        .then_some(input.len() - rest.len())
+}
+
+// Report the offending token, not the set of alternatives tried by the PEG.
+pub(super) fn syntax(mut rest: &str) -> Error {
+    let Some(first) = rest.chars().next() else {
+        return Error::Syntax(String::new());
     };
-    // Whitespace separates the root from infix keywords such as
-    // "starts with". Variable names must immediately follow the dollar.
-    if let Some(rest) = source.strip_prefix('$') {
-        *source = rest;
-        if let Some(name) = rest.strip_prefix('"') {
-            *source = name;
-            return string(source, true).map(Token::Variable);
-        }
-        if rest.starts_with(|c| !delimiter(c)) {
-            return string(source, false).map(Token::Variable);
-        }
-        return Ok(Token::Symbol("$"));
-    }
-    if first == b'"' {
-        *source = &source[1..];
-        return string(source, true).map(Token::Quoted);
+    if let Some(mut quoted) = rest.strip_prefix('"') {
+        return string(&mut quoted, true).map_or_else(|e| e, |_| Error::Syntax("\"".into()));
     }
     if first.is_ascii_digit()
-        || (first == b'.' && source.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+        || (first == '.' && rest.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
     {
-        return number(source).map(Token::Number);
+        return number(&mut rest).map_or_else(|e| e, Error::Syntax);
     }
-    for &symbol in SYMBOLS {
-        if let Some(rest) = source.strip_prefix(symbol) {
-            *source = rest;
-            return Ok(Token::Symbol(symbol));
+    if let Some(mut name) = rest.strip_prefix('$') {
+        if let Some(mut quoted) = name.strip_prefix('"') {
+            return string(&mut quoted, true).map_or_else(|e| e, Error::Syntax);
+        }
+        if name.starts_with(|c| !delimiter(c)) {
+            return string(&mut name, false).map_or_else(|e| e, Error::Syntax);
         }
     }
-    string(source, false).map(Token::Name)
+    if !delimiter(first) {
+        return string(&mut rest, false).map_or_else(|e| e, Error::Syntax);
+    }
+    let op = ["**", "&&", "||", "==", "!=", "<>", "<=", ">=", "/*"]
+        .into_iter()
+        .find(|op| rest.starts_with(op))
+        .unwrap_or(&rest[..first.len_utf8()]);
+    Error::Syntax(op.to_owned())
 }
 
 fn digit(s: &mut &str, width: usize) -> Result<u32> {
@@ -114,8 +97,12 @@ fn unicode(s: &mut &str) -> Result<u32> {
     }
 }
 
-fn string(s: &mut &str, quoted: bool) -> Result<String> {
-    let mut value = String::new();
+pub(super) fn string(s: &mut &str, quoted: bool) -> Result<String> {
+    let end = s
+        .find(|c| c == '\\' || c == '"' || (!quoted && delimiter(c)))
+        .unwrap_or(s.len());
+    let mut value = s[..end].to_owned();
+    *s = &s[end..];
     while let Some(ch) = s.chars().next() {
         if !quoted && delimiter(ch) {
             if value.is_empty() {
@@ -177,7 +164,7 @@ fn string(s: &mut &str, quoted: bool) -> Result<String> {
     }
 }
 
-fn number(s: &mut &str) -> Result<String> {
+pub(super) fn number(s: &mut &str) -> Result<String> {
     let raw = *s;
     let mut pos = 0;
     let radix = match raw.as_bytes() {
