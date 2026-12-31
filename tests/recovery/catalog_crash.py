@@ -1,5 +1,6 @@
 """Compare recovered SQL state after startup and DDL interruptions.
 
+Use --pg-trgm-upgrade-from BASE_BINARY to upgrade a native-gin-1 directory.
 Use --timed-only with a normal binary. For deterministic crash points build
 with cargo build --release --locked --bin seekdb --features server/catalog-test.
 Use --primary-keys-only --all-ddl to interrupt every step of changing a key.
@@ -23,6 +24,62 @@ from tempfile import TemporaryDirectory
 
 import psycopg
 from native_server import connect, server, server_command, wait_for_log
+
+
+def check_trigram_upgrade(base, binary, root):
+    directory, log = root / "trigram", root / "trigram.log"
+    version = "SELECT oid, extversion FROM pg_extension WHERE extname='pg_trgm'"
+    update = "ALTER EXTENSION pg_trgm UPDATE"
+
+    def check_index(db):
+        db.execute("SET enable_seqscan=off")
+        query = "SELECT id FROM shops WHERE title LIKE '%ocean%'"
+        assert any("Bitmap Index Scan on shops_gin" in line for line, in db.execute("EXPLAIN (COSTS OFF) " + query))
+        assert db.execute(query + " ORDER BY id").fetchall() == [(1,), (3,)]
+        assert db.execute("SELECT * FROM shops ORDER BY id").fetchall() == [
+            (1, "ocean cafe"), (2, "River"), (3, "blue ocean"), (4, None)
+        ]
+        return db.execute("SELECT oid, relfilenode FROM pg_class WHERE relname='shops_gin'").fetchone()
+
+    with server(base, directory, "", log, stop=signal.SIGTERM) as port, closing(connect(port, "")) as db:
+        db.execute("CREATE SCHEMA pkg")
+        db.execute("CREATE EXTENSION pg_trgm WITH SCHEMA pkg")
+        db.execute("CREATE TABLE shops(id int PRIMARY KEY, title text)")
+        db.execute("INSERT INTO shops VALUES (1,'ocean cafe'),(2,'River'),(3,'blue ocean'),(4,NULL)")
+        db.execute("CREATE INDEX shops_gin ON shops USING gin (title pkg.gin_trgm_ops)")
+        oid, old = db.execute(version).fetchone()
+        assert old == "native-gin-1"
+        index = check_index(db)
+        assert index is not None
+
+    with server(binary, directory, "", log) as port, closing(connect(port, "")) as db:
+        assert db.execute(version).fetchone() == (oid, old)
+        assert check_index(db) == index
+        db.execute("CREATE FUNCTION pkg.similarity(text,text) RETURNS real LANGUAGE SQL AS 'SELECT 42::real'")
+        try:
+            db.execute(update)
+        except psycopg.errors.DuplicateFunction:
+            pass
+        else:
+            raise AssertionError("update replaced an existing function")
+        assert db.execute(version).fetchone() == (oid, old)
+        assert db.execute("SELECT pkg.similarity('abc','abc')").fetchone() == (42,)
+        db.execute("DROP FUNCTION pkg.similarity(text,text)")
+        db.execute("BEGIN")
+        db.execute(update)
+        assert db.execute("SELECT pkg.similarity('ABC','abc')").fetchone() == (1,)
+        db.execute("ROLLBACK")
+        assert db.execute(version).fetchone() == (oid, old)
+        db.execute(update)
+        db.execute(update)
+        assert check_index(db) == index
+
+    # The committed update and original GIN index must survive WAL replay together.
+    with server(binary, directory, "", log) as port, closing(connect(port, "")) as db:
+        assert db.execute(version).fetchone() == (oid, "native-gin-2")
+        assert check_index(db) == index
+        assert db.execute("SELECT pkg.similarity(title,'river') FROM shops WHERE id=2").fetchone() == (1,)
+    print("pg_trgm upgrade and recovery passed", flush=True)
 
 
 def check_sequence_redo(binary, root):
@@ -759,6 +816,9 @@ def check(binary, root):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
+        if sys.argv[2:3] == ["--pg-trgm-upgrade-from"]:
+            check_trigram_upgrade(Path(sys.argv[3]).resolve(), Path(sys.argv[1]).resolve(), Path(tmp))
+            sys.exit(0)
         if any(flag in sys.argv for flag in (
             "--views-only", "--partitions-only", "--primary-keys-only", "--sequence-decisions-only"
         )):

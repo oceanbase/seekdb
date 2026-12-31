@@ -3,6 +3,8 @@
 SELECT pg_catalog.pg_trgm_similarity('abc','abc');
 --error 42883
 SELECT similarity('abc','abc');
+--error 42704
+ALTER EXTENSION pg_trgm UPDATE;
 CREATE SCHEMA trig;
 BEGIN;
 CREATE EXTENSION pg_trgm WITH SCHEMA trig;
@@ -16,6 +18,8 @@ INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'
 --error 42704
 CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+ALTER EXTENSION pg_trgm UPDATE;
+SELECT extversion FROM pg_extension WHERE extname='pg_trgm';
 --error 42883
 SELECT pg_catalog.pg_trgm_similarity('abc','abc');
 --error 42883
@@ -27,6 +31,8 @@ CREATE ROLE trgm_reader;
 GRANT USAGE ON SCHEMA trig TO trgm_reader;
 REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM PUBLIC;
 SET ROLE trgm_reader;
+--error 42501
+ALTER EXTENSION pg_trgm UPDATE;
 --error 42501
 SELECT trig.similarity('abc','abc');
 RESET ROLE;
