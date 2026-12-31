@@ -15,8 +15,19 @@
 use values::ScalarValue;
 
 /// Borrowed for one evaluation. A cached expression never owns session state.
-pub type RowCall<'a> = dyn Fn(sql_types::postgres::routines::SessionFunction, &[ScalarValue])
+/// The first argument names the role that maintains a stored value, if any.
+pub type RowCall<'a> = dyn Fn(Option<&str>, sql_types::postgres::routines::SessionFunction, &[ScalarValue])
     -> error::Result<ScalarValue> + 'a;
+
+/// What a statement lends to the index expressions it maintains. An index
+/// without session routines can be computed from the default value.
+#[derive(Clone, Copy, Default)]
+pub struct RowContext<'a> {
+    pub notice: Option<&'a dyn Fn(String)>,
+    /// The table owner evaluates the expression when this is absent.
+    pub actor: Option<&'a str>,
+    pub calls: Option<&'a RowCall<'a>>,
+}
 
 /// An executable scalar bound to the column slots of one physical layout.
 pub struct RowExpression {
@@ -50,8 +61,8 @@ impl RowExpression {
         self.evaluate_with_notice(values, None)
     }
 
-    pub fn evaluate_as(&self, values: &[ScalarValue], notice: Option<&dyn Fn(String)>, actor: Option<&str>) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice, None, None, actor.or(self.owner.as_deref()))
+    pub fn evaluate_in(&self, values: &[ScalarValue], context: RowContext<'_>) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, context.notice, None, context.calls, context.actor.or(self.owner.as_deref()))
     }
 
     pub fn evaluate_with_notice(

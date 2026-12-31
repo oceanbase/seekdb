@@ -242,7 +242,7 @@ impl Check {
                 let mut value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
                 if let Some(oid) = base.filter(|_| !value.is_null()) {
                     let input = sql_types::postgres::routines::SessionFunction::ArrayDomainInput(oid, *modifier);
-                    value = calls.ok_or(Error::UnsupportedConstraint)?(input, &[value])?;
+                    value = calls.ok_or(Error::UnsupportedConstraint)?(None, input, &[value])?;
                 }
                 if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {

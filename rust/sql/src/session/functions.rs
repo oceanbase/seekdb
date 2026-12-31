@@ -125,8 +125,14 @@ fn format_values(pattern: &ScalarValue, values: &[ScalarValue]) -> error::Result
 }
 
 // Stored index expressions have no caller session. Only the effective role,
-// fixed maintenance settings and pure formatting are available here.
-pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
+// fixed maintenance settings, pure formatting and the procedural functions
+// admitted when the index was created are available here.
+pub(crate) struct StoredCalls<'a> {
+    pub owner: Option<&'a str>,
+    pub calls: &'a StoredCall<'a>,
+}
+
+type StoredCall<'a> = dyn Fn(SessionFunction, &[ScalarValue]) -> Result<ScalarValue, FunctionError> + 'a;
 
 impl ExecutionServices for StoredCalls<'_> {
     fn session_value(&self, function: SessionFunction, args: &[ScalarValue])
@@ -136,7 +142,8 @@ impl ExecutionServices for StoredCalls<'_> {
 
     fn call(&self, function: SessionFunction, args: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         match (function, args) {
-            (SessionFunction::User, []) => self.0.map(system_view::text).ok_or(FunctionError::MissingInput),
+            (SessionFunction::Stored(_), args) => (self.calls)(function, args),
+            (SessionFunction::User, []) => self.owner.map(system_view::text).ok_or(FunctionError::MissingInput),
             (SessionFunction::CurrentSetting, [name])
                 if name.as_bytes()?.is_some_and(|key| key.eq_ignore_ascii_case(b"search_path")) =>
                 Ok(system_view::text(sql_types::postgres::MAINTENANCE_SEARCH_PATH)),
@@ -1078,7 +1085,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = std::sync::Arc::clone(checks);
                 drop(cache);
                 for check in checks.iter() {
-                    if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args)) {
+                    if let Err(error) = check.verify_with_calls("", arguments, None, &|_, f, args| self.invoke(f, args)) {
                         if let Some(offset) = position {
                             if matches!(error.downcast_ref::<catalog::Error>(),
                                 Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))

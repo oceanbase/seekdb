@@ -82,7 +82,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
             let writer = statement.map(|statement| {
-                let writer = row_store::RowWriter::new(statement);
+                let mut writer = row_store::RowWriter::new(statement);
+                if let Some(calls) = &self.calls {
+                    writer = writer.with_calls(Box::new(calls));
+                }
                 if preserve_locator {
                     writer.preserving_locator()
                 } else {
@@ -106,7 +109,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         check.validate_existing(&target, row, self.notice)?;
                     }
                     for (index, keys) in &mut deferred {
-                        if index.constraint_key(target.codec(), row)?
+                        if index.constraint_key(target.codec(), row, self.row_context())?
                             .is_some_and(|key| !keys.insert(key))
                         {
                             return Err(crate::index::backfill::index_build_error(&target,

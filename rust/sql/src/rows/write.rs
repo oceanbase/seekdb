@@ -320,7 +320,7 @@ impl Writer<'_> {
                             "",
                             row,
                             Some(self.notice),
-                            &|function, args| {
+                            &|_, function, args| {
                                 Ok(context
                                     .functions
                                     .services
@@ -553,7 +553,7 @@ impl StatementRows<'_, '_> {
         let Some((_, context)) = self.statement_checks else {
             return leaf.check_row(row, self.writer.notice, None);
         };
-        leaf.check_row(row, self.writer.notice, Some(&|function, args| {
+        leaf.check_row(row, self.writer.notice, Some(&|_, function, args| {
             Ok(context.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
         }))
     }

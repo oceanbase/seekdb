@@ -70,7 +70,7 @@ impl Plan {
         let target = table.index_target(self.index)?;
         let row = table.leaf_values(row)?;
         Ok(target
-            .constraint_key(table.codec(), &row)?
+            .constraint_key(table.codec(), &row, Default::default())?
             .map(|key| IndexRecheck {
                 plan: self.clone(),
                 key,
@@ -174,7 +174,7 @@ impl IndexRecheck {
         let Some(row) = rows.advance()? else {
             return Ok(());
         };
-        if target.constraint_key(table.codec(), row.values())?.as_ref() != Some(&self.key) {
+        if target.constraint_key(table.codec(), row.values(), Default::default())?.as_ref() != Some(&self.key) {
             return Ok(());
         }
         let error = row_store::Error::DuplicateKey {

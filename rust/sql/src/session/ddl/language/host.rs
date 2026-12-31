@@ -105,7 +105,7 @@ impl Host for Invocation<'_, '_> {
         let checks = RefCell::default();
         let calls = functions::Calls::new(self.session, &access).with_checks(&checks);
         for check in access.resolver()?.domain_input_checks(domain)? {
-            check.verify_with_calls("", std::slice::from_ref(value), None, &|f, args| {
+            check.verify_with_calls("", std::slice::from_ref(value), None, &|_, f, args| {
                 calls.invoke(f, args)
             })?;
         }
