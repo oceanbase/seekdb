@@ -879,6 +879,23 @@ fn convert_representation(
             }
             _ => Err(FunctionError::TypeMismatch),
         },
+        Oid::OID_ARRAY | Oid::INT4_ARRAY
+            if matches!((source, target), (Oid::INT4_ARRAY, Oid::OID_ARRAY) | (Oid::OID_ARRAY, Oid::INT4_ARRAY)) =>
+        {
+            // Like the binary-compatible scalar cast, preserve all 32 bits.
+            // Array storage uses each element's external spelling.
+            let input = charset::decode_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+                .map_err(|_| FunctionError::InvalidText)?;
+            let mut array = Array::parse(input, source).ok_or(FunctionError::InvalidText)?;
+            for item in array.elements.iter_mut().flatten() {
+                *item = if target == Oid::OID_ARRAY {
+                    item.parse::<i32>().map_err(|_| FunctionError::InvalidText)?.cast_unsigned().to_string()
+                } else {
+                    item.parse::<u32>().map_err(|_| FunctionError::InvalidText)?.cast_signed().to_string()
+                };
+            }
+            Ok(text(array.to_string()))
+        }
         Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY
             if matches!(
                 source,
