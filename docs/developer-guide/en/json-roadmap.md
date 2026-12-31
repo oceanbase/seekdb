@@ -815,10 +815,11 @@ postings alone cannot prove a match. The benchmark compares every returned
 ID including duplicates with the generated sequence. It checks plans for
 both the ID query and the aggregate and checks every count.
 
-Run in a dedicated, empty database on each server. Load and build leave
-objects in that database. The write phase rolls back all its changes.
-For the second class drop only the benchmark index `ix` in the test
-database and repeat the last three commands with `--opclass jsonb_ops`.
+Use a dedicated, empty database for each server and operator class.
+Load and build persist the benchmark objects. The write phase rolls back.
+The maintain phase commits changes to the 1,000 rows above the fixture
+ID range and removes them. Repeat in a fresh database with
+`--opclass jsonb_ops` for the second class.
 
 ```bash
 bench=(python3 tests/pg_regress/json_gin_bench.py --psql "$PG_BIN/psql" --database "$DSN")
@@ -826,7 +827,9 @@ bench=(python3 tests/pg_regress/json_gin_bench.py --psql "$PG_BIN/psql" --databa
 "${bench[@]}" scan
 "${bench[@]}" build --opclass jsonb_path_ops
 "${bench[@]}" read
-"${bench[@]}" write
+"${bench[@]}" concurrent --clients 4 --requests 250
+for trial in 1 2 3 4 5; do "${bench[@]}" write; done
+"${bench[@]}" maintain
 ```
 
 [Plans and samples](json-gin-samples.json) cover one million rows on
@@ -982,6 +985,100 @@ The single 1,000-row insert, update and delete took 29.366, 84.430 and
 measurements under controlled load before attributing the difference to
 a particular change. The sparse ops query still pays for many false positives. The changes do not
 remove the need for heap rechecks or meet the PG19 performance target.
+
+### Field-qualified postings and compressed builds
+
+On new clusters, `jsonb_ops` stores a 16-bit fingerprint of the nearest
+object member with each number, boolean and null. Array steps preserve
+that member. An unknown member after a wildcard or recursive descent uses
+an inclusive range over every fingerprint for the scalar. Explicit fields
+restore the narrower lookup. Strings retain the key and array-element
+behavior needed for existence operators. All candidates still go through
+heap recheck. This changes the internal key layout. Rebuild any test
+`jsonb_ops` index populated by an earlier build before using it here.
+
+The [member case](../../../tests/pgtest/cases/index/t/jsonb_gin_members.test)
+exercises both endpoints, a collision, nested arrays, duplicates and
+rollback. On the million-row table, the two-ID predicate now visits two
+candidates, down from 20,000. The reference plan removes 19,998 rows at
+recheck. These are observations for this particular distribution.
+
+Nonunique backfills sort each bounded batch immediately before publication.
+Unique indexes still check staged and published keys. The writer borrows
+the sorted records and compresses flat cells directly. The log stores a
+Zstd frame when the batch saves at least one eighth. Recovery bounds the
+declared size and checks the actual decoded length. The changed block
+policy trades space for build time. Compare index bytes as well as latency.
+
+The [release samples](json-gin-stage2.json) use product revision
+`5f60400722` and the pinned optimized PG19 reference. Each operator class
+has an independent million-row table. The timed builds and reads ran
+sequentially on CPUs 2–5 with the driver on CPUs 0–1. The two SeekDB loads
+and sequential checks used separate CPU sets before moving the server
+threads to the measured CPUs. They are correctness checks only. Both
+servers used 128 MiB work_mem. PostgreSQL used 128 MiB shared buffers with
+parallel gather, parallel maintenance and autovacuum disabled. The host
+was shared. Each build and committed operation was measured once.
+
+| Class | Server | Build s | Index MB | Build WAL MB | Two IDs | Nested | Filter | Common | Miss |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| jsonb_ops | PG19 | 13.033 | 73.023 | 40.791 | 37.368 | 48.562 | 33.599 | 222.085 | 0.112 |
+| jsonb_ops | SeekDB | 20.152 | 118.174 | 15.980 | 4.722 | 114.926 | 84.322 | 2,895.066 | 2.457 |
+| jsonb_path_ops | PG19 | 6.143 | 57.647 | 35.832 | 0.097 | 2.629 | 1.364 | 162.273 | 0.327 |
+| jsonb_path_ops | SeekDB | 10.937 | 64.098 | 13.034 | 2.701 | 51.068 | 41.333 | 2,812.702 | 1.356 |
+
+| Class | Server | Requests/s | P95 ms | P99 ms | Insert ms | Update ms | Delete ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| jsonb_ops | PG19 | 2,972.532 | 0.631 | 1.053 | 10.133 | 13.926 | 2.506 |
+| jsonb_ops | SeekDB | 893.208 | 7.846 | 10.079 | 29.574 | 35.396 | 22.758 |
+| jsonb_path_ops | PG19 | 17,178.224 | 0.414 | 0.728 | 11.675 | 15.415 | 1.462 |
+| jsonb_path_ops | SeekDB | 1,175.124 | 4.748 | 6.228 | 23.826 | 26.945 | 17.008 |
+
+Read latencies are medians of five warm counts in milliseconds with a
+forced bitmap plan. Index and WAL sizes use decimal MB. Both the ID fetch and the aggregate must show the
+index. Every ID including duplicates must match the sequence checked
+before the build. The common predicate returns 250,000 rows. It still
+requires fetching and rechecking the documents. The miss includes SQL
+planning and a client round trip.
+
+The four persistent clients issue 250 single-ID SQL requests each after
+warmup. Throughput and latency include the local client and pipe overhead.
+The committed maintenance run inserts 1,000 rows, changes their batch
+marker and deletes them. A new session checks both markers and every ID
+through GIN after each commit. The log measurements are server-wide LSN
+deltas on the isolated fixture and include the table, primary index and
+any concurrent maintenance. They cannot isolate the GIN portion alone.
+The five rolled-back write trials are recorded separately.
+
+Against an earlier uncompressed build on this branch, logged bytes fell
+from 263.36 MB and 132.33 MB for ops and path_ops respectively. A separate
+REINDEX run on the post-write copies at `c30435c920` took 26.023 s and
+12.286 s respectively. Both classes passed subsequent ID comparisons,
+committed edits, repeatable-read visibility across concurrent writes and
+another restart. The [recovery case](../../../tests/pgtest/cases/recovery/t/jsonb_gin_backfill.test)
+checks that a statement timeout reports 57014 and permits rollback to a
+savepoint and another build. A separate 150,000-row run interrupted the
+server mid-build, verified the original table, rebuilt, restarted and
+checked all five indexed predicates.
+
+A CPU profile of 350 sparse counts on a restarted ops copy attributed
+13.51% of samples to ZSTD_createDCtx. The reader now keeps one idle
+decoder per thread and discards failed decoders. On four independent
+copies of the same stopped database, the two-ID count medians in run
+order were 7.314 ms before, 3.643 ms after, 3.163 ms after and 6.612 ms
+before. Each pass used one warmup and 200 timed counts on CPUs 12–15.
+Four-client rates varied from 352 to 530 queries/s before and 525 to
+535 after, so this test does not establish a stable throughput gain.
+
+Build speed reached 64.7% of PG19 for ops and 56.2% for path_ops,
+using the reference time divided by the measured product time. The
+approximate 80% speed target remains open. A two-ID improvement
+does not resolve the gap for nested queries, common matches, negative
+probes, maintenance or concurrent reads. The next measurements should
+separate the number of sorted runs visited from the cost of decoding
+and comparing heap rows. The broad scan profile includes row collection,
+cell projection, comparisons and memory moves.
+
 
 ## JSON input
 
