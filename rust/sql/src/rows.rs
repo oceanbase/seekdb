@@ -358,7 +358,11 @@ impl Access<'_> {
     }
 
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
-        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
+        self.resolver_at(&self.snapshot)
+    }
+
+    fn resolver_at<'a>(&'a self, snapshot: &'a Snapshot) -> error::Result<catalog::Resolver<'a, 'a>> {
+        let mut resolver = self.instance.catalog()?.resolver(snapshot).with_search_path(self.path);
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
             resolver = resolver.with_date_style(style);
         }
@@ -545,10 +549,21 @@ impl Access<'_> {
         })
     }
 
+    // COPY starts streaming after the relation lock is acquired. At READ
+    // COMMITTED a REINDEX that held the lock may have replaced the row store.
+    fn copy_resolver<'a>(&'a self, locked: &'a Snapshot) -> error::Result<catalog::Resolver<'a, 'a>> {
+        if self.owner.is_some_and(|tx| tx.isolation() == engine::Isolation::ReadCommitted) {
+            self.resolver_at(locked)
+        } else {
+            self.resolver()
+        }
+    }
+
     pub(crate) fn copy_source(
         &self, source: TableReference<'_>,
     ) -> error::Result<(Relation, Option<catalog::ColumnAccess>)> {
-        self.read_relation(table_name(source)?, |r| {
+        let name = table_name(source)?;
+        self.with_locked_snapshot(name, engine::ObjectLockMode::AccessShare, false, |r, locked| {
             let access = r.column_access(self.actor()?, None, Privileges::SELECT, false)?;
             if r.is_view() {
                 let mut error = sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
@@ -557,9 +572,9 @@ impl Access<'_> {
                 return Err(error.into());
             }
             let actor = r.policy_actor(self.actor()?, None)?;
-            let data = self.resolver()?;
+            let data = self.copy_resolver(locked)?;
             Ok((data.secure_rows(r.open_for_data(data)?, actor, self.row_security())?, access))
-        })
+        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
 
     /// Inherited DML checks the named parent. Its physical children are
@@ -630,7 +645,7 @@ impl Access<'_> {
         let mut access = None;
         let mut base_reads = None;
         let mut views = Vec::new();
-        let table = self.locked_relation(name, mode, false, |relation| {
+        let table = self.with_locked_snapshot(name, mode, false, |relation, locked| {
             self.check_expansion(&relation)?;
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
@@ -646,7 +661,11 @@ impl Access<'_> {
                 views = route.views;
                 return Ok(route.base);
             }
-            let data = self.resolver()?;
+            let data = if command == crate::write::ViewCommand::Copy {
+                self.copy_resolver(locked)?
+            } else {
+                self.resolver()?
+            };
             if !insert && relation.has_ordinary_children()? {
                 if let Some(children) = descendants {
                     let family = relation.open_for_scan(data)?;

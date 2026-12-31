@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """COPY uses protocol messages that pgtest cannot send or consume."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -286,7 +287,9 @@ def check_copy_snapshot(db):
     assert db.execute("SELECT i FROM h ORDER BY i").fetchall() == original
 
 
-def check_reindexed_partition(db, writer):
+def check_reindexed_partition(db, writer, observer):
+    from native_server import wait_for_blocker
+
     db.execute("""
         CREATE TABLE copy_parent(id int PRIMARY KEY) PARTITION BY RANGE(id);
         CREATE TABLE copy_leaf PARTITION OF copy_parent DEFAULT;
@@ -301,11 +304,25 @@ def check_reindexed_partition(db, writer):
     db.execute("COMMIT")
     assert read(db, "COPY copy_parent TO STDOUT", 1) == b"2\n"
 
+    # Each READ COMMITTED COPY must use the root published while it waited.
+    with ThreadPoolExecutor(1) as pool:
+        def after_reindex(copy, *args):
+            with writer.transaction():
+                writer.execute("REINDEX INDEX copy_leaf_pkey")
+                pending = pool.submit(copy, db, *args)
+                wait_for_blocker(observer, writer, db, pending)
+            return pending.result(timeout=5)
+
+        assert after_reindex(send, "COPY copy_leaf FROM STDIN", b"3\n") == 1
+        exported = after_reindex(read, "COPY copy_leaf TO STDOUT", 2)
+        assert sorted(exported.splitlines()) == [b"2", b"3"]
+    assert db.execute("SELECT id FROM copy_parent ORDER BY id").fetchall() == [(2,), (3,)]
+
     # Detaching a rebuilt leaf changes its membership, not its row store.
     db.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
     db.execute("SELECT oid FROM pg_class WHERE relname='copy_leaf'")
     writer.execute("REINDEX INDEX copy_leaf_pkey; ALTER TABLE copy_parent DETACH PARTITION copy_leaf")
-    assert read(db, "COPY copy_leaf TO STDOUT", 1) == b"2\n"
+    assert sorted(read(db, "COPY copy_leaf TO STDOUT", 2).splitlines()) == [b"2", b"3"]
     db.execute("COMMIT")
 
 
@@ -466,8 +483,8 @@ def main(binary):
         with server(binary, work, None, work / "log", signal.SIGTERM) as port, connect(port, None) as db:
             exercise(db, root)
             exercise_csv(db)
-            with connect(port, None) as writer:
-                check_reindexed_partition(db, writer)
+            with connect(port, None) as writer, connect(port, None) as observer:
+                check_reindexed_partition(db, writer, observer)
         del os.environ["SEEKDB_COPY_ROOT"]
         with server(binary, work, None, work / "restart", signal.SIGTERM) as port, connect(port, None) as db:
             with fails("42501"):
