@@ -15,6 +15,7 @@
 //! JSONB GIN terms shared by index maintenance and query extraction.
 //! All terms are necessary conditions. Structure and hash collisions are
 //! resolved by rechecking the original predicate against the heap row.
+use super::jsonpath::program::{Access, Node as Expr, Op, Program};
 use super::{containment::normalized, jsonb::Node, unquote, Error};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,11 +30,13 @@ pub enum Key {
     Hash(i32),
 }
 
-const KEY: u8 = 1;
-const STRING: u8 = 2;
-const NUMBER: u8 = 3;
-const BOOL: u8 = 4;
-const NULL: u8 = 5;
+// Sort ordinary scalar terms before field names. A name commonly occurs
+// in every row, whereas a value can narrow subsequent probes to a few IDs.
+const STRING: u8 = 1;
+const NUMBER: u8 = 2;
+const BOOL: u8 = 3;
+const NULL: u8 = 4;
+const KEY: u8 = 5;
 const HASHED: u8 = 0x80;
 const ROOT: u32 = 2166136261;
 
@@ -111,8 +114,6 @@ impl Class {
         Ok(keys)
     }
 }
-
-use super::jsonpath::program::{Access, Node as Expr, Op, Program};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Query {

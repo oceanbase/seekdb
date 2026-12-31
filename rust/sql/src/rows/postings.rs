@@ -30,42 +30,76 @@ impl Hits {
             charge: memory.reserve(),
         }
     }
+}
 
-    fn add(
-        &mut self,
-        query: &PostingQuery,
-        memory: &MemoryBudget,
-        probe: &mut impl FnMut(&values::ScalarValue, &mut Self) -> error::Result<()>,
-    ) -> error::Result<()> {
+struct Scan<'a, R> {
+    read: &'a R,
+    target: &'a row_store::IndexTarget,
+    codec: &'a row_store::RowCodec,
+    memory: &'a MemoryBudget,
+    check: &'a mut dyn FnMut() -> error::Result<()>,
+}
+
+impl<R: storage_row::RowRead> Scan<'_, R> {
+    fn add(&mut self, query: &PostingQuery, output: &mut Hits) -> error::Result<()> {
         match query {
-            PostingQuery::Term(value) => probe(value, self)?,
+            PostingQuery::Term(value) => {
+                (self.check)()?;
+                let prefix = Some(std::slice::from_ref(value));
+                for entry in row_store::tuple_range(self.read, self.target, prefix, prefix)? {
+                    (self.check)()?;
+                    output
+                        .charge
+                        .grow(output.bitmap.insert_entry(self.codec, entry?)?)?;
+                }
+            }
             PostingQuery::Any(items) => {
                 for item in items {
-                    self.add(item, memory, probe)?;
+                    self.add(item, output)?;
                 }
             }
             PostingQuery::All(items) => {
                 let (first, rest) = items.split_first().ok_or_else(sql_error::invalid_row)?;
-                let mut matches = Self::new(memory);
-                matches.add(first, memory, probe)?;
+                let mut matches = Hits::new(self.memory);
+                self.add(first, &mut matches)?;
                 for item in rest {
                     if matches.bitmap.is_empty() {
                         break;
                     }
-                    let mut other = Self::new(memory);
-                    other.add(item, memory, probe)?;
-                    matches.bitmap.intersect(&other.bitmap);
+                    self.intersect(item, &mut matches.bitmap)?;
                     matches.charge.resize(matches.bitmap.retained_bytes())?;
                 }
-                if self.bitmap.is_empty() {
-                    *self = matches;
+                if output.bitmap.is_empty() {
+                    *output = matches;
                 } else {
-                    self.bitmap.union(matches.bitmap);
+                    output.bitmap.union(matches.bitmap);
                     drop(matches.charge);
-                    self.charge.resize(self.bitmap.retained_bytes())?;
+                    output.charge.resize(output.bitmap.retained_bytes())?;
                 }
             }
         }
+        Ok(())
+    }
+
+    fn intersect(&mut self, query: &PostingQuery, bitmap: &mut LocatorBitmap) -> error::Result<()> {
+        if let PostingQuery::Term(value) = query {
+            if bitmap.small() {
+                // Every posting ends with its complete primary key. Reuse the
+                // encoded term and the scan snapshot for the remaining IDs.
+                let mut key = Vec::new();
+                self.target.key_format(0).append(&mut key, value)?;
+                let prefix = key.len();
+                return bitmap.retain_keys(|locator| {
+                    (self.check)()?;
+                    key.truncate(prefix);
+                    key.extend_from_slice(locator);
+                    self.read.contains_key(&key)
+                });
+            }
+        }
+        let mut other = Hits::new(self.memory);
+        self.add(query, &mut other)?;
+        bitmap.intersect(&other.bitmap);
         Ok(())
     }
 }
@@ -78,17 +112,14 @@ pub(super) fn scan<R: storage_row::RowRead>(
     memory: &MemoryBudget,
     check: &mut dyn FnMut() -> error::Result<()>,
 ) -> error::Result<(LocatorBitmap, Reservation)> {
-    let target = leaf.index_target(id)?;
+    let mut scan = Scan {
+        read,
+        target: leaf.index_target(id)?,
+        codec: leaf.codec(),
+        memory,
+        check,
+    };
     let mut hits = Hits::new(memory);
-    hits.add(query, memory, &mut |value, out| {
-        check()?;
-        let prefix = Some(std::slice::from_ref(value));
-        for entry in row_store::tuple_range(read, target, prefix, prefix)? {
-            check()?;
-            out.charge
-                .grow(out.bitmap.insert_entry(leaf.codec(), entry?)?)?;
-        }
-        Ok(())
-    })?;
+    scan.add(query, &mut hits)?;
     Ok((hits.bitmap, hits.charge))
 }

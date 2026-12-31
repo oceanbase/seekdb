@@ -382,6 +382,32 @@ impl LocatorBitmap {
         self.0.is_empty() && self.1.is_empty()
     }
 
+    /// Probe a small intersection by exact (term, locator) key. A single
+    /// locator block has at most 64 members. Stop counting after that.
+    pub fn small(&self) -> bool {
+        self.0.len() + self.1.len() <= 64 && self.cardinality() <= 64
+    }
+
+    pub fn retain_keys<E>(&mut self, mut keep: impl FnMut(&[u8]) -> Result<bool, E>) -> Result<(), E> {
+        for (block, bits) in &mut self.0 {
+            let mut remaining = *bits;
+            while remaining != 0 {
+                let bit = remaining.trailing_zeros();
+                remaining &= remaining - 1;
+                if !keep(&key((*block << 6) | i64::from(bit)))? {
+                    *bits &= !(1 << bit);
+                }
+            }
+        }
+        self.0.retain(|_, bits| *bits != 0);
+        for locator in std::mem::take(&mut self.1) {
+            if keep(&locator)? {
+                self.1.insert(locator);
+            }
+        }
+        Ok(())
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.0.len() * size_of::<(i64, u64)>()
             + self.1.iter().map(|key| size_of::<crate::RowKey>() + key.len()).sum::<usize>()
