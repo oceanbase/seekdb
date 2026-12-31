@@ -19,6 +19,7 @@ use super::*;
 use crate::operator::full_hash::ProbeIndex;
 use crate::operator::memory::Reservation;
 use std::collections::HashSet;
+use std::borrow::Cow;
 use physical_plan::{Inner, RecordKey};
 
 /// Locate the disjoint inner ranges that can contain a match. A NULL
@@ -920,7 +921,7 @@ impl<'m, S> Prepared<'m, S> {
                             let context = EvalContext { outer: Some(&slots), ..eval };
                             stream.next_row(parameters, context).transpose()
                         });
-                        return Ok(Rows::Generated(layout, Box::new(rows), None, reserved));
+                        return Ok(Rows::Generated(layout, Box::new(rows), reserved));
                     }
                 }
                 let eval = EvalContext {
@@ -959,7 +960,7 @@ impl<'m, S> Prepared<'m, S> {
                     let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
                     Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
                 })?;
-                Ok(Rows::Generated(layout, rows, None, reserved))
+                Ok(Rows::Generated(layout, rows, reserved))
             }
             Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
@@ -978,7 +979,7 @@ pub(super) enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, GeneratedRows<'a>, Option<Row>, Reservation),
+    Generated(&'a RowLayout, GeneratedRows<'a>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -993,25 +994,24 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
                 Ok(next.map(|range| {
                     let (entry, rest) = range.split_first().expect("nonempty range");
                     *range = rest;
-                    Item::Saved(layout, &entry.2)
+                    Item::Values(layout, Cow::Borrowed(&entry.2))
                 }))
             }
             Self::Matches(layout, rows) => {
-                Ok(rows.next().map(|entry| Item::Saved(layout, &entry.2)))
+                Ok(rows.next().map(|entry| Item::Values(layout, Cow::Borrowed(&entry.2))))
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Generated(layout, rows, current, _reservation) => {
-                *current = rows.next().transpose()?;
-                Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
+            Self::Generated(layout, rows, _reservation) => {
+                Ok(rows.next().transpose()?.map(|row| Item::Values(layout, Cow::Owned(row))))
             }
-            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
+            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Values(layout, Cow::Borrowed(row)))),
         }
     }
 }
 
 enum Item<'a, T> {
     Scan(T),
-    Saved(&'a RowLayout, &'a [ScalarValue]),
+    Values(&'a RowLayout, Cow<'a, [ScalarValue]>),
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
@@ -1020,20 +1020,20 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
     fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
         match self {
             Self::Scan(row) => row.into_row_values(layout),
-            Self::Saved(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
+            Self::Values(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
                 for (value, column) in row.iter().zip(layout.columns()) {
                     value.validate_type(&column.sql_type)?;
                 }
-                Ok(row.to_vec())
+                Ok(row.into_owned())
             }
-            Self::Saved(..) => Err(values::Error::InvalidRow),
+            Self::Values(..) => Err(values::Error::InvalidRow),
         }
     }
 
     fn column_count(&self) -> usize {
         match self {
             Self::Scan(row) => row.column_count(),
-            Self::Saved(layout, _) => layout.len(),
+            Self::Values(layout, _) => layout.len(),
         }
     }
     fn value<'a>(
@@ -1043,7 +1043,7 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
         match self {
             Self::Scan(row)=>row.value(slot,declaration),
-            Self::Saved(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
+            Self::Values(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
         }
     }
 }
