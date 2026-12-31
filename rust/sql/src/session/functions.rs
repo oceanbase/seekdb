@@ -364,6 +364,18 @@ impl<'a> Calls<'a> {
 
     // sql-function cannot depend on catalog or error. Recover the original
     // diagnostic at the boundary of the execution attempt.
+    fn domain_input_checks(&self, oid: Oid) -> error::Result<Arc<[catalog::Check]>> {
+        use std::collections::btree_map::Entry;
+        let mut cache = self.domain_checks.borrow_mut();
+        let checks = match cache.entry(oid) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into()),
+        };
+        // A CHECK may invoke another domain conversion. Release the cache
+        // borrow before executing any of its functions.
+        Ok(Arc::clone(checks))
+    }
+
     fn service_failure(&self, error: error::Error) -> FunctionError {
         self.service_error.borrow_mut().get_or_insert(error);
         FunctionError::Service
@@ -1060,16 +1072,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
-                let mut cache = self.domain_checks.borrow_mut();
-                let checks = match cache.entry(oid) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into())
-                    }
-                };
-                // A function invoked by a CHECK can itself coerce another domain.
-                let checks = std::sync::Arc::clone(checks);
-                drop(cache);
+                let checks = self.domain_input_checks(oid)?;
                 for check in checks.iter() {
                     if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args)) {
                         if let Some(offset) = position {
@@ -1635,6 +1638,10 @@ impl ExecutionServices for Calls<'_> {
         };
         pending.take();
         Some(report)
+    }
+
+    fn domain_has_constraints(&self, oid: Oid) -> Result<bool, FunctionError> {
+        self.domain_input_checks(oid).map(|checks| !checks.is_empty()).map_err(|e| self.service_failure(e))
     }
 
     fn json_input(&self, raw: sql_function::JsonInput<'_>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {

@@ -316,7 +316,7 @@ enum Mode<'a> {
     First,
     Array,
     Documents(&'a mut dyn FnMut(ScalarValue) -> Result<()>),
-    Rows(&'a mut dyn FnMut(&str) -> Result<()>),
+    Rows(&'a mut dyn FnMut(&str, Option<datetime::Temporal>) -> Result<()>),
 }
 
 fn output(raw: &str) -> Result<ScalarValue> {
@@ -447,7 +447,7 @@ fn execute(
             Mode::Rows(push) => {
                 let raw = value.text()?;
                 held.add(size_of::<ScalarValue>() + raw.len())?;
-                push(&raw)?;
+                push(&raw, value.date)?;
             }
             _ => {}
         }
@@ -506,7 +506,7 @@ pub fn jsonb_path_rows(
     reserve: &mut dyn FnMut(usize) -> bool,
 ) -> Result<SetRows> {
     let mut rows = Vec::new();
-    let mut push = |raw: &str| {
+    let mut push = |raw: &str, _| {
         if !reserve(size_of::<ScalarValue>() + raw.len()) {
             return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
         }

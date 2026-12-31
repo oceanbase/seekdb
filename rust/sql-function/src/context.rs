@@ -48,6 +48,9 @@ pub trait ExecutionServices {
     fn json_input(&self, _raw: JsonInput<'_>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    fn domain_has_constraints(&self, _oid: Oid) -> Result<bool, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     /// A DEFAULT can contain a domain cast nested under another expression.
     /// Let its caller attach the clause context to that constraint failure.
     fn take_domain_violation(&self) -> Option<sql_error::Diagnostic> { None }

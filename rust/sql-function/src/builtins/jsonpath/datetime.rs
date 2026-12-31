@@ -93,7 +93,7 @@ fn iso(text: &str) -> Option<Temporal> {
 }
 
 impl Temporal {
-    pub(super) fn from_sql(value: &ScalarValue, ty: Oid, ctx: FunctionContext<'_>) -> Result<Self> {
+    pub(super) fn from_sql(value: &ScalarValue, ty: Oid) -> Result<Self> {
         if matches!(ty, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
             let raw = charset::decode_utf8(value.as_bytes()?.ok_or(Error::InvalidTemporal)?)
                 .map_err(|_| Error::InvalidTemporal)?;
@@ -128,24 +128,48 @@ impl Temporal {
                 offset: (ty == Oid::TIMESTAMPTZ).then_some(0),
             });
         }
-        let offset = if ty == Oid::TIMESTAMPTZ {
-            Some(match ctx.services.time_zone() {
-                Some(zone) => zone.offset_at_utc(timestamp::unix_seconds(instant))?,
-                None => 0,
-            })
-        } else {
-            None
-        };
-        let wall = instant
-            .checked_add(i64::from(offset.unwrap_or(0)) * SECOND)
-            .ok_or(Error::TemporalFieldOverflow)?;
+        // A PASSING timestamptz is an absolute instant. Its JSON rendering
+        // uses UTC. SQL casts apply the session zone at the result boundary.
         Ok(Self {
             date: Some(DateValue::Finite(
-                timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?,
+                timestamp::date(instant).ok_or(Error::TemporalFieldOverflow)?,
             )),
-            time: Some(wall.rem_euclid(timestamp::DAY)),
-            offset,
+            time: Some(instant.rem_euclid(timestamp::DAY)),
+            offset: (ty == Oid::TIMESTAMPTZ).then_some(0),
         })
+    }
+
+    pub(super) fn sql_datum(self) -> Result<(Oid, ScalarValue)> {
+        let Some(micros) = self.time else {
+            let date = self.date.ok_or(Error::InvalidTemporal)?;
+            return Ok((Oid::DATE, ScalarValue::bigint(i64::from(date.days()))));
+        };
+        let Some(date) = self.date else {
+            let ty = if self.offset.is_some() {
+                Oid::TIME_WITH_TIME_ZONE
+            } else {
+                Oid::TIME
+            };
+            let time = Time {
+                micros,
+                east: self.offset,
+            };
+            return Ok((ty, crate::builtins::cast::text(time.to_string())));
+        };
+        let ty = if self.offset.is_some() {
+            Oid::TIMESTAMPTZ
+        } else {
+            Oid::TIMESTAMP
+        };
+        let instant = match date {
+            DateValue::Past => i64::MIN,
+            DateValue::Future => i64::MAX,
+            DateValue::Finite(_) => i64::try_from(
+                self.wall() - i128::from(self.offset.unwrap_or(0)) * i128::from(SECOND),
+            )
+            .map_err(|_| Error::TemporalFieldOverflow)?,
+        };
+        Ok((ty, ScalarValue::bigint(instant)))
     }
 
     pub(super) fn name(&self) -> &'static str {

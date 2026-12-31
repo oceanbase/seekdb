@@ -119,7 +119,7 @@ impl JsonVariables {
             | Oid::TIME_WITH_TIME_ZONE
             | Oid::TIMESTAMP
             | Oid::TIMESTAMPTZ => {
-                let date = datetime::Temporal::from_sql(&value, ty, ctx)?;
+                let date = datetime::Temporal::from_sql(&value, ty)?;
                 Argument::Scalar(quote(&date.render()), Some(date))
             }
             _ => {
@@ -226,8 +226,12 @@ fn sequence(
     }
     let mut raw = String::new();
     let mut count = 0;
-    let mut append = |value: &str| {
+    let mut temporal = None;
+    let mut append = |value: &str, date| {
         count += 1;
+        if count == 1 {
+            temporal = date;
+        }
         if count == 1 || opt.wrapper != Wrapper::Without {
             if count > 1 {
                 raw.push_str(", ")
@@ -282,6 +286,36 @@ fn sequence(
     }
     let target = ty.base_type().oid();
     if opt.op == Operation::Value && !matches!(target, Oid::JSON | Oid::JSONB) {
+        // A constrained domain uses the JSON scalar spelling as input.
+        // Otherwise JSON_VALUE casts the typed SQL item to the base type.
+        if ty.is_domain()
+            && (temporal.is_some() || matches!(raw.as_str(), "true" | "false"))
+            && ctx.services.domain_has_constraints(ty.oid())?
+        {
+            if temporal.is_some() {
+                raw = decode(&raw)?;
+            }
+            return typed(raw, false, ty, ctx).map(Some);
+        }
+        if let Some(date) = temporal.filter(|_| {
+            matches!(
+                target,
+                Oid::DATE
+                    | Oid::TIME
+                    | Oid::TIME_WITH_TIME_ZONE
+                    | Oid::TIMESTAMP
+                    | Oid::TIMESTAMPTZ
+                    | Oid::TEXT
+                    | Oid::VARCHAR
+                    | Oid::BPCHAR
+                    | Oid::NAME
+            )
+        }) {
+            let (source, value) = date.sql_datum()?;
+            let result =
+                crate::conversion::convert_value(&ctx, value, &source.sql_type(), ty.base_type())?;
+            return Ok(Some(result));
+        }
         match raw.as_str() {
             "true" => raw = "t".into(),
             "false" => raw = "f".into(),

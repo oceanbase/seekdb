@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE DOMAIN plain_txt AS text;
+CREATE DOMAIN checked_txt AS text CHECK (VALUE <> 'foo');
+CREATE DOMAIN required_txt AS text NOT NULL;
+SELECT json_value('true','$' returning plain_txt) AS plain, json_value('true','$' returning checked_txt) AS checked, json_value('true','$' returning required_txt) AS required;
+SELECT json_value('{}','$x' passing timestamp '2018-02-21 12:34:56' as x returning plain_txt) AS plain, json_value('{}','$x' passing timestamp '2018-02-21 12:34:56' as x returning checked_txt) AS checked;
+SELECT * FROM JSON_TABLE('[false,true,"false","true","foo",null]', '$[*]' COLUMNS (x checked_txt PATH '$', y text PATH '$', j checked_txt FORMAT JSON PATH '$')) jt;
+DROP DOMAIN plain_txt,checked_txt,required_txt;

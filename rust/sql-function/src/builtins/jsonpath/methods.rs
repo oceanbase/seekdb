@@ -150,7 +150,7 @@ impl<'d> Execution<'d> {
         let kind = v.kind();
         let number = SqlState::NON_NUMERIC_SQL_JSON_ITEM;
         let invalid = SqlState::INVALID_PARAMETER_VALUE;
-        let is_text = kind == "string";
+        let is_text = kind == "string" && v.date.is_none();
         let mut scratch =
             self.reserve(if is_text && !matches!(name, "type" | "string" | "size") {
                 v.scalar()?.len()
@@ -180,7 +180,7 @@ impl<'d> Execution<'d> {
                     }
                 }
             }
-            "string" if is_text => return Ok(Item { date: None, ..v }),
+            "string" if is_text || v.date.is_some() => return Ok(Item { date: None, ..v }),
             "string" if matches!(kind, "boolean" | "number") => quote(v.scalar()?),
             "string" => {
                 return Err(wrong(

@@ -1,0 +1,16 @@
+--disable_query_log
+SET timezone='America/Los_Angeles';
+SET datestyle='ISO, MDY';
+SELECT JSON_VALUE('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts) AS local_text, JSON_QUERY('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts) AS doc, JSON_VALUE('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts RETURNING jsonb) AS binary_doc;
+SELECT JSON_VALUE('{}','$ts' PASSING timestamptz '2018-07-21 12:34:56+10' AS ts RETURNING timetz) AS summer, JSON_VALUE('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts RETURNING timetz) AS winter;
+SELECT JSON_VALUE('"2018-02-21T12:34:56+10:00"', '$.datetime()') AS local_text, JSON_QUERY('"2018-02-21T12:34:56+10:00"', '$.datetime()') AS explicit_offset;
+SELECT JSON_QUERY('{}','$ts.string()' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts WITH WRAPPER) AS wrapped;
+--error 22031
+SELECT JSON_QUERY('{}','$ts.datetime()' PASSING timestamp '2018-02-21 12:34:56' AS ts ERROR ON ERROR);
+--error 22031
+SELECT jsonb_path_query_array('"2018-02-21"', '$.date().timestamp()');
+SELECT JSON_VALUE('{}','$ts' PASSING timestamptz 'infinity' AS ts) AS future, JSON_VALUE('{}','$ts' PASSING date '-infinity' AS ts) AS past;
+SET datestyle='Postgres, MDY';
+SELECT JSON_VALUE('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts) AS local_text, JSON_QUERY('{}','$ts' PASSING timestamptz '2018-02-21 12:34:56+10' AS ts RETURNING text OMIT QUOTES) AS utc_text;
+RESET datestyle;
+RESET timezone;
