@@ -1690,9 +1690,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let keyword = if positive == "~~*" { "ILIKE" } else { "LIKE" };
                 format!("({} {keyword} {} ESCAPE '\\')", self.expr(left)?, self.expr(right)?)
             };
-            return Ok(if !symbol.starts_with('!') { test }
-                else if self.write_params.is_some() { format!("(NOT {test})") }
-                else { format!("NOT ({test})") });
+            return Ok(if symbol.starts_with('!') { format!("(NOT {test})") } else { test });
         }
         Ok(match e {
             Expr::Null => "NULL".into(),
