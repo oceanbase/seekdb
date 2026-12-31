@@ -1,0 +1,62 @@
+--disable_query_log
+set enable_seqscan = off;
+set enable_indexscan = off;
+create temp table docs (id int, k text, j jsonb, primary key(k, id));
+insert into docs values
+ (1,'x','{"a":1.00,"b":"x"}'), (2,'x','{"a":1}'), (3,'x','{"a":2,"b":"x"}'),
+ (4,'y','{"n":{"a":1,"b":"x"}}'), (5,'y','["a","b",1,"x"]'), (6,'y','{"a":"b"}'),
+ (7,'y','{"a":[1],"b":["x"]}'), (8,'z','"b"'), (9,'z','{}'), (10,'z',null);
+create index doc_ops on docs using gin(j);
+explain (analyze,costs off,buffers off,timing off,summary off) select id from docs where j @> '{"a":1,"b":"x"}';
+explain (analyze,costs off,buffers off,timing off,summary off) select id from docs where j ?| array['a',null,'b','b'];
+explain (analyze,costs off,buffers off,timing off,summary off) select id from docs where j ?& array['a','b'];
+select id from docs where j ? 'x' order by id;
+select id from docs where j ?& array['b',null,'b'] order by id;
+select count(*) from docs where j ?& '{}'::text[];
+select count(*) from docs where j ?| '{NULL}'::text[];
+select id from docs where j @@ '($.a == 1 && $.b == "x") || $.a == 2' order by id;
+select id from docs where j @? '$ ? (@.a == 1 || @.a > 1)' order by id;
+select id from docs where j @? '$ ? (@.a == 1) ? (@.b == "x")' order by id;
+insert into docs values (11,'l',jsonb_build_object(repeat('k',200),repeat('v',200)));
+select id from docs where j ? repeat('k',200);
+select id from docs where j @> jsonb_build_object(repeat('k',200),repeat('v',200));
+begin;
+update docs set k='q', j='{"a":1,"b":"x"}' where id=3;
+delete from docs where id=1;
+select id from docs where j @> '{"a":1,"b":"x"}' order by id;
+rollback;
+select id from docs where '{"a":1,"b":"x"}'::jsonb <@ j order by id;
+drop index doc_ops;
+create index doc_paths on docs using gin(j jsonb_path_ops);
+explain (analyze,costs off,buffers off,timing off,summary off) select id from docs where j @@ '($.a == 1 && $.b == "x") || $.a == 2';
+select id from docs where j @? '$ ? (@.a == 1 || @.b == "x")' order by id;
+select id from docs where j @@ 'exists($.n ? (@.a == 1 && @.b == "x"))' order by id;
+select id from docs where j @@ '$.a == 1 || $.a > 1' order by id;
+select id from docs where j @> '{}' order by id;
+select id from docs where j @> '{"a":[]}' order by id;
+create temp table deep (id int, j jsonb);
+insert into deep values (1,(repeat('[',128)||'1'||repeat(']',128))::jsonb);
+create index deep_ops on deep using gin(j);
+create index deep_paths on deep using gin(j jsonb_path_ops);
+insert into deep values (2,(repeat('[',128)||'1'||repeat(']',128))::jsonb);
+update deep set j=(repeat('[',128)||'2'||repeat(']',128))::jsonb where id=1;
+select id from deep where j @> (repeat('[',128)||'1.0'||repeat(']',128))::jsonb;
+drop index deep_ops;
+select id from deep where j @> (repeat('[',128)||'2'||repeat(']',128))::jsonb;
+select count(*) from deep where j @> '2';
+-- Cross several signed locator blocks, intersect two broad probes, then
+-- union overlapping results. Each row must reach the cursor exactly once.
+create temp table many(id bigint primary key, j jsonb);
+insert into many select i,jsonb_build_object('a',i%2,'b',i%3) from generate_series(1,600) as s(i);
+create index many_ops on many using gin(j);
+select count(*) from many where j @> '{"a":1,"b":1}';
+select count(*) from many where j @@ '($.a == 1 && $.b == 1) || $.b == 1';
+begin;
+declare hits cursor for select id from many where j @@ '($.a == 1 && $.b == 1) || $.b == 1' order by id;
+fetch 2 from hits;
+fetch 2 from hits;
+close hits;
+commit;
+drop table many, deep, docs;
+reset enable_seqscan;
+reset enable_indexscan;
