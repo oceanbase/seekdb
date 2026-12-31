@@ -13,3 +13,57 @@ k	tag	n
 2	NULL	44
 nullable_rows
 2
+region	id	amount
+11	42	250
+tableoid	region	id	amount
+cc_west	1	42	100
+cc_west	1	43	300
+cc_east	11	42	250
+region	id	amount	note
+1	42	101	seen
+11	42	251	seen
+12	1	1	new
+region	id	amount
+2	1	5
+region	id	amount
+1	42	102
+region	id	amount
+3	42	102
+tableoid	region	id	amount	note
+cc_west	1	43	300	new
+cc_west	2	1	5	new
+cc_east	11	42	251	seen
+cc_east	12	1	1	new
+cc_east	13	42	102	seen
+region	id	amount
+11	42	8
+13	42	102
+region	id	amount
+1	NULL	11
+region	id	amount
+11	42	3
+a	n	keys	updated
+1	10	10	10
+2	10	10	10
+3	8	8	0
+even	odd
+t	t
+n	total
+8	36
+a	b	c	v
+1	x	1	-1
+site	sku	qty	twice
+2	5	12	24
+1	6	6	12
+site	sku	qty	twice
+1	5	1	2
+2	5	12	24
+1	6	6	12
+k	v
+1	11
+2	21
+a	b	v
+1	1	5
+1	2	3
+during	v
+[4,5)	2

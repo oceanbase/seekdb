@@ -6,3 +6,10 @@ total
 7
 after_commit
 8
+site	sku	qty
+2	7	22
+site	sku	qty
+1	7	11
+tableoid	site	sku	qty
+stock_one	1	7	11
+stock_two	2	7	22

@@ -849,12 +849,8 @@ impl WritePlan {
         // comparisons whose value is supplied at execution.
         let equal = crate::rows::partition_equalities(filter, &[]);
         if equal.is_empty() { return Ok(None); }
-        // The write target was opened under the relation lock. In a
-        // repeatable-read transaction the SQL snapshot can predate ATTACH.
-        let current = access.owner.map(|tx| access.instance.engine().catalog_snapshot(tx)).transpose()?;
-        let resolver = access.instance.catalog()?.resolver(current.as_ref().unwrap_or(&access.snapshot))
-            .with_search_path(access.path);
-        Ok(resolver.scan_subtrees(table, &equal)?.filter(|slots| slots.len() < table.leaves().len()))
+        let slots = access.with_target_catalog(|resolver| Ok(resolver.scan_subtrees(table, &equal)?))?;
+        Ok(slots.filter(|slots| slots.len() < table.leaves().len()))
     }
 
     fn compile_children(

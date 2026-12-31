@@ -1,6 +1,6 @@
 --disable_query_log
 CREATE TABLE snapshot_base(n int);
-CREATE TABLE snapshot_parts(k int, n int) PARTITION BY LIST(k);
+CREATE TABLE snapshot_parts(k int CONSTRAINT snapshot_key UNIQUE, n int) PARTITION BY LIST(k);
 CREATE TABLE part_one PARTITION OF snapshot_parts FOR VALUES IN (1);
 CREATE TABLE part_two(k int, n int);
 INSERT INTO part_two VALUES (2,10);
@@ -11,6 +11,10 @@ ALTER TABLE snapshot_parts ATTACH PARTITION part_two FOR VALUES IN (2);
 --switch default
 -- The row was visible before ATTACH. Prune against the locked partition tree.
 UPDATE snapshot_parts SET n=n+1 WHERE k=2 RETURNING k,n;
+-- Resolve the arbiter from the same tree, by name and by columns.
+INSERT INTO snapshot_parts VALUES (1,1) ON CONFLICT ON CONSTRAINT snapshot_key DO UPDATE SET n=excluded.n;
+INSERT INTO snapshot_parts VALUES (1,5) ON CONFLICT ON CONSTRAINT snapshot_key DO UPDATE SET n=excluded.n RETURNING k,n;
+INSERT INTO snapshot_parts VALUES (1,6) ON CONFLICT (k) DO UPDATE SET n=excluded.n RETURNING k,n;
 COMMIT;
 SELECT * FROM part_two;
 --disconnect publisher

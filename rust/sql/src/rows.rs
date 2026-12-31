@@ -368,6 +368,16 @@ impl Access<'_> {
         Ok(resolver)
     }
 
+    /// A write target is opened from the current catalog under its lock. A
+    /// repeatable-read snapshot can predate one of its partitions, so read
+    /// everything that must agree with the target from the same catalog.
+    pub(crate) fn with_target_catalog<T>(
+        &self, read: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let current = self.owner.map(|tx| self.instance.engine().catalog_snapshot(tx)).transpose()?;
+        read(self.instance.catalog()?.resolver(current.as_ref().unwrap_or(&self.snapshot)).with_search_path(self.path))
+    }
+
     pub fn bind(&self, table: Relation) -> BindingId {
         let mut bindings = self.bindings.borrow_mut();
         let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };

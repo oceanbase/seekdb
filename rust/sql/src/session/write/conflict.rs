@@ -150,6 +150,22 @@ impl Conflict {
         self.exists.is_none() && (self.assignment_query.is_some() || self.guard_query.is_some())
     }
 
+    /// Only DO NOTHING can use an exclusion arbiter. The index computes both
+    /// its predicate and its expression keys.
+    fn exclusion(node: &parser::Node, arbiters: Vec<engine::TabletId>) -> error::Result<Self> {
+        if node.conflict_select() || node.conflict_update() {
+            let action = if node.conflict_select() { "SELECT" } else { "UPDATE" };
+            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                format!("ON CONFLICT DO {action} not supported with exclusion constraints")).into());
+        }
+        Ok(Self {
+            assignment_query: None, guard_query: None,
+            exists: None, guard_image: None,
+            arbiters, expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
+            guard: Vec::new(), update: None, parameters: Vec::new(),
+        })
+    }
+
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
@@ -199,6 +215,10 @@ impl Conflict {
                 return Err(report.at_offset(row.span().start).into());
             }
         }
+        let unmatched = || error::Error::from(Diagnostic::error(
+            SqlState::INVALID_COLUMN_REFERENCE,
+            "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+        ));
         let mut projected = Vec::new();
         let mut partition_nulls = false;
         use parser::query::ConflictTarget;
@@ -208,8 +228,18 @@ impl Conflict {
         let mut arbiters = Vec::new();
         let mut partial = false;
         match target {
+            ConflictTarget::Constraint(name) if table.is_partitioned() => {
+                let constraint = access
+                    .with_target_catalog(|resolver| Ok(resolver.constraint_arbiters(table, name)?))?
+                    .ok_or_else(unmatched)?;
+                if constraint.exclusion { return Self::exclusion(write.node, constraint.arbiters.tablets); }
+                keys = constraint.keys.into_iter()
+                    .map(|id| columns.iter().position(|c| c.id == id).ok_or_else(sql_error::invalid_row))
+                    .collect::<error::Result<_>>()?;
+                arbiters = constraint.arbiters.tablets;
+                partition_nulls = constraint.arbiters.nulls_not_distinct;
+            }
             ConflictTarget::Constraint(name) => {
-                if table.is_partitioned() { return Err(sql_error::unsupported()); }
                 let leaf = table.leaf()?;
                 let oid = access
                     .resolver()?
@@ -218,23 +248,9 @@ impl Conflict {
                     let target = &leaf.indexes[index];
                     let key = &table.indexes()[index];
                     if key.timing != catalog::ConstraintTiming::Immediate {
-                        return Err(crate::diagnostic::deferred_arbiter(table, key));
+                        return Err(crate::diagnostic::deferred_arbiter(table, &key.name));
                     }
-                    if key.exclusion {
-                        if write.node.conflict_select() || write.node.conflict_update() {
-                            let action = if write.node.conflict_select() { "SELECT" } else { "UPDATE" };
-                            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-                                format!("ON CONFLICT DO {action} not supported with exclusion constraints")).into());
-                        }
-                        // Only DO NOTHING can use this arbiter. The index
-                        // computes both its predicate and its expression keys.
-                        return Ok(Self {
-                            assignment_query: None, guard_query: None,
-                            exists: None, guard_image: None,
-                            arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
-                            guard: Vec::new(), update: None, parameters: Vec::new(),
-                        });
-                    }
+                    if key.exclusion { return Self::exclusion(write.node, vec![target.tablet]); }
                     if !target.unique || target.predicate.is_some() {
                         return Err(sql_error::unsupported());
                     }
@@ -336,7 +352,11 @@ impl Conflict {
                         return Err(sql_error::unsupported());
                     }
                     let ids = keys.iter().map(|&slot| columns[slot].id).collect::<Vec<_>>();
-                    (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids, &required)?;
+                    let matched = access
+                        .with_target_catalog(|resolver| Ok(resolver.partition_arbiters(table, &ids, &required)?))?
+                        .ok_or_else(unmatched)?;
+                    arbiters = matched.tablets;
+                    partition_nulls = matched.nulls_not_distinct;
                 } else {
                     let leaf = table.leaf()?;
                     let fields: Vec<_> = keys.iter().map(|&i| columns[i].id).collect();
@@ -366,7 +386,7 @@ impl Conflict {
                             full = true;
                         }
                         if descriptor.timing != catalog::ConstraintTiming::Immediate {
-                            return Err(crate::diagnostic::deferred_arbiter(table, descriptor));
+                            return Err(crate::diagnostic::deferred_arbiter(table, &descriptor.name));
                         }
                         arbiters.push(index.tablet);
                     }
@@ -375,13 +395,9 @@ impl Conflict {
             }
         }
         let select_lock = write.node.conflict_lock();
-        if arbiters.is_empty() {
-            return Err(Diagnostic::error(
-                SqlState::INVALID_COLUMN_REFERENCE,
-                "there is no unique or exclusion constraint matching the ON CONFLICT specification",
-            )
-            .into());
-        }
+        // A partitioned table without partitions still has a matching
+        // constraint. Routing rejects any row before arbitration.
+        if arbiters.is_empty() && !table.is_partitioned() { return Err(unmatched()); }
         let input_keys = keys.iter().map(|&slot| {
             input.iter().position(|c| source_id(c.id) == Some(columns[slot].id)).ok_or_else(sql_error::unsupported)
         }).collect::<error::Result<Vec<_>>>()?;
@@ -589,7 +605,8 @@ impl Conflict {
         let Some(update) = &self.update else {
             return Ok(inserted);
         };
-        let mut image = table.route(&candidate)?.parent_values(&excluded)?;
+        let leaf = table.route(&candidate)?;
+        let mut image = leaf.parent_values(&excluded)?;
         if !table.policy_allows(&image, false)? {
             return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"new row violates row-level security policy for table "{}""#, table.name)).into());
@@ -623,7 +640,7 @@ impl Conflict {
                 &combined
             };
             let mut found = false;
-            writer.probing_conflict = true;
+            writer.conflict_leaf = Some(leaf.oid());
             let mut check = |writer: &mut crate::rows::write::StatementRows<'_, '_>, before: &values::Row| -> error::Result<bool> {
                 // The conflicting version can come from an earlier input,
                 // a different arbiter key or a nested trigger. A plain DO
@@ -685,7 +702,7 @@ impl Conflict {
                     return Err(sql_error::invalid_row());
                 };
                 let result = executor::read_images(scan, writer, table, values, eval, control);
-                writer.probing_conflict = false;
+                writer.conflict_leaf = None;
                 let mut rows = result?;
                 let Some(before) = rows.pop() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
@@ -711,7 +728,7 @@ impl Conflict {
                     return Err(sql_error::invalid_row());
                 };
                 let candidates = executor::read_images(rows, writer, table, values, eval, control);
-                writer.probing_conflict = false;
+                writer.conflict_leaf = None;
                 let candidates = candidates?;
                 let [before] = candidates.as_slice() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
@@ -719,6 +736,7 @@ impl Conflict {
                 if !check(writer, before)? { return Ok(false); }
                 let mut args = values.to_vec();
                 args.extend(query.project(before, values, access, eval, control, demand(super::commands::Demand::Assignment)?)?.ok_or_else(sql_error::invalid_row)?);
+                writer.conflict_leaf = Some(leaf.oid());
                 executor::WriteState {
                     operation: &update.operation, writer, storage: table, eval, control,
                 }.execute(&args, executor::WriteBatch::Image(0, before))
@@ -726,7 +744,7 @@ impl Conflict {
                 executor::WriteState { operation: &update.operation, writer, storage: table, eval, control }
                     .execute_checked(values, executor::WriteBatch::All, check)
             };
-            writer.probing_conflict = false;
+            writer.conflict_leaf = None;
             let (matched, _) = result?;
             if !found {
                 // A concurrent transaction committed after the statement snapshot.

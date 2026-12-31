@@ -24,3 +24,29 @@ UPDATE reservations SET total=8 WHERE n=1;
 --disconnect after_commit
 SELECT total AS after_commit FROM reservations;
 DROP TABLE reservations;
+
+-- Two sessions upsert one key of a partitioned table. The waiter applies
+-- its action to the committed row, and another partition is not blocked.
+CREATE TABLE stock(site int, sku int, qty int, CONSTRAINT stock_key UNIQUE(site,sku)) PARTITION BY LIST(site);
+CREATE TABLE stock_one PARTITION OF stock FOR VALUES IN (1);
+CREATE TABLE stock_two PARTITION OF stock FOR VALUES IN (2);
+INSERT INTO stock VALUES (2,7,20);
+--source include/ddl_sessions.inc
+BEGIN;
+INSERT INTO stock VALUES (1,7,1) ON CONFLICT ON CONSTRAINT stock_key DO UPDATE SET qty=stock.qty+excluded.qty;
+--switch waiter
+SET lock_timeout=0;
+INSERT INTO stock VALUES (2,7,2) ON CONFLICT ON CONSTRAINT stock_key DO UPDATE SET qty=stock.qty+excluded.qty RETURNING *;
+--send
+INSERT INTO stock VALUES (1,7,10) ON CONFLICT ON CONSTRAINT stock_key DO UPDATE SET qty=stock.qty+excluded.qty RETURNING *;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+BEGIN;
+INSERT INTO stock VALUES (1,7,100) ON CONFLICT ON CONSTRAINT stock_key DO UPDATE SET qty=stock.qty+excluded.qty;
+--switch default
+--disconnect waiter
+--disconnect observer
+SELECT tableoid::regclass,* FROM stock ORDER BY site;
+DROP TABLE stock;
