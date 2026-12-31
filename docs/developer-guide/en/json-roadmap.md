@@ -89,9 +89,41 @@ python3 tests/pg_regress/run.py --pg-bin-dir "$PG_BIN" \
   --user root --maintenance-db test --output-dir "$PWD/target/json-pg19"
 ```
 
-At `9bc25d8a3f` five of nine suites passed. The document suite differed on
-the order of two rows without ORDER BY. All three SQL/JSON suites had
-differences.
+At `09124946a3` five of nine suites passed. Compared with `a93ae263b7`,
+the number of unified diff hunks changed as follows. A hunk may include
+several statements and the count depends on the surrounding context.
+
+| Suite | Before | After | Remaining examples |
+| --- | ---: | ---: | --- |
+| jsonb | 1 | 1 | Two rows returned in a different order without ORDER BY |
+| sqljson | 27 | 22 | Base type creation, aggregate input order, view definitions and EXPLAIN |
+| sqljson_queryfuncs | 10 | 3 | Constraint definitions, pg_column_toast_chunk_id and type categories |
+| sqljson_jsontable | 14 | 10 | JSON_TABLE view definitions and plans |
+
+### Differential testing
+
+Use a PostgreSQL 19 client and two isolated test databases. The
+[differential runner](../../../tests/pg_regress/json_differential.py)
+sends the same generated SQL to both servers in a transaction. It
+compares CSV rows, SQLSTATEs and verbose diagnostics including error
+positions. It excludes the server source file and line reported under
+`LOCATION`. It checks expected success, failure and transaction state on
+the reference before accepting a match.
+
+```sh
+python3 tests/pg_regress/json_differential.py --psql "$PG_BIN/psql" \
+  --reference "service=pg19" --candidate "service=candidate" \
+  --seed 190731 --cases 128 --output-dir target/json-190731
+```
+
+Use libpq service definitions or connection strings with credentials
+supplied separately. Each run needs a new output directory. It contains
+`queries.sql`, both raw logs and `results.diff`. To replay case 2, keep
+the seed and pass `--start 2 --cases 1`. Each case has an independent
+random stream and exercises a prepared path, variable binding, table
+expansion, filtered window aggregation, default evaluation and savepoint
+recovery. Seeds 190731 and 194820 each matched on 128 cases at
+`09124946a3`.
 
 ### SQL/JSON response handling
 
@@ -102,10 +134,12 @@ and check recovery after INSERT fails inside a savepoint. Compare the
 SQLSTATEs and returned rows with PostgreSQL 19. Use the unchanged upstream
 suites to check the corresponding messages, details and hints.
 
-The same four suites still have outstanding differences. Next, verify
-constructor and aggregate semantics, JSON_ARRAY subquery views, path type
-checking and JSON_TABLE nesting. Keep the remaining criteria open until
-measured.
+The [window cases](../../../tests/pgtest/cases/dml/t/json_window_filter.test)
+check that excluded rows never evaluate their keys or values. The
+[temporal cases](../../../tests/pgtest/cases/dml/t/json_temporal_result.test)
+cover session time zones, daylight saving time and DateStyle. The
+[table cases](../../../tests/pgtest/cases/dml/t/json_table_sublinks.test)
+exercise correlated subqueries and three-valued predicates in PASSING.
 
 ## JSON input
 

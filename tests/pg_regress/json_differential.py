@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Compare generated JSON queries and transaction diagnostics on two PG endpoints."""
+
+import argparse
+import difflib
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+
+
+def literal(text):
+    return "'" + text.replace("'", "''") + "'"
+
+
+def generate(seed, start, count):
+    script = [f"-- seed={seed} start={start} cases={count}"]
+    required = []
+
+    def statement(sql, state="00000"):
+        script.extend([f"\\echo query {len(required)}", sql + ";", "\\echo state :SQLSTATE"])
+        required.append(state)
+
+    statement("BEGIN")
+    statement("SET LOCAL standard_conforming_strings = on")
+    statement("SET LOCAL TIME ZONE 'America/Los_Angeles'")
+    statement("PREPARE paths(jsonb, jsonpath) AS SELECT jsonb_path_query_array($1,$2), jsonb_path_exists($1,$2)")
+    labels = ["A", "A", "a'b", "雪", "", None, "a,b", 'x"y', "a\\b"]
+    for case in range(start, start + count):
+        script.append(f"\\echo case {case}")
+        rng = random.Random(f"{seed}-{case}")
+        rows = [
+            {"price": rng.randint(-200, 200), "label": rng.choice(labels)}
+            for _ in range(rng.randrange(12))
+        ]
+        threshold = rng.randrange(-200, 201)
+        index = rng.randint(0, 13)
+        raw = json.dumps({"items": rows}, ensure_ascii=False)
+        doc = literal(raw)
+        path = literal(f"$.items[*]?(@.price >= {threshold}).label")
+        statement(f"EXECUTE paths({doc},{path})")
+        statement(
+            f"SELECT jsonb_path_query_first({doc}, '$.items[{index}].price'), "
+            f"jsonb_path_match({doc}, 'exists($.items[*]?(@.price >= $p))', "
+            f"jsonb_build_object('p', {threshold}))"
+        )
+        statement(
+            f"SELECT n, label, price, pg_typeof(price), "
+            f"jsonb_agg(label) FILTER (WHERE price >= {threshold}) "
+            f"OVER (ORDER BY n ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) "
+            f"FROM JSON_TABLE({doc}, '$.items[*]' COLUMNS "
+            f"(n FOR ORDINALITY, label text, price numeric(7,2))) jt ORDER BY n"
+        )
+        statement(
+            f"SELECT json_value({doc}, '$.items[{index}].price' "
+            f"RETURNING integer DEFAULT -1 ON EMPTY ERROR ON ERROR)"
+        )
+        statement("SAVEPOINT invalid_input")
+        if case % 3 == 0:
+            statement(f"SELECT {literal(raw[:-1] + ',}')}::jsonb", "22P02")
+        elif case % 3 == 1:
+            statement(f"SELECT '$.items[{index}'::jsonpath", "42601")
+        else:
+            statement(f"SELECT json_query({doc}, ({index})::int)", "42804")
+        statement("SELECT 1", "25P02")
+        statement("ROLLBACK TO invalid_input")
+        statement("RELEASE invalid_input")
+    statement("DEALLOCATE paths")
+    statement("ROLLBACK")
+    return ("\n".join(script) + "\n").encode(), required
+
+
+def run(psql, database, sql, output):
+    env = dict(os.environ, PGCLIENTENCODING="UTF8", LC_ALL="C")
+    with output.open("wb") as log:
+        result = subprocess.run(
+            [psql, "-d", database, "-X", "-w", "-q", "-t", "--csv", "-v", "VERBOSITY=verbose", "-f", "-"],
+            env=env, input=sql, stdout=log, stderr=subprocess.STDOUT,
+        )
+    if result.returncode:
+        raise SystemExit(f"psql exited with {result.returncode}, see {output}")
+    # Verbose diagnostics include database implementation source file names.
+    return [line for line in output.read_text(encoding="utf8").splitlines(keepends=True)
+            if not line.startswith("LOCATION:")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--psql", default="psql")
+    parser.add_argument("--reference", required=True, help="PostgreSQL 19 libpq connection string")
+    parser.add_argument("--candidate", required=True, help="SeekDB libpq connection string")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=190731)
+    parser.add_argument("--start", type=int, default=0)
+    parser.add_argument("--cases", type=int, default=32)
+    args = parser.parse_args()
+    if args.start < 0 or args.cases <= 0:
+        parser.error("start must be nonnegative and cases must be positive")
+    dest = args.output_dir
+    dest.mkdir(parents=True, exist_ok=False)
+    data, required = generate(args.seed, args.start, args.cases)
+    (dest / "queries.sql").write_bytes(data)
+    expected = run(args.psql, args.reference, data, dest / "reference.log")
+    actual = run(args.psql, args.candidate, data, dest / "candidate.log")
+    with (dest / "results.diff").open("w", encoding="utf8") as diff:
+        diff.writelines(difflib.unified_diff(expected, actual, "reference", "candidate"))
+    states = [line.strip().split()[-1] for line in expected if re.fullmatch(r"state [A-Z0-9]{5}\n", line)]
+    if states != required:
+        raise SystemExit(f"Unexpected reference execution, see {dest / 'reference.log'}")
+    if actual != expected:
+        raise SystemExit(f"JSON differences found in {dest / 'results.diff'}")
+    print(f"Matched {len(states)} statements across {args.cases} cases with seed {args.seed}")
+
+
+if __name__ == "__main__":
+    main()
