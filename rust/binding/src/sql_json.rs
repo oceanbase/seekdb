@@ -60,11 +60,17 @@ fn context(
         if let (Some(source), Some(path_node)) = (source, path_node) {
             if Diagnostic::from_error(&error).is_some_and(|d| d.state == SqlState::CANNOT_COERCE) {
                 let label = catalog.type_label(source.oid())?;
+                // A type-prefixed literal points at its string token.
+                let path = path_node.unparenthesized();
+                let position = path
+                    .cast_parts()
+                    .filter(|_| path.cast_type_offset() == Some(path.span().start))
+                    .map_or(path.span().start, |(value, _)| value.span().start);
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     format!("JSON path expression must be of type jsonpath, not of type {label}"),
                 )
-                .at_offset(path_node.span().start)
+                .at_offset(position)
                 .into());
             }
         }
