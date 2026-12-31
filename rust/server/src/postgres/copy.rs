@@ -259,6 +259,7 @@ impl CopyHandler for QueryHandler {
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
+        client.flush().await?;
         let tag = self.complete_input()?;
         client
             .send(PgWireBackendMessage::CommandComplete(tag.into()))

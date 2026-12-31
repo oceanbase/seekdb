@@ -159,6 +159,10 @@ impl Session {
         use std::borrow::Cow;
         use variables::Value;
         match (key, transaction) {
+            (Key::Ssl, _) => Cow::Owned(Value::Bool(
+                !global.text(Key::SslCertFile).trim().is_empty()
+                    && !global.text(Key::SslKeyFile).trim().is_empty(),
+            )),
             (Key::TransactionIsolation, Some(tx)) => {
                 Cow::Owned(Value::Isolation(super::config_isolation(tx.isolation())))
             }

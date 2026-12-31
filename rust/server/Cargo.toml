@@ -28,6 +28,7 @@ postgres-types = "0.2"
 postgres-protocol = "0.6"
 socket2 = "0.6"
 tokio = { workspace = true, features = ["default", "net", "rt", "time"] }
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
 sql = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
