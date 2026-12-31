@@ -531,9 +531,108 @@ impl JsonTableItem {
     }
 }
 
+/// A constant JSON_TABLE path can be decoded once per scan. Only use the
+/// shortcut on an exact match. Lax unwrapping, missing keys, coercion
+/// failures and response policies stay with the normal evaluator.
+pub struct JsonTablePath {
+    field: Option<Box<str>>,
+    code_len: usize,
+    target: Oid,
+}
+
+impl JsonTablePath {
+    pub fn prepare(
+        path: &ScalarValue,
+        vars: &JsonVariables,
+        op: Operation,
+        ty: &SqlType,
+    ) -> Option<Self> {
+        let nested = op == Operation::Nested;
+        if !nested
+            && (op != Operation::Value
+                || ty.is_domain()
+                || !matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
+        {
+            return None;
+        }
+        if let Some(object) = &vars.object {
+            if Document::root(object.packed_json(Oid::JSONB)?).ok()?.kind() != "object" {
+                return None;
+            }
+        }
+        let code = path.packed_json(Oid::JSONPATH)?;
+        let path = Program::read(code).ok()?;
+        let field = match path.expr.read().ok()? {
+            Op::Root if !nested => None,
+            Op::Chain(base, mut steps) if matches!(base.read().ok()?, Op::Root) => {
+                let field = if let Some((Access::Field(key), tail)) = steps.split_first().ok()? {
+                    steps = tail;
+                    Some(key)
+                } else {
+                    None
+                };
+                if nested {
+                    let (Access::Elements, tail) = steps.split_first().ok()?? else {
+                        return None;
+                    };
+                    steps = tail;
+                }
+                if steps.split_first().ok()?.is_some() {
+                    return None;
+                }
+                field.map(Box::from)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            field,
+            code_len: code.len(),
+            target: ty.oid(),
+        })
+    }
+
+    fn project<'a>(&self, item: &'a JsonTableItem) -> Option<Document<'a>> {
+        let node = document_root(item.doc.packed_json(Oid::JSONB)?, item.position).ok()?;
+        match &self.field {
+            None => Some(node),
+            Some(key) => node.get(pg::Subscript::Field(key)).ok()?,
+        }
+    }
+
+    pub fn integer(&self, item: &JsonTableItem, budget: usize) -> Option<ScalarValue> {
+        let node = self.project(item)?;
+        if node.kind() != "number" {
+            return None;
+        }
+        let raw = node.scalar().ok()??;
+        if self.code_len + raw.len() + size_of::<ScalarValue>() > budget {
+            return None;
+        }
+        match self.target {
+            Oid::INT2 => raw.parse().ok().map(ScalarValue::smallint),
+            Oid::INT4 => raw.parse().ok().map(ScalarValue::integer),
+            Oid::INT8 => raw.parse().ok().map(ScalarValue::bigint),
+            _ => None,
+        }
+    }
+
+    pub fn elements(&self, item: &JsonTableItem, budget: usize) -> Option<JsonDocuments> {
+        if self.code_len > budget {
+            return None;
+        }
+        let array = self.project(item)?;
+        if array.kind() != "array" {
+            return None;
+        }
+        let parent = JsonTableItem::borrowed(&item.doc, array)?;
+        Some(JsonDocuments(Source::Elements(parent, 0..array.count())))
+    }
+}
+
 pub struct JsonDocuments(Source);
 enum Source {
-    Scan(scan::Scan),
+    Scan(Box<scan::Scan>),
+    Elements(JsonTableItem, std::ops::Range<usize>),
     Matches(std::vec::IntoIter<JsonTableItem>),
 }
 
@@ -544,7 +643,7 @@ impl JsonDocuments {
             return Ok(Self(Source::Matches(Vec::new().into_iter())));
         }
         if let Some(scan) = scan::Scan::open(input, strict, true, ctx)? {
-            return Ok(Self(Source::Scan(scan)));
+            return Ok(Self(Source::Scan(Box::new(scan))));
         }
         let mut rows = Vec::new();
         let outcome = execute(
@@ -575,6 +674,21 @@ impl JsonDocuments {
     ) -> Result<Option<JsonTableItem>> {
         match &mut self.0 {
             Source::Matches(rows) => Ok(rows.next()),
+            Source::Elements(parent, indices) => {
+                let Some(i) = indices.next() else {
+                    return Ok(None);
+                };
+                let bytes = parent
+                    .doc
+                    .packed_json(Oid::JSONB)
+                    .ok_or(Error::InvalidProgram)?;
+                let child = document_root(bytes, parent.position)?
+                    .child(i)
+                    .map_err(invalid)?;
+                JsonTableItem::borrowed(&parent.doc, child)
+                    .ok_or(Error::InvalidProgram)
+                    .map(Some)
+            }
             Source::Scan(scan) => scan
                 .next(vars, ctx)?
                 .map(|(doc, node)| JsonTableItem::borrowed(doc, node).ok_or(Error::InvalidProgram))

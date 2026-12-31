@@ -16,23 +16,45 @@ use super::{
     result, Behavior, Error, EvalContext, Expr, Operation, PhysicalExpr, PhysicalExprKind, Row,
     ScalarValue, SessionFunction,
 };
-use sql_function::{JsonDocuments, JsonTableItem};
+use sql_function::{JsonDocuments, JsonTableItem, JsonTablePath, JsonVariables};
 use sql_types::postgres::sql_json::Options;
 use std::borrow::Cow;
 
-// A nested expression owns its entire column slice. Retain one reference
-// while the frame is active instead of cloning every column per parent.
-enum Columns {
-    Root(Vec<Expr>),
-    Nested(Expr),
+// One immutable descriptor per row path. Children occupy consecutive
+// slots in the next level, even when a sibling has no matches.
+struct Level {
+    columns: Vec<Expr>,
+    paths: Vec<Option<JsonTablePath>>,
+    first_child: usize,
 }
 
-impl Columns {
-    fn get(&self) -> Result<&[Expr], Error> {
-        match self {
-            Self::Root(columns) => Ok(columns),
-            Self::Nested(expr) => operation(expr)?.1.get(1..).ok_or(Error::InvalidProgram),
+impl Level {
+    fn prepare(columns: &[Expr], vars: &JsonVariables) -> Result<Vec<Self>, Error> {
+        let mut pending = vec![columns];
+        let mut levels = Vec::new();
+        while levels.len() < pending.len() {
+            let columns = pending[levels.len()];
+            let first_child = pending.len();
+            let mut paths = Vec::with_capacity(columns.len());
+            for column in columns {
+                let (opt, args) = operation(column)?;
+                if opt.op == Operation::Nested {
+                    pending.push(args.get(1..).ok_or(Error::InvalidProgram)?);
+                }
+                paths.push(match args.first().map(|path| path.kind()) {
+                    Some(PhysicalExprKind::Constant(value)) => {
+                        JsonTablePath::prepare(value, vars, opt.op, column.result_type())
+                    }
+                    _ => None,
+                });
+            }
+            levels.push(Self {
+                columns: columns.to_vec(),
+                paths,
+                first_child,
+            });
         }
+        Ok(levels)
     }
 }
 
@@ -48,26 +70,28 @@ fn path_value<'a>(
 
 struct Frame {
     items: JsonDocuments,
-    columns: Columns,
+    level: usize,
     start: usize,
     width: usize,
     ordinal: usize,
     current: Option<JsonTableItem>,
     next_branch: usize,
+    next_child: usize,
     next_slot: usize,
     matched: bool,
 }
 
 impl Frame {
-    fn new(items: JsonDocuments, columns: Columns, start: usize, width: usize) -> Self {
+    fn new(items: JsonDocuments, level: usize, start: usize, width: usize) -> Self {
         Self {
             items,
-            columns,
+            level,
             start,
             width,
             ordinal: 0,
             current: None,
             next_branch: 0,
+            next_child: 0,
             next_slot: start,
             matched: false,
         }
@@ -91,6 +115,7 @@ pub(crate) struct JsonTableRows {
     layout: sql_types::SqlType,
     vars: sql_function::JsonVariables,
     error_on_error: bool,
+    levels: Vec<Level>,
     frames: Vec<Frame>,
     row: Row,
 }
@@ -156,9 +181,10 @@ impl PhysicalExpr {
         )?;
         Ok(Some(JsonTableRows {
             layout: self.result_type().clone(),
+            levels: Level::prepare(columns, &vars)?,
             vars,
             error_on_error,
-            frames: vec![Frame::new(items, Columns::Root(columns.to_vec()), 0, width)],
+            frames: vec![Frame::new(items, 0, 0, width)],
             row: vec![ScalarValue::NULL; width],
         }))
     }
@@ -173,9 +199,11 @@ impl JsonTableRows {
     ) -> Result<bool, Error> {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
+        let budget = ctx.functions.control.memory_budget_bytes();
         while let Some(frame) = self.frames.last_mut() {
             ctx.functions.control.check()?;
-            let columns = frame.columns.get()?;
+            let level = &self.levels[frame.level];
+            let columns = &level.columns;
             if let Some(doc) = &frame.current {
                 // Each branch starts from the same parent. Pop clears the
                 // complete descendant range before the next sibling runs.
@@ -190,18 +218,20 @@ impl JsonTableRows {
                         .record_fields()
                         .ok_or(Error::InvalidProgram)?
                         .len();
-                    let items = JsonDocuments::open(
-                        doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
-                        self.error_on_error,
-                        ctx.functions,
-                    )?;
-                    let child = Frame::new(
-                        items,
-                        Columns::Nested(branch.clone()),
-                        frame.next_slot,
-                        width,
-                    );
+                    let items = match level.paths[frame.next_branch]
+                        .as_ref()
+                        .and_then(|p| p.elements(doc, budget))
+                    {
+                        Some(items) => items,
+                        None => JsonDocuments::open(
+                            doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
+                            self.error_on_error,
+                            ctx.functions,
+                        )?,
+                    };
+                    let child = Frame::new(items, frame.next_child, frame.next_slot, width);
                     frame.next_branch += 1;
+                    frame.next_child += 1;
                     frame.next_slot += width;
                     self.frames.push(child);
                     continue;
@@ -229,7 +259,7 @@ impl JsonTableRows {
             let mut index = frame.start;
             // The parser orders ordinary columns before all NESTED groups.
             // The remaining suffix is the ordered list of sibling branches.
-            for column in columns {
+            for (column, prepared) in columns.iter().zip(&level.paths) {
                 let (opt, args) = operation(column)?;
                 let ty = column.result_type();
                 match opt.op {
@@ -243,6 +273,12 @@ impl JsonTableRows {
                     }
                     Operation::Nested => break,
                     _ => {
+                        if let Some(value) = prepared.as_ref().and_then(|p| p.integer(&doc, budget))
+                        {
+                            self.row[index] = value;
+                            index += 1;
+                            continue;
+                        }
                         let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
                         let (name, _) = self
                             .layout
@@ -270,6 +306,7 @@ impl JsonTableRows {
                 return Ok(true);
             }
             frame.next_slot = index;
+            frame.next_child = level.first_child;
             frame.current = Some(doc);
         }
         Ok(false)
