@@ -40,7 +40,7 @@ impl Image {
     fn retained(&self) -> usize {
         match self {
             Self::Owned(data) => data.capacity(),
-            Self::Field(row, _) => row.len(),
+            Self::Field(row, _) => 2 * size_of::<usize>() + row.len(),
         }
     }
 }
