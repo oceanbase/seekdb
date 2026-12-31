@@ -52,3 +52,15 @@ SELECT tableoid::regclass,batch_no,tenant,ref,qty FROM cc_batch ORDER BY tenant,
 SELECT count(*) AS first_count FROM cc_first;
 SELECT count(*) AS other_count FROM cc_other;
 DROP TABLE cc_batch;
+
+CREATE TABLE cc_deferred(k int, v int, CONSTRAINT cc_later UNIQUE(k) DEFERRABLE,
+  CONSTRAINT cc_now UNIQUE(k,v)) PARTITION BY LIST(k);
+CREATE TABLE cc_leaf PARTITION OF cc_deferred DEFAULT;
+INSERT INTO cc_deferred VALUES(1,10);
+--error 55000
+INSERT INTO cc_deferred VALUES(1,20) ON CONFLICT ON CONSTRAINT cc_later DO UPDATE SET v=excluded.v;
+--error 55000
+INSERT INTO cc_deferred VALUES(2,20) ON CONFLICT ON CONSTRAINT cc_later DO NOTHING;
+SELECT k,v FROM cc_deferred;
+INSERT INTO cc_deferred VALUES(2,30) ON CONFLICT ON CONSTRAINT cc_now DO NOTHING RETURNING k,v;
+DROP TABLE cc_deferred;

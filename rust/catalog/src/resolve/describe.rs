@@ -939,8 +939,9 @@ impl Resolver<'_, '_> {
     ) -> Result<(Vec<usize>, Vec<storage_row::TabletId>, bool)> {
         let oid = self.unique_constraint_index(table.oid(), name)?;
         let index = self.reader.require::<IndexEntry>(oid)?;
+        // 延迟约束由写入层在路由后拒绝，以便报告实际分区和约束名。
         if index.indrelid != table.oid() || index.indisunique == 0 || index.indisvalid == 0
-            || index.indimmediate == 0 || index.indpred.is_some() || index.indexprs.is_some()
+            || index.indpred.is_some() || index.indexprs.is_some()
         {
             return Err(Error::UnsupportedConstraint);
         }
