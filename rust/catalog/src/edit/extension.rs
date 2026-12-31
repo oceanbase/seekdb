@@ -225,7 +225,8 @@ impl Reader<'_> {
             match members {
                 None => {}
                 Some(Members::Functions(declared)) if functions == declared.len() => {}
-                Some(Members::Trigram) if functions == 1 => {
+                // Early native-gin-1 installations only have the GIN operator class and family.
+                Some(Members::Trigram) if functions <= 1 => {
                     let class = class.ok_or(Error::InvalidCatalog)?;
                     let family = family.ok_or(Error::InvalidCatalog)?;
                     if !class.is_trigram()
