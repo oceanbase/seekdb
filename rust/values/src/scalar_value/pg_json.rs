@@ -97,13 +97,10 @@ impl ScalarValue {
         let text = std::str::from_utf8(self.as_bytes()?.ok_or(Error::TypeMismatch)?)
             .map_err(|_| Error::InvalidRow)?;
         let bytes = match oid {
-            Oid::JSONB => jsonb::encode(text),
-            Oid::JSONPATH => {
-                jsonpath::program::encode(&jsonpath::parse(text).map_err(|_| Error::InvalidRow)?)
-            }
+            Oid::JSONB => jsonb::encode(text).map_err(|_| Error::InvalidRow)?,
+            Oid::JSONPATH => jsonpath::parse(text).map_err(|_| Error::InvalidRow)?,
             _ => return Err(Error::TypeMismatch),
-        }
-        .map_err(|_| Error::InvalidRow)?;
+        };
         Ok(Cow::Owned(bytes))
     }
 }

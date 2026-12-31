@@ -13,11 +13,12 @@
 // limitations under the License.
 
 //! PostgreSQL JSONPath syntax shared by type input, GIN and execution.
-pub mod program;
 mod lexer;
 mod parser;
+pub mod program;
 mod render;
 pub use parser::parse;
+use program::{Access, Node, Op, Program};
 
 #[derive(Debug)]
 pub enum ParseError {
@@ -39,96 +40,61 @@ pub enum ParseError {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-#[derive(Debug)]
-pub struct Path {
-    pub lax: bool,
-    pub expr: Expr,
-    pub needs_ids: bool,
-}
-
-#[derive(Debug)]
-pub enum Expr {
-    Root,
-    Current,
-    Last,
-    Variable(String),
-    // JSON spelling preserves exact numeric scale and quoted strings.
-    Literal(String),
-    Chain(Box<Expr>, Vec<Step>),
-    Unary(&'static str, Box<Expr>),
-    Binary(&'static str, Box<Expr>, Box<Expr>),
-    Regex(Box<Expr>, String, String),
-}
-
-#[derive(Debug)]
-pub enum Step {
-    Field(String),
-    Fields,
-    Elements,
-    Index(Vec<(Expr, Option<Expr>)>),
-    Descend(u32, u32),
-    Filter(Expr),
-    Method(&'static str, Vec<String>),
-}
-
-impl Expr {
-    pub fn predicate(&self) -> bool {
-        matches!(
-            self,
-            Self::Binary(
-                "&&" | "||" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with",
-                ..
-            ) | Self::Regex(..)
-                | Self::Unary("!" | "exists" | "is unknown", _)
-        )
-    }
-}
-
 pub fn normalize(input: &str) -> Result<String> {
-    parse(input).map(|p| p.to_string())
+    Program::read(&parse(input)?)
+        .and_then(Program::text)
+        .map_err(|_| ParseError::Depth)
 }
 
 /// GIN can only require equalities that must hold for a match. In particular
 /// @? also matches a predicate returning false, and a disjunction needs a
 /// candidate from either branch. Leave both to the heap recheck.
-pub fn required_document(input: &str, exists: bool) -> Option<String> {
-    let path = parse(input).ok()?;
-    if exists && path.expr.predicate() {
+pub fn required_document(bytes: &[u8], exists: bool) -> Option<String> {
+    let root = Program::read(bytes).ok()?.expr;
+    // Only a chain with a filter can constrain the existence of a result.
+    if exists && !matches!(root.read().ok()?, Op::Chain(..)) {
         return None;
     }
-    extract(&path.expr, &[], None)
+    extract(root, &[], None, 0)
 }
 
-fn extract<'a>(expr: &'a Expr, prefix: &[&'a str], literal: Option<&str>) -> Option<String> {
-    match expr {
-        Expr::Binary("&&", left, right) => {
-            extract(left, prefix, None).or_else(|| extract(right, prefix, None))
-        }
-        Expr::Unary("exists", path) => extract(path, prefix, None),
-        Expr::Binary("==", a, b) => match (&**a, &**b) {
-            (Expr::Literal(value), path) | (path, Expr::Literal(value)) => {
-                extract(path, prefix, Some(value))
-            }
+fn extract<'a>(
+    expr: Node<'a>,
+    prefix: &[&'a str],
+    literal: Option<&str>,
+    depth: usize,
+) -> Option<String> {
+    if depth > 384 {
+        return None;
+    }
+    let child = |node, literal| extract(node, prefix, literal, depth + 1);
+    match expr.read().ok()? {
+        Op::Binary("&&", left, right) => child(left, None).or_else(|| child(right, None)),
+        Op::Unary("exists", path) => child(path, None),
+        Op::Binary("==", a, b) => match (a.read().ok()?, b.read().ok()?) {
+            (Op::Literal(value), _) => child(b, Some(value)),
+            (_, Op::Literal(value)) => child(a, Some(value)),
             _ => None,
         },
-        Expr::Chain(base, steps) => {
-            let mut keys = match **base {
-                Expr::Root => Vec::new(),
-                Expr::Current => prefix.to_vec(),
+        Op::Chain(base, mut steps) => {
+            let mut keys = match base.read().ok()? {
+                Op::Root => Vec::new(),
+                Op::Current => prefix.to_vec(),
                 _ => return None,
             };
-            for step in steps {
+            while let Some((step, tail)) = steps.split_first().ok()? {
                 match step {
-                    Step::Field(k) => keys.push(k),
-                    Step::Elements | Step::Index(_) => {}
-                    Step::Filter(predicate) => return extract(predicate, &keys, None),
+                    Access::Field(k) => keys.push(k),
+                    Access::Elements | Access::Index(_) => {}
+                    Access::Filter(predicate) => return extract(predicate, &keys, None, depth + 1),
                     _ => return None,
                 }
+                steps = tail;
             }
             document(&keys, literal?)
         }
-        Expr::Current => document(prefix, literal?),
-        Expr::Root => Some(literal?.into()),
+        Op::Current => document(prefix, literal?),
+        Op::Root => Some(literal?.into()),
         _ => None,
     }
 }

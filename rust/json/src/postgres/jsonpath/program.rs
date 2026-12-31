@@ -12,16 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Versioned path program. Subexpressions and steps are length-delimited so
-//! branches and ranges can be skipped without walking their descendants.
-//! All offsets are relative, little-endian and independent of Rust layouts.
-use super::{Expr, Path, Step};
+//! Postorder program. The last byte of each expression is its opcode.
+//! A split point before a binary or chain opcode separates its operands.
+//! Steps and ranges are length-prefixed for forward iteration.
 use crate::postgres::Error;
 
 type Result<T> = std::result::Result<T, Error>;
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const LAX: u8 = 1;
 const IDS: u8 = 2;
+const REGEX: u8 = 4;
+
+mod tag {
+    pub(super) const ROOT: u8 = 0;
+    pub(super) const CURRENT: u8 = 1;
+    pub(super) const LAST: u8 = 2;
+    pub(super) const VARIABLE: u8 = 3;
+    pub(super) const LITERAL: u8 = 4;
+    pub(super) const CHAIN: u8 = 5;
+    pub(super) const UNARY: u8 = 6;
+    pub(super) const BINARY: u8 = 7;
+    pub(super) const MATCH: u8 = 8;
+}
+mod step {
+    pub(super) const FIELD: u8 = 0;
+    pub(super) const FIELDS: u8 = 1;
+    pub(super) const ELEMENTS: u8 = 2;
+    pub(super) const DESCEND: u8 = 3;
+    pub(super) const INDEX: u8 = 4;
+    pub(super) const FILTER: u8 = 5;
+    pub(super) const METHOD: u8 = 6;
+}
+mod builder;
+pub(super) use builder::{Builder, Handle};
 
 // These tables define stored ordinals. Append new names, never reorder.
 const OPERATORS: &[&str] = &[
@@ -73,125 +96,11 @@ pub(super) const METHODS: &[&str] = &[
     "timestamp_tz",
 ];
 
-pub fn encode(path: &Path) -> Result<Vec<u8>> {
-    let flags = u8::from(path.lax) | (u8::from(path.needs_ids) << 1);
-    let mut writer = Writer(vec![VERSION, flags]);
-    writer.expr(&path.expr)?;
-    Ok(writer.0)
-}
-
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn code(&mut self, names: &[&str], name: &str) -> Result<()> {
-        let index = names.iter().position(|s| *s == name).ok_or(Error::Syntax)?;
-        self.0.push(index as u8);
-        Ok(())
-    }
-
-    fn string(&mut self, s: &str) -> Result<()> {
-        let len = u32::try_from(s.len()).map_err(|_| Error::NumberRange)?;
-        self.0.extend_from_slice(&len.to_le_bytes());
-        self.0.extend_from_slice(s.as_bytes());
-        Ok(())
-    }
-
-    fn block(&mut self, write: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
-        let start = self.0.len();
-        self.0.extend_from_slice(&[0; 4]);
-        write(self)?;
-        let len = u32::try_from(self.0.len() - start - 4).map_err(|_| Error::NumberRange)?;
-        self.0[start..start + 4].copy_from_slice(&len.to_le_bytes());
-        Ok(())
-    }
-
-    fn expr(&mut self, expr: &Expr) -> Result<()> {
-        match expr {
-            Expr::Root => self.0.push(0),
-            Expr::Current => self.0.push(1),
-            Expr::Last => self.0.push(2),
-            Expr::Variable(name) => {
-                self.0.push(3);
-                self.string(name)?;
-            }
-            Expr::Literal(value) => {
-                self.0.push(4);
-                self.string(value)?;
-            }
-            Expr::Chain(base, steps) => {
-                self.0.push(5);
-                self.block(|out| out.expr(base))?;
-                for step in steps {
-                    self.block(|out| out.step(step))?;
-                }
-            }
-            Expr::Unary(op, arg) => {
-                self.0.push(6);
-                self.code(OPERATORS, op)?;
-                self.expr(arg)?;
-            }
-            Expr::Binary(op, left, right) => {
-                self.0.push(7);
-                self.code(OPERATORS, op)?;
-                self.block(|out| out.expr(left))?;
-                self.expr(right)?;
-            }
-            Expr::Regex(arg, pattern, flags) => {
-                self.0.push(8);
-                self.string(pattern)?;
-                self.string(flags)?;
-                self.expr(arg)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn step(&mut self, step: &Step) -> Result<()> {
-        match step {
-            Step::Field(key) => {
-                self.0.push(0);
-                self.string(key)?;
-            }
-            Step::Fields => self.0.push(1),
-            Step::Elements => self.0.push(2),
-            Step::Descend(lo, hi) => {
-                self.0.push(3);
-                self.0.extend_from_slice(&lo.to_le_bytes());
-                self.0.extend_from_slice(&hi.to_le_bytes());
-            }
-            Step::Index(ranges) => {
-                self.0.push(4);
-                for (lo, hi) in ranges {
-                    self.block(|out| out.expr(lo))?;
-                    self.block(|out| {
-                        if let Some(end) = hi {
-                            out.expr(end)
-                        } else {
-                            Ok(())
-                        }
-                    })?;
-                }
-            }
-            Step::Filter(test) => {
-                self.0.push(5);
-                self.expr(test)?;
-            }
-            Step::Method(name, args) => {
-                self.0.push(6);
-                self.code(METHODS, name)?;
-                for s in args {
-                    self.string(s)?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Program<'a> {
     pub lax: bool,
     pub needs_ids: bool,
+    pub has_regex: bool,
     pub expr: Node<'a>,
 }
 
@@ -271,88 +180,57 @@ impl<'a> Program<'a> {
         let [VERSION, flags, _, ..] = bytes else {
             return Err(Error::Syntax);
         };
-        if flags & !(LAX | IDS) != 0 {
+        if flags & !(LAX | IDS | REGEX) != 0 {
             return Err(Error::Syntax);
         }
         Ok(Self {
             lax: flags & LAX != 0,
             needs_ids: flags & IDS != 0,
+            has_regex: flags & REGEX != 0,
             expr: Node(&bytes[2..]),
         })
     }
+}
 
-    /// Only SQL text output needs an owned tree for the canonical renderer.
-    pub fn text(self) -> Result<String> {
-        Ok(Path {
-            lax: self.lax,
-            needs_ids: self.needs_ids,
-            expr: self.expr.materialize(0)?,
-        }
-        .to_string())
-    }
+fn split(data: &[u8]) -> Result<(&[u8], &[u8])> {
+    let (payload, n) = data.split_last_chunk().ok_or(Error::Syntax)?;
+    payload
+        .split_at_checked(u32::from_le_bytes(*n) as usize)
+        .ok_or(Error::Syntax)
 }
 
 impl<'a> Node<'a> {
     pub fn read(self) -> Result<Op<'a>> {
-        let mut r = Reader(self.0);
-        Ok(match r.byte()? {
-            0 => Op::Root,
-            1 => Op::Current,
-            2 => Op::Last,
-            3 => Op::Variable(r.string()?),
-            4 => Op::Literal(r.string()?),
-            5 => Op::Chain(Node(r.block()?), Steps(r.0)),
-            6 => Op::Unary(r.name(OPERATORS)?, Node(r.0)),
-            7 => Op::Binary(r.name(OPERATORS)?, Node(r.block()?), Node(r.0)),
-            8 => {
+        let (&opcode, data) = self.0.split_last().ok_or(Error::Syntax)?;
+        let text = || std::str::from_utf8(data).map_err(|_| Error::Syntax);
+        Ok(match opcode {
+            tag::ROOT if data.is_empty() => Op::Root,
+            tag::CURRENT if data.is_empty() => Op::Current,
+            tag::LAST if data.is_empty() => Op::Last,
+            tag::VARIABLE => Op::Variable(text()?),
+            tag::LITERAL => Op::Literal(text()?),
+            tag::CHAIN => {
+                let (base, steps) = split(data)?;
+                Op::Chain(Node(base), Steps(steps))
+            }
+            tag::UNARY | tag::BINARY => {
+                let (&code, args) = data.split_last().ok_or(Error::Syntax)?;
+                let op = *OPERATORS.get(code as usize).ok_or(Error::Syntax)?;
+                if opcode == tag::UNARY {
+                    Op::Unary(op, Node(args))
+                } else {
+                    let (left, right) = split(args)?;
+                    Op::Binary(op, Node(left), Node(right))
+                }
+            }
+            tag::MATCH => {
+                let (arg, strings) = split(data)?;
+                let mut r = Reader(strings);
                 let pattern = r.string()?;
-                let flags = r.string()?;
-                Op::Regex(Node(r.0), pattern, flags)
+                let flags = std::str::from_utf8(r.0).map_err(|_| Error::Syntax)?;
+                Op::Regex(Node(arg), pattern, flags)
             }
             _ => return Err(Error::Syntax),
-        })
-    }
-
-    fn materialize(self, depth: usize) -> Result<Expr> {
-        if depth > 384 {
-            return Err(Error::Depth);
-        }
-        let child = |n: Node<'a>| n.materialize(depth + 1);
-        Ok(match self.read()? {
-            Op::Root => Expr::Root,
-            Op::Current => Expr::Current,
-            Op::Last => Expr::Last,
-            Op::Literal(s) => Expr::Literal(s.into()),
-            Op::Variable(s) => Expr::Variable(s.into()),
-            Op::Unary(op, arg) => Expr::Unary(op, Box::new(child(arg)?)),
-            Op::Binary(op, l, r) => Expr::Binary(op, Box::new(child(l)?), Box::new(child(r)?)),
-            Op::Regex(arg, s, f) => Expr::Regex(Box::new(child(arg)?), s.into(), f.into()),
-            Op::Chain(base, mut steps) => {
-                let mut items = Vec::new();
-                while let Some((step, tail)) = steps.split_first()? {
-                    items.push(match step {
-                        Access::Field(k) => Step::Field(k.into()),
-                        Access::Fields => Step::Fields,
-                        Access::Elements => Step::Elements,
-                        Access::Descend(a, b) => Step::Descend(a, b),
-                        Access::Method(name, args) => Step::Method(
-                            name,
-                            args.as_slice().iter().map(|s| (*s).to_owned()).collect(),
-                        ),
-                        Access::Filter(n) => Step::Filter(child(n)?),
-                        Access::Index(ranges) => {
-                            let mut pairs = Vec::new();
-                            for pair in ranges {
-                                let (a, b) = pair?;
-                                pairs.push((child(a)?, b.map(child).transpose()?));
-                            }
-                            Step::Index(pairs)
-                        }
-                    });
-                    steps = tail;
-                }
-                Expr::Chain(Box::new(child(base)?), items)
-            }
         })
     }
 }
@@ -365,13 +243,13 @@ impl<'a> Steps<'a> {
         let mut input = Reader(self.0);
         let mut r = Reader(input.block()?);
         let step = match r.byte()? {
-            0 => Access::Field(r.string()?),
-            1 => Access::Fields,
-            2 => Access::Elements,
-            3 => Access::Descend(r.word()?, r.word()?),
-            4 => Access::Index(Ranges(r.0)),
-            5 => Access::Filter(Node(r.0)),
-            6 => {
+            step::FIELD => Access::Field(r.string()?),
+            step::FIELDS => Access::Fields,
+            step::ELEMENTS => Access::Elements,
+            step::DESCEND => Access::Descend(r.word()?, r.word()?),
+            step::INDEX => Access::Index(Ranges(r.0)),
+            step::FILTER => Access::Filter(Node(r.0)),
+            step::METHOD => {
                 let method = r.name(METHODS)?;
                 let mut args = Arguments {
                     values: [""; 2],

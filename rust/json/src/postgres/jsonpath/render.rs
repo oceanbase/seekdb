@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Expr, Path, Step};
-use crate::postgres::quote;
-use std::fmt::{self, Write};
+use super::program::{Access, Node, Op, Program};
+use crate::postgres::{escape::append_quoted, Error};
+type Result<T> = std::result::Result<T, Error>;
 
 fn precedence(op: &str) -> u8 {
     match op {
@@ -27,93 +27,114 @@ fn precedence(op: &str) -> u8 {
     }
 }
 
-impl fmt::Display for Path {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Program<'_> {
+    pub fn text(self) -> Result<String> {
+        let mut out = String::new();
         if !self.lax {
-            f.write_str("strict ")?;
+            out.push_str("strict ");
         }
-        self.expr.write(f, 7)
+        self.expr.write(&mut out, 7, 0)?;
+        Ok(out)
     }
 }
 
-impl Expr {
-    fn write(&self, f: &mut fmt::Formatter<'_>, parent: u8) -> fmt::Result {
-        let own = match self {
-            Self::Binary(op, ..) => precedence(op),
-            Self::Regex(..) => 3,
+impl Node<'_> {
+    fn write(self, f: &mut String, parent: u8, depth: usize) -> Result<()> {
+        if depth > 384 {
+            return Err(Error::Depth);
+        }
+        let expr = self.read()?;
+        let own = match &expr {
+            Op::Binary(op, ..) => precedence(op),
+            Op::Regex(..) => 3,
             _ => 7,
         };
         let wrap = own < parent;
         if wrap {
-            f.write_char('(')?
+            f.push('(');
         }
-        match self {
-            Self::Root => f.write_char('$')?,
-            Self::Current => f.write_char('@')?,
-            Self::Last => f.write_str("last")?,
-            Self::Variable(s) => write!(f, "${}", quote(s))?,
-            Self::Literal(s) => f.write_str(s)?,
-            Self::Chain(base, steps) => {
-                let parens = matches!(&**base,Self::Literal(n) if n.starts_with(|c:char|c.is_ascii_digit()||c=='-'))
-                    || matches!(&**base, Self::Unary(..));
+        match expr {
+            Op::Root => f.push('$'),
+            Op::Current => f.push('@'),
+            Op::Last => f.push_str("last"),
+            Op::Variable(s) => {
+                f.push('$');
+                append_quoted(s, f);
+            }
+            Op::Literal(s) => f.push_str(s),
+            Op::Chain(base, mut steps) => {
+                let parens = match base.read()? {
+                    Op::Literal(n) => n.starts_with(|c: char| c.is_ascii_digit() || c == '-'),
+                    Op::Unary(..) => true,
+                    _ => false,
+                };
                 if parens {
-                    f.write_char('(')?
+                    f.push('(');
                 }
-                base.write(f, 7)?;
+                base.write(f, 7, depth + 1)?;
                 if parens {
-                    f.write_char(')')?
+                    f.push(')');
                 }
-                for step in steps {
-                    step.write(f)?
+                while let Some((step, tail)) = steps.split_first()? {
+                    step.write(f, depth + 1)?;
+                    steps = tail;
                 }
             }
-            Self::Unary(op, arg) => {
-                if *op != "is unknown" {
-                    f.write_str(op)?
+            Op::Unary(op, arg) => {
+                if op != "is unknown" {
+                    f.push_str(op);
                 }
-                if *op == "exists" {
-                    f.write_char(' ')?
+                if op == "exists" {
+                    f.push(' ');
                 }
-                let parens = matches!(*op, "exists" | "!" | "is unknown")
-                    || matches!(**arg, Self::Unary(..) | Self::Binary(..));
+                let parens = matches!(op, "exists" | "!" | "is unknown")
+                    || matches!(arg.read()?, Op::Unary(..) | Op::Binary(..));
                 if parens {
-                    f.write_char('(')?
+                    f.push('(');
                 }
-                arg.write(f, 0)?;
+                arg.write(f, 0, depth + 1)?;
                 if parens {
-                    f.write_char(')')?
+                    f.push(')');
                 }
-                if *op == "is unknown" {
-                    f.write_str(" is unknown")?
+                if op == "is unknown" {
+                    f.push_str(" is unknown");
                 }
             }
-            Self::Binary(op, a, b) => {
-                a.write(f, own)?;
-                write!(f, " {op} ")?;
-                b.write(f, own + 1)?;
+            Op::Binary(op, a, b) => {
+                a.write(f, own, depth + 1)?;
+                f.push(' ');
+                f.push_str(op);
+                f.push(' ');
+                b.write(f, own + 1, depth + 1)?;
             }
-            Self::Regex(arg, pattern, flags) => {
-                arg.write(f, own)?;
-                write!(f, " like_regex {}", quote(pattern))?;
+            Op::Regex(arg, pattern, flags) => {
+                arg.write(f, own, depth + 1)?;
+                f.push_str(" like_regex ");
+                append_quoted(pattern, f);
                 if !flags.is_empty() {
-                    write!(f, " flag {}", quote(flags))?
+                    f.push_str(" flag ");
+                    append_quoted(flags, f);
                 }
             }
         }
         if wrap {
-            f.write_char(')')?
+            f.push(')');
         }
         Ok(())
     }
 }
-impl Step {
-    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+
+impl Access<'_> {
+    fn write(self, f: &mut String, depth: usize) -> Result<()> {
         match self {
-            Self::Field(s) => write!(f, ".{}", quote(s)),
-            Self::Fields => f.write_str(".*"),
-            Self::Elements => f.write_str("[*]"),
+            Self::Field(s) => {
+                f.push('.');
+                append_quoted(s, f);
+            }
+            Self::Fields => f.push_str(".*"),
+            Self::Elements => f.push_str("[*]"),
             Self::Descend(from, to) => {
-                f.write_str(".**")?;
+                f.push_str(".**");
                 let level = |n: u32| {
                     if n == u32::MAX {
                         "last".into()
@@ -121,50 +142,55 @@ impl Step {
                         n.to_string()
                     }
                 };
-                if (*from, *to) != (0, u32::MAX) {
-                    write!(f, "{{{}", level(*from))?;
+                if (from, to) != (0, u32::MAX) {
+                    f.push('{');
+                    f.push_str(&level(from));
                     if from != to {
-                        write!(f, " to {}", level(*to))?;
+                        f.push_str(" to ");
+                        f.push_str(&level(to));
                     }
-                    f.write_char('}')?;
+                    f.push('}');
                 }
-                Ok(())
             }
             Self::Filter(test) => {
-                f.write_str("?(")?;
-                test.write(f, 0)?;
-                f.write_char(')')
+                f.push_str("?(");
+                test.write(f, 0, depth)?;
+                f.push(')');
             }
             Self::Method(name, args) => {
-                write!(f, ".{name}(")?;
-                for (i, arg) in args.iter().enumerate() {
+                f.push('.');
+                f.push_str(name);
+                f.push('(');
+                for (i, arg) in args.as_slice().iter().enumerate() {
                     if i != 0 {
-                        f.write_char(',')?
+                        f.push(',');
                     }
-                    if matches!(*name, "datetime" | "replace" | "ltrim" | "rtrim" | "btrim")
-                        || (*name == "split_part" && i == 0)
+                    if matches!(name, "datetime" | "replace" | "ltrim" | "rtrim" | "btrim")
+                        || (name == "split_part" && i == 0)
                     {
-                        f.write_str(&quote(arg))?
+                        append_quoted(arg, f);
                     } else {
-                        f.write_str(arg)?
+                        f.push_str(arg);
                     }
                 }
-                f.write_char(')')
+                f.push(')');
             }
             Self::Index(indexes) => {
-                f.write_char('[')?;
-                for (i, (from, to)) in indexes.iter().enumerate() {
+                f.push('[');
+                for (i, pair) in indexes.enumerate() {
+                    let (from, to) = pair?;
                     if i != 0 {
-                        f.write_char(',')?
+                        f.push(',');
                     }
-                    from.write(f, 0)?;
+                    from.write(f, 0, depth)?;
                     if let Some(to) = to {
-                        f.write_str(" to ")?;
-                        to.write(f, 0)?
+                        f.push_str(" to ");
+                        to.write(f, 0, depth)?;
                     }
                 }
-                f.write_char(']')
+                f.push(']');
             }
         }
+        Ok(())
     }
 }

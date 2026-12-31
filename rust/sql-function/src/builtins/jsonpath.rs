@@ -21,7 +21,7 @@ use json::postgres::{
     jsonpath::{
         self,
         program::{Access, Node, Op, Program, Ranges, Steps},
-        Expr, ParseError, Step,
+        ParseError,
     },
     quote,
 };
@@ -55,7 +55,7 @@ fn input_detail(code: SqlState, message: &str, detail: impl Into<String>) -> Err
     Error::Function(Box::new(d))
 }
 
-fn parsed(raw: &str) -> Result<jsonpath::Path> {
+fn parsed(raw: &str) -> Result<Vec<u8>> {
     jsonpath::parse(raw).map_err(|e| {
         use ParseError::*;
         match e {
@@ -125,9 +125,11 @@ fn parsed(raw: &str) -> Result<jsonpath::Path> {
 }
 
 pub(super) fn input(raw: &str) -> Result<ScalarValue> {
-    let path = parsed(raw)?;
-    predicate::validate(&path.expr)?;
-    let data = jsonpath::program::encode(&path).map_err(|_| Error::ProgramLimit)?;
+    let data = parsed(raw)?;
+    let program = Program::read(&data).map_err(invalid)?;
+    if program.has_regex {
+        predicate::validate(program.expr)?;
+    }
     Ok(ScalarValue::from_json_storage(Oid::JSONPATH, data)?)
 }
 

@@ -34,24 +34,25 @@ fn pattern(source: &str, flags: &str) -> Result<Pattern> {
     Pattern::compile(source, &options).map_err(|d| Error::Function(Box::new(d)))
 }
 
-pub(super) fn validate(e: &Expr) -> Result<()> {
-    match e {
-        Expr::Regex(arg, source, flags) => {
+pub(super) fn validate(e: Node<'_>) -> Result<()> {
+    match e.read().map_err(invalid)? {
+        Op::Regex(arg, source, flags) => {
             pattern(source, flags)?;
             validate(arg)?;
         }
-        Expr::Unary(_, arg) => validate(arg)?,
-        Expr::Binary(_, l, r) => {
+        Op::Unary(_, arg) => validate(arg)?,
+        Op::Binary(_, l, r) => {
             validate(l)?;
             validate(r)?;
         }
-        Expr::Chain(base, steps) => {
+        Op::Chain(base, mut steps) => {
             validate(base)?;
-            for step in steps {
+            while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
                 match step {
-                    Step::Filter(p) => validate(p)?,
-                    Step::Index(list) => {
-                        for (lo, hi) in list {
+                    Access::Filter(p) => validate(p)?,
+                    Access::Index(list) => {
+                        for pair in list {
+                            let (lo, hi) = pair.map_err(invalid)?;
                             validate(lo)?;
                             if let Some(hi) = hi {
                                 validate(hi)?
@@ -60,6 +61,7 @@ pub(super) fn validate(e: &Expr) -> Result<()> {
                     }
                     _ => {}
                 }
+                steps = tail;
             }
         }
         _ => {}

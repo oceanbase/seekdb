@@ -12,10 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL JSONPath grammar. Build the execution AST directly.
-use super::{lexer, program::METHODS, Expr, ParseError as Error, Path, Result, Step};
+//! PostgreSQL JSONPath grammar. Emit a postorder program during reduction.
+use super::{
+    lexer,
+    program::{Builder, Handle, METHODS},
+    ParseError as Error, Result,
+};
 use peg::RuleResult;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, RefMut};
 
 #[derive(Default, Clone, Copy)]
 struct Scope {
@@ -33,17 +37,20 @@ impl Scope {
     }
 }
 
-#[derive(Default)]
 struct State {
+    out: RefCell<Builder>,
     error: Cell<Option<Error>>,
     operators: Cell<usize>,
-    needs_ids: Cell<bool>,
     left_is_predicate: Cell<bool>,
     rhs_depth: Cell<usize>,
     furthest: Cell<usize>,
 }
 
 impl State {
+    fn out(&self) -> RefMut<'_, Builder> {
+        self.out.borrow_mut()
+    }
+
     // Keep the first PostgreSQL diagnostic across grammar alternatives.
     fn report(&self, error: Error) {
         self.error.set(self.error.take().or(Some(error)));
@@ -84,48 +91,30 @@ impl State {
         Ok(())
     }
 
-    fn binary(&self, op: &'static str, left: Expr, right: Expr) -> Expr {
+    fn binary(&self, op: &'static str, left: Handle, right: Handle) -> Handle {
         self.rhs_depth.set(self.rhs_depth.get() - 1);
         let logical = matches!(op, "&&" | "||");
-        let invalid_prefix = op == "starts with"
-            && !matches!(&right, Expr::Variable(_))
-            && !matches!(&right, Expr::Literal(s) if s.starts_with('"'));
+        let invalid_prefix = op == "starts with" && !right.is_string_or_variable();
         if right.predicate() != logical || invalid_prefix {
             self.report(operator_error(op));
         }
-        Expr::Binary(op, Box::new(left), Box::new(right))
+        self.out().binary(op, left, right)
     }
 
-    fn regex(&self, arg: Expr, pattern: String, flags: &str) -> Expr {
+    fn regex(&self, arg: Handle, pattern: String, flags: &str) -> Handle {
         if let Some(c) = flags.chars().find(|c| !"ismxq".contains(*c)) {
             self.report(Error::Flag(c.to_string()));
         }
         if flags.contains('x') && !flags.contains('q') {
             self.report(Error::Expanded);
         }
-        let flags = "ismxq".chars().filter(|c| flags.contains(*c)).collect();
-        Expr::Regex(Box::new(arg), pattern, flags)
+        let flags: String = "ismxq".chars().filter(|c| flags.contains(*c)).collect();
+        self.out().regex(arg, &pattern, &flags)
     }
 }
 
 fn operator_error(op: &str) -> Error {
     Error::Syntax(if op == "starts with" { "starts" } else { op }.into())
-}
-
-fn unary(op: &'static str, arg: Expr) -> Expr {
-    if let Expr::Literal(n) = &arg {
-        if n.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
-            let unsigned = n.trim_start_matches('-');
-            let minus = (op == "-") != n.starts_with('-')
-                && unsigned.bytes().any(|b| matches!(b, b'1'..=b'9'));
-            return Expr::Literal(if minus {
-                format!("-{unsigned}")
-            } else {
-                unsigned.to_owned()
-            });
-        }
-    }
-    Expr::Unary(op, Box::new(arg))
 }
 
 peg::parser! {
@@ -183,54 +172,63 @@ peg::parser! {
             / when(matches!(name, "time" | "time_tz" | "timestamp" | "timestamp_tz"))
               a:integer() { vec![a] }
             / when((!matches!(name, "replace" | "split_part"))) { vec![] }
-        rule method(key: &str) -> Step
-            = name:method_name(key) "(" _ a:args(name) ")" _ {
-                if name == "keyvalue" { state.needs_ids.set(true); }
-                Step::Method(name, a)
-            }
+        rule method(key: &str) -> ()
+            = name:method_name(key) "(" _ a:args(name) ")" _ { state.out().method(name, &a) }
 
-        rule member() -> Step
+        rule member()
             = "**" _ range:bounds()? {
                 let (first, last) = range.unwrap_or((0, u32::MAX));
-                Step::Descend(first, last)
+                state.out().descend(first, last)
             }
-            / "*" _ { Step::Fields }
-            / key:quoted() { Step::Field(key) }
-            / !['0'..='9'] key:word() call:method(&key)? { call.unwrap_or(Step::Field(key)) }
+            / "*" _ { state.out().fields() }
+            / key:quoted() { state.out().field(&key) }
+            / !['0'..='9'] key:word() call:method(&key)? {
+                if call.is_none() { state.out().field(&key) }
+            }
 
-        rule subscript(ctx: Scope) -> (Expr, Option<Expr>)
-            = a:value(ctx) b:(kw("to") e:value(ctx) { e })? { (a, b) }
-        rule step(ctx: Scope) -> Step
-            = "." !['0'..='9'] _ member:member() { member }
-            / "[" _ "*" _ "]" _ { Step::Elements }
-            / "[" _ ranges:(subscript(Scope { index: true, ..ctx.nested() }) ++ ("," _))
-              "]" _ { Step::Index(ranges) }
-            / "?" _ "(" _ e:expression(Scope { filter: true, ..ctx.nested() }, true)
-              when(e.predicate()) ")" _ { Step::Filter(e) }
+        rule begin() -> usize = { state.out().begin() }
+        rule subscript(ctx: Scope)
+            = lo:begin() value(ctx) hi:({
+                let mut out = state.out();
+                out.end(lo);
+                out.begin()
+            }) (kw("to") value(ctx))? { state.out().end(hi) }
+        rule step(ctx: Scope) -> ()
+            = &['.' | '[' | '?'] mark:({ state.out().begin_step() }) item:access(ctx)? {?
+                state.out().finish_step(mark, item.is_some())
+            }
+        rule access(ctx: Scope) -> ()
+            = "." !['0'..='9'] _ member() {}
+            / "[" _ "*" _ "]" _ { state.out().elements() }
+            / ("[" _ { state.out().index() })
+              (subscript(Scope { index: true, ..ctx.nested() }) ++ ("," _)) "]" _ {}
+            / ("?" _ "(" _ { state.out().filter() })
+              e:expression(Scope { filter: true, ..ctx.nested() }, true)
+              when(e.predicate()) ")" _ {}
 
-        rule primary(ctx: Scope) -> Expr
+        rule primary(ctx: Scope) -> Handle
             // The variable name has to be adjacent to '$'.
-            = "$" v:(quoted() / word())? _ { v.map_or(Expr::Root, Expr::Variable) }
+            = "$" v:(quoted() / word())? _ { state.out().root(v) }
             / "@" _ {
                 if !ctx.filter { state.report(Error::Current); }
-                Expr::Current
+                state.out().current()
             }
-            / n:number() { Expr::Literal(n) }
-            / s:quoted() { Expr::Literal(crate::postgres::quote(&s)) }
+            / n:number() { state.out().literal(&n) }
+            / s:quoted() { state.out().literal(&crate::postgres::quote(&s)) }
             / "(" _ e:expression(ctx.nested(), true) ")" _
               test:(when(e.predicate()) kw("is") kw("unknown"))? {
-                if test.is_some() { Expr::Unary("is unknown", Box::new(e)) } else { e }
+                if test.is_some() { state.out().unary("is unknown", e) } else { e }
             }
-            / kw("exists") "(" _ a:value(ctx.nested()) ")" _ { Expr::Unary("exists", Box::new(a)) }
+            / kw("exists") "(" _ a:value(ctx.nested()) ")" _ { state.out().unary("exists", a) }
             / kw("last") {
                 if !ctx.index { state.report(Error::Last); }
-                Expr::Last
+                state.out().last()
             }
             / !kw("exists") s:word() {
                 if !matches!(s.as_str(), "true" | "false" | "null") {
                     state.report(Error::Syntax(String::new()));
                 }
-                Expr::Literal(s)
+                state.out().literal(&s)
             }
 
         rule depth(ctx: Scope) = {?
@@ -241,23 +239,23 @@ peg::parser! {
                 Err("depth")
             }
         }
-        rule atom(ctx: Scope) -> Expr
-            = depth(ctx) base:primary(ctx) steps:step(ctx)*<0,1025> {
+        rule atom(ctx: Scope) -> Handle
+            = depth(ctx) base:primary(ctx) at:({ state.out().pos() }) steps:step(ctx)*<0,1025> {
                 if steps.len() > 1024 { state.report(Error::Depth); }
-                if steps.is_empty() { base } else { Expr::Chain(Box::new(base), steps) }
+                state.out().chain(base, at)
             }
             / depth(ctx) op:("+" { "+" } / "-" { "-" } / "!" { "!" }) _ e:atom(ctx.nested())
-              when((op != "!" || e.predicate())) { unary(op, e) }
+              when((op != "!" || e.predicate())) { state.out().unary(op, e) }
 
         rule operator(op: &'static str) = {? state.operator(op) }
         rule compare() -> &'static str
             = "==" { "==" } / ("!=" / "<>") { "!=" } / ">=" { ">=" } / "<=" { "<=" }
             / ">" { ">" } / "<" { "<" } / kw("starts") kw("with") { "starts with" }
-        rule expression(ctx: Scope, predicates: bool) -> Expr = precedence! {
+        rule expression(ctx: Scope, predicates: bool) -> Handle = precedence! {
             // Validate the left operand before parsing the right one. Otherwise
             // a later error (e.g. "1 && last") can mask the offending operator.
             _start:position!() e:@ _end:position!() {
-                state.left_is_predicate.set(Expr::predicate(&e));
+                state.left_is_predicate.set(Handle::predicate(e));
                 e
             }
             --
@@ -282,33 +280,40 @@ peg::parser! {
 
         // EXISTS and subscripts accept arithmetic, never predicates, even in
         // parentheses. GIN relies on this distinction for required equalities.
-        rule value(ctx: Scope) -> Expr
+        rule value(ctx: Scope) -> Handle
             = e:expression(ctx, false) when((!e.predicate())) { e }
 
         // Require EOF explicitly. Return the furthest token on failure instead
         // of reparsing to collect PEG expectations that SQL never displays.
         #[no_eof]
-        pub rule path() -> Option<Path>
+        pub rule path() -> Option<bool>
             = _ path:entry() { path }
 
-        rule entry() -> Option<Path>
+        rule entry() -> Option<bool>
             = ![_] { state.report(Error::Invalid); None }
             / mode:(kw("strict") { false } / kw("lax") { true })?
-              e:expression(Scope::default(), true) ![_] {
-                Some(Path { lax: mode.unwrap_or(true), expr: e, needs_ids: state.needs_ids.get() })
+              expression(Scope::default(), true) ![_] {
+                Some(mode.unwrap_or(true))
             }
             / { None }
     }
 }
 
-pub fn parse(input: &str) -> Result<Path> {
-    let state = State::default();
+pub fn parse(input: &str) -> Result<Vec<u8>> {
+    let state = State {
+        out: RefCell::new(Builder::new(input.len())),
+        error: Cell::default(),
+        operators: Cell::default(),
+        left_is_predicate: Cell::default(),
+        rhs_depth: Cell::default(),
+        furthest: Cell::default(),
+    };
     let path = syntax::path(input, &state).ok().flatten();
     // A lexical error takes precedence over the scope of @ and LAST.
     // A lone Unicode surrogate, for example, has its own SQLSTATE.
     let token_error = || lexer::syntax(&input[state.furthest.get()..]);
     match state.error.take() {
-        None => path.ok_or_else(token_error),
+        None => state.out.into_inner().finish(path.ok_or_else(token_error)?),
         Some(scope @ (Error::Current | Error::Last)) if path.is_none() => {
             Err(match token_error() {
                 Error::Syntax(_) => scope,

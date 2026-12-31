@@ -1247,7 +1247,7 @@ fn bitmap_probe(predicate: &Predicate) -> Option<BitmapProbe> {
 
 struct PathProbe<'a> {
     field: &'a Expr,
-    document: String,
+    query: ScalarValue,
     operator: &'static str,
 }
 
@@ -1265,10 +1265,9 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
         procedure::JSONB_PATH_MATCH_OPR => (a, b, "@@"),
         _ => return None,
     };
-    let bytes = crate::select::constant_value(query)?.into_bytes().ok()?;
     Some(PathProbe {
         field,
-        document: std::str::from_utf8(&bytes).ok()?.to_owned(),
+        query: crate::select::constant_value(query)?,
         operator,
     })
 }
@@ -1276,16 +1275,18 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
 impl PathProbe<'_> {
     fn bound(&self, encoding: row_store::IndexEncoding) -> Option<ScalarValue> {
         use row_store::IndexEncoding;
+        let text = || std::str::from_utf8(self.query.as_bytes().ok()??).ok();
         let derived;
         let required = match self.operator {
             "@?" | "@@" => {
-                derived = json::postgres::jsonpath::required_document(&self.document, self.operator == "@?")?;
+                let path = self.query.json_storage(Oid::JSONPATH).ok()?;
+                derived = json::postgres::jsonpath::required_document(&path, self.operator == "@?")?;
                 &derived
             }
             "?" if encoding == IndexEncoding::JsonbOps => {
-                return Some(ScalarValue::binary(serde_json::to_vec(&self.document).ok()?.into()));
+                return Some(ScalarValue::binary(serde_json::to_vec(text()?).ok()?.into()));
             }
-            "@>" => &self.document,
+            "@>" => text()?,
             _ => return None,
         };
         // A single necessary entry bounds the scan. Recheck the full predicate
