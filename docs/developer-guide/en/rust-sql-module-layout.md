@@ -82,7 +82,11 @@ retain batches and their logical end positions. An equality index stores keys
 and row ordinals. A probe resolves the ordinal through the batch selection
 before reading a value. The buffer owner accounts for Arrow storage, and
 the join accounts for its directory and index. If a speculative table build
-runs out of space, the join can reopen the scan.
+runs out of space, the join can reopen the scan. A scrollable cursor or a
+materialized join copies a partial batch when it keeps less than one quarter
+of the variable-width payload. Batches without variable-width data use the
+same threshold on row counts. This lets a small result release the input
+buffers that an Arrow slice would otherwise retain.
 
 [Ordered distinct](../../../rust/executor/src/operator/groups.rs) keeps the
 previous key and narrows the visible row set. Streaming `ROW_NUMBER` and
@@ -96,6 +100,9 @@ columns before advancing to the next selected position.
 observable effects, fallible operations and the consumer. For example, an
 index probe must let a projection advance a sequence for the current match
 before a later match can fail. Both join implementations use the same rule.
+Streaming distinct preserves this ordering. A scan that evaluates row
+policies or virtual columns delivers one row at a time so a loop can exit
+before evaluating the next row.
 The SQL layer requests rows without inspecting the physical operators.
 
 [SQL cursors and bound portals](../../../rust/sql/src/session/cursor.rs)
@@ -121,6 +128,24 @@ segments of selected rows in a fixed-size wasm32 memory. When planning a
 new instance for variable-width inputs, the host sizes the first segment
 within the declared row limit and checks the largest individual row.
 Output and fuel limits apply across all segments of a call.
+
+The [math example](../../../extensions/math/src/lib.rs) imports memory from
+the host. Its stack must fit in the first 64 KiB reserved by the manifest.
+With the `wasm32-unknown-unknown` target installed, run this from the repository
+root to build a loadable module.
+
+```sh
+cargo rustc --manifest-path extensions/math/Cargo.toml --locked --release \
+  --target wasm32-unknown-unknown --target-dir extensions/target -- \
+  -Clink-arg=--import-memory -Clink-arg=-z -Clink-arg=stack-size=16384 \
+  -Clink-arg=--initial-memory=131072 -Clink-arg=--max-memory=16777216
+```
+
+Place `extensions/target/wasm32-unknown-unknown/release/math.wasm` alongside
+`extensions/math/math.control` and `extensions/math/math--1.0.sql` in the
+`math` directory under `SEEKDB_PLUGIN_DIR`. Run `CREATE EXTENSION math`
+to register the functions. The [integration test](../../../tests/recovery/columnar_wasm.py)
+builds the package and checks the SQL results in a temporary instance.
 
 [WriteState](../../../rust/executor/src/operator/write.rs) evaluates write
 operations through a `StatementWriter`. The SQL session controls statement

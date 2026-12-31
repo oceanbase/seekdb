@@ -180,6 +180,18 @@ def check(client):
     """).fetchall()
     assert sorted(rows) == [(1, 22), (3, None), (4, 88), (6, 132)], rows
 
+    # STRICT removes two rows before calling math. The guest must write
+    # more than one byte of boolean values and the host must restore NULLs.
+    result = client.execute("""
+        SELECT wasm_sub(x, 1), wasm_in_range(x, 4, 12)
+        FROM (SELECT CASE WHEN i IN (3, 10) THEN NULL ELSE i::float8 END AS x
+              FROM generate_series(1, 16) g(i)) s
+    """)
+    assert [field.type_code for field in result.description] == [701, 16]
+    assert result.fetchall() == [
+        (None, None) if i in (3, 10) else (i - 1, 4 <= i <= 12) for i in range(1, 17)
+    ]
+
     rows = client.execute("""
         SELECT batch_width(i::float8) FROM generate_series(1, 6) i
     """).fetchall()
