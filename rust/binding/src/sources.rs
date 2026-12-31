@@ -865,6 +865,14 @@ fn bind_json_table_source<'sql>(
     context: BindingContext<'_>,
     catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
+    // The row path accepts parentheses around a string constant. Reject
+    // other expressions before resolving names or evaluating their contents.
+    if !table.path.literal().is_some_and(|path| path.kind == parser::LiteralKind::String) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "only string constants are supported in JSON_TABLE path specification",
+        ).at_offset(table.path.span().start).into());
+    }
     let name = table.alias.map_or(b"json_table".as_slice(), Node::as_text);
     check_table_alias(scope, &[], name, context)?;
     let namespace = Namespace {

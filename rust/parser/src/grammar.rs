@@ -1253,7 +1253,7 @@ peg::parser! {
             }
         rule json_table(level: usize) -> Node
             = kw("lateral")? kw("json_table") "(" _ document:json_arg(level+1) "," _
-              path:string() label:(kw("as") name:ident() {name.text})? vars:json_passing(level)
+              path:expr(level+1) label:(kw("as") name:ident() {name.text})? vars:json_passing(level)
               kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _
               error:(pos:position!() action:json_action(level) kw("on") kw("error") { (pos,action.0) })?
               ")" _ alias:table_alias()?
