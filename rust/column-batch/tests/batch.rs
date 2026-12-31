@@ -370,6 +370,7 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
         assert_eq!(payload(0), payload(1));
     }
 
+    assert!(chunk.broadcast(&layout).is_err());
     chunk.select(RowSet::Range(2..3)).unwrap();
     let mut shared = DataChunk::default();
     let collector = column_batch::RowCollector::new(&layout, &cache, 2);
@@ -403,6 +404,18 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     assert_eq!(row, [value.clone(), value.clone()]);
     let row = shared.materializer(&layout).unwrap().retain(1).unwrap();
     assert_eq!(row, [ScalarValue::NULL, value]);
+
+    // An outer join binding can select a nonzero physical position. Both
+    // output slots still refer to one payload throughout an inner batch.
+    chunk.broadcast(&layout).unwrap();
+    assert_eq!(chunk.physical_len(), 1);
+    let [Vector::Constant(left), Vector::Constant(right)] = chunk.columns() else {
+        panic!("expected a constant binding");
+    };
+    assert!(left.shares_payload(right));
+    let mut product = DataChunk::default();
+    product.replace(&layout, 8, chunk.columns().iter().cloned(), RowSet::All).unwrap();
+    assert_eq!(product.value(&layout, 7, 1).unwrap(), row[1]);
 
     // Only the first slot changes ownership at an Append boundary.
     let triple = RowLayout::new(vec![ColumnDesc::new(text, true); 3]);

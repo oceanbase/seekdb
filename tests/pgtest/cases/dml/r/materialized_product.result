@@ -34,3 +34,35 @@ id	matches	width
 id	matches	width
 161	1	54525952
 162	0	NULL
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=132.00 loops=1)
+        Join Filter: (pl.k > pr.k)
+        Rows Removed by Join Filter: 396
+        ->  Seq Scan on pl (actual rows=4.00 loops=1)
+        ->  Materialize (actual rows=132.00 loops=4)
+              ->  Seq Scan on pr (actual rows=132.00 loops=1)
+label	count	sum
+three	79	5202
+two	53	3514
+label	id	id
+two	1	1
+two	4	4
+label	id	id
+two	61	61
+two	64	64
+two	68	68
+two	69	69
+label	id	id
+two	129	129
+two	132	132
+three	1	1
+three	2	2
+three	4	4
+label	id	id
+three	129	129
+three	132	132
+id	v	k
+1	a	0
+id	v	k
+7	z	0

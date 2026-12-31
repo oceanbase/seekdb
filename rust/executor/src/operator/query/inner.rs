@@ -463,6 +463,10 @@ impl Materialized {
         Ok(())
     }
 
+    pub(super) fn chunk(&self, index: usize) -> Option<&DataChunk> {
+        self.chunks.get(index).map(|(_, chunk)| chunk)
+    }
+
     // The index stores logical ordinals. Resolve a sparse selection exactly
     // once, after locating the owning chunk by its exclusive end position.
     fn position(&self, ordinal: usize) -> Result<(&DataChunk, usize), Error> {

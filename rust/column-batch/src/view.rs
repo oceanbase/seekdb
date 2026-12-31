@@ -338,6 +338,25 @@ impl DataChunk {
         })
     }
 
+    /// Turn the only logical row into broadcast columns. A binding may be
+    /// replayed against many batches, so decode each distinct value once.
+    pub fn broadcast(&mut self, layout: &RowLayout) -> Result<(), Error> {
+        if self.logical_len() != 1 || layout.len() != self.columns.len() {
+            return Err(Error::InvalidRow);
+        }
+        let position = self.rows.position(0, self.physical_len).ok_or(Error::InvalidRow)?;
+        let shared = self.shared_slots(layout);
+        for (slot, column) in layout.columns().iter().enumerate() {
+            self.columns[slot] = match shared.get(slot) {
+                Some(&prior) if prior != slot => self.columns[prior].clone(),
+                _ => Vector::Constant(self.columns[slot].read(&column.sql_type, position)?),
+            };
+        }
+        self.physical_len = 1;
+        self.rows = RowSet::All;
+        Ok(())
+    }
+
     /// Append a one-position view, preserving repeated projections when
     /// slicing creates a new Arrow array object.
     pub fn share_position(&self, position: usize, output: &mut Vec<Vector>) -> Result<(), Error> {

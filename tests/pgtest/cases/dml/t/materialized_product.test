@@ -23,3 +23,41 @@ FROM (VALUES(161),(162)) AS x(id)
 LEFT JOIN (SELECT id,v a,v b,v c,v d FROM retained_inputs WHERE id=161 OFFSET 0) p ON x.id=p.id
 GROUP BY x.id ORDER BY x.id;
 DROP TABLE retained_inputs;
+
+-- Skip empty bindings, then resume inside the inner batch and across bindings.
+BEGIN;
+CREATE TEMP TABLE pl (k int, label text);
+CREATE TEMP TABLE pr (id int, k int);
+INSERT INTO pl VALUES (NULL, 'null'), (0,'empty'), (2,'two'), (3,'three');
+INSERT INTO pr SELECT i, CASE WHEN i%5=0 THEN NULL ELSE i%4 END FROM generate_series(1,132) i;
+ANALYZE pl;
+ANALYZE pr;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT count(*) FROM pl, pr WHERE pl.k > pr.k;
+SELECT pl.label, count(*), sum(pr.id) FROM pl, pr WHERE pl.k > pr.k GROUP BY pl.label ORDER BY 1;
+DECLARE batch_cur NO SCROLL CURSOR FOR SELECT pl.label,pr.id,pr.id FROM pl,pr WHERE pl.k > pr.k;
+FETCH 2 FROM batch_cur;
+MOVE 22 FROM batch_cur;
+FETCH 4 FROM batch_cur;
+MOVE 23 FROM batch_cur;
+FETCH 5 FROM batch_cur;
+MOVE 74 FROM batch_cur;
+FETCH 6 FROM batch_cur;
+CLOSE batch_cur;
+
+-- Keep one small binding before the wide rows. The cursor retains 55 MiB
+-- of text. A second charge for the last 11 MiB exceeds the 64 MiB limit.
+CREATE TEMP TABLE wide_input (id int, v text);
+INSERT INTO wide_input VALUES (1,'a');
+INSERT INTO wide_input SELECT i,repeat('x',11534336) FROM generate_series(2,6) i;
+INSERT INTO wide_input VALUES (7,'z');
+CREATE TEMP TABLE wide_keys(k int);
+INSERT INTO wide_keys SELECT i*10 FROM generate_series(0,9) i;
+ANALYZE wide_input;
+ANALYZE wide_keys;
+DECLARE wide_cur SCROLL CURSOR FOR SELECT id,v,k FROM wide_input,wide_keys WHERE id>k;
+MOVE ALL FROM wide_cur;
+FETCH FIRST FROM wide_cur;
+FETCH ABSOLUTE 7 FROM wide_cur;
+CLOSE wide_cur;
+ROLLBACK;

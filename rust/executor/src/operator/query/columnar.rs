@@ -422,6 +422,9 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
             OperatorKind::SubqueryFilter { .. } | OperatorKind::Join { .. }
         ) {
             self.open_outer(node, ctx, measurements, stream)?;
+            if let Some(result) = self.try_replay(node, ctx, measurements, stream, max, output)? {
+                return Ok(result == PullResult::Data);
+            }
         }
         match (self, node) {
             (Self::Gather(state), _) => state.next(node, ctx, measurements, limit, output),

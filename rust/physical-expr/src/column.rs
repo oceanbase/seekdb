@@ -280,6 +280,13 @@ impl<'a> ColumnEvaluation<'a> {
         rows: &RowSet,
         mut value: impl FnMut(usize) -> Result<ScalarValue, Error>,
     ) -> Result<Vector, Error> {
+        // A one-position predicate (for example, a join candidate) has
+        // a single truth value. Avoid allocating two Arrow bitmaps just
+        // to read that value back. A sparse multi-row input keeps its mask.
+        if declaration.oid() == sql_types::Oid::BOOL && self.length() == 1 && rows.len(1) == 1 {
+            self.context.check_iteration(0)?;
+            return Ok(Vector::Constant(value(0)?.with_type(declaration)?));
+        }
         self.write_rows(declaration, rows, |output, position| {
             Ok(output.append(&value(position)?)?)
         })

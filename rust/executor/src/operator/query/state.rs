@@ -87,8 +87,18 @@ pub(super) struct Join<E> {
     active: crate::operator::nested_loop::JoinState<inner::ProbeScan<E>>,
     inner: Option<inner::Suspended>,
     prefiltered: bool,
+    replay: Option<Replay>,
     first: Option<DataChunk>,
     tests: Option<JoinState>,
+}
+
+// An uncorrelated inner join can lend its buffered columns directly.
+// Keep only one outer binding and a logical cursor across FETCH calls.
+struct Replay {
+    outer: DataChunk,
+    held: Reservation,
+    chunk: usize,
+    offset: usize,
 }
 
 pub(super) struct HashProbe<E> {
@@ -512,6 +522,17 @@ impl<
                             }
                         },
                     );
+                    if matches!(state.inner, Some(Suspended::Buffer(_)))
+                        && matches!(method, JoinMethod::NestedLoop { probe: None })
+                        && condition.reuse == physical_plan::InnerReuse::Materialize
+                        && matches!(condition.output, physical_plan::JoinOutput::Matches)
+                        && condition.on_probes.is_empty() && condition.parent_width == 0
+                        && condition.predicates.iter().all(|expr| expr.independent())
+                    {
+                        state.replay = Some(Replay {
+                            outer: DataChunk::default(), held: memory.reserve(), chunk: 0, offset: 0,
+                        });
+                    }
                     if let Some(metrics) = control.metrics.filter(|_| {
                         matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
                             && table.is_some()
@@ -738,7 +759,7 @@ impl<
     fn new_join(child: Box<Self>, memory: &MemoryBudget) -> Self {
         Self::Join(child, Box::new(Join {
             active: crate::operator::nested_loop::JoinState::new(memory),
-            inner: None, prefiltered: false, first: None,
+            inner: None, prefiltered: false, first: None, replay: None,
             tests: None,
         }))
     }
@@ -925,6 +946,80 @@ impl<
             *self = Self::Empty;
         }
         result.map(|n| if n.is_some() { PullResult::Data } else { PullResult::End })
+    }
+
+    // None leaves delivery to the regular probe cursor. Switching to that
+    // cursor consumes the binding we already fetched, never a second pull.
+    pub(super) fn try_replay<'a, R: StatementReader<Error = E>>(
+        &mut self,
+        node: &'a Operator<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
+        stream: &mut Option<&mut ColumnPull<'_, E>>,
+        max: usize,
+        output: &mut DataChunk,
+    ) -> Result<Option<PullResult>, E> {
+        let (Self::Join(child, state), OperatorKind::Join { outer, condition, .. }) =
+            (self, &node.kind) else { return Ok(None) };
+        let Some(replay) = &mut state.replay else { return Ok(None) };
+        let Some(inner::Suspended::Buffer(inner)) = &state.inner else { return Err(R::invalid_row()) };
+        let tests = state.tests.get_or_insert_with(|| JoinState::new(condition, ctx.control));
+        let mut probes = crate::operator::ProbeStats::default();
+        let result = loop {
+            ctx.control.check()?;
+            if replay.outer.logical_len() == 0 {
+                if child.next(outer, ctx, measurements, stream, NonZeroUsize::MIN, &mut replay.outer)?
+                    == PullResult::End
+                {
+                    break Some(PullResult::End);
+                }
+                // Forward a wide Arrow position unchanged. Broadcasting it as a
+                // scalar would copy the bytes and charge every retaining parent.
+                let position = replay.outer.rows().position(0, replay.outer.physical_len())
+                    .ok_or_else(R::invalid_row)?;
+                if columnar::Columns::wide_position(&replay.outer, position) {
+                    state.first = Some(std::mem::take(&mut replay.outer));
+                    state.replay = None;
+                    break None;
+                }
+                replay.outer.broadcast(&outer.output).map_err(Error::from)?;
+                replay.held.resize(replay.outer.retained_metadata_bytes(None))?;
+                probes.loops += 1;
+            }
+            let Some(batch) = inner.chunk(replay.chunk) else {
+                replay.outer.clear();
+                replay.held.release(replay.held.bytes());
+                replay.chunk = 0;
+                continue;
+            };
+            // A selection stores physical indices. Bound the logical window
+            // before evaluating ON, including when a portal asks for one row.
+            let end = (replay.offset + max).min(batch.logical_len());
+            let length = batch.physical_len();
+            let rows = batch.rows().window(length, replay.offset..end).map_err(Error::from)?;
+            let columns = replay.outer.columns().iter().chain(batch.columns()).cloned();
+            output.replace(&node.output, length, columns, rows).map_err(Error::from)?;
+            let selected = tests.workspace.batch(output, ctx.inputs.parameters, ctx.eval, ctx.inputs.cache)?
+                .select(condition.predicates.as_slice(), |_, _| {})?;
+            let count = end - replay.offset;
+            probes.rows += count as u64;
+            if let Some(rejected) = &mut tests.rejected {
+                *rejected += (count - selected.len(length)) as u64;
+            }
+            if end == batch.logical_len() {
+                replay.chunk += 1;
+                replay.offset = 0;
+            } else {
+                replay.offset = end;
+            }
+            if selected.len(length) > 0 {
+                output.select(selected).map_err(Error::from)?;
+                break Some(PullResult::Data);
+            }
+            output.clear();
+        };
+        tests.record_pull(ctx.control, node, Some(probes));
+        Ok(result)
     }
 
     pub(super) fn write_columns<'a, R: StatementReader<Error = E>>(
