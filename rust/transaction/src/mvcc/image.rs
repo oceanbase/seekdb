@@ -241,15 +241,7 @@ impl ResidentImage {
     }
 
     pub(crate) fn copy_value(&self) -> Option<Vec<u8>> {
-        self.copy_projected_value(&[])
-    }
-
-    pub(crate) fn copy_projected_value(&self, projection: &[u32]) -> Option<Vec<u8>> {
-        if let Some(value) = self.flat_value() {
-            Some(value.to_vec())
-        } else {
-            self.patched_value(projection)
-        }
+        self.flat_value().map(|v| v.to_vec()).or_else(|| self.patched_value(&[]))
     }
 
     pub(super) fn export(&self) -> RowData<Arc<[u8]>> {

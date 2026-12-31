@@ -900,8 +900,8 @@ impl Iterator for ScannedRows {
 }
 
 impl storage_row::RowScan for ScannedRows {
-    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], &[u8]) -> T) -> error::Result<Option<T>> {
-        Ok(self.0.next_with(|key, _, value| visit(key, value))?)
+    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], storage_row::RowView<'_>) -> T) -> error::Result<Option<T>> {
+        Ok(self.0.next_view(|key, _, value| visit(key, value))?)
     }
 }
 

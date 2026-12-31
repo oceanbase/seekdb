@@ -1265,7 +1265,7 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
             let expected = inputs.iter().map(|k| expected_value(k[0])).collect::<Vec<_>>();
             assert_eq!(engine.reader().read_batch(snapshot, id, &keys).unwrap(), expected);
             let overlay = lease.read_changes(&keys).unwrap().into_iter()
-                .map(|change| change.and_then(|c| c.value)).collect::<Vec<_>>();
+                .map(|change| change.and_then(|c| c.value).map(|value| value.to_vec())).collect::<Vec<_>>();
             assert_eq!(overlay, expected);
             inputs.reverse();
         }

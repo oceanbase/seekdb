@@ -255,16 +255,33 @@ pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
 
 pub type ScannedRow = (Vec<u8>, std::sync::Arc<[u8]>);
 
+/// Borrow a physical row during the callback. Only an immutable, shared
+/// image can supply an owner for fields retained beyond this pull.
+#[derive(Clone, Copy)]
+pub enum RowView<'a> {
+    Borrowed(&'a [u8]),
+    Shared(&'a std::sync::Arc<[u8]>),
+}
+
+impl RowView<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(row) => row,
+            Self::Shared(row) => row,
+        }
+    }
+}
+
 /// Pull a single encoded row for immediate decoding, or use Iterator::next
 /// when the caller needs to keep the encoded bytes across cursor advances.
 pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
-    fn next_with<T>(&mut self, visit: impl FnMut(&[u8], &[u8]) -> T) -> error::Result<Option<T>>;
+    fn next_with<T>(&mut self, visit: impl FnMut(&[u8], RowView<'_>) -> T) -> error::Result<Option<T>>;
 }
 
 // Resumable scans own a page so they can release the underlying read view.
 impl<I: Iterator<Item = error::Result<ScannedRow>> + ?Sized> RowScan for Box<I> {
-    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], &[u8]) -> T) -> error::Result<Option<T>> {
-        Ok(self.next().transpose()?.map(|(key, value)| visit(&key, &value)))
+    fn next_with<T>(&mut self, mut visit: impl FnMut(&[u8], RowView<'_>) -> T) -> error::Result<Option<T>> {
+        Ok(self.next().transpose()?.map(|(key, value)| visit(&key, RowView::Shared(&value))))
     }
 }
 

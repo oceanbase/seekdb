@@ -45,7 +45,7 @@ use std::{
 
 use metadata::Key;
 use transaction::{
-    FrozenTabletData, PointChange, ScanRange,
+    ChangeValue, FrozenTabletData, PointChange, ScanRange,
     TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
@@ -403,14 +403,17 @@ impl TabletRead {
         let version = change.version;
         Ok(self.change_bytes(key, change)?.map(|value| VisibleRow {
             version,
-            value: Arc::from(value),
+            value: match value {
+                ChangeValue::Resident(bytes) => bytes,
+                ChangeValue::Materialized(bytes) => Arc::from(bytes),
+            },
         }))
     }
 
     #[inline(always)]
-    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<Vec<u8>>, Error> {
+    fn change_bytes(&self, key: &[u8], change: PointChange) -> Result<Option<ChangeValue>, Error> {
         if change.is_delta {
-            return self.resolve_delta(key, &change).map(Some);
+            return self.resolve_delta(key, &change).map(ChangeValue::Materialized).map(Some);
         }
         Ok(change.value)
     }
@@ -820,15 +823,30 @@ impl TabletScan {
         &mut self,
         mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
     ) -> Result<Option<T>, Error> {
+        self.next_view(|key, version, row| visit(key, version, row.bytes()))
+    }
+
+    #[inline]
+    pub(crate) fn next_view<T>(
+        &mut self,
+        mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
+    ) -> Result<Option<T>, Error> {
+        use storage_row::RowView;
         self.pull(|candidate, read| match candidate {
             ScanCandidate::Batch(mut batch) => batch.next_with(|key, version, value| {
-                value.map(|bytes| visit(key, ScanVersion::Committed { version }, bytes))
+                value.map(|bytes| visit(key, ScanVersion::Committed { version }, RowView::Borrowed(bytes)))
             }).unwrap().map_err(Error::sstable),
             ScanCandidate::Resolved(row) => Ok(visible_entry(row)
-                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), &row.value))),
+                .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
             ScanCandidate::Memory(key, change) => {
                 let version = ScanVersion::from_visible(change.version);
-                Ok(read.change_bytes(&key, change)?.map(|bytes| visit(&key, version, &bytes)))
+                Ok(read.change_bytes(&key, change)?.map(|bytes| {
+                    let view = match &bytes {
+                        ChangeValue::Resident(row) => RowView::Shared(row),
+                        ChangeValue::Materialized(row) => RowView::Borrowed(row),
+                    };
+                    visit(&key, version, view)
+                }))
             }
         })
     }

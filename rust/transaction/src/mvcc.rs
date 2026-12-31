@@ -97,10 +97,37 @@ impl ScanPageRow {
     }
 }
 
+/// Complete resident versions can outlive the scan lock. Projections and
+/// merged deltas already have a private buffer and need no extra copy.
+#[derive(Debug)]
+pub enum ChangeValue {
+    Resident(Arc<[u8]>),
+    Materialized(Vec<u8>),
+}
+
+impl std::ops::Deref for ChangeValue {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Resident(bytes) => bytes,
+            Self::Materialized(bytes) => bytes,
+        }
+    }
+}
+
+impl PartialEq for ChangeValue {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for ChangeValue {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct PointChange {
     /// A missing value is a visible deletion of this key.
-    pub value: Option<Vec<u8>>,
+    pub value: Option<ChangeValue>,
     /// True when the value contains only assigned columns.
     pub is_delta: bool,
     /// Earliest contributing committed delta, or zero for own remaining writes.
@@ -411,15 +438,18 @@ fn project_change<'a>(
 ) -> Result<PointChange> {
     let (value, base) = if row.data.delta().is_some() {
         let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
-        (Some(if include_values { value } else { Vec::new() }), base)
+        (Some(ChangeValue::Materialized(if include_values { value } else { Vec::new() })), base)
     } else if !include_values {
-        (row.data.present().then(Vec::new), None)
-    } else {
-        let value = match row.data.flat_value() {
-            Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
-            _ => row.data.copy_projected_value(projection),
+        (row.data.present().then(|| ChangeValue::Materialized(Vec::new())), None)
+    } else if let Some(bytes) = row.data.flat_value() {
+        let value = if projection.is_empty() {
+            ChangeValue::Resident(Arc::clone(bytes))
+        } else {
+            ChangeValue::Materialized(crate::project_column_row(bytes, projection)?)
         };
-        (value, None)
+        (Some(value), None)
+    } else {
+        (row.data.patched_value(projection).map(ChangeValue::Materialized), None)
     };
     Ok(PointChange {
         value,
