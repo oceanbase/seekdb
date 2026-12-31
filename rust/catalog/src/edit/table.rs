@@ -60,6 +60,14 @@ impl TableEdit {
         Ok(())
     }
 
+    pub fn replace_primary_root(&mut self, root: TabletId) -> Result<TabletId, Error> {
+        if self.table.primary_index_oid.is_none() {
+            return Err(Error::InvalidCatalog);
+        }
+        self.advance_index_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, root))
+    }
+
     pub fn replace_index_roots(
         &mut self, ids: &[Oid], roots: &[TabletId],
     ) -> Result<Vec<TabletId>, Error> {
@@ -127,7 +135,7 @@ impl TableEdit {
         Ok(())
     }
 
-    /// Index additions and secondary root replacements require a fresh
+    /// Index additions and root replacements require a fresh
     /// write descriptor, but preserve the prepared statement's target.
     pub fn advance_index_revision(&mut self) -> Result<(), Error> {
         self.advance_revision()?;

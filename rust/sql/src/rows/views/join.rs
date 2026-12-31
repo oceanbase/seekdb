@@ -86,7 +86,7 @@ impl Access<'_> {
                 let actor = self.actor()?;
                 relation.authorize(actor, Some(view.oid()), Privileges::SELECT)?;
                 let policy = relation.policy_actor(actor, Some(view.oid()))?;
-                let table = resolver.secure_rows(relation.open_for_scan()?, policy, self.row_security())?;
+                let table = resolver.secure_rows(relation.open_for_data(resolver)?, policy, self.row_security())?;
                 Ok(Some((table, relation.inheritance_target() && !r.only)))
             }).map(|result| result.flatten())
         };

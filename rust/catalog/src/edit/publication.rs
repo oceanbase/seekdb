@@ -17,6 +17,7 @@ use super::*;
 /// Extra information required when reconciling a locked table definition.
 pub enum TableChange<'a> {
     Storage,
+    ReindexPrimary,
     Truncate,
     Columns {
         not_null: &'a [NotNullName],
@@ -118,7 +119,7 @@ impl CatalogEdit<'_> {
 
     pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
         let (unique_constraint, primary_name, primary_include) = match change {
-            TableChange::Storage | TableChange::Truncate => (false, None, &[][..]),
+            TableChange::Storage | TableChange::ReindexPrimary | TableChange::Truncate => (false, None, &[][..]),
             TableChange::Columns { primary_name, primary_include, .. } => (true, primary_name, primary_include),
             TableChange::Index { constraint } => (constraint, None, &[][..]),
         };
@@ -226,7 +227,13 @@ impl CatalogEdit<'_> {
         if table.indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
             class.relhastriggers = 1;
         }
-        let rewrite = class.relfilenode != before.relfilenode;
+        // Clustered REINDEX copies the same row store. Only a table rewrite
+        // or TRUNCATE starts a new store and can reclaim its TOAST relation.
+        let rewrite = class.relfilenode != before.relfilenode
+            && !matches!(change, TableChange::ReindexPrimary);
+        if rewrite {
+            class._storage_origin = i64::from(class.relfilenode.0);
+        }
         if rewrite || matches!(change, TableChange::Columns { .. }) {
             w.reconcile_toast(&mut class, &table.schema, rewrite)?;
         }

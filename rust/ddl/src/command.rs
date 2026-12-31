@@ -353,7 +353,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             sql_error::SqlState::FEATURE_NOT_SUPPORTED, "REINDEX CONCURRENTLY is not supported",
         ).into()),
         NodeKind::UnsupportedReindex => return Err(sql_error::Diagnostic::error(
-            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "REINDEX is only supported for secondary indexes",
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "only REINDEX INDEX is supported",
         ).into()),
         NodeKind::ReindexIndex => Operation::Reindex(node.reindex_target().ok_or_else(sql_error::syntax)?.into()),
         NodeKind::TruncateTable => Operation::TruncateTable(Truncate::parse(node)?),

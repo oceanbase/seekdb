@@ -941,10 +941,12 @@ def run_catalog_format(binary, work):
     with server(binary, directory, None, work / "format.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client:
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
+            client.execute("INSERT INTO preserved VALUES (1)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v37", version
-    for old_version in (b"pg-catalog-v36", b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v38", version
+    for old_version in (b"pg-catalog-v37", b"pg-catalog-v36", b"pg-catalog-v35", b"pg-catalog-v34", b"pg-catalog-v33",
+                        b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -986,7 +988,7 @@ def run_catalog_format(binary, work):
     marker.write_bytes(version)
     with server(binary, directory, None, work / "format.log") as port:
         with closing(connect(port, "")) as client:
-            assert client.execute("SELECT * FROM preserved").fetchall() == []
+            assert client.execute("SELECT * FROM preserved").fetchall() == [(1,)]
 
 
 def run_prepared_path(binary, work):

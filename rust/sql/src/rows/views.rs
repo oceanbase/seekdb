@@ -135,18 +135,19 @@ impl Access<'_> {
                     // ONLY on the named view does not alter its stored FROM.
                     // INSERT and conflict checks always target the parent.
                     let mut children = Vec::new();
+                    let data = self.resolver()?;
                     if !matches!(kind, WriteKind::Insert) && command != ViewCommand::Conflict
                         && !source.only && relation.has_ordinary_children()?
                     {
-                        children.extend(relation.open_for_scan()?.leaves().iter().skip(1).cloned());
+                        children.extend(relation.open_for_scan(data)?.leaves().iter().skip(1).cloned());
                     }
                     ViewWrite {
                         children,
                         // The caller's own SELECT grants govern error details,
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
-                        base: ModifyTarget::Table(self.resolver()?.secure_write(
-                            relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?,
+                        base: ModifyTarget::Table(data.secure_write(
+                            relation.open_for_write(data)?, relation.policy_actor(self.actor()?, Some(view.oid()))?,
                             privilege(kind), self.row_security(),
                         )?),
                         views: Vec::new(),

@@ -202,12 +202,11 @@ impl Arm {
             {
                 return None;
             }
-            let other = access
-                .resolver()
-                .ok()?
+            let resolver = access.resolver().ok()?;
+            let other = resolver
                 .stored_relation(reference)
                 .ok()?
-                .open_for_scan()
+                .open_for_scan(resolver)
                 .ok()?;
             if other.is_partitioned() || !scannable(&other) {
                 return None;
@@ -533,7 +532,7 @@ impl PairJoin {
         let table = resolver
             .stored_relation(target)
             .ok()?
-            .open_for_scan()
+            .open_for_scan(resolver)
             .ok()?;
         let mut arm = Arm::from_query(
             access,

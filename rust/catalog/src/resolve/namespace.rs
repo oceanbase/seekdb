@@ -819,7 +819,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             reader: self.reader,
             class,
             name: TableName { schema: &ns.nspname, table: &name },
-        }.open_for_write(self.path).map(|table| (table, owner))
+        }.open_for_write(self).map(|table| (table, owner))
     }
 
     /// A stored definition already resolved the object on the catalog snapshot.
@@ -1100,10 +1100,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// Use the catalog snapshot acquired after the write lock. If DDL
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
-    pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
-        let mut table = self.open_with(Some(path))?;
+    pub fn open_for_write(&self, data: Resolver<'_, '_>) -> Result<Relation> {
+        let mut table = self.open_with(data.reader, Some(data.path))?;
         if self.class.relhastriggers != 0 {
-            table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
+            table.triggers = Some(self.trigger_descriptors(data.path, table.codec().columns())?.into());
         }
         Ok(table)
     }
@@ -1175,8 +1175,8 @@ impl<'n> ResolvedRelation<'_, 'n> {
             && !self.reader.children::<Inheritance>(Oid(2187), self.class.oid)?.is_empty())
     }
 
-    pub fn open_for_scan(&self) -> Result<Relation> {
-        let root = self.open()?;
+    pub fn open_for_scan(&self, data: Resolver<'_, '_>) -> Result<Relation> {
+        let root = self.open_for_data(data)?;
         if !self.has_ordinary_children()? {
             return Ok(root);
         }
@@ -1210,12 +1210,22 @@ impl Reader<'_> {
 
 impl ResolvedRelation<'_, '_> {
     pub fn open(&self) -> Result<Relation> {
-        self.open_with(None)
+        self.open_with(self.reader, None)
     }
 
-    fn open_with(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
+    /// Open the named table and its partitions at the statement's data
+    /// snapshot, which can predate the locked catalog definition.
+    pub fn open_for_data(&self, data: Resolver<'_, '_>) -> Result<Relation> {
+        self.open_with(data.reader, None)
+    }
+
+    fn open_with(&self, data: Reader<'_>, write: Option<SearchPath<'_>>) -> Result<Relation> {
+        let earlier = (data.snapshot.version() < self.reader.snapshot.version()).then_some(data);
         let descriptor = if self.class.relkind == "p" {
             self.reader.open_parent_with(&self.class, |class, leaf| {
+                if let Some(view) = earlier {
+                    leaf.use_snapshot_primary(self.reader, view)?;
+                }
                 if let Some(path) = write.filter(|_| class.relhastriggers != 0) {
                     let child = ResolvedRelation {
                         reader: self.reader,
@@ -1230,6 +1240,9 @@ impl ResolvedRelation<'_, '_> {
             self.reader.cached_relation(&self.class, || self.table())?
         };
         let mut relation = descriptor.in_schema(self.name.schema);
+        if let Some(view) = earlier {
+            relation.use_snapshot_primary(self.reader, view)?;
+        }
         if self.class.relispartition != 0 {
             relation.ancestors = Some(self.reader.ancestor_maps(&self.class, relation.codec())?.into());
         }

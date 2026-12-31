@@ -261,7 +261,7 @@ impl Reader<'_> {
                 let mut leaf = self.cached_relation(&child, || self.open(&child))?
                     .in_schema(&ns.nspname)
                     .under_parent(&codec)?;
-                if let Some(view) = earlier { leaf.restrict_scan_indexes(view)?; }
+                if let Some(view) = earlier { leaf.restrict_scan_indexes(self, view)?; }
                 leaves.push(leaf);
             }
         }

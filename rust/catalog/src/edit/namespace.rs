@@ -173,8 +173,8 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Oid)>, Error> {
-        // Deferred primary keys have independent storage but are still primary indexes.
+    /// Return the independent index OID, or None for the table's clustered key.
+    pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
         fn require_secondary(index: &IndexEntry) -> Result<(), Error> {
             if index.indisprimary != 0 {
                 return Err(Error::ReindexPrimary);
@@ -182,10 +182,12 @@ impl CatalogEdit<'_> {
             Ok(())
         }
 
-        let (_, index) = self.index_target(name)?;
-        require_secondary(&index)?;
+        let (class, index) = self.index_target(name)?;
         let read = self.writer().read;
         let owner = read.require::<Class>(index.indrelid)?;
+        if owner.relkind != "r" || owner.relispartition == 0 {
+            require_secondary(&index)?;
+        }
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             TableName { schema: name.schema, table: &owner.relname },
@@ -195,7 +197,8 @@ impl CatalogEdit<'_> {
             other => other,
         })?;
         if root.relkind != "p" {
-            return Ok(vec![(self.open_locked(root, name.schema)?, index.indexrelid)]);
+            let independent = (!index.is_clustered_key(&class)).then_some(index.indexrelid);
+            return Ok(vec![(self.open_locked(root, name.schema)?, independent)]);
         }
 
         let tables = self.lock_hierarchy_with(root, mode, |_| Ok(()))?;
@@ -210,7 +213,7 @@ impl CatalogEdit<'_> {
         tables.into_iter().filter(|class| class.relkind == "r").map(|class| {
             let id = leaves.remove(&class.oid).ok_or(Error::IndexNotFound)?;
             let ns = read.require::<Namespace>(class.relnamespace)?;
-            Ok((self.open_locked(class, &ns.nspname)?, id))
+            Ok((self.open_locked(class, &ns.nspname)?, Some(id)))
         }).collect()
     }
 

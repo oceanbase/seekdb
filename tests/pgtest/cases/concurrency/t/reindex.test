@@ -57,6 +57,106 @@ SELECT id FROM keyed WHERE v=30;
 INSERT INTO keyed VALUES (4,30);
 DROP TABLE other_writes;
 
+-- The last key appeared after the fixed snapshot. A failed clustered
+-- rebuild must discard the rows it already copied and keep the old root.
+CREATE TABLE key_parent(id int PRIMARY KEY) PARTITION BY RANGE(id);
+CREATE TABLE key_leaf PARTITION OF key_parent DEFAULT;
+INSERT INTO key_parent VALUES (1),(2);
+--let $root = `SELECT pg_relation_filenode('key_leaf'::regclass)`
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM key_leaf ORDER BY id;
+--switch waiter
+INSERT INTO key_parent VALUES (3);
+--switch default
+--error 40001
+REINDEX INDEX key_leaf_pkey;
+ROLLBACK;
+if ($root != `SELECT pg_relation_filenode('key_leaf'::regclass)`) {
+  --die failed primary rebuild replaced the original root
+}
+SELECT id FROM key_parent ORDER BY id;
+--error 23505
+INSERT INTO key_leaf VALUES (3);
+
+-- A reader can pin its snapshot after the copy but before publication.
+-- It must see the old key through both paths, and cannot write a retired root.
+CREATE VIEW joined_key AS SELECT key_leaf.id,keyed.v FROM key_leaf JOIN keyed ON key_leaf.id=keyed.id;
+--delimiter //
+CREATE FUNCTION revise_key() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.v := NEW.v + 1;
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER revise INSTEAD OF UPDATE ON joined_key FOR EACH ROW EXECUTE FUNCTION revise_key();
+BEGIN;
+UPDATE key_parent SET id=4 WHERE id=2;
+REINDEX INDEX key_leaf_pkey;
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+SELECT id AS before_swap FROM key_parent ORDER BY id;
+SELECT id AS old_key FROM key_leaf WHERE id=2;
+UPDATE joined_key SET v=v+100 WHERE id=2 RETURNING id,v;
+--error 40001
+UPDATE key_parent SET id=5 WHERE id=2;
+ROLLBACK;
+--switch default
+SELECT id AS after_swap FROM key_leaf ORDER BY id;
+DROP VIEW joined_key;
+DROP FUNCTION revise_key();
+
+-- Removing a secondary index invalidates plans but does not replace the rows.
+CREATE INDEX leaf_secondary ON key_leaf(id);
+--switch waiter
+PREPARE change_key(int) AS UPDATE key_leaf SET id=5 WHERE id=$1;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+REINDEX INDEX key_leaf_pkey;
+DROP INDEX leaf_secondary;
+--switch waiter
+SELECT id AS after_drop FROM key_leaf ORDER BY id;
+SELECT id FROM key_parent WHERE id=3;
+--error 40001
+UPDATE key_leaf SET id=5 WHERE id=3;
+ROLLBACK;
+--error 0A000
+EXECUTE change_key(3);
+DEALLOCATE change_key;
+
+-- A replacement table can have the same layout. REINDEX must not make
+-- the rows removed by TRUNCATE visible again.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+TRUNCATE key_leaf;
+INSERT INTO key_leaf VALUES (6);
+REINDEX INDEX key_leaf_pkey;
+--switch waiter
+SELECT id AS truncated FROM key_leaf;
+ROLLBACK;
+--switch default
+SELECT id AS current_key FROM key_leaf;
+
+-- The earlier root cannot be read using a different physical layout.
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+REINDEX INDEX key_leaf_pkey;
+ALTER TABLE key_parent ADD COLUMN extra int;
+--switch waiter
+--error 40001
+SELECT * FROM key_leaf;
+ROLLBACK;
+--switch default
+DROP TABLE key_parent;
+
 -- A reader can pin a snapshot between a locked build and publication.
 -- It must see the pre-existing row and be able to change its index key.
 CREATE TABLE handoff(id int PRIMARY KEY, k int);

@@ -51,7 +51,7 @@ impl Writer<'_> {
         if table.revision()? == storage.version().revision {
             return Ok(None);
         }
-        let target = table.open_for_write(access.path)?;
+        let target = table.open_for_write(current)?;
         let columns = storage.codec().columns();
         if !columns
             .iter()

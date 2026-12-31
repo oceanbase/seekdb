@@ -29,16 +29,54 @@ DROP TABLE order_heap;
 DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
-INSERT INTO re_parent VALUES (4),(5);
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (4),(5),(14);
+-- A dropped wide column leaves its TOAST relation until a table rewrite.
+ALTER TABLE re_parent ADD COLUMN payload text;
+ALTER TABLE re_parent DROP COLUMN payload;
+--let $toast = `SELECT reltoastrelid FROM pg_class WHERE oid='re_child'::regclass`
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
+-- A clustered primary key shares the leaf's storage. All other roots must stay put.
+--let $base = `SELECT pg_relation_filenode('re_child'::regclass)`
+--let $others = SELECT oid,relfilenode FROM pg_class WHERE relname IN ('re_parent','re_sibling') OR oid IN (SELECT indexrelid FROM pg_index WHERE indrelid IN ('re_parent'::regclass,'re_child'::regclass,'re_sibling'::regclass)) ORDER BY oid
+--let $unchanged = query_digest("$others")
+--let $pk = `SELECT oid FROM pg_constraint WHERE conrelid='re_child'::regclass AND contype='p'`
 --error 0A000
 REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
 --error 0A000
-REINDEX INDEX re_child_pkey;
+REINDEX INDEX CONCURRENTLY re_child_pkey;
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
+BEGIN;
+REINDEX INDEX re_child_pkey;
+if ($base == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die REINDEX did not replace the clustered primary root
+}
+--error 23505
+INSERT INTO re_parent VALUES (4);
+ROLLBACK;
+if ($base != `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die rollback did not restore the original primary root
+}
+--error 23505
+INSERT INTO re_child VALUES (5);
+REINDEX INDEX re_child_pkey;
+if ($base == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die REINDEX did not publish the replacement primary root
+}
+if ($unchanged != query_digest("$others")) {
+  --die REINDEX changed another relation or index
+}
+--eval SELECT c.conname, i.indisprimary, i.indisunique, i.indisready, i.indisvalid FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid WHERE c.oid=$pk AND i.indexrelid='re_child_pkey'::regclass AND i.indrelid='re_child'::regclass
+--eval SELECT reltoastrelid<>0 AND reltoastrelid=$toast AS same_toast FROM pg_class WHERE oid='re_child'::regclass
+SELECT i FROM re_parent ORDER BY i;
+SELECT i FROM re_child ORDER BY i;
+--error 23505
+INSERT INTO re_parent VALUES (5);
+INSERT INTO re_child VALUES (6);
+SELECT i FROM re_sibling ORDER BY i;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`
 --let $old_file = `SELECT pg_relation_filenode($leaf)`
 REINDEX INDEX re_ix;
@@ -51,3 +89,26 @@ CREATE TABLE deferred_key(i int PRIMARY KEY DEFERRABLE);
 --error 0A000
 REINDEX INDEX deferred_key_pkey;
 DROP TABLE deferred_key;
+
+-- A deferred leaf key owns an independent index. A duplicate pending in
+-- this transaction must fail the backfill and leave its original root usable.
+CREATE TABLE deferred_parent(i int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED) PARTITION BY RANGE(i);
+CREATE TABLE deferred_leaf PARTITION OF deferred_parent DEFAULT;
+INSERT INTO deferred_parent VALUES (1);
+--let $heap = `SELECT pg_relation_filenode('deferred_leaf'::regclass)`
+--let $key = `SELECT pg_relation_filenode('deferred_leaf_pkey'::regclass)`
+BEGIN;
+INSERT INTO deferred_parent VALUES (1);
+--error 23505
+REINDEX INDEX deferred_leaf_pkey;
+ROLLBACK;
+if ($key != `SELECT pg_relation_filenode('deferred_leaf_pkey'::regclass)`) {
+  --die failed backfill changed the deferred primary root
+}
+--error 23505
+INSERT INTO deferred_parent VALUES (1);
+REINDEX INDEX deferred_leaf_pkey;
+--eval SELECT pg_relation_filenode('deferred_leaf'::regclass)=$heap AS same_heap, pg_relation_filenode('deferred_leaf_pkey'::regclass)<>$key AS rebuilt
+--error 23505
+INSERT INTO deferred_parent VALUES (1);
+DROP TABLE deferred_parent;
