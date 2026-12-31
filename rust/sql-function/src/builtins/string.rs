@@ -16,6 +16,7 @@ use super::cast::append_output;
 use crate::{FunctionCall, FunctionError};
 use charset::substring::Unit;
 use sql_types::Oid;
+use std::collections::HashSet;
 use values::{ScalarValue, ScalarValueView};
 
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -220,6 +221,34 @@ pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     } else {
         bytes.windows(needle.len()).position(|v| v == needle).map_or(0, |i| i + 1)
     })
+}
+
+pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let left = word_trigrams(&call.text(0)?);
+    let right = word_trigrams(&call.text(1)?);
+    if left.is_empty() || right.is_empty() {
+        return Ok(ScalarValue::float(0.0));
+    }
+    let common = left.intersection(&right).count();
+    let union = left.len() + right.len() - common;
+    Ok(ScalarValue::float(common as f32 / union as f32))
+}
+
+fn word_trigrams(text: &str) -> HashSet<[u8; 3]> {
+    // pg_trgm uses the database LC_CTYPE (C in seekdb), not the LIKE index's case folding.
+    let mut keys = HashSet::new();
+    for word in text.as_bytes().split(|byte| !byte.is_ascii_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        // Each word has two leading spaces and one trailing space.
+        let mut previous = [b' '; 2];
+        for byte in word.iter().map(u8::to_ascii_lowercase).chain([b' ']) {
+            keys.insert([previous[0], previous[1], byte]);
+            previous = [previous[1], byte];
+        }
+    }
+    keys
 }
 
 pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
