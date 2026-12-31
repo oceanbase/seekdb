@@ -22,8 +22,12 @@ use pg::{
 
 pub(super) struct Scan {
     doc: ScalarValue,
-    position: Option<Position>,
     path: ScalarValue,
+    cursor: Cursor,
+}
+
+struct Cursor {
+    position: Option<Position>,
     branches: Vec<Branch>,
     state: State,
     tz: bool,
@@ -278,11 +282,13 @@ impl Scan {
         let data = input.doc.json_storage(Oid::JSONB)?;
         Ok(Some(Self {
             doc: packed(input.doc, Oid::JSONB, data)?,
-            position: input.position,
             path: packed(input.path, Oid::JSONPATH, code)?,
-            branches: Vec::new(),
-            state,
-            tz,
+            cursor: Cursor {
+                position: input.position,
+                branches: Vec::new(),
+                state,
+                tz,
+            },
         }))
     }
 
@@ -316,13 +322,14 @@ impl Scan {
         Ok(true)
     }
 
+    #[inline]
     pub(super) fn next(
         &mut self,
         vars: &JsonVariables,
         ctx: FunctionContext<'_>,
     ) -> Result<Option<(&ScalarValue, Document<'_>)>> {
         ctx.control.check()?;
-        if matches!(self.state, State::Walking) && self.branches.is_empty() {
+        if matches!(self.cursor.state, State::Walking) && self.cursor.branches.is_empty() {
             return Ok(None);
         }
         let data = self
@@ -333,6 +340,22 @@ impl Scan {
             .path
             .packed_json(Oid::JSONPATH)
             .ok_or(Error::InvalidProgram)?;
+        Ok(self
+            .cursor
+            .next(data, code, vars, ctx)?
+            .map(|node| (&self.doc, node)))
+    }
+}
+
+impl Cursor {
+    #[inline]
+    fn next<'a>(
+        &mut self,
+        data: &'a [u8],
+        code: &[u8],
+        vars: &JsonVariables,
+        ctx: FunctionContext<'_>,
+    ) -> Result<Option<Document<'a>>> {
         let budget = ctx
             .control
             .memory_budget_bytes()
@@ -346,7 +369,7 @@ impl Scan {
                 .resume(data)
                 .and_then(|array| array.child(i))
                 .map_err(invalid)?;
-            return Ok(Some((&self.doc, node)));
+            return Ok(Some(node));
         }
         let retained = self.branches.capacity() * size_of::<Branch>();
         // Between pulls an active terminal branch can continue without
@@ -358,9 +381,23 @@ impl Scan {
         {
             let parent = branch.container.resume(data).map_err(invalid)?;
             if let Some(child) = branch.next_terminal(parent, code, ctx)? {
-                return Ok(Some((&self.doc, child)));
+                return Ok(Some(child));
             }
         }
+        self.resume(data, code, vars, ctx, budget)
+    }
+
+    // Keep interpreter setup off the per-element stack for a terminal
+    // wildcard or range. Only a new branch needs an execution context.
+    fn resume<'a>(
+        &mut self,
+        data: &'a [u8],
+        code: &[u8],
+        vars: &JsonVariables,
+        ctx: FunctionContext<'_>,
+        budget: usize,
+    ) -> Result<Option<Document<'a>>> {
+        let retained = self.branches.capacity() * size_of::<Branch>();
         let path = Program::read(code).map_err(invalid)?;
         let variables = vars
             .object
@@ -397,7 +434,7 @@ impl Scan {
                 };
                 let parent = branch.container.resume(data).map_err(invalid)?;
                 let child = match branch.next_child(parent, code, &exec)? {
-                    Some(Child::Matched(value)) => return Ok(Some((&self.doc, value))),
+                    Some(Child::Matched(value)) => return Ok(Some(value)),
                     Some(Child::Evaluate(value)) => value,
                     None => {
                         self.branches.pop();
@@ -411,7 +448,7 @@ impl Scan {
                 )
             };
             let Some((step, tail)) = steps.split_first().map_err(invalid)? else {
-                return Ok(Some((&self.doc, node)));
+                return Ok(Some(node));
             };
             let implicit = exec.unwrap_step(node.kind(), &step, unwrap);
             let ranges = match step {
@@ -452,7 +489,7 @@ impl Scan {
                     self.branches.push(branch);
                 }
                 match child {
-                    Child::Matched(value) => return Ok(Some((&self.doc, value))),
+                    Child::Matched(value) => return Ok(Some(value)),
                     Child::Evaluate(value) => current = Some((value, next_steps, !implicit)),
                 }
                 continue;

@@ -28,6 +28,7 @@ const STRING: u8 = 4;
 const ARRAY: u8 = 5;
 const OBJECT: u8 = 6;
 
+#[inline]
 fn word(bytes: &[u8], at: usize) -> Result<usize, Error> {
     let raw = bytes
         .get(at..)
@@ -58,6 +59,7 @@ pub struct Position {
 }
 
 impl Position {
+    #[inline]
     pub fn resume(self, image: &[u8]) -> Result<Node<'_>, Error> {
         Node::read(image.get(self.start..self.end).ok_or(Error::Syntax)?)
     }
@@ -74,6 +76,7 @@ impl<'a> Node<'a> {
         Self::read(bytes.strip_prefix(&[VERSION]).ok_or(Error::Syntax)?)
     }
 
+    #[inline]
     pub fn position(self, image: &[u8]) -> Result<Position, Error> {
         let range = image.subslice_range(self.data).ok_or(Error::Syntax)?;
         Ok(Position {
@@ -82,6 +85,7 @@ impl<'a> Node<'a> {
         })
     }
 
+    #[inline]
     fn read(raw: &'a [u8]) -> Result<Self, Error> {
         let (&tag, data) = raw.split_first().ok_or(Error::Syntax)?;
         let count = match tag {
@@ -100,6 +104,7 @@ impl<'a> Node<'a> {
         Ok(Self { tag, data, count })
     }
 
+    #[inline]
     pub fn kind(self) -> &'static str {
         match self.tag {
             OBJECT => "object",
@@ -111,10 +116,12 @@ impl<'a> Node<'a> {
         }
     }
 
+    #[inline]
     pub fn count(self) -> usize {
         self.count
     }
 
+    #[inline]
     pub fn scalar(self) -> Result<Option<&'a str>, Error> {
         Ok(match self.tag {
             OBJECT | ARRAY => None,
@@ -125,6 +132,7 @@ impl<'a> Node<'a> {
         })
     }
 
+    #[inline]
     fn entry(self, i: usize) -> Result<&'a [u8], Error> {
         let slots = if self.tag == OBJECT {
             self.count * 2
@@ -148,6 +156,7 @@ impl<'a> Node<'a> {
         std::str::from_utf8(self.entry(index)?).map_err(|_| Error::Syntax)
     }
 
+    #[inline]
     pub fn child(self, i: usize) -> Result<Self, Error> {
         if i >= self.count {
             return Err(Error::Syntax);
@@ -159,6 +168,7 @@ impl<'a> Node<'a> {
         })?)
     }
 
+    #[inline]
     pub fn get(self, selector: Subscript<'_>) -> Result<Option<Self>, Error> {
         match selector {
             Subscript::Field(key) if self.tag == OBJECT => {

@@ -130,6 +130,18 @@ impl ScalarValue {
         }))))
     }
 
+    /// A rendered JSONB item already has its UTF-8 spelling. Inline
+    /// short results without looking up a SQL type or revalidating bytes.
+    #[inline]
+    pub fn from_jsonb_text(raw: &str) -> Result<Self, Error> {
+        if raw.len() <= super::INLINE_BYTE_CAPACITY {
+            Ok(Self::copy_bytes(raw.as_bytes()))
+        } else {
+            Self::from_bytes(&Oid::JSONB.sql_type(), raw.as_bytes())
+        }
+    }
+
+    #[inline]
     pub fn packed_json(&self, oid: Oid) -> Option<&[u8]> {
         match &self.0 {
             Repr::Json(value) if value.oid == oid => Some(value.data.bytes()),

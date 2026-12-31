@@ -354,10 +354,7 @@ enum Mode<'a> {
 }
 
 fn output(raw: &str) -> Result<ScalarValue> {
-    Ok(ScalarValue::from_bytes(
-        &Oid::JSONB.sql_type(),
-        raw.as_bytes(),
-    )?)
+    Ok(ScalarValue::from_jsonb_text(raw)?)
 }
 
 fn run(
