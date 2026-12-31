@@ -213,6 +213,10 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn has_notices(&self) -> bool {
+        !self.precision_warnings().is_empty() || self.truncated_identifiers().next().is_some()
+    }
+
     pub(crate) fn precision_warnings(&self) -> &[String] {
         match &self.syntax {
             ParsedSyntax::Transaction(_) => &[],

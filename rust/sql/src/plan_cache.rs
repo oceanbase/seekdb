@@ -21,6 +21,7 @@ mod literal;
 mod planner;
 mod prepared;
 
+pub(crate) use literal::Literal;
 pub(crate) use planner::plan;
 pub(crate) use ::plan_cache::{Mode, PlanDecision, PlanStatistics};
 pub(crate) use prepared::Source;
@@ -153,9 +154,6 @@ impl PlanCache {
             metadata.validate_records(access.resolver()?)?;
             (metadata.binding_parameters(), values)
         } else {
-            if let Some(execution) = self.simple(access, query)? {
-                return Ok(execution);
-            }
             (binding::state::Parameters::Simple, &[][..])
         };
         let mut plan = select::plan_read(access, query, types, select::ScanParameters::Execute(values))?;

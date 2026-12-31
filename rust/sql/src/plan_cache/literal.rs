@@ -15,26 +15,15 @@
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
 use super::{eligibility::{cacheable, direct_read, parameterized_key, qualified}, PlanCache, ReadExecution};
-use crate::select::{ReadDependency, ReadPlan};
+use crate::select::{self, AnalyzedSelect, ReadDependency, ReadPlan, SelectPurpose};
 use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
 use crate::{rows::Access, CompileSettings, QuerySource};
 use std::sync::Arc;
 use parser::{BinaryOperator, NodeKind};
-use sql_types::SqlType;
+use binding::state::Parameters;
 use values::ScalarValueView;
 
 const MAX_SOURCE: usize = 256;
-
-fn operand(source: QuerySource<'_>) -> Option<parser::AstExpr<'_>> {
-    if source.source.len() > MAX_SOURCE { return None; }
-    if qualified(source) { return None; }
-    let query = direct_read(source)?;
-    if query.projections().len() != 1 { return None; }
-    query.projections().next()?.expression().as_node().column_path()?;
-    let (BinaryOperator::Equal, left, right) = query.filter()?.binary()? else { return None };
-    left.as_node().column_path()?;
-    Some(right)
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Literal<'a> {
@@ -44,9 +33,16 @@ pub(crate) struct Literal<'a> {
 }
 
 impl<'a> Literal<'a> {
-    fn parsed(source: QuerySource<'a>) -> Option<Self> {
-        let rhs = operand(source).filter(|rhs| rhs.kind() == NodeKind::Int)?;
-        let span = rhs.span();
+    pub(crate) fn parsed(source: QuerySource<'a>) -> Option<Self> {
+        if source.source.len() > MAX_SOURCE { return None; }
+        if qualified(source) { return None; }
+        let query = direct_read(source)?;
+        if query.projections().len() != 1 { return None; }
+        query.projections().next()?.expression().as_node().column_path()?;
+        let (BinaryOperator::Equal, left, right) = query.filter()?.binary()? else { return None };
+        left.as_node().column_path()?;
+        if right.kind() != NodeKind::Int { return None; }
+        let span = right.span();
         let value = integer(source.source.get(span.start..span.end)?)?;
         Some(Self { prefix: &source.source[..span.start], suffix: &source.source[span.end..], value })
     }
@@ -70,24 +66,59 @@ impl PlanCache {
     pub(crate) fn retry_literal(&mut self, access: &Access<'_>, sql: &[u8], settings: CompileSettings,
         literal: Literal<'_>) -> error::Result<ReadExecution>
     {
-        if let Some(execution) = self.literal(access, literal, settings)? { return Ok(execution); }
+        if let Some(plans) = self.open(access, settings) {
+            if let Some(hit) = literal.lookup(access, plans)? { return Ok(hit); }
+        }
         // DDL, private snapshots or a changed path can invalidate a text hit.
         let parsed = crate::statement::parse(sql, settings)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify().map_err(|e| parsed.locate(e))?
             else { return Err(sql_error::unsupported()) };
-        let plan = crate::select::compile_read(access, query, binding::state::Parameters::Simple)
-            .map_err(|e| parsed.locate(e))?;
+        let plan = select::compile_read(access, query, Parameters::Simple).map_err(|e| parsed.locate(e))?;
         Ok(ReadExecution::Ordinary(plan, Vec::new()))
     }
 
-    pub(super) fn simple(&mut self, access: &Access<'_>, source: QuerySource<'_>) -> error::Result<Option<ReadExecution>> {
-        let Some(literal) = Literal::parsed(source) else { return Ok(None) };
-        self.literal(access, literal, source.settings)
+    pub(crate) fn literal(&mut self, access: &Access<'_>, source: QuerySource<'_>, literal: Literal<'_>)
+        -> error::Result<ReadExecution>
+    {
+        let Some(plans) = self.open(access, source.settings) else {
+            return Ok(ReadExecution::Ordinary(select::compile_read(access, source, Parameters::Simple)?, Vec::new()));
+        };
+        if let Some(hit) = literal.lookup(access, plans)? { return Ok(hit); }
+
+        // Bind once. Secondary indexes and scans need the original constant
+        // for selectivity, even on tables that also have a primary key.
+        let resolver = access.resolver()?;
+        let mut read = select::analyze_select(resolver, b"", source,
+            SelectPurpose::Execute(Parameters::Simple), || Ok(access))?;
+        if !literal.parameterize(&mut read) {
+            return Ok(ReadExecution::Ordinary(read.plan(resolver)?, Vec::new()));
+        }
+        let plan = read.plan(resolver)?;
+        let values = literal.values()?;
+        let Some((key, dependency)) = literal.admission(access, &plan) else {
+            return Ok(ReadExecution::Ordinary(plan, values));
+        };
+        let plan = Arc::new(plan);
+        let template = PlanTemplate { executable: plan.clone(), cost: TemplateCost::Stable };
+        plans.insert(key, dependency, PreparedQuery::Planned { analyzed: None, template });
+        Ok(ReadExecution::Cached(plan, values, None))
+    }
+}
+
+impl Literal<'_> {
+    fn admission(self, access: &Access<'_>, plan: &ReadPlan) -> Option<(Key, ReadDependency)> {
+        if plan.parameter_type(0) != Some(query::Expr::signed_integer_type(self.value)) || !parameterized_key(plan) {
+            return None;
+        }
+        let table = cacheable(access, plan)?;
+        let max = table.codec().max_primary_key()?;
+        if self.value as u64 > max { return None; }
+        let key = Key::Literal { prefix: self.prefix.into(), suffix: self.suffix.into(), max };
+        Some((key, ReadDependency::new(&table, false)))
     }
 
-    fn literal(&mut self, access: &Access<'_>, literal: Literal<'_>, settings: CompileSettings) -> error::Result<Option<ReadExecution>> {
-        let Some(plans) = self.open(access, settings) else { return Ok(None) };
-        let Literal { prefix, suffix, value } = literal;
+    fn lookup(self, access: &Access<'_>, plans: &mut super::ReadPlans) -> error::Result<Option<ReadExecution>> {
+        let Literal { prefix, suffix, value } = self;
         let ty = query::Expr::signed_integer_type(value);
         let plan = plans.lookup(|key| {
             matches!(key, Key::Literal { prefix: p, suffix: s, max }
@@ -97,23 +128,35 @@ impl PlanCache {
             if plan.executable.parameter_type(0) != Some(ty) { return Ok(None); }
             Ok(dependency.rebind(access)?.then(|| plan.executable.clone()))
         })?;
-        let plan = if let Some(plan) = plan {
-            plan
-        } else {
-            let template = [prefix, b"$1", suffix].concat();
-            let Some(plan) = compile_template(access, &template, settings, ty) else { return Ok(None) };
-            if plan.parameter_type(0) != Some(ty) || !parameterized_key(&plan) { return Ok(None); }
-            let Some(table) = cacheable(access, &plan) else { return Ok(None) };
-            let Some(max) = table.codec().max_primary_key() else { return Ok(None) };
-            if value as u64 > max { return Ok(None); }
-            let key = Key::Literal { prefix: prefix.into(), suffix: suffix.into(), max };
-            let plan = Arc::new(plan);
-            let template = PlanTemplate { executable: plan.clone(), cost: TemplateCost::Stable };
-            plans.insert(key, ReadDependency::new(&table, false), PreparedQuery::Planned { analyzed: None, template });
-            plan
-        };
-        let value = ScalarValueView::signed_with_type(ty, value).map_err(|_| sql_error::invalid_parameters())?;
-        Ok(Some(ReadExecution::Cached(plan, vec![value.into_owned()], None)))
+        let Some(plan) = plan else { return Ok(None) };
+        Ok(Some(ReadExecution::Cached(plan, self.values()?, None)))
+    }
+
+    fn values(self) -> error::Result<Vec<values::ScalarValue>> {
+        let ty = query::Expr::signed_integer_type(self.value);
+        let value = ScalarValueView::signed_with_type(ty, self.value).map_err(|_| sql_error::invalid_parameters())?;
+        Ok(vec![value.into_owned()])
+    }
+
+    fn parameterize(self, read: &mut AnalyzedSelect<'_, &Access<'_>>) -> bool {
+        use query::{BoundParameter, ColumnRef, Expr, Predicate};
+        let Some(base) = read.single_base_table() else { return false };
+        let Some(key) = base.primary_key else { return false };
+        let crate::rows::Source::Stored(table, _, None) = &base.handle else { return false };
+        if !table.is_single_relation() || !base.virtuals.is_empty() { return false; }
+        let [Predicate::Compare { operator, left: Expr::Column(ColumnRef::Column(var)), right, .. }] =
+            read.query.filter.as_mut_slice() else { return false };
+        if var.catalog_id() != Some(query::CatalogColumnId(key))
+            || var.column_type.sql_type.integer_bounds().is_none_or(|(_, max)| i128::from(self.value) > max)
+            || optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq)
+            || !matches!(right, Expr::SignedInteger { value, .. } if *value == self.value)
+        {
+            return false;
+        }
+        // Preserve the bound operator and literal type, including mixed-width comparisons.
+        let sql_type = Some(Expr::signed_integer_type(self.value).clone());
+        *right = Expr::Parameter(BoundParameter::Prepare { index: 0, sql_type });
+        true
     }
 }
 
@@ -122,24 +165,4 @@ fn integer(digits: &[u8]) -> Option<i64> {
         return None;
     }
     std::str::from_utf8(digits).ok()?.parse().ok()
-}
-
-fn compile_template(access: &Access<'_>, sql: &[u8], settings: CompileSettings, ty: &SqlType) -> Option<ReadPlan> {
-    let parsed = crate::statement::parse(sql, settings).ok()?;
-    if !parsed.precision_warnings().is_empty() || parsed.truncated_identifiers().next().is_some() {
-        return None;
-    }
-    let crate::Statement::Select { query, explain: None } = parsed.classify().ok()? else { return None };
-    if operand(query)?.kind() != NodeKind::Parameter { return None; }
-    // Keep the literal's SQL type, even when the primary key is wider.
-    let parameters = [Some(ty.clone())];
-    let resolver = access.resolver().ok()?;
-    let analyzed = crate::select::analyze_select(resolver, b"", query,
-        crate::select::SelectPurpose::Execute(binding::state::Parameters::Prepared(&parameters)),
-        || Ok(access)).ok()?;
-    let base = analyzed.single_base_table()?;
-    base.primary_key?;
-    let crate::rows::Source::Stored(table, _, None) = &base.handle else { return None };
-    if table.is_partitioned() { return None; }
-    analyzed.plan(resolver).ok()
 }

@@ -116,3 +116,23 @@ DEALLOCATE bound_read;
 RESET plan_cache_mode;
 DROP TABLE source_probe;
 DROP ROLE source_reader;
+
+-- The same SQL text changes from a primary key lookup to a secondary
+-- lookup and then a scan. Only the first table can reuse a point plan.
+CREATE TABLE literal_keys(k smallint PRIMARY KEY, v int);
+INSERT INTO literal_keys VALUES (1,11),(2,22);
+SELECT t.v FROM literal_keys t WHERE t.k=1;
+SELECT t.v FROM literal_keys t WHERE t.k=2;
+SELECT t.v FROM literal_keys t WHERE t.k=32768;
+DROP TABLE literal_keys;
+CREATE TABLE literal_keys(id int PRIMARY KEY, k int, v int);
+CREATE INDEX literal_secondary ON literal_keys(k);
+INSERT INTO literal_keys VALUES (1,2,33),(2,1,44);
+SELECT t.v FROM literal_keys t WHERE t.k=1;
+SELECT t.v FROM literal_keys t WHERE t.k=2;
+DROP TABLE literal_keys;
+CREATE TABLE literal_keys(k int, v int);
+INSERT INTO literal_keys VALUES (1,55),(2,66);
+SELECT t.v FROM literal_keys t WHERE t.k=1;
+SELECT t.v FROM literal_keys t WHERE t.k=2;
+DROP TABLE literal_keys;

@@ -930,7 +930,7 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
-        if parsed.precision_warnings().is_empty() && parsed.truncated_identifiers().next().is_none() {
+        if !parsed.has_notices() {
             metadata.parsed_parameters = u16::try_from(count).ok();
         }
         metadata.input = Some(Arc::new(self.literal_input()));
@@ -1082,7 +1082,7 @@ impl Session {
         if prepared.is_none() && matches!(&statement, Statement::Select { .. } | Statement::Write(_)) {
             parsed.check_parameters(0)?;
         }
-        let rewritten;
+        let mut rewritten = None;
         if let Statement::Select { query, .. } = &mut statement {
             rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
             if let Some(node) = &rewritten { query.node = node; }
@@ -1373,12 +1373,16 @@ impl Session {
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
             }
-            Statement::Select {
-                query,
-                explain: None,
-            } => self
-                .read(query, prepared, &mut emit)
-                .map_err(|err| parsed.locate(err)),
+            Statement::Select { query, explain: None } => {
+                // A text hit skips parsing. Never suppress repeated parser diagnostics.
+                if prepared.is_none() && rewritten.is_none() && !parsed.has_notices() {
+                    if let Some(literal) = plan_cache::Literal::parsed(query) {
+                        return self.execute_read(&mut emit, |access, cache| cache.literal(access, query, literal))
+                            .map_err(|err| parsed.locate(err));
+                    }
+                }
+                self.read(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
+            }
             Statement::Write(write) => {
                 self.mode_fixed = true;
                 let positioned = self.positioned_write(write.node)?;
