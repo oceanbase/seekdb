@@ -198,39 +198,6 @@ impl<'a> ColumnEvaluation<'a> {
         self.evaluate_on(expr, rows)
     }
 
-    /// Evaluate the remaining targets of one position in SQL order.
-    /// Independent guest columns have already completed on the whole batch.
-    pub fn evaluate_position(
-        &mut self,
-        position: usize,
-        expressions: impl Iterator<Item = (usize, &'a PhysicalExpr, bool)>,
-        mut emit: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let frame = self.single(position)?;
-        // A root can also be an operand in another target. Keep only
-        // those shared roots as accounted columns until their last reader
-        // finishes. Never accumulate a row of decoded result payloads.
-        let mut shared = Vec::new();
-        for (slot, expr, nested) in expressions {
-            if nested {
-                shared.push((slot, expr.result_type(), frame.evaluate(expr)?));
-            } else {
-                frame.context.functions.control.check()?;
-                let value = frame
-                    .compute(expr, &RowSet::All)?
-                    .read(expr.result_type(), 0)?;
-                emit(slot, value)?;
-            }
-        }
-        drop(frame);
-        for (slot, declaration, column) in shared {
-            let value = column.read(declaration, 0)?;
-            drop(column);
-            emit(slot, value)?;
-        }
-        Ok(())
-    }
-
     /// A parent target may already have completed a sibling's result.
     /// A value for a conditional subset must not stand for the full input.
     pub fn completed(&self, expr: &PhysicalExpr) -> Option<Vector> {

@@ -686,16 +686,6 @@ impl PhysicalExpr {
         self.kind.visit_children(|child| child.visit_input_types(visit));
     }
 
-    /// A repeated output alone can share its final vector. Only a nested
-    /// consumer requires the root to participate in expression memoization.
-    pub fn visit_nested_projection_slots(&self, visit: &mut impl FnMut(usize)) {
-        self.kind.visit_children(|child| {
-            if let Some(slot) = child.projection_slot() { visit(slot); }
-            child.visit_nested_projection_slots(visit);
-        });
-    }
-
-    /// Position in the batch projection memo, if shared by several expressions.
     pub fn projection_slot(&self) -> Option<usize> {
         self.projection_slot
     }

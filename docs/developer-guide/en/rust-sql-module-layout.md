@@ -77,6 +77,21 @@ remaining limit. A caller passes a positive row limit and a reusable
 A short batch can be followed by more rows. A return value of `false`
 signals the end of the stream.
 
+[Materialized join inputs](../../../rust/executor/src/operator/query/inner.rs)
+retain batches and their logical end positions. An equality index stores keys
+and row ordinals. A probe resolves the ordinal through the batch selection
+before reading a value. The buffer owner accounts for Arrow storage, and
+the join accounts for its directory and index. If a speculative table build
+runs out of space, the join can reopen the scan.
+
+[Ordered distinct](../../../rust/executor/src/operator/groups.rs) keeps the
+previous key and narrows the visible row set. Streaming `ROW_NUMBER` and
+`LAG` replace their result columns and forward the other vectors. Window
+frames that need random access can retain a partition. A
+[projection](../../../rust/executor/src/operator/query/project.rs) evaluates
+ordered targets in a single-position workspace. It releases temporary
+columns before advancing to the next selected position.
+
 [Delivery order](../../../rust/executor/src/operator/order.rs) depends on
 observable effects, fallible operations and the consumer. For example, an
 index probe must let a projection advance a sequence for the current match

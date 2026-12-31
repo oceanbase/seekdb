@@ -27,7 +27,6 @@ pub(super) struct Project {
     independent: bool,
     expanding: bool,
     aliases: Vec<Option<usize>>,
-    nested: Vec<bool>,
     completed: Vec<Option<Vector>>,
     ordered_bytes: usize,
 }
@@ -40,7 +39,6 @@ impl Project {
             independent: false,
             expanding: false,
             aliases: Vec::new(),
-            nested: Vec::new(),
             completed: Vec::new(),
             ordered_bytes: 0,
         });
@@ -61,16 +59,6 @@ impl Project {
         };
 
         state.expanding = computations().any(|expr| !expr.calls_wasm() && expr.produces_payload());
-        let mut nested = std::collections::HashSet::new();
-        if (!state.independent || state.expanding)
-            && computations().any(|expr| expr.projection_slot().is_some())
-        {
-            for expr in computations().filter(|expr| !state.independent || !expr.calls_wasm()) {
-                expr.visit_nested_projection_slots(&mut |slot| {
-                    nested.insert(slot);
-                });
-            }
-        }
         let mut owners = std::collections::HashMap::new();
         for (slot, item) in items.iter().enumerate() {
             // Only identical immutable roots with the same declaration
@@ -87,10 +75,6 @@ impl Project {
                 _ => None,
             };
             state.aliases.push(alias);
-            state
-                .nested
-                .push(matches!(item, ProjectionItem::Compute {expr, ..}
-                if expr.projection_slot().is_some_and(|key| nested.contains(&key))));
         }
         state
     }
@@ -165,8 +149,8 @@ impl Project {
             return Ok(());
         }
 
-        let mut batch = workspace.batch(input, params, eval, cache)?;
         if self.independent && self.completed.is_empty() {
+            let batch = workspace.batch(input, params, eval, cache)?;
             // Complete eligible guest calls on the original domain, including
             // any SQL roots that they evaluated for the same selected rows.
             for (slot, item) in items.iter().enumerate() {
@@ -224,9 +208,6 @@ impl Project {
                         }
                     }
                 }
-                // Drop the full-domain scratch before starting any row.
-                drop(batch);
-                batch = workspace.batch(input, params, eval, cache)?;
             }
         }
         let pending = |slot: usize| {
@@ -242,31 +223,46 @@ impl Project {
                 _ => Ok(None),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let roots: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, item)| match item {
+                ProjectionItem::Compute { expr, result_type } if pending(slot) => {
+                    Some((slot, expr.as_ref(), result_type))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut shared = Vec::new();
         let mut count = 0;
         for index in rows.iter(physical_len).take(max) {
             eval.check_iteration(index)?;
-            let roots = items
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, item)| match item {
-                    ProjectionItem::Compute { expr, .. } if pending(slot) => {
-                        Some((slot, expr.as_ref(), self.nested[slot]))
-                    }
-                    _ => None,
-                });
-            batch.evaluate_position(index, roots, |slot, value| {
-                let ProjectionItem::Compute { expr, result_type } = &items[slot] else {
-                    return Err(Error::InvalidProgram);
-                };
-                if expr.result_type() != result_type {
-                    validate_projection_result(&value, expr.result_type(), result_type)?;
+            let mut emit = |slot: usize, source, target, value| -> Result<(), Error> {
+                if source != target {
+                    validate_projection_result(&value, source, target)?;
                 }
                 writers[slot]
                     .as_mut()
                     .ok_or(Error::InvalidProgram)?
                     .append_at(index, &value)?;
                 Ok(())
-            })?;
+            };
+            // Complete effects in target order. Release an unshared root
+            // immediately and drop shared operands before copying results.
+            let frame = workspace.position(input, index, params, eval, cache)?;
+            for &(slot, expr, target) in &roots {
+                if expr.projection_slot().is_some() {
+                    shared.push((slot, expr.result_type(), target, frame.evaluate(expr)?));
+                } else {
+                    emit(slot, expr.result_type(), target, frame.value(expr)?)?;
+                }
+            }
+            drop(frame);
+            for (slot, source, target, vector) in shared.drain(..) {
+                let value = vector.read(source, 0)?;
+                drop(vector);
+                emit(slot, source, target, value)?;
+            }
             count += 1;
             if writers
                 .iter()

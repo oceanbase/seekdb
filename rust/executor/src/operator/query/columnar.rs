@@ -502,51 +502,41 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 let mut columns = Columns::new(layout, cache, max);
                 loop {
                     ctx.control.check()?;
-                    if let Some((expansion, _)) = active {
-                        if let Some(row) =
-                            expansion.advance(targets, params, eval.at(columns.count, cache))?
-                        {
-                            let forwarded = targets
-                                .iter()
-                                .zip(&row)
-                                .filter(|(expr, _)| expr.input_slot().is_some())
-                                .map(|(_, value)| value.retained_payload_bytes())
-                                .sum();
-                            if !columns.append_set(row, forwarded, ctx.memory)? {
-                                break;
-                            }
-                            continue;
-                        }
-                        *active = None;
-                    }
-                    // Expansion may produce arbitrary numbers of values.
-                    // Fetch the next input only after the last set is exhausted.
-                    if child.next(plan, ctx, measurements, stream, NonZeroUsize::MIN, input)?
+                    if active.is_none() && child.next(plan, ctx, measurements, stream, NonZeroUsize::MIN, input)?
                         == PullResult::End
                     {
                         break;
                     }
-                    let position = input
-                        .rows()
-                        .position(0, input.physical_len())
-                        .ok_or(Error::MissingInput)?;
-                    let mut row = Vec::new();
-                    input
-                        .row(&plan.output, position, &mut row)
-                        .map_err(Error::from)?;
-                    input.clear();
-                    let mut charge = ctx.memory.reserve();
-                    charge.grow(row_bytes(&row))?;
-                    *active = Some((
-                        project_set::Expansion::new(
-                            row,
-                            targets,
-                            params,
-                            eval.at(position, cache),
-                            ctx.memory,
-                        )?,
-                        charge,
-                    ));
+                    let position = input.rows().position(0, input.physical_len()).ok_or(Error::MissingInput)?;
+                    let read = |slot: physical_expr::InputSlot, _: &sql_types::SqlType| {
+                        Ok(input.value(&plan.output, position, slot.0)?)
+                    };
+                    if active.is_none() {
+                        let context = eval.at(position, cache);
+                        let evaluation = physical_expr::ColumnEvaluation::borrowed(&read, params, context);
+                        let expansion = project_set::Expansion::new(&evaluation, targets, context, ctx.memory)?;
+                        let mut charge = ctx.memory.reserve();
+                        charge.grow(input.retained_metadata_bytes())?;
+                        *active = Some((expansion, charge));
+                    }
+                    let (expansion, _) = active.as_mut().ok_or(Error::InvalidProgram)?;
+                    let evaluation = physical_expr::ColumnEvaluation::borrowed(&read, params, eval.at(columns.count, cache));
+                    if let Some(row) = expansion.advance(&evaluation, targets)? {
+                        let forwarded = targets
+                            .iter()
+                            .zip(&row)
+                            .filter(|(expr, _)| expr.input_slot().is_some())
+                            .map(|(_, value)| value.retained_payload_bytes())
+                            .sum();
+                        if !columns.append_set(row, forwarded, ctx.memory)? {
+                            break;
+                        }
+                    } else {
+                        // A suspended expansion still owns its one input.
+                        *active = None;
+                        drop(evaluation);
+                        input.clear();
+                    }
                 }
                 columns.finish(output).map_err(E::from)
             }

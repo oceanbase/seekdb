@@ -21,3 +21,13 @@ CREATE FUNCTION shared_one() RETURNS SETOF text LANGUAGE SQL AS
   $$ SELECT repeat('x',25165824) FROM generate_series(1,1) $$;
 SELECT octet_length(v) + generate_series(1,1) AS size FROM shared_one() AS f(v);
 DROP FUNCTION shared_one();
+create sequence effect_order_seq;
+CREATE TABLE effect_ids (id int primary key, payload text);
+INSERT INTO effect_ids VALUES(1,'first'),(2,'skip'),(3,'last');
+SELECT id, generate_series(1,2) AS n, nextval('effect_order_seq') AS first_effect, nextval('effect_order_seq') AS second_effect, payload
+FROM effect_ids WHERE id <> 2;
+SELECT currval('effect_order_seq') AS final_value;
+SELECT id, nextval('effect_order_seq') AS l, nextval('effect_order_seq') AS r, repeat(payload,2) AS a, repeat(payload,2) AS b, length(repeat(payload, 2)) AS width
+FROM effect_ids WHERE id <> 2;
+DROP TABLE effect_ids;
+DROP SEQUENCE effect_order_seq;

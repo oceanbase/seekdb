@@ -19,7 +19,6 @@ use values::ScalarValue;
 /// Each input row owns one cursor per set-valued target. A short set supplies
 /// NULL until the longest one ends. An empty group produces no output rows.
 pub(super) struct Expansion {
-    input: Vec<ScalarValue>,
     sets: Vec<SetTarget>,
 }
 
@@ -31,13 +30,11 @@ struct SetTarget {
 
 impl Expansion {
     pub(super) fn new(
-        input: Vec<ScalarValue>,
+        evaluation: &ColumnEvaluation<'_>,
         targets: &[Arc<PhysicalExpr>],
-        params: &[ScalarValue],
         eval: EvalContext<'_>,
         memory: &super::MemoryBudget,
     ) -> Result<Self, Error> {
-        let evaluation = ColumnEvaluation::values(&input, params, eval);
         let mut sets = Vec::new();
         for (slot, expr) in targets.iter().enumerate() {
             if expr.returns_set() {
@@ -60,15 +57,13 @@ impl Expansion {
                 sets.push(SetTarget { slot, rows, fields });
             }
         }
-        drop(evaluation);
-        Ok(Self { input, sets })
+        Ok(Self { sets })
     }
 
     pub(super) fn advance(
         &mut self,
+        evaluation: &ColumnEvaluation<'_>,
         targets: &[Arc<PhysicalExpr>],
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
     ) -> Result<Option<Vec<ScalarValue>>, Error> {
         let mut row = vec![ScalarValue::NULL; targets.len()];
         let mut produced = false;
@@ -87,7 +82,6 @@ impl Expansion {
         // PostgreSQL evaluates scalar targets on every expansion attempt,
         // including the call that discovers that all sets are exhausted.
         if self.sets.len() < targets.len() {
-            let evaluation = ColumnEvaluation::values(&self.input, params, eval);
             for (slot, expr) in targets.iter().enumerate() {
                 if !expr.returns_set() {
                     row[slot] = evaluation.value(expr)?;
