@@ -32,6 +32,27 @@ enum Members {
     Trigram(&'static [(&'static str, Oid)]),
 }
 
+impl Members {
+    fn functions(self) -> &'static [(&'static str, Oid)] {
+        match self {
+            Self::Functions(functions) | Self::Trigram(functions) => functions,
+        }
+    }
+}
+
+// The dependency identifies the member even after RENAME or SET SCHEMA.
+// Check only the signature, not attributes that ALTER FUNCTION can change.
+fn matches_signature(proc: &Proc, kernel: Oid) -> bool {
+    sql_types::postgres::routines::routine(kernel).is_some_and(|expected| {
+        proc.prokind == expected.kind
+            && proc.proargtypes == argument_vector(expected.args)
+            && proc.pronargs == expected.args.len() as i64
+            && proc.provariadic == expected.variadic
+            && proc.prorettype == expected.result
+            && proc.proretset == i64::from(expected.returns_set())
+    })
+}
+
 pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
     NativeExtension {
         name: "pgcrypto",
@@ -154,8 +175,7 @@ impl CatalogEdit<'_> {
     }
 
     fn install_functions(&self, module: &NativeExtension, oid: Oid, schema: &str) -> Result<(), Error> {
-        let (Members::Functions(functions) | Members::Trigram(functions)) = module.members;
-        for &(table, function) in functions {
+        for &(table, function) in module.members.functions() {
             self.stage_function(TableName { schema, table }, exported_function(function)?, Some(oid))?;
         }
         Ok(())
@@ -222,7 +242,7 @@ impl Reader<'_> {
             }) {
                 return Err(Error::InvalidCatalog);
             }
-            let mut functions = 0;
+            let mut pending = members.map(|m| m.functions().to_vec());
             let mut class = None;
             let mut family = None;
             for dep in self.incoming(group)? {
@@ -236,10 +256,15 @@ impl Reader<'_> {
                 let id = edge.dependent.object_id;
                 match (members, edge.dependent.class_id) {
                     (_, ty) if ty == Proc::DEF.oid => {
-                        if !self.require::<Proc>(id)?.user_defined() {
+                        let proc = self.require::<Proc>(id)?;
+                        if !proc.user_defined() {
                             return Err(Error::InvalidCatalog);
                         }
-                        functions += 1;
+                        if let Some(functions) = &mut pending {
+                            let pos = functions.iter().position(|&(_, oid)| matches_signature(&proc, oid))
+                                .ok_or(Error::InvalidCatalog)?;
+                            functions.swap_remove(pos);
+                        }
                     }
                     (Some(Members::Trigram(_)), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
@@ -250,24 +275,22 @@ impl Reader<'_> {
                     _ => return Err(Error::InvalidCatalog),
                 }
             }
-            match members {
-                None => {}
-                Some(Members::Functions(declared)) if functions == declared.len() => {}
-                Some(Members::Trigram(declared)) if functions == declared.len() => {
-                    let class = class.ok_or(Error::InvalidCatalog)?;
-                    let family = family.ok_or(Error::InvalidCatalog)?;
-                    if !class.is_trigram()
-                        || family.oid != class.opcfamily
-                        || family.opfname != class.opcname
-                        || family.opfnamespace != row.extnamespace
-                        || class.opcnamespace != row.extnamespace
-                        || class.opcowner != row.extowner
-                        || family.opfowner != row.extowner
-                    {
-                        return Err(Error::InvalidCatalog);
-                    }
+            if pending.is_some_and(|functions| !functions.is_empty()) {
+                return Err(Error::InvalidCatalog);
+            }
+            if let Some(Members::Trigram(_)) = members {
+                let class = class.ok_or(Error::InvalidCatalog)?;
+                let family = family.ok_or(Error::InvalidCatalog)?;
+                if !class.is_trigram()
+                    || family.oid != class.opcfamily
+                    || family.opfname != class.opcname
+                    || family.opfnamespace != row.extnamespace
+                    || class.opcnamespace != row.extnamespace
+                    || class.opcowner != row.extowner
+                    || family.opfowner != row.extowner
+                {
+                    return Err(Error::InvalidCatalog);
                 }
-                _ => return Err(Error::InvalidCatalog),
             }
         }
         Ok(())
