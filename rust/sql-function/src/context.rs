@@ -44,10 +44,6 @@ pub struct FunctionState {
 pub trait ExecutionServices {
     fn function_state(&self) -> Option<&FunctionState> { None }
 
-    /// Reserve optional state until this execution ends. Refusal must
-    /// leave the ordinary uncached operation available.
-    fn reserve_function_memory(&self, _bytes: usize, _limit: usize) -> bool { false }
-
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(

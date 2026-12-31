@@ -27,9 +27,8 @@ fn complexity() -> Diagnostic {
     invalid("regular expression is too complex")
 }
 
-// fancy-regex reports no aggregate heap size. Limit each delegated
-// automaton and the backtracking program when preparing for reuse. A
-// pattern outside these limits still has its normal SQL execution path.
+// These limits apply only to reuse within one execution. Patterns outside
+// them still use the ordinary SQL matching path.
 const MAX_PATTERNS: usize = 8;
 const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const MAX_INSTRUCTIONS: usize = 8192;
@@ -60,11 +59,7 @@ pub(super) fn matches(
     }
     let Ok(pattern) = Pattern::build(source, flags, true) else { return uncached() };
     let matched = pattern.is_match(input).map_err(report)?;
-    let programs = 1 + pattern.alternatives.len() + usize::from(pattern.candidate.is_some());
-    let bytes = size_of::<CachedPattern>() + source.len() + programs * (PROGRAM_BYTES + DFA_BYTES);
-    if context.services.reserve_function_memory(bytes, context.control.memory_budget_bytes()) {
-        state.patterns.borrow_mut().push(CachedPattern { source: source.into(), insensitive, pattern });
-    }
+    state.patterns.borrow_mut().push(CachedPattern { source: source.into(), insensitive, pattern });
     Ok(matched)
 }
 
