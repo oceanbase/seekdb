@@ -73,6 +73,7 @@ pub struct RowStore {
     engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
+    login_slots: std::sync::Arc<::catalog::LoginSlots>,
     backends: std::sync::Arc<system_view::Backends>,
     active_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,

@@ -35,7 +35,7 @@ impl Role {
             rolcanlogin: options.login.unwrap_or(false).into(),
             rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
-            rolconnlimit: -1,
+            rolconnlimit: options.connection_limit.unwrap_or(-1).into(),
             rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
@@ -132,6 +132,8 @@ pub struct RoleOptions {
     pub createrole: Option<bool>,
     pub createdb: Option<bool>,
     pub bypassrls: Option<bool>,
+    /// At least -1, which means unlimited.
+    pub connection_limit: Option<i32>,
     /// None leaves the verifier unchanged, Some(None) clears it.
     pub password: Option<Option<String>>,
 }
@@ -217,13 +219,14 @@ impl ClusterEdit<'_> {
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
             options.createrole, options.bypassrls];
+        let administrative = options.connection_limit.is_some() || attributes.iter().any(Option::is_some);
         // Never turn password authentication back into passwordless local access.
         let root_password_change = before.oid == SUPERUSER && superuser
-            && attributes.iter().all(Option::is_none) && matches!(options.password, Some(Some(_)));
+            && !administrative && matches!(options.password, Some(Some(_)));
         if before.oid < Oid(FIRST) && !root_password_change {
             return Err(Error::PermissionDenied("alter role"));
         }
-        if attributes.iter().any(Option::is_some) {
+        if administrative {
             w.read.check_role_admin(actor, &before, "alter")?;
             w.read.check_role_attributes(actor, &options, false)?;
         }
@@ -248,6 +251,9 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.bypassrls {
             after.rolbypassrls = value.into();
+        }
+        if let Some(limit) = options.connection_limit {
+            after.rolconnlimit = limit.into();
         }
         if before != after {
             // ALTER updates pg_authid, without excluding dependency publishers

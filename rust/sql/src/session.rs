@@ -309,6 +309,8 @@ pub struct Session {
     routine_stack: RefCell<Vec<RoutineLocation>>,
     state: sql_session::SessionState,
     instance: RowStore,
+    // Held for the authenticated role, whatever SET ROLE or SET SESSION AUTHORIZATION selects.
+    login_slot: Option<catalog::LoginSlot>,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
@@ -419,6 +421,7 @@ impl Session {
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
+            login_slot: None,
             disconnected: Arc::new(disconnected),
             client_id,
             state: sql_session::SessionState::new(client_id),
@@ -539,12 +542,16 @@ impl Session {
             };
             let engine = self.instance.engine();
             let snapshot = engine.snapshot(None)?;
+            let mut slot = None;
             if let Some(LoginRole(login)) = login {
                 // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication").into());
-                }
+                let current = ClusterCatalog.login_role(&snapshot, &login.name)?
+                    .filter(|role| login.same_account(role))
+                    .ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                        "login role changed during authentication"))?;
+                slot = Some(self.instance.login_slots.reserve(&current).ok_or_else(||
+                    sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_CONNECTIONS,
+                        format!(r#"too many connections for role "{}""#, current.name)))?);
                 self.settings.set_login(login.id, login.name.clone(), login.superuser);
             }
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
@@ -563,6 +570,7 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
+            self.login_slot = slot;
             self.publish_backend();
         }
         Ok(())

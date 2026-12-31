@@ -1,10 +1,6 @@
 --disable_query_log
 CREATE ROLE db_builder CREATEDB CREATEROLE BYPASSRLS NOLOGIN;
 --error 0A000
-CREATE ROLE forbidden CONNECTION LIMIT 1;
---error 0A000
-ALTER ROLE db_builder CONNECTION LIMIT 1;
---error 0A000
 ALTER DATABASE test CONNECTION LIMIT 1;
 --error 0A000
 CREATE ROLE forbidden REPLICATION;
@@ -57,3 +53,80 @@ RESET ROLE;
 --disconnect newdb
 DROP DATABASE attr_db;
 DROP ROLE db_member, db_builder;
+
+-- CONNECTION LIMIT is an ordinary role attribute.
+CREATE ROLE limited LOGIN PASSWORD 'limited' CONNECTION LIMIT 1;
+CREATE USER peer PASSWORD 'peer' CONNECTION LIMIT 2147483647;
+CREATE ROLE limit_admin CREATEROLE;
+CREATE ROLE unlimited;
+--error 22023
+CREATE ROLE forbidden CONNECTION LIMIT -2;
+--error 22023
+ALTER ROLE limited CONNECTION LIMIT -2;
+--error 42601
+ALTER ROLE limited CONNECTION LIMIT 2147483648;
+BEGIN;
+ALTER ROLE limited CONNECTION LIMIT 5;
+SELECT rolconnlimit FROM pg_roles WHERE rolname = 'limited';
+ROLLBACK;
+SELECT rolname, rolconnlimit FROM pg_roles
+WHERE rolname IN ('limited', 'peer', 'unlimited') ORDER BY rolname;
+
+-- Changing a limit takes CREATEROLE and ADMIN OPTION, even for one's own role.
+SET SESSION AUTHORIZATION limited;
+--error 42501
+ALTER ROLE limited CONNECTION LIMIT -1;
+SET SESSION AUTHORIZATION limit_admin;
+--error 42501
+ALTER ROLE limited CONNECTION LIMIT -1;
+CREATE ROLE managed CONNECTION LIMIT 3;
+ALTER USER managed WITH CONNECTION LIMIT 4;
+RESET SESSION AUTHORIZATION;
+SELECT rolconnlimit FROM pg_authid WHERE rolname = 'managed';
+
+-- Only the login role holds a connection. Assuming another role does not.
+SET SESSION AUTHORIZATION limited;
+--connect (holder,,limited,limited)
+SELECT session_user;
+--error 53300
+--connect (excess,,limited,limited)
+--error 28P01
+--connect (excess,,limited,wrong)
+--connect (other,,peer,peer)
+SELECT session_user;
+--switch default
+RESET SESSION AUTHORIZATION;
+
+-- Lowering the limit keeps live sessions. Renaming the role keeps their count.
+ALTER ROLE limited CONNECTION LIMIT 0;
+--switch holder
+SELECT session_user;
+--switch default
+ALTER ROLE limited RENAME TO renamed;
+ALTER ROLE renamed CONNECTION LIMIT 1;
+--error 53300
+--connect (excess,,renamed,limited)
+ALTER ROLE renamed SUPERUSER;
+--connect (exempt,,renamed,limited)
+SELECT session_user;
+--switch default
+ALTER ROLE renamed NOSUPERUSER CONNECTION LIMIT 2;
+--error 53300
+--connect (excess,,renamed,limited)
+
+-- A new role with the old name does not inherit the sessions of the dropped one.
+DROP ROLE renamed;
+CREATE ROLE renamed LOGIN PASSWORD 'again' CONNECTION LIMIT 1;
+--connect (again,,renamed,again)
+SELECT session_user;
+--switch default
+--kill
+--start
+SELECT rolconnlimit FROM pg_roles WHERE rolname = 'renamed';
+--connect (again,,renamed,again)
+SELECT session_user;
+--error 53300
+--connect (excess,,renamed,again)
+--switch default
+--disconnect again
+DROP ROLE managed, limit_admin, unlimited, peer, renamed;

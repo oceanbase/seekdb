@@ -15,3 +15,25 @@ db_member	db_builder	NO
 db_builder	pg_database_owner	NO
 member	admin
 t	f
+rolconnlimit
+5
+rolname	rolconnlimit
+limited	1
+peer	2147483647
+unlimited	-1
+rolconnlimit
+4
+session_user
+limited
+session_user
+peer
+session_user
+limited
+session_user
+renamed
+session_user
+renamed
+rolconnlimit
+1
+session_user
+renamed

@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PGconn, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -231,14 +232,121 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def login_around_challenge(port, user, password, change):
+    # The first reply offers SCRAM. The second carries a challenge bound to the role.
+    client = PGconn.connect_start(f"host=127.0.0.1 port={port} user={user} password={password} dbname=test "
+                                  "sslmode=disable gssencmode=disable".encode())
+    replies, status = 0, PollingStatus.WRITING
+    while status not in (PollingStatus.OK, PollingStatus.FAILED):
+        reading = status == PollingStatus.READING
+        waiting = [client.socket]
+        assert any(select.select(waiting if reading else [], [] if reading else waiting, [], 30))
+        replies += reading
+        if reading and replies == 2:
+            change()
+        status = client.connect_poll()
+    assert replies >= 2
+    error = client.error_message.decode()
+    client.finish()
+    return error
+
+
+def check_connection_limit(admin, login):
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE pooled LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+
+    def attempt(secret=password, **startup):
+        try:
+            return login("pooled", secret, **startup)
+        except psycopg.OperationalError as error:
+            if 'FATAL:  too many connections for role "pooled"' not in str(error):
+                raise
+            return None
+
+    def acquire(**startup):
+        # The server may read a disconnect after it accepts the next client.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if client := attempt(**startup):
+                return client
+            time.sleep(0.02)
+        raise AssertionError("a closed session kept its connection slot")
+
+    def fails(message, connect_role=acquire, **arguments):
+        try:
+            client = connect_role(**arguments)
+        except psycopg.OperationalError as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(f"expected {message!r}, got {client}")
+
+    # Uncommitted changes do not apply. Committed ones apply to the next login only.
+    with closing(acquire()) as first:
+        assert attempt() is None
+        # Do not disclose the limit to a client that cannot authenticate.
+        fails("authentication failed", attempt, secret="wrong-password")
+        admin.execute("BEGIN")
+        admin.execute("ALTER ROLE pooled CONNECTION LIMIT 2")
+        assert attempt() is None
+        admin.execute("COMMIT")
+        with closing(acquire()):
+            assert attempt() is None
+            # A login already exchanging its password meets the current limit.
+            for limit, expected in ((3, ""), (2, "too many connections")):
+                error = login_around_challenge(admin.info.port, "pooled", password,
+                                               lambda: admin.execute(f"ALTER ROLE pooled CONNECTION LIMIT {limit}"))
+                assert expected in error if expected else not error, error
+            admin.execute("ALTER ROLE pooled CONNECTION LIMIT -1")
+            with closing(acquire()), closing(acquire()):
+                admin.execute("ALTER ROLE pooled CONNECTION LIMIT 0")
+                assert attempt() is None
+                assert first.execute("SELECT 1").fetchone() == (1,)
+    admin.execute("ALTER ROLE pooled CONNECTION LIMIT 1")
+
+    # Every failed login and broken session gives back the only slot.
+    fails("authentication failed", attempt, secret="wrong-password")
+    fails("unknown_option", options="-c unknown_option=1")
+    admin.execute("REVOKE CONNECT ON DATABASE test FROM PUBLIC")
+    fails("permission denied")
+    admin.execute("GRANT CONNECT ON DATABASE test TO PUBLIC")
+    with closing(acquire()) as client:
+        client.execute("SET idle_in_transaction_session_timeout = '100ms'")
+        client.execute("BEGIN")
+        expect_idle_timeout(client, code=b"25P03")
+    with closing(acquire()) as client:
+        client.pgconn.send_query(b"SELECT pg_sleep(60)")
+        with socket.fromfd(client.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+            fd.shutdown(socket.SHUT_RDWR)
+    acquire().close()
+    admin.execute("DROP ROLE pooled")
+
+    # Keep the winners connected until every rival has its answer. A new role
+    # starts without the previous round's closing sessions.
+    start = Barrier(8)
+
+    def race(_):
+        start.wait(timeout=30)
+        return attempt()
+
+    with ThreadPoolExecutor(max_workers=start.parties) as pool:
+        for _ in range(20):
+            admin.execute(f"CREATE ROLE pooled LOGIN CONNECTION LIMIT 3 PASSWORD '{password}'")
+            with ExitStack() as held:
+                winners = [held.enter_context(closing(c)) for c in pool.map(race, range(start.parties)) if c]
+                assert len(winners) == 3, len(winners)
+            with closing(acquire()), closing(acquire()), closing(acquire()):
+                assert attempt() is None
+            admin.execute("DROP ROLE pooled")
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
     bootstrap, root, first, second = (secrets.token_hex(16) for _ in range(4))
 
-    def fresh(port, password, user="app_login"):
-        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
-                               dbname="test", sslmode="disable", autocommit=True, connect_timeout=3)
+    def fresh(port, password, user="app_login", **startup):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password, dbname="test",
+                               sslmode="disable", autocommit=True, connect_timeout=3, **startup)
 
     def rejected(port, password, user="app_login"):
         try:
@@ -254,6 +362,7 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_connection_limit(admin, lambda user, password, **startup: fresh(port, password, user, **startup))
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
