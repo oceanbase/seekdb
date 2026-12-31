@@ -23,4 +23,12 @@ UPDATE field_docs SET doc='{"x":0,"y":7}' WHERE id=1;
 SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
 ROLLBACK;
 SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+-- f45271 and f6756 are the two inclusive fingerprint bounds.
+-- f24582 collides with id. Its posting still needs a heap recheck.
+INSERT INTO field_docs VALUES
+ (15,'{"f45271":19}'), (16,'{"f6756":19}'),
+ (17,'{"id":0,"f24582":19}'), (18,'{"id":19,"f24582":0}');
+SELECT id FROM field_docs WHERE doc @@ '$.* == 19' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '{"id":19}' ORDER BY id;
 DROP TABLE field_docs;
