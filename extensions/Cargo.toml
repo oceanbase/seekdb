@@ -1,3 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["math"]
+members = ["abi","sdk","math"]
+
+[profile.release]
+panic = "abort"

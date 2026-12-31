@@ -1,4 +1,4 @@
-comment = 'Wasm scalar math functions'
+comment = 'Native scalar math functions'
 default_version = '1.0'
 module_pathname = '$libdir/math'
 relocatable = true

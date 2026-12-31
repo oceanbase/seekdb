@@ -130,7 +130,7 @@ pub enum FunctionBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         insert: Option<Box<AtomicInsert>>,
     },
-    Wasm { result: Oid, library: String, digest: [u8; 32] },
+    Extension { result: Oid, abi: u32, library: String, digest: [u8; 32] },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block {
         result: Oid,
@@ -206,7 +206,7 @@ impl FunctionBody {
             Self::Window {implementation,..} => sql_types::postgres::routines::routine(*implementation)
                 .map(|r|r.result.sql_type()),
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Wasm { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Extension { result, .. } => result.as_builtin().map(Oid::sql_type),
             Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }
@@ -450,7 +450,7 @@ impl crate::Expr {
     pub fn requires_session_routine(&self) -> bool {
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
-                FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
+                FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Extension { .. } => return true,
                 FunctionBody::Expression(body) if body.requires_session_routine() => return true,
                 _ => {}
             }

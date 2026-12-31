@@ -8,7 +8,7 @@ publish = false
 base64 = { workspace = true }
 ring = "0.17"
 stringprep = "0.1"
-wasm-runtime = { workspace = true }
+native-runtime = { workspace = true }
 pg_interval = { workspace = true }
 json = { workspace = true }
 sql-spi = { workspace = true }

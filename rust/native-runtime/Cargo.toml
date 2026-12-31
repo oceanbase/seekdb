@@ -1,0 +1,13 @@
+[package]
+name = "native-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+plugin-abi = { path = "../../extensions/abi" }
+sha2 = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+libloading = "0.9.1"

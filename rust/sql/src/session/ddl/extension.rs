@@ -105,7 +105,7 @@ impl Session {
         if !self.execution_settings().superuser() {
             return Err(Diagnostic::error(
                 SqlState::INSUFFICIENT_PRIVILEGE,
-                "extension installation and WASM binding require superuser",
+                "installing extensions and binding extension functions require superuser",
             )
             .into());
         }

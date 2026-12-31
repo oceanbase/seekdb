@@ -98,6 +98,12 @@ impl ProjectionExt for Projection {
         &self, mut rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
         workspace: &ExpressionWorkspace,
     ) -> Result<Vec<Vec<ScalarValue>>, Error> {
+        if rows.len() > 1 {
+            if let (Projection::Expressions { items, .. }, Some(slot)) = (self, self.extension_batch_slot()) {
+                project_extension(items, slot, &mut rows, eval)?;
+                return Ok(rows);
+            }
+        }
         let prefix = self.prefix_width();
         for (index, row) in rows.iter_mut().enumerate() {
             eval.check_iteration(index)?;
@@ -114,6 +120,21 @@ impl ProjectionExt for Projection {
     }
 }
 
+fn projection_row<'v>(
+    items: &[ProjectionItem],
+    get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+) -> Result<Vec<ScalarValue>, Error> {
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        result.push(match item {
+            ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
+            ProjectionItem::Constant(value) => value.clone(),
+            ProjectionItem::Compute { .. } => ScalarValue::NULL,
+        });
+    }
+    Ok(result)
+}
+
 pub(super) fn project_slots<'v>(
     projection: &Projection,
     get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
@@ -125,14 +146,7 @@ pub(super) fn project_slots<'v>(
         Projection::Prefix(width) => return (0..*width).map(|i| get(i).cloned()).collect(),
         Projection::Expressions { items, .. } => items,
     };
-    let mut result = Vec::with_capacity(items.len());
-    for item in items {
-        result.push(match item {
-            ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
-            ProjectionItem::Constant(value) => value.clone(),
-            ProjectionItem::Compute { .. } => ScalarValue::NULL,
-        });
-    }
+    let mut result = projection_row(items, &get)?;
     workspace.evaluate_projection_with_values_into(
         items.iter().filter_map(|item| match item {
             ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
@@ -171,4 +185,63 @@ pub(super) fn filter(
     }
     rows.truncate(selected);
     Ok(rows)
+}
+
+fn project_extension(
+    items: &[ProjectionItem],
+    slot: usize,
+    rows: &mut [Vec<ScalarValue>],
+    eval: EvalContext<'_>,
+) -> Result<(), Error> {
+    use sql_types::postgres::routines::SessionFunction;
+    let ProjectionItem::Compute { expr, result_type } = &items[slot] else {
+        return Err(Error::InvalidProgram);
+    };
+    let PhysicalExprKind::SessionCall {
+        function: SessionFunction::Extension(oid), arguments, ..
+    } = expr.kind() else { return Err(Error::InvalidProgram) };
+
+    const BATCH: usize = 256;
+    let capacity = rows.len().min(BATCH);
+    let mut columns = Vec::from_iter(arguments.iter().map(|_| Vec::with_capacity(capacity)));
+    let mut positions = Vec::with_capacity(capacity);
+    let mut values = Vec::with_capacity(capacity);
+    for chunk in rows.chunks_mut(BATCH) {
+        positions.clear();
+        for col in &mut columns { col.clear(); }
+        for (i, row) in chunk.iter().enumerate() {
+            eval.check_iteration(i)?;
+            let mut valid = true;
+            for (arg, column) in arguments.iter().zip(&mut columns) {
+                let value = match arg.kind() {
+                    PhysicalExprKind::Input(input) => row.get(input.0).ok_or(Error::MissingInput)?,
+                    PhysicalExprKind::Constant(value) => value,
+                    _ => return Err(Error::InvalidProgram),
+                };
+                let Some(value) = value.as_float()? else {
+                    valid = false;
+                    break;
+                };
+                column.push(value);
+            }
+            if valid {
+                positions.push(i);
+            } else {
+                for col in &mut columns { col.truncate(positions.len()); }
+            }
+        }
+        values.resize(chunk.len(), ScalarValue::NULL);
+        if !positions.is_empty() {
+            let inputs = columns.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            eval.functions.services.extension_batch(*oid, &inputs, &positions, &mut values)?;
+            eval.check_iteration(0)?;
+        }
+        for (row, value) in chunk.iter_mut().zip(values.drain(..)) {
+            validate_projection_result(&value, expr.result_type(), result_type)?;
+            let mut result = projection_row(items, |i| row.get(i).ok_or(Error::MissingInput))?;
+            result[slot] = value;
+            *row = result;
+        }
+    }
+    Ok(())
 }

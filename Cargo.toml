@@ -53,11 +53,11 @@ members = [
     "rust/variable-types",
     "rust/vector-kernels",
     "rust/wal",
-    "rust/wasm-runtime",
+    "rust/native-runtime",
     "rust/xml-parser",
 ]
 default-members = ["rust/server"]
-exclude = ["rust/legacy"]
+exclude = ["rust/legacy", "extensions"]
 
 [workspace.dependencies]
 base64 = "0.22.1"
@@ -124,7 +124,7 @@ values = { path = "rust/values" }
 variable-types = { path = "rust/variable-types" }
 variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }
-wasm-runtime = { path = "rust/wasm-runtime" }
+native-runtime = { path = "rust/native-runtime" }
 xml-parser = { path = "rust/xml-parser" }
 
 [profile.release]

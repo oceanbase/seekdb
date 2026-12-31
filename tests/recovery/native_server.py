@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import struct
@@ -43,9 +44,11 @@ def server_command(binary, directory):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=()):
+def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=(), extra_env=None):
     command = [*server_command(binary, directory), *options]
     environment = os.environ.copy()
+    if extra_env:
+        environment.update(extra_env)
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
@@ -2622,12 +2625,87 @@ def run_concurrent_clients(binary, work):
             assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
+def run_native_extension(binary, work, library):
+    """Use an independently built math package, including after crash recovery."""
+    package = work / "plugins" / "math"
+    package.mkdir(parents=True)
+    source = Path(__file__).resolve().parents[2] / "extensions" / "math"
+    for name in ("math.control", "math--1.0.sql"):
+        shutil.copy(source / name, package)
+    image = package / "libmath.so"
+    shutil.copy(library, image)
+    directory = work / "native-udf"
+    log = work / "native-udf.log"
+    env = {"SEEKDB_PLUGIN_DIR": str(package.parent)}
+    with server(binary, directory, None, log, extra_env=env) as port, connect(port, None) as db:
+        db.execute("BEGIN")
+        db.execute("CREATE EXTENSION math")
+        db.execute("ROLLBACK")
+        expect_error(db, "SELECT add(1, 2)", "42883")
+        db.execute("SET check_function_bodies = off")
+        expect_error(db, "CREATE FUNCTION bad(float8) RETURNS float8 "
+                     "AS '$libdir/math', 'add' LANGUAGE C IMMUTABLE STRICT", "38000")
+        declaration = "CREATE FUNCTION test_add(float8,float8) RETURNS float8 AS '$libdir/math', 'add' "
+        for language in ("wasm", "native", "extension"):
+            expect_error(db, declaration + f"LANGUAGE {language} IMMUTABLE STRICT", "42601")
+        expect_error(db, declaration.replace("'add'", "'missing'") + "LANGUAGE C IMMUTABLE STRICT", "38000")
+        db.execute("CREATE ROLE limited")
+        db.execute("SET ROLE limited")
+        expect_error(db, declaration + "LANGUAGE C IMMUTABLE STRICT", "42501")
+        db.execute("RESET ROLE")
+        db.execute(declaration + "LANGUAGE C IMMUTABLE STRICT COST 5")
+        assert db.execute("SELECT procost FROM pg_proc WHERE proname='test_add'").fetchone() == (5,)
+        db.execute("ALTER FUNCTION test_add(float8,float8) COST 7")
+        assert db.execute("SELECT procost FROM pg_proc WHERE proname='test_add'").fetchone() == (7,)
+        db.execute("CREATE FUNCTION public.sub(float8,float8) RETURNS float8 "
+                   "LANGUAGE c IMMUTABLE STRICT AS '$libdir/math'")
+        assert db.execute("SELECT test_add(2,3), public.sub(5,3)").fetchone() == (5, 2)
+        db.execute("DROP FUNCTION test_add(float8,float8), public.sub(float8,float8)")
+        db.execute("CREATE EXTENSION math")
+        assert db.execute(
+            "SELECT l.oid, l.lanname, p.prosrc, p.probin, p.procost FROM pg_proc p "
+            "JOIN pg_language l ON l.oid = p.prolang "
+            "WHERE p.proname = 'add'"
+        ).fetchall() == [(13, "c", "add", "$libdir/math", 1)]
+        expect_error(db, "ALTER FUNCTION add(float8,float8) VOLATILE", "0A000")
+        expect_error(db, "ALTER FUNCTION add(float8,float8) CALLED ON NULL INPUT", "0A000")
+        assert db.execute("SELECT add(2,3), sub(2,3), in_range(3,1,3), "
+                          "add(NULL,1), CASE WHEN false THEN add(1/0,2) ELSE 4 END"
+                          ).fetchone() == (5, -1, True, None, 4)
+        db.execute("CREATE TABLE samples(id int PRIMARY KEY, x float8, y float8)")
+        rows = [(i, None if i % 5 == 0 else i, None if i % 7 == 0 else 2) for i in range(600)]
+        db.execute("INSERT INTO samples VALUES " + ",".join(str(r).replace("None", "NULL") for r in rows))
+        actual = db.execute("SELECT id, add(x,y) FROM samples").fetchall()
+        assert sorted(actual) == [(i, None if x is None or y is None else x + y) for i, x, y in rows]
+        flags = db.execute("SELECT id, in_range(x,y,300::float8) FROM samples").fetchall()
+        assert sorted(flags) == [(i, None if x is None or y is None else y <= x <= 300) for i, x, y in rows]
+        assert db.execute("SELECT sub(x,y) FROM samples WHERE id=1 LIMIT 1").fetchone() == (-1,)
+    # A valid library with a changed digest must not silently replace the registered code.
+    with image.open("ab") as out:
+        out.write(b"changed")
+    with server(binary, directory, None, log, extra_env=env) as port, connect(port, None) as db:
+        expect_error(db, "SELECT add(1,2)", "38000", "EXTENSION: library changed since registration")
+        shutil.copy(library, image)
+        assert db.execute("SELECT add(1,2)").fetchone() == (3,)
+        db.execute("DROP EXTENSION math")
+        expect_error(db, "SELECT add(1,2)", "42883")
+        db.execute("CREATE SCHEMA math")
+        db.execute("CREATE EXTENSION math WITH SCHEMA math")
+        assert db.execute("SELECT math.add(2,3), math.sub(2,3), math.in_range(3,1,3)").fetchone() == (5, -1, True)
+        expect_error(db, "SELECT add(1,2)", "42883")
+        db.execute("DROP EXTENSION math")
+        db.execute("DROP SCHEMA math")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--math-library", type=Path)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        if options.math_library:
+            run_native_extension(binary, Path(directory), options.math_library.resolve(strict=True))
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))

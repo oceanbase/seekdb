@@ -23,6 +23,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'rust/**'
+      - 'extensions/**'
       - 'tests/recovery/native_server.py'
       - 'tests/recovery/postgres_copy.py'
       - 'tests/recovery/requirements.txt'
@@ -75,7 +76,8 @@ jobs:
       - name: Exercise PostgreSQL clients and restart recovery
         run: |
           python -m pip install -r tests/recovery/requirements.txt
-          python tests/recovery/native_server.py target/release/seekdb
+          cargo build --locked --release --manifest-path extensions/Cargo.toml -p math
+          python tests/recovery/native_server.py target/release/seekdb --math-library extensions/target/release/libmath.so
 
   workspace-checks:
     runs-on: ubuntu-latest
