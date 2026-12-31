@@ -2103,3 +2103,8 @@ pub fn ordered_set(oid: Oid) -> Option<OrderedSet> {
         _ => return None,
     })
 }
+
+/// These kernels have a static signature but no standalone SQL declaration.
+pub fn is_extension_kernel(oid: Oid) -> bool {
+    matches!(oid, PG_TRGM_SIMILARITY)
+}
