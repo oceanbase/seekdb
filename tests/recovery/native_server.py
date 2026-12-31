@@ -2641,7 +2641,7 @@ def run_native_extension(binary, work, library):
         db.execute("BEGIN")
         db.execute("CREATE EXTENSION math")
         db.execute("ROLLBACK")
-        expect_error(db, "SELECT native_add(1, 2)", "42883")
+        expect_error(db, "SELECT add(1, 2)", "42883")
         db.execute("SET check_function_bodies = off")
         expect_error(db, "CREATE FUNCTION bad(float8) RETURNS float8 "
                      "AS '$libdir/math', 'add' LANGUAGE C IMMUTABLE STRICT", "38000")
@@ -2665,30 +2665,36 @@ def run_native_extension(binary, work, library):
         assert db.execute(
             "SELECT l.oid, l.lanname, p.prosrc, p.probin, p.procost FROM pg_proc p "
             "JOIN pg_language l ON l.oid = p.prolang "
-            "WHERE p.proname = 'native_add'"
+            "WHERE p.proname = 'add'"
         ).fetchall() == [(13, "c", "add", "$libdir/math", 1)]
-        expect_error(db, "ALTER FUNCTION native_add(float8,float8) VOLATILE", "0A000")
-        expect_error(db, "ALTER FUNCTION native_add(float8,float8) CALLED ON NULL INPUT", "0A000")
-        assert db.execute("SELECT native_add(2,3), native_sub(2,3), native_in_range(3,1,3), "
-                          "native_add(NULL,1), CASE WHEN false THEN native_add(1/0,2) ELSE 4 END"
+        expect_error(db, "ALTER FUNCTION add(float8,float8) VOLATILE", "0A000")
+        expect_error(db, "ALTER FUNCTION add(float8,float8) CALLED ON NULL INPUT", "0A000")
+        assert db.execute("SELECT add(2,3), sub(2,3), in_range(3,1,3), "
+                          "add(NULL,1), CASE WHEN false THEN add(1/0,2) ELSE 4 END"
                           ).fetchone() == (5, -1, True, None, 4)
         db.execute("CREATE TABLE samples(id int PRIMARY KEY, x float8, y float8)")
         rows = [(i, None if i % 5 == 0 else i, None if i % 7 == 0 else 2) for i in range(600)]
         db.execute("INSERT INTO samples VALUES " + ",".join(str(r).replace("None", "NULL") for r in rows))
-        actual = db.execute("SELECT id, native_add(x,y) FROM samples").fetchall()
+        actual = db.execute("SELECT id, add(x,y) FROM samples").fetchall()
         assert sorted(actual) == [(i, None if x is None or y is None else x + y) for i, x, y in rows]
-        flags = db.execute("SELECT id, native_in_range(x,y,300::float8) FROM samples").fetchall()
+        flags = db.execute("SELECT id, in_range(x,y,300::float8) FROM samples").fetchall()
         assert sorted(flags) == [(i, None if x is None or y is None else y <= x <= 300) for i, x, y in rows]
-        assert db.execute("SELECT native_sub(x,y) FROM samples WHERE id=1 LIMIT 1").fetchone() == (-1,)
+        assert db.execute("SELECT sub(x,y) FROM samples WHERE id=1 LIMIT 1").fetchone() == (-1,)
     # A valid library with a changed digest must not silently replace the registered code.
     with image.open("ab") as out:
         out.write(b"changed")
     with server(binary, directory, None, log, extra_env=env) as port, connect(port, None) as db:
-        expect_error(db, "SELECT native_add(1,2)", "38000", "EXTENSION: library changed since registration")
+        expect_error(db, "SELECT add(1,2)", "38000", "EXTENSION: library changed since registration")
         shutil.copy(library, image)
-        assert db.execute("SELECT native_add(1,2)").fetchone() == (3,)
+        assert db.execute("SELECT add(1,2)").fetchone() == (3,)
         db.execute("DROP EXTENSION math")
-        expect_error(db, "SELECT native_add(1,2)", "42883")
+        expect_error(db, "SELECT add(1,2)", "42883")
+        db.execute("CREATE SCHEMA math")
+        db.execute("CREATE EXTENSION math WITH SCHEMA math")
+        assert db.execute("SELECT math.add(2,3), math.sub(2,3), math.in_range(3,1,3)").fetchone() == (5, -1, True)
+        expect_error(db, "SELECT add(1,2)", "42883")
+        db.execute("DROP EXTENSION math")
+        db.execute("DROP SCHEMA math")
 
 
 def main():

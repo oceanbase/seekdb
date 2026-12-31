@@ -15,8 +15,19 @@ Start the server with that environment, then run as a superuser.
 
 ```sql
 CREATE EXTENSION math;
-SELECT native_add(2, 3), native_sub(2, 3), native_in_range(3, 1, 3);
+SELECT add(2, 3), sub(2, 3), in_range(3, 1, 3);
 DROP EXTENSION math;
+```
+
+To avoid conflicts with existing functions, install into a dedicated schema
+and qualify the function names.
+
+```sql
+CREATE SCHEMA math;
+CREATE EXTENSION math WITH SCHEMA math;
+SELECT math.add(2, 3), math.sub(2, 3), math.in_range(3, 1, 3);
+DROP EXTENSION math;
+DROP SCHEMA math;
 ```
 
 Use a persistent absolute directory for deployments. Only trusted administrators

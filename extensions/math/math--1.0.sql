@@ -1,8 +1,8 @@
-CREATE FUNCTION native_add(float8, float8) RETURNS float8
+CREATE FUNCTION add(float8, float8) RETURNS float8
 AS 'MODULE_PATHNAME', 'add' LANGUAGE C IMMUTABLE STRICT;
 
-CREATE FUNCTION native_sub(float8, float8) RETURNS float8
+CREATE FUNCTION sub(float8, float8) RETURNS float8
 AS 'MODULE_PATHNAME', 'sub' LANGUAGE C IMMUTABLE STRICT;
 
-CREATE FUNCTION native_in_range(float8, float8, float8) RETURNS boolean
+CREATE FUNCTION in_range(float8, float8, float8) RETURNS boolean
 AS 'MODULE_PATHNAME', 'in-range' LANGUAGE C IMMUTABLE STRICT;
