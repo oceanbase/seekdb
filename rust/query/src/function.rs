@@ -115,6 +115,8 @@ pub use sql_types::postgres::routines::{FunctionNotice, OutputBinding as PlOutpu
 pub enum FunctionBody {
     /// Validated internal window entry point and declared argument names.
     Window { implementation: Oid, names: Vec<String> },
+    /// The extension owns the SQL identity. Only the scalar kernel has a fixed OID.
+    NativeScalar(Oid),
     Expression(Box<crate::Expr>),
     /// Rebind prosrc on invocation. The live result layout follows the
     /// named composite and is reconstructed from the caller's snapshot.
@@ -203,8 +205,8 @@ impl FunctionBody {
 
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
-            Self::Window {implementation,..} => sql_types::postgres::routines::routine(*implementation)
-                .map(|r|r.result.sql_type()),
+            Self::NativeScalar(implementation) | Self::Window { implementation, .. } =>
+                routine(*implementation).map(|r| r.result.sql_type()),
             Self::Expression(expr) => expr.try_return_type().cloned(),
             Self::Wasm { result, .. } => result.as_builtin().map(Oid::sql_type),
             Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
@@ -293,6 +295,16 @@ impl SqlFunction {
     /// The original call remains in the catalog for dependency tracking.
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
+        if let FunctionBody::NativeScalar(oid) = self.body {
+            // ALTER FUNCTION changes the catalog declaration, not the kernel.
+            return Some(Expr::Call {
+                function: Routine { volatility: self.volatility, ..routine(oid)? }.into(),
+                operands: args.into(),
+                return_type: self.result.clone(),
+                nullable: args.iter().any(Expr::nullable),
+                sql: None,
+            });
+        }
         let FunctionBody::Expression(expr) = &self.body else { return None };
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.

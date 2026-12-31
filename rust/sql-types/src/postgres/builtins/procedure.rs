@@ -1335,6 +1335,7 @@ macro_rules! builtin_procedures {
             UNISTR_TEXT = 6198: unistr(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(unistr);
             LOWER = 870: lower(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(lower);
             UPPER = 871: upper(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(upper);
+            TRGM_SIMILARITY = 16369: similarity(TEXT, TEXT) -> FLOAT4, null Strict, Immutable, Propagate, scalar(similarity);
             SUBSTR_TEXT_INT4_INT4 = 877: substr(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);
             SUBSTR_TEXT_INT4 = 883: substr(TEXT, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_from);
             CHR = 1621: chr(INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(chr);
@@ -2001,6 +2002,12 @@ macro_rules! builtin_procedures {
 }
 
 builtin_procedures!(procedures);
+
+/// These OIDs identify kernels only. Their pg_proc rows belong to an
+/// extension and receive database-local OIDs at installation.
+pub const fn extension_only(oid: Oid) -> bool {
+    matches!(oid, TRGM_SIMILARITY)
+}
 
 
 /// JSON aggregate variants share a transition state, with independent

@@ -176,6 +176,7 @@ impl Expr {
         // such as nextval even when all call arguments are constants.
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
+                crate::FunctionBody::NativeScalar(_) => {}
                 crate::FunctionBody::Expression(body) if !def.uses_block() && !body.requires_transaction() => {}
                 _ => return true,
             }
