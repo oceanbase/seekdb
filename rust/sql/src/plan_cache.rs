@@ -53,6 +53,14 @@ impl ReadExecution {
         }
     }
 
+    pub(crate) fn into_decision(self) -> Option<PlanDecision> {
+        match self {
+            Self::Ordinary(..) => None,
+            Self::Prepared(_, _, choice) => Some(choice),
+            Self::Cached(_, _, choice) => choice,
+        }
+    }
+
     pub(crate) fn fresh_parts(&mut self) -> Option<(&mut ReadPlan, &[ScalarValue])> {
         match self {
             Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => Some((plan, values)),

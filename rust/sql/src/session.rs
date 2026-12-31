@@ -1546,7 +1546,7 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
+        let ((columns, rows), labels, decision) = self.with_statement(implicit, |session, access, _, control, pending| {
             let execution = compile(access, &mut PlanCache::default())?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
@@ -1571,8 +1571,10 @@ impl Session {
             let output = (functions.output_columns(plan.columns(), &rows)?.into_owned(), rows);
             let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
-            Ok((output, labels))
+            Ok((output, labels, execution.into_decision()))
         })?;
+        // A lock wait may have discarded earlier choices. Count only the winner.
+        if let Some(choice) = decision { choice.record(); }
         emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }
