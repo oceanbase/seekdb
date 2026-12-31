@@ -350,6 +350,14 @@ impl<T, I> CompiledQuery<T, I> {
         self.parameter_types.get(&slot)
     }
 
+    // A declaration can include unused slots. Only the parameters retained
+    // by the physical plan must resolve to matching types in the signature.
+    pub(crate) fn matches_parameters(&self, declared: &[Option<SqlType>]) -> bool {
+        self.parameter_types.iter().all(|(&slot, ty)| {
+            declared.get(slot).and_then(Option::as_ref) == Some(ty)
+        })
+    }
+
     pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }

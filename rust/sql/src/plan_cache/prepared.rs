@@ -77,7 +77,7 @@ fn lookup<'a, 'db>(
             let mut decision = planner::decision(access, metadata)?;
             if decision.consider(template.cost) {
                 let plan = &template.executable;
-                if !plan.compatible(metadata) || !dependency.rebind(access)? { return Ok(None); }
+                if !plan.matches_parameters(&metadata.parameters) || !dependency.rebind(access)? { return Ok(None); }
                 return Ok(Some(Hit::Generic(plan.clone(), decision)));
             }
         }
@@ -125,7 +125,7 @@ impl PlanCache {
         };
         let (mut plan, decision) = planner::build(access, analyzed, metadata, values, admission.candidate(), |_| None)?;
         if let Some(store) = plans {
-            let cost = decision.template_cost().filter(|_| plan.compatible(metadata));
+            let cost = decision.template_cost().filter(|_| plan.matches_parameters(&metadata.parameters));
             let key = || Key::statement(&metadata.usage, request.sql);
             match admission.entry(access, &plan, cost) {
                 Some(Entry::Template(dependency, analyzed, cost)) => {

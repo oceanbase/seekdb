@@ -98,10 +98,6 @@ impl ReadPlan {
         }
     }
 
-    pub(super) fn compatible(&self, metadata: &PreparedMetadata) -> bool {
-        metadata.parameters.iter().enumerate().all(|(i, ty)| self.parameter_type(i) == ty.as_ref())
-    }
-
     fn reusable_block(&self) -> bool {
         !self.requires_transaction && !self.locks_rows && !self.expanded && self.records.is_empty()
             && self.timeout_hint_us().is_none()

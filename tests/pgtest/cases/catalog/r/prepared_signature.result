@@ -3,3 +3,14 @@ find_row	{integer,"double precision"}	{name,"double precision"}
 write_row	{integer,name}	NULL
 label	score
 bar	4.5
+v
+10
+v
+20
+v
+20
+v
+10
+name	parameter_types	generic_plans	custom_plans
+leading_unused	{integer,integer}	2	0
+trailing_unused	{integer,integer}	2	0

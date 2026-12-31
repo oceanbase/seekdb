@@ -7,3 +7,25 @@ EXECUTE write_row(1,'bar');
 EXECUTE find_row(1,4.5);
 DEALLOCATE ALL;
 DROP TABLE signed_input;
+
+-- The declaration keeps unused slots even though the physical plan is sparse.
+CREATE TABLE signed_keys (k int PRIMARY KEY, v int);
+INSERT INTO signed_keys VALUES (1,10),(2,20);
+SET plan_cache_mode=force_generic_plan;
+PREPARE trailing_unused(int,int) AS SELECT v FROM signed_keys WHERE k=$1;
+PREPARE leading_unused(int,int) AS SELECT v FROM signed_keys WHERE k=$2;
+EXECUTE trailing_unused(1,100);
+-- Unused arguments still participate in arity and input type checks.
+--error 42601
+EXECUTE trailing_unused(1);
+--error 22P02
+EXECUTE trailing_unused(1,'bad');
+EXECUTE trailing_unused(2,NULL);
+EXECUTE leading_unused(100,2);
+EXECUTE leading_unused(NULL,1);
+SELECT name,parameter_types,generic_plans,custom_plans FROM pg_prepared_statements
+  WHERE name IN ('trailing_unused','leading_unused') ORDER BY name;
+DEALLOCATE trailing_unused;
+DEALLOCATE leading_unused;
+RESET plan_cache_mode;
+DROP TABLE signed_keys;
