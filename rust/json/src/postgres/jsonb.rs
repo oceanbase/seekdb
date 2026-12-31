@@ -254,6 +254,49 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// A text path segment is interpreted relative to its current parent.
+    /// In particular, an integer-looking object key is still a field name.
+    pub fn at(self, key: &str) -> Result<Option<Self>, Error> {
+        match self.tag {
+            OBJECT => self.get(Subscript::Field(key)),
+            ARRAY => {
+                let Ok(i) = key
+                    .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                    .parse::<i32>()
+                else {
+                    return Ok(None);
+                };
+                self.get(Subscript::Element(i64::from(i)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn exists(self, key: &str) -> Result<bool, Error> {
+        match self.tag {
+            OBJECT => Ok(self.get(Subscript::Field(key))?.is_some()),
+            ARRAY => {
+                for i in 0..self.count {
+                    let item = self.child(i)?;
+                    if item.tag == STRING && item.exists(key)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            STRING => Ok(serde_json::from_slice::<String>(self.data)? == key),
+            _ => Ok(false),
+        }
+    }
+
+    pub fn extract_text(self) -> Result<Option<String>, Error> {
+        match self.tag {
+            NULL => Ok(None),
+            STRING => Ok(Some(serde_json::from_slice(self.data)?)),
+            _ => self.text().map(Some),
+        }
+    }
+
     pub fn to_bytes(self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.data.len() + 2);
         out.extend_from_slice(&[VERSION, self.tag]);
