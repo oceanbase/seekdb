@@ -52,6 +52,17 @@ savepoint before_scan;
 --error 53200
 update wide_join set n=n+1;
 rollback to before_scan;
+-- Hash and retained images overlap during the probe. Each side fits by itself.
+create temp table padded(k int,n int,pad text);
+insert into padded select i,i,repeat(chr(48+i),1048576) from generate_series(1,40) i;
+create temp table probe(f int,p text);
+insert into probe select i,repeat(chr(60+i),1048576) from generate_series(1,40) i;
+create temp view both_wide as select k,n,p from padded join probe on k=f;
+create trigger paired instead of update on both_wide for each row execute function accept_image();
+savepoint before_both;
+--error 53200
+update both_wide set n=n+1;
+rollback to before_both;
 select nextval('image_calls') as untouched;
 -- The last assignment fits once the consumed before-images have been released.
 create temp view late_image as select n,repeat('x',1048576+n) as p from generate_series(1,56) n;

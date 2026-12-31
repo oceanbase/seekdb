@@ -35,7 +35,7 @@ fn hash_left<const OBSERVE: bool>(
     writer: &mut Writer<'_>,
     join: &JoinedView,
     control: ExecContext<'_>,
-    used: &mut usize,
+    held: &mut executor::Reservation,
     filter: Option<(&physical_expr::PhysicalExpr, physical_expr::EvalContext<'_>)>,
 ) -> Result<Matches> {
     if OBSERVE {
@@ -59,13 +59,17 @@ fn hash_left<const OBSERVE: bool>(
         let key = &row.values()[join.keys[0]];
         if !key.is_null() {
             let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
-            control.account_bytes(used, key.len())?;
+            if !rows.contains_key(&key) {
+                held.grow(key.capacity() + size_of::<(Vec<u8>, Vec<Values>)>())?;
+            }
+            let matches = rows.entry(key).or_default();
             let values = row.into_values();
-            control.account_rows(used, std::slice::from_ref(&values))?;
+            held.reserve_slot(matches)?;
+            held.retain_row(&values)?;
             if OBSERVE {
                 stats.hashed += 1;
             }
-            rows.entry(key).or_default().push(values);
+            matches.push(values);
         }
         Ok(())
     })?;
@@ -88,12 +92,13 @@ pub(super) fn visit<const OBSERVE: bool>(
     eval: physical_expr::EvalContext<'_>,
     mut consume: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
+    let mut held = writer.session.memory.for_execution(control).reserve();
     let rows = hash_left::<OBSERVE>(
         stats,
         writer,
         join,
         control,
-        &mut 0,
+        &mut held,
         join.filter.as_deref().map(|f| (f, eval)),
     )?;
     writer
