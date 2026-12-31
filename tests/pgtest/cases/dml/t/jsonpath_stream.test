@@ -46,3 +46,15 @@ COMMIT;
 SELECT v, key, value, n FROM ROWS FROM (
  jsonb_path_query('[]', '$[*]'),jsonb_each('{"x":1,"y":2}')
 ) WITH ORDINALITY t(v,key,value,n) ORDER BY n;
+CREATE TEMP TABLE stream_parents(id int, d jsonb);
+INSERT INTO stream_parents VALUES (1,'[null,1,2]'),(2,'[]'),(3,'[4,5,6,7]'),(4,'[1,1]'),(5,NULL);
+SELECT id,d,v,n FROM stream_parents LEFT JOIN LATERAL jsonb_path_query(d,'$[*]') WITH ORDINALITY p(v,n)
+ ON n > id ORDER BY id,n;
+SELECT id,n,v,g FROM stream_parents LEFT JOIN LATERAL ROWS FROM(jsonb_path_query(d,'$[*]'),generate_series(1,2))
+ WITH ORDINALITY AS p(v,g,n) ON n<=id ORDER BY id,n;
+SELECT id,d,p.* FROM stream_parents LEFT JOIN LATERAL JSON_TABLE(d,'$[*]' COLUMNS(n FOR ORDINALITY,v int PATH '$')) p
+ ON p.v > id ORDER BY id,n;
+SELECT count(*) AS hits,sum(n) AS ordinal_sum
+ FROM (SELECT jsonb_agg(i ORDER BY i) AS doc FROM generate_series(1,1031) s(i)) t
+ LEFT JOIN LATERAL jsonb_path_query(doc,'$[*]') WITH ORDINALITY p(v,n) ON n%3=1;
+DROP TABLE stream_parents;
