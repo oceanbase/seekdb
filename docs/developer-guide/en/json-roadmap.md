@@ -146,6 +146,13 @@ and checks ordinality, JSONB projection and smallint conversion. Seeds
 190731 and 194820 each matched on 128 cases at server revision
 `1e19c79450` with the runner from `6c5a562b66`.
 
+The runner at `2e050f6109` also splits generated rows between sibling
+paths, projects a nested ID and checks ordinalities, null extension and
+defaults. Both seeds matched PostgreSQL 19 on 1,542 statements each at
+`8f01e7e64a`. The nine upstream suites produced byte-identical output
+to `86932cd0c2`. Five passed. Outstanding functionality includes
+`CREATE TYPE` with `CATEGORY` and `pg_column_toast_chunk_id`.
+
 ### Streaming and full scans
 
 JSON_TABLE and the two jsonb_path_query functions can pause between
@@ -541,6 +548,88 @@ builds still trail PostgreSQL on this query. A separate user-mode CPU
 profile of 1,000 nested sums with empty padding found work in traversal,
 column evaluation, memory copies and computing the retained text size.
 Further work should measure these costs independently.
+
+#### Packed member access and nested projection
+
+A chain of successful object lookups can yield one scalar directly from
+the current JSONB image. A final `[*]` on an array can yield children in
+order with only the container position and an index range. Missing
+members, implicit array unwrapping and steps after the wildcard continue
+through the path interpreter. The scalar result still counts against the
+statement budget. Each pull checks cancellation.
+
+The first build (`a6afb20ef1`) still spent CPU time in the full visitor
+on simple column expressions. SQL/JSON supplies an empty object even
+when the query omits PASSING. Requiring the variables argument to be
+absent excluded these calls. The subsequent build validates the packed
+object before projecting. It keeps the variables intact for other paths.
+An invalid variables argument still raises SQLSTATE 22023 even with
+`silent` set to true.
+
+Use `--workload projection --samples 31` with the benchmark above.
+Two queries sum `id + n` for 4,096 output rows. One has 4,096 parents
+with one child each. The other has one parent with 4,096 children. The
+parent-only query sums `id` in the first document. These shapes also
+differ in input size and the number of parent fields evaluated.
+
+[Client timings](json-projection-samples.csv) use one connection and
+logical CPU 3 with 64 KiB work_mem. Run PG 19.0, the starting build
+(`86932cd0c2`, product code at `b9bcb40edb`) and the candidate in
+order, then in reverse. Timings are pooled medians in milliseconds.
+Each query has 62 observations per build in `projection`, 102 in `wide`
+and the isolated range count, 202 in `nested`, and 14 in each of
+`ranges`, `filters` and `members`. Every call checks its result.
+
+| Query | PG 19.0 | 86932cd0c2 | 8f01e7e64a |
+| --- | ---: | ---: | ---: |
+| 4,096 parents, first row | 4.774 | 1.544 | 1.610 |
+| 4,096 parents, nested sum | 5.334 | 18.956 | 14.711 |
+| 4,096 parents, parent sum | 3.398 | 8.396 | 6.720 |
+| One parent, nested sum | 4.233 | 9.350 | 7.755 |
+| 256 parents, no padding, nested sum | 0.342 | 1.725 | 1.620 |
+| 256 parents, 4 MiB padding, nested sum | 1.531 | 1.752 | 1.659 |
+| 256 parents, isolated wide sum | 1.662 | 1.791 | 1.538 |
+| JSON_TABLE range count | 132.914 | 143.000 | 105.629 |
+| Path range count in mixed workload | 55.891 | 56.609 | 55.493 |
+| Path range count in isolation | 41.873 | 56.076 | 61.839 |
+| JSON_TABLE filtered count | 147.573 | 165.549 | 117.017 |
+| Path filtered count | 53.630 | 71.574 | 66.022 |
+| Path with ordinality | 48.384 | 65.934 | 69.602 |
+
+The median for 4,096 nested opens fell 22.4%. Its nearest-rank P95
+fell from 27.707 to 23.611 ms. With one parent the median fell 17.1%
+but P95 increased from 12.774 to 13.853 ms. The first row and some
+full scans also slowed down. In a separate user-mode CPU profile of
+1,000 sums with 256 unpadded parents, the full path visitor and
+interpreter initialization each fell below the 0.5% reporting threshold.
+The profile now shows direct member lookup and row assembly. Each sum
+returned 65,792.
+
+Run the range count alone with
+`--workload ranges --query path_range_all --samples 51`. Each execution produces 100,003 rows
+before aggregation. It took 10.3% longer in isolation even though the
+mixed workload median fell 2.0%. A profile of 14 full counts showed
+time in lateral function execution, row assembly, cursor advancement
+and text size accounting.
+
+For the repeat, run the candidate, starting build and PostgreSQL, then
+reverse the order. Use 101 samples per invocation for both `wide` and
+the isolated range query. The CSV labels these runs `wide-repeat` and
+`isolated-repeat`. Each cell below gives median / nearest-rank P95 in
+milliseconds across 202 measurements.
+
+| Query | PG 19.0 | 86932cd0c2 | 8f01e7e64a |
+| --- | ---: | ---: | ---: |
+| No padding, first row | 0.306 / 0.610 | 0.603 / 1.032 | 0.563 / 0.893 |
+| No padding, nested sum | 0.335 / 0.672 | 1.873 / 3.753 | 1.469 / 2.575 |
+| Wide, first row | 1.554 / 2.514 | 0.649 / 0.922 | 0.595 / 0.981 |
+| Wide, nested sum | 1.598 / 2.357 | 1.889 / 3.129 | 1.485 / 2.500 |
+| Path range count in isolation | 42.189 / 63.908 | 58.027 / 107.737 | 57.002 / 90.232 |
+
+In the repeat, the isolated median fell 1.8%. The two runs disagree
+on the direction of the change, and both builds remain slower than
+PostgreSQL. The unpadded nested sum improved in both runs and still
+took over four times as long as PostgreSQL in the repeat.
 
 ### SQL/JSON response handling
 
