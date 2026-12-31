@@ -212,6 +212,14 @@ pub struct IndexDescriptor {
     pub column: u64,
 }
 
+/// A data snapshot older than the catalog snapshot that bound the scan.
+#[derive(Clone, Copy)]
+pub(crate) struct EarlierView<'a> {
+    pub reader: Reader<'a>,
+    /// Whether the scan may read a heap root that REINDEX has replaced.
+    pub replaced_heaps: bool,
+}
+
 impl std::ops::Deref for Relation {
     type Target = RelationDescriptor;
     fn deref(&self) -> &Self::Target {
@@ -683,11 +691,36 @@ impl Relation {
         &self.indexes[..self.readable_indexes]
     }
 
+    // REINDEX of a clustered primary moves the rows to a new root. The old
+    // root still holds every version an earlier snapshot can see. Follow it
+    // only if nothing but index roots changed since that snapshot. TRUNCATE
+    // and table rewrites also change the relation itself.
+    fn restore_scan_heap(&mut self, view: Reader<'_>) -> Result<()> {
+        let Some(class) = view.get::<Class>(self.oid())? else { return Ok(()) };
+        if class.relkind != "r" || class.root(view.db)? == self.leaf()?.base.tablet {
+            return Ok(());
+        }
+        let mut table = view.open(&class)?;
+        let index_revisions = self.revision.get() - self.prepared_revision.get();
+        if table.revision.get().checked_sub(table.index_revisions) != Some(self.prepared_revision.get()) {
+            return Ok(());
+        }
+        // The binding was checked against the current revision.
+        table.revision = self.revision;
+        table.index_revisions = index_revisions;
+        let earlier = table.descriptor(Some(view))?;
+        self.readable_indexes = earlier.readable_indexes;
+        self.descriptor = earlier.descriptor;
+        Ok(())
+    }
+
     // A build can include its owner's earlier changes. Readers pinned
     // before publication need the old heap, even if the new index's build
     // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
-    pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
+    pub(crate) fn restrict_scan(&mut self, earlier: EarlierView<'_>) -> Result<()> {
         if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        let view = earlier.reader;
+        if earlier.replaced_heaps { self.restore_scan_heap(view)?; }
         for (slot, index) in self.indexes().iter().enumerate() {
             let target = &self.leaf()?.indexes[slot];
             if target.tablet == self.leaf()?.base.tablet { continue; }
