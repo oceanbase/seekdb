@@ -290,6 +290,33 @@ impl<'a> Node<'a> {
         out
     }
 
+    /// Count the bytes a later text projection can retain without creating
+    /// that projection. Strings and numbers are already encoded as JSON.
+    pub fn text_len(self) -> Result<usize, Error> {
+        let mut len = 0usize;
+        self.walk(|event| {
+            let bytes = match event {
+                Visit::Value(n) => match n.tag {
+                    OBJECT | ARRAY => 2,
+                    STRING | NUMBER => n.data.len(),
+                    _ => n.scalar()?.ok_or(Error::Syntax)?.len(),
+                },
+                Visit::Child(n, i) => {
+                    let separator = if i == 0 { 0 } else { 2 };
+                    if n.tag == OBJECT {
+                        separator + super::escape::quoted_len(n.key(i)?) + 2
+                    } else {
+                        separator
+                    }
+                }
+                Visit::End(_) => 0,
+            };
+            len = len.checked_add(bytes).ok_or(Error::NumberRange)?;
+            Ok(())
+        })?;
+        Ok(len)
+    }
+
     pub fn text(self) -> Result<String, Error> {
         let mut out = String::with_capacity(self.data.len());
         self.walk(|event| {

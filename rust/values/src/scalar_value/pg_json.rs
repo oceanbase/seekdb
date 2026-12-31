@@ -27,6 +27,7 @@ use std::{
 pub(super) struct Packed {
     pub(super) oid: Oid,
     data: Vec<u8>,
+    text_bytes: OnceLock<usize>,
     text: OnceLock<Result<Box<str>, Error>>,
 }
 
@@ -58,8 +59,18 @@ impl Packed {
     pub(super) fn retained(&self) -> usize {
         // Blocking operators can compare a value after reserving it. Charge
         // the same amount on release, even if a comparison needs text.
-        // Only retained values and actual text consumers populate the cache.
-        size_of::<Self>() + self.data.capacity() + self.text().map_or(0, <[u8]>::len)
+        // A lateral join retains the document even when no column requests
+        // its text. Reserve the potential cache without formatting it.
+        let text_bytes = self.text_bytes.get_or_init(|| {
+            if self.oid == Oid::JSONB && self.text.get().is_none() {
+                jsonb::Node::root(&self.data)
+                    .and_then(jsonb::Node::text_len)
+                    .unwrap_or(self.data.len())
+            } else {
+                self.text().map_or(0, <[u8]>::len)
+            }
+        });
+        size_of::<Self>() + self.data.capacity() + text_bytes
     }
 }
 
@@ -78,6 +89,7 @@ impl ScalarValue {
             oid,
             data,
             text: OnceLock::new(),
+            text_bytes: OnceLock::new(),
         }))))
     }
 

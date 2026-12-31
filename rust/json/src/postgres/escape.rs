@@ -166,22 +166,39 @@ pub fn unquote(raw: &str) -> Result<Cow<'_, str>, Error> {
     Ok(text)
 }
 
+fn escaped(byte: u8) -> Option<char> {
+    Some(match byte {
+        b'"' => '"',
+        b'\\' => '\\',
+        b'\n' => 'n',
+        b'\r' => 'r',
+        b'\t' => 't',
+        8 => 'b',
+        12 => 'f',
+        0..=31 => 'u',
+        _ => return None,
+    })
+}
+
+/// Include the quotes and the extra bytes needed to escape a decoded key.
+pub(super) fn quoted_len(text: &str) -> usize {
+    text.bytes().fold(text.len() + 2, |len, byte| {
+        len + match escaped(byte) {
+            Some('u') => 5,
+            Some(_) => 1,
+            None => 0,
+        }
+    })
+}
+
 /// Quote one decoded string, copying runs of unescaped UTF-8 as a slice.
 pub(super) fn append_quoted(text: &str, out: &mut String) {
     use std::fmt::Write;
     let mut start = 0;
     out.push('"');
     for (i, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'"' => '"',
-            b'\\' => '\\',
-            b'\n' => 'n',
-            b'\r' => 'r',
-            b'\t' => 't',
-            8 => 'b',
-            12 => 'f',
-            0..=31 => 'u',
-            _ => continue,
+        let Some(escape) = escaped(byte) else {
+            continue;
         };
         out.push_str(&text[start..i]);
         out.push('\\');
