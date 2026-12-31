@@ -98,7 +98,7 @@ impl Branch {
         let Tail::Compare { op, literal } = &self.tail else {
             return self.take_child(parent).map(Some);
         };
-        let rhs = std::str::from_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
+        let rhs = charset::decode_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
             .map_err(|_| Error::InvalidText)?;
         let kind = Item::new(rhs).kind();
         while !self.indices.is_empty() {
