@@ -335,3 +335,19 @@ fn root_scalar_conversion_preserves_integer_errors_and_budget() {
         ));
     });
 }
+
+#[test]
+fn an_empty_filtered_range_does_not_finish_the_parent_scan() {
+    with_standalone_context(|ctx| {
+        let args = arguments(
+            r#"[[0,1,2,3,4],[0,0,0,0,0],[5,6,7,8,9]]"#,
+            "$[*][0 to 1, 2 to last, 0]?(@ >= 3)",
+        );
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        for expected in ["3", "4", "5", "6", "7", "8", "9", "5"] {
+            let row = rows.next_value(ctx).unwrap().unwrap();
+            assert_eq!(row.as_bytes().unwrap().unwrap(), expected.as_bytes());
+        }
+        assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}

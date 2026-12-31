@@ -81,20 +81,27 @@ impl Tail {
     }
 }
 
+enum Child<'a> {
+    Matched(Document<'a>),
+    Evaluate(Document<'a>),
+}
+
 impl Branch {
-    // Bounds and variables were validated before the first yield. Only
-    // consume a sibling here when its result is known. Mixed types and
-    // containers resume at the original step with the same index.
+    fn has_terminal(&self) -> bool {
+        !self.indices.is_empty() && !matches!(self.tail, Tail::Walk)
+    }
+
+    // Only consume a sibling here when its result is known. Mixed types
+    // and containers resume at the original step with the same index.
     fn next_terminal<'a>(
         &mut self,
-        data: &'a [u8],
+        parent: Document<'a>,
         code: &[u8],
         ctx: FunctionContext<'_>,
     ) -> Result<Option<Document<'a>>> {
-        if self.indices.is_empty() || matches!(self.tail, Tail::Walk) {
+        if !self.has_terminal() {
             return Ok(None);
         }
-        let parent = self.container.resume(data).map_err(invalid)?;
         let Tail::Compare { op, literal } = &self.tail else {
             return self.take_child(parent).map(Some);
         };
@@ -128,8 +135,14 @@ impl Branch {
         parent: Document<'a>,
         code: &[u8],
         exec: &Execution<'_>,
-    ) -> Result<Option<Document<'a>>> {
-        while self.indices.is_empty() {
+    ) -> Result<Option<Child<'a>>> {
+        loop {
+            if let Some(child) = self.next_terminal(parent, code, exec.context)? {
+                return Ok(Some(Child::Matched(child)));
+            }
+            if !self.indices.is_empty() {
+                return self.take_child(parent).map(Child::Evaluate).map(Some);
+            }
             let Some(pos) = self.remaining else {
                 return Ok(None);
             };
@@ -143,7 +156,6 @@ impl Branch {
             self.indices = exec.selection(start, end, len, Scope::default())?;
             self.remaining = ranges.position(code).map_err(invalid)?;
         }
-        self.take_child(parent).map(Some)
     }
 
     fn take_child<'a>(&mut self, parent: Document<'a>) -> Result<Document<'a>> {
@@ -306,8 +318,15 @@ impl Scan {
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
         let retained = self.branches.capacity() * size_of::<Branch>();
-        if let Some(branch) = self.branches.last_mut().filter(|_| retained <= budget) {
-            if let Some(child) = branch.next_terminal(data, code, ctx)? {
+        // Between pulls an active terminal branch can continue without
+        // reopening the interpreter. New branches use the same matcher.
+        if let Some(branch) = self
+            .branches
+            .last_mut()
+            .filter(|b| retained <= budget && b.has_terminal())
+        {
+            let parent = branch.container.resume(data).map_err(invalid)?;
+            if let Some(child) = branch.next_terminal(parent, code, ctx)? {
                 return Ok(Some((&self.doc, child)));
             }
         }
@@ -346,9 +365,13 @@ impl Scan {
                     return Ok(None);
                 };
                 let parent = branch.container.resume(data).map_err(invalid)?;
-                let Some(child) = branch.next_child(parent, code, &exec)? else {
-                    self.branches.pop();
-                    continue;
+                let child = match branch.next_child(parent, code, &exec)? {
+                    Some(Child::Matched(value)) => return Ok(Some((&self.doc, value))),
+                    Some(Child::Evaluate(value)) => value,
+                    None => {
+                        self.branches.pop();
+                        continue;
+                    }
                 };
                 (
                     child,
@@ -388,7 +411,6 @@ impl Scan {
                 let Some(child) = branch.next_child(node, code, &exec)? else {
                     continue;
                 };
-                current = Some((child, next_steps, branch.unwrap));
                 // A single index needs no continuation, even in deep chains.
                 if !branch.indices.is_empty() || branch.remaining.is_some() {
                     if self.branches.len() == self.branches.capacity() {
@@ -397,6 +419,10 @@ impl Scan {
                         self.branches.reserve_exact(extra);
                     }
                     self.branches.push(branch);
+                }
+                match child {
+                    Child::Matched(value) => return Ok(Some((&self.doc, value))),
+                    Child::Evaluate(value) => current = Some((value, next_steps, !implicit)),
                 }
                 continue;
             }
