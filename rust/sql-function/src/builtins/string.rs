@@ -238,6 +238,11 @@ fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<[u8; 3]>
     // LC_CTYPE=C treats non-ASCII bytes as separators. Carry the word across
     // chunks so even one long word or a run of separators stays cancellable.
     let mut keys = HashSet::new();
+    // Separators between words bound the trigram count to text.len() + 1.
+    // Limit eager allocation to short inputs containing a word.
+    if text.len() <= 16 && text.as_bytes().iter().any(u8::is_ascii_alphanumeric) {
+        keys.reserve(text.len() + 1);
+    }
     let mut previous = [b' '; 2];
     for chunk in text.as_bytes().chunks(4096) {
         call.context().control.check()?;
