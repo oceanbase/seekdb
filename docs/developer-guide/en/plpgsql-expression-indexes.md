@@ -25,13 +25,29 @@ EXPLAIN SELECT * FROM ledger WHERE checked_key(n) = 7;
 | Declaration | `IMMUTABLE`. No `SECURITY DEFINER`, `SET` clause, `OUT` parameter, set result, polymorphic type or trigger result. |
 | Types | Arguments, result and variables have built-in scalar types. Arrays, records, domains, enums, cursors and variables declared as `table.column%TYPE` are not supported. |
 | Statements | Assignment, `IF`, `CASE`, `LOOP`, `WHILE`, integer `FOR`, `EXIT`, `CONTINUE`, `PERFORM` of an expression, `RAISE`, `ASSERT`, `NULL`, `RETURN` and nested blocks. |
-| Expressions | Built-in immutable functions and operators only. No tables, subqueries, aggregates or user-defined functions. A conversion that depends on `DateStyle`, `IntervalStyle` or `TimeZone` is not immutable. A date or time constant must not use `now`, `today`, `tomorrow` or `yesterday`. |
+| Expressions | Built-in immutable functions and operators only. No tables, subqueries, aggregates or user-defined functions. The value must not depend on a session setting, see [Session settings](#session-settings). |
 
 SQL statements, `EXECUTE`, cursors, query loops, `FOREACH`, `EXCEPTION` clauses, `GET DIAGNOSTICS` and transaction control are not supported.
 
 A body of one `RETURN` statement, optionally after `ASSERT` or simple `RAISE NOTICE` statements, is stored as an expression. As with a SQL function, seekdb trusts its declaration and does not apply the rules in this table. Such a function also works inside a larger key or a predicate.
 
 An ineligible function fails with SQLSTATE `0A000`, and the detail names the unsupported form. A function that is not immutable, or that uses an expression that is not immutable, fails with `42P17`.
+
+### Session settings
+
+An index stores keys that were computed with default settings, but a query calls the function with the settings of its session. If the two could differ, an index scan would miss rows that a sequential scan finds. `CREATE INDEX` therefore rejects these forms with `42P17`, also when the input is a constant:
+
+| Setting | Rejected form | Alternative |
+|---|---|---|
+| `bytea_output` | `bytea` to text, including assignment, `RETURN` and array elements | `encode(b, 'hex')` |
+| `DateStyle` | dates and timestamps to text, text values to dates, constants such as `'01/02/2024'` | `'2024-02-01'` |
+| `IntervalStyle` | `interval` to text, constants with one leading minus for several fields, such as `'-1 02:03'` | `'-1 day -02:03'` |
+| `TimeZone` | `timestamptz` to or from other date and time types or text, constants without a numeric offset, `Z` or `UTC` | `'2024-02-01 05:00+00'` |
+| `search_path` | values of type `regclass`, `regproc`, `regtype` and similar | |
+
+Constants must also not use `now`, `today`, `tomorrow` or `yesterday`. `extra_float_digits` formats results for the client only. It does not change `float8::text`, so this conversion is allowed.
+
+A user-defined function or operator can hide a built-in one that the body calls without a schema. `CREATE INDEX` and `CREATE OR REPLACE FUNCTION` reject the function with `0A000` if this happens on the current `search_path`. They cannot see a later change of `search_path` or a later overload. As in PostgreSQL, qualify such calls, for example `pg_catalog.upper(v::text)`, if users can create functions in the search path.
 
 ## Remaining restrictions
 
