@@ -1,0 +1,16 @@
+qualifies	price	skus
+t	120	["A", "B"]
+t	100	["A"]
+f	0	NULL
+sku	revenue
+A	340
+scalar_null	json_null	found	unknown_result
+NULL	null	t	NULL
+many	missing	bad_int
+42	5	1
+unquoted	wrapped	no_items	failed
+s	[1, 2]	[]	{}
+price
+2
+price
+0

@@ -1,0 +1,12 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[{"k":1,"x":[2,3],"y":[4]},{"k":5}]','$[*]' COLUMNS (
+ i FOR ORDINALITY, k int, present boolean EXISTS PATH '$.x',
+ NESTED PATH '$.x[*]' COLUMNS (a int PATH '$', j FOR ORDINALITY),
+ NESTED PATH '$.y[*]' COLUMNS (b int PATH '$'))) AS jt;
+SELECT * FROM JSON_TABLE('[[[1,2],[]],[[3]]]', '$[*]' COLUMNS (
+ i FOR ORDINALITY, NESTED '$[*]' COLUMNS (j FOR ORDINALITY,
+ NESTED '$[*]' COLUMNS (k FOR ORDINALITY, val int PATH '$')))) AS t;
+SELECT count(*) AS n FROM JSON_TABLE(NULL::jsonb, '$' COLUMNS (v text)) t;
+SELECT * FROM JSON_TABLE('[{"key":"x","a":false},{}]', '$[*]' COLUMNS (
+ s text PATH '$.key' DEFAULT 'none' ON EMPTY, a int EXISTS PATH '$.a',
+ v int PATH '$.key' DEFAULT 0 ON EMPTY DEFAULT -1 ON ERROR)) t;

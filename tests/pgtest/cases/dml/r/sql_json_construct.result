@@ -1,0 +1,10 @@
+doc	s	serialized
+ { "x" : 1 } 	"abc"	{"x":true}
+obj
+{"a": 1, "c": true}
+duplicate	distinct_scopes	scalar	invalid	missing
+f	t	t	t	NULL
+arr	obj
+[3, 2, 1]	{"1": 1, "2": 2, "3": 3}
+arr	obj
+[1, null]	{"a": 1}
