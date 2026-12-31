@@ -18,4 +18,6 @@ id	n
 id
 1
 synchronous_commit
+off
+synchronous_commit
 on

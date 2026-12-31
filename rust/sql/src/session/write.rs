@@ -2301,8 +2301,7 @@ impl Session {
                     return Err(error);
                 }
             };
-            let settings = successful_settings.as_deref().unwrap_or(&self.settings);
-            if let Err(error) = self.commit_transaction(&txn, settings) {
+            if let Err(error) = engine.commit(&txn) {
                 self.routine_records.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());

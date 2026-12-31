@@ -57,7 +57,6 @@ impl Environment<'_> {
             statement_settings: Some(self.attempt),
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
-            snapshot_dependent: None,
             bindings: Default::default(),
             owner: Some(self.transaction()),
             reads: None,

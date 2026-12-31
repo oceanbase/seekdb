@@ -46,7 +46,6 @@ SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHE
 EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, SUMMARY OFF, TIMING OFF)
 SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k);
 SELECT * FROM owners a LEFT JOIN offers b ON b.v IN (SELECT c.v FROM pairs c WHERE a.k=c.k) ORDER BY a.label,b.v;
--- Growth on either build side invalidates its analyzed bound.
 INSERT INTO owners VALUES ('new',10);
 EXPLAIN (COSTS OFF)
 SELECT * FROM owners a LEFT JOIN offers b ON a.k IN (SELECT c.k FROM pairs c WHERE c.v=b.v);

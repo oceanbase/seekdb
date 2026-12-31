@@ -43,7 +43,7 @@ pub use txn::{
     MemoryUsage, ResidentPressure,
     AdvisoryActivity, AdvisoryKey, AdvisoryScope, RowLockMode,
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
-    BaseRow, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
+    BaseRow, CommitHandle, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
     ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, PhysicalTxPin, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
     StatementLocks, Snapshot, SnapshotImport, WritePosition, TransactionIds, TransactionStatus, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, LockWaitKind, LockActivity, LockOwner, LockSnapshot, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };

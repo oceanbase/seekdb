@@ -103,10 +103,6 @@ impl<'a, C: ReadCatalog> ScanBindings<'a, C> {
         (table.columns.id == source.id && table.columns.version == source.version).then_some(table)
     }
 
-    pub(super) fn executing(&self) -> bool {
-        matches!(self.parameters, ScanParameters::Execute(_))
-    }
-
     // Index selection and costing precede scan preparation, including on
     // subsequent uses. Both views of a slot expose the original layout.
     pub(super) fn metadata(&self, source: &RelationRef<'_>, catalog: &C) -> Option<ScanMetadata<'_>> {

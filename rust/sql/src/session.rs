@@ -1015,7 +1015,6 @@ impl Session {
             path: self.search_path(),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
-            snapshot_dependent: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
             instance: &self.instance,
@@ -1700,7 +1699,6 @@ impl Session {
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: Some(&settings),
-                snapshot_dependent: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 instance: &self.instance,
@@ -1761,7 +1759,6 @@ impl Session {
             self.active = Some(self.begin_transaction(false)?);
         }
         let result = (|| {
-            let snapshot_dependent = std::cell::Cell::new(false);
             let mut access = Access {
                 memory: &self.memory,
                 statement: None,
@@ -1772,7 +1769,6 @@ impl Session {
                     .with_temporary(self.temporary.get()),
                 transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: attempt.map(|(_, settings)| settings),
-                snapshot_dependent: Some(&snapshot_dependent),
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
                 owner: self.active.as_ref(),
@@ -1797,23 +1793,13 @@ impl Session {
                         break;
                     }
                     access.bindings.get_mut().clear();
-                    snapshot_dependent.set(false);
                     access.snapshot = current;
                     execution = compile(&access, &mut self.point_reads);
                 }
             }
-            let mut execution = execution?;
+            let execution = execution?;
             if refresh {
-                // Waiting for a table lock may let data change without any
-                // catalog invalidation. Validate bounded builds on exactly
-                // the snapshot that will be executed, under the retained locks.
-                let current = self.instance.engine().snapshot(owner)?;
-                let replan = snapshot_dependent.get() && current.version() != access.snapshot.version();
-                access.snapshot = current;
-                if replan {
-                    access.bindings.get_mut().clear();
-                    execution = compile(&access, &mut self.point_reads)?;
-                }
+                access.snapshot = self.instance.engine().snapshot(owner)?;
             }
             self.activity.constraints.attempt(|| run(self, &access, execution))
         })();
@@ -2151,14 +2137,6 @@ impl Session {
         Ok(tx)
     }
 
-    fn commit_transaction(&self, tx: &engine::Transaction, settings: &SessionSettings) -> Result<u64, engine::Error> {
-        let engine = &self.instance.engine;
-        match settings.get(Key::SynchronousCommit) {
-            Some(Setting::Text(value)) if value == "off" => engine.commit_grouped(tx),
-            _ => engine.commit(tx),
-        }
-    }
-
     fn finish_transaction_state(&mut self, committed: bool) {
         self.deferred = Default::default();
         self.activity.constraints = Default::default();
@@ -2196,7 +2174,7 @@ impl Session {
                 self.deferred.validate(self, &self.instance, &tx, self.search_path())
                     .and_then(|actions| self.apply_on_commit(&tx, &actions))
                     .and_then(|keep| {
-                        self.commit_transaction(&tx, &self.settings)?;
+                        self.instance.engine().commit(&tx)?;
                         self.on_commit = keep;
                         Ok(())
                     })

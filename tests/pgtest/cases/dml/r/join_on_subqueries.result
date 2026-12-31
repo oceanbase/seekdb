@@ -115,23 +115,29 @@ y	8	1	p	101
 y	8	1	p	101
 z	9	NULL	NULL	NULL
 QUERY PLAN
-Nested Loop Left Join
-  Join Filter: (a.k = ANY (ARRAY(SubPlan array_1)))
-  ->  Seq Scan on owners a
-  ->  Materialize
+Hash Right Join
+  Hash Cond: (c.k = a.k)
+  ->  Hash Join
+        Hash Cond: (b.v = c.v)
         ->  Seq Scan on offers b
-  SubPlan array_1
-    ->  Seq Scan on pairs c
-          Filter: (c.v = b.v)
+        ->  Hash
+              ->  HashAggregate
+                    Group Key: c.k, c.v
+                    ->  Seq Scan on pairs c
+  ->  Hash
+        ->  Seq Scan on owners a
 QUERY PLAN
-Nested Loop Left Join
-  Join Filter: (b.v = ANY (ARRAY(SubPlan array_1)))
-  ->  Seq Scan on owners a
-  ->  Materialize
+Hash Right Join
+  Hash Cond: (c.k = a.k)
+  ->  Hash Join
+        Hash Cond: (b.v = c.v)
         ->  Seq Scan on offers b
-  SubPlan array_1
-    ->  Seq Scan on pairs c
-          Filter: (a.k = c.k)
+        ->  Hash
+              ->  HashAggregate
+                    Group Key: c.k, c.v
+                    ->  Seq Scan on pairs c
+  ->  Hash
+        ->  Seq Scan on owners a
 label	title
 nil	NULL
 x	NULL

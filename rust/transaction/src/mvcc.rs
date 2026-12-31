@@ -470,11 +470,29 @@ impl Rows {
     }
 }
 
+/// The transactions that could still change the outcome of a frozen row.
+/// Later writers can only reserve slots in the new generation.
+#[derive(Default)]
+pub(crate) struct FreezeCut {
+    pub through: u64,
+    pub owners: Vec<Arc<TxVisibility>>,
+}
+
+impl FreezeCut {
+    fn covered_by(&self, through: u64) -> bool {
+        self.through <= through && self.owners.iter().all(|owner| match owner.outcome() {
+            Outcome::Active => false,
+            Outcome::Committed { version } => version <= through,
+            Outcome::Aborted => true,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Rows {
     // State serializes directory changes with WAL cuts and visibility.
     // Each generation still owns its index latch and in-flight write pins.
-    tablets: BTreeMap<TabletId, Tablet<VersionChain>>,
+    tablets: BTreeMap<TabletId, Tablet<VersionChain, FreezeCut>>,
     pub(crate) retained_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
@@ -482,7 +500,8 @@ pub(crate) struct Rows {
 
 type RowKey = (TabletId, Arc<[u8]>);
 
-/// Detached under State, accounted and destroyed after releasing all latches.
+/// Detached under State. Release logical rows outside State and keep the
+/// memory charge with each partition until its last reference is gone.
 /// No version is unlinked individually on the normal committed flush path.
 pub(crate) struct RetiredTables {
     tables: Vec<Arc<TabletIndex>>,
@@ -491,12 +510,12 @@ pub(crate) struct RetiredTables {
 
 impl RetiredTables {
     pub(crate) fn release(self) -> usize {
-        let mut bytes = 0;
         let mut count = 0;
         for table in self.tables {
-            // A retired view may still reference the partition. Release its
-            // storage as soon as the generation is detached.
-            let rows = std::mem::take(&mut *table.reclaim());
+            let mut bytes = 0;
+            // Stop counting logical rows now. Their bytes remain charged
+            // until the last writer using this view releases its partition.
+            let rows = table.read().unwrap();
             for (key, chain) in rows.slots() {
                 bytes += resident_key_bytes(key);
                 for row in chain.lock().unwrap().iter() {
@@ -506,8 +525,8 @@ impl RetiredTables {
                     count += 1;
                 }
             }
+            table.retire_bytes(self.bytes.clone(), bytes);
         }
-        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
         count
     }
 }
@@ -739,7 +758,7 @@ impl<'a> ReservationPlan<'a> {
     }
 
     fn reserve(
-        &mut self, table: &Tablet<VersionChain>,
+        &mut self, table: &Tablet<VersionChain, FreezeCut>,
     ) -> memtable::Admission<VersionChain, (BatchChains<'a>, WritePin<VersionChain>, usize)> {
         if let [row] = self.mutations {
             let key = row.key();
@@ -943,9 +962,9 @@ impl Rows {
         inputs.iter().filter_map(|(id, _)| self.tablets.get(id)?.drain()).collect()
     }
 
-    pub(crate) fn freeze(&mut self, tablet: TabletId, decided: Option<u64>) -> Result<Option<TabletExport>> {
+    pub(crate) fn freeze(&mut self, tablet: TabletId, cut: impl FnOnce() -> FreezeCut) -> Result<Option<TabletExport>> {
         let Some(table) = self.tablets.get_mut(&tablet) else { return Ok(None) };
-        let cursor = table.freeze(decided).map_err(|_| Error::Wal(wal::Error::ApplyPending))?;
+        let cursor = table.freeze(cut).map_err(|_| Error::Wal(wal::Error::ApplyPending))?;
         Ok(cursor.map(|cursor| TabletExport { cursor, pending: None }))
     }
 
@@ -1219,8 +1238,12 @@ impl Rows {
         self.committed_reclaim_remaining.get(&root.tablet).is_some_and(|pass| pass.root == root)
     }
 
-    pub(crate) fn tablet_images_are_borrowed(&self, tablet: TabletId) -> bool {
-        self.tablets.get(&tablet).is_some_and(|t| t.pinned() || t.writing())
+    pub(crate) fn export_pinned(&self, tablet: TabletId) -> bool {
+        self.tablets.get(&tablet).is_some_and(Tablet::pinned)
+    }
+
+    pub(crate) fn writing(&self, tablet: TabletId) -> bool {
+        self.tablets.get(&tablet).is_some_and(Tablet::writing)
     }
 
     pub(crate) fn release_published_images(
@@ -1294,7 +1317,7 @@ impl Rows {
         let tablets = &mut self.tablets;
         let table = tablets.get_mut(&root.tablet)?;
         self.committed_reclaim_remaining.remove(&root.tablet);
-        let detached = table.detach_decided(through);
+        let detached = table.detach_frozen(|cut| cut.covered_by(through));
         if detached.is_empty() { return None; }
         if table.prune() { tablets.remove(&root.tablet); }
         Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })

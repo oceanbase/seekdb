@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use memtable::Tablet;
 use std::time::{Duration, Instant};
+
+type Tablet<C> = memtable::Tablet<C, Option<u64>>;
+
+fn covered(through: u64) -> impl Fn(&Option<u64>) -> bool {
+    move |cut| cut.is_some_and(|end| end <= through)
+}
 
 #[test]
 fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
@@ -25,7 +30,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
         .unwrap();
     let drain = tablet.drain().unwrap();
     assert!(tablet.draining());
-    assert!(tablet.freeze(None).is_err());
+    assert!(tablet.freeze(|| unreachable!()).is_err());
     batch.push((b"blocked".as_slice().into(), 1));
     assert!(
         tablet
@@ -34,7 +39,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     );
     drop(pin);
     drain.wait_until(Instant::now() + Duration::from_secs(1));
-    let mut first = tablet.freeze(Some(10)).unwrap().unwrap();
+    let mut first = tablet.freeze(|| Some(10)).unwrap().unwrap();
     drop(drain);
     assert!(!tablet.draining());
     assert!(tablet.read_active().slots().next().is_none());
@@ -44,7 +49,7 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
             assert!(rows.reserve(key, true).1);
         }
     }
-    let mut second = tablet.freeze(Some(20)).unwrap().unwrap();
+    let mut second = tablet.freeze(|| Some(20)).unwrap().unwrap();
     let initial = first.page(1).unwrap();
     assert_eq!(initial[0].0.as_ref(), b"middle");
     assert_eq!(initial[0].1.len(), 1);
@@ -54,11 +59,34 @@ fn reserved_write_prevents_rotation_and_old_cursors_never_see_new_slots() {
     assert_eq!(merged[1].0.as_ref(), b"middle");
     assert_eq!(merged[1].1.len(), 2);
     drop((first, second));
-    assert!(tablet.detach_decided(9).is_empty());
-    assert_eq!(tablet.detach_decided(10).len(), 1);
+    assert!(tablet.detach_frozen(covered(9)).is_empty());
+    assert_eq!(tablet.detach_frozen(covered(10)).len(), 1);
     assert_eq!(tablet.read().lookup(b"middle").count(), 1);
-    assert_eq!(tablet.detach_decided(20).len(), 1);
+    assert_eq!(tablet.detach_frozen(covered(20)).len(), 1);
     assert!(tablet.prune());
+}
+
+#[test]
+fn a_reserved_writer_can_still_probe_a_detached_partition() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    let charged = Arc::new(AtomicUsize::new(128));
+    let mut tablet = Tablet::<usize>::default();
+    tablet.write_active().reserve_prepared(b"k".as_slice().into(), 42);
+    drop(tablet.freeze(|| Some(10)).unwrap());
+    let (_, inserted, pin) = tablet.try_reserve_one(b"k").ok().unwrap();
+    assert!(inserted);
+    let prior = tablet.older_for(b"k").next().unwrap().clone();
+    let detached = tablet.detach_frozen(covered(10));
+    assert_eq!(detached.len(), 1);
+    detached[0].retire_bytes(charged.clone(), 128);
+    drop(detached);
+    assert!(tablet.older_for(b"k").next().is_none());
+    assert_eq!(prior.read().unwrap().get(b"k"), Some(&42));
+    assert_eq!(charged.load(Ordering::Relaxed), 128);
+    drop(prior);
+    assert_eq!(charged.load(Ordering::Relaxed), 0);
+    drop(pin);
 }
 
 #[test]
@@ -81,7 +109,7 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
                 expected.entry(key).or_default().push(generation);
             }
         }
-        drop(tablet.freeze(None).unwrap());
+        drop(tablet.freeze(|| None).unwrap());
     }
     let all = expected.into_iter().collect::<Vec<_>>();
     let read = tablet.read();
@@ -144,7 +172,7 @@ fn byte_order_survives_prefix_collisions_removal_and_freeze() {
         assert_eq!(rows.get(keys[0]), Some(&0));
         assert_eq!(rows.reserve(keys[7], true), (7, false));
     }
-    let mut cursor = tablet.freeze(None).unwrap().unwrap();
+    let mut cursor = tablet.freeze(|| None).unwrap().unwrap();
     let mut seen = Vec::new();
     while let Some(page) = cursor.page(2) {
         for (key, chains) in page {
@@ -178,7 +206,7 @@ fn point_views_retry_after_a_split_or_freeze() {
     assert_eq!(original.lookup(&key, |v| v.copied()), None);
     let split = tablet.point_view().unwrap();
     assert_eq!(split.lookup(&key, |v| v.copied()), Some(Some(2047)));
-    drop(tablet.freeze(Some(1)).unwrap());
+    drop(tablet.freeze(|| Some(1)).unwrap());
     assert_eq!(split.lookup(&key, |v| v.copied()), None);
     assert!(tablet.point_view().is_none());
     assert_eq!(
@@ -274,9 +302,9 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
     let drain = tablet.drain().unwrap();
     assert!(tablet.try_reserve_one(&key).is_err());
     assert!(tablet.try_reserve_one(&[0, 0]).is_err());
-    assert!(tablet.freeze(None).is_err());
+    assert!(tablet.freeze(|| unreachable!()).is_err());
     drop(pending);
-    drop(tablet.freeze(Some(42)).unwrap());
+    drop(tablet.freeze(|| Some(42)).unwrap());
     drop(drain);
     assert_eq!(tablet.frozen_count(), 1);
 
@@ -292,7 +320,7 @@ fn split_preserves_inflight_chains_and_drain_covers_every_range() {
         let values: Vec<_> = read.lookup(&k).map(|x| **x).collect();
         assert_eq!(values, [1000 + n as usize, n as usize]);
     }
-    drop(tablet.detach_decided(42));
+    drop(tablet.detach_frozen(covered(42)));
     assert_eq!(tablet.frozen_count(), 0);
     assert_eq!(tablet.read().lookup(&key).count(), 1);
     assert_eq!(tablet.read().lookup(b"high").count(), 0);
@@ -381,12 +409,12 @@ fn split_request_after_rotation_cannot_move_frozen_keys_into_a_new_generation() 
     }
     let stale = tablet.sources().next().unwrap().clone();
     let request = stale.wait_for_admission(1).unwrap();
-    drop(tablet.freeze(Some(10)).unwrap());
+    drop(tablet.freeze(|| Some(10)).unwrap());
     tablet.write_active().reserve(b"next", true);
 
     tablet.apply_admission_update(request);
     assert_eq!(tablet.read_active().slot_count(), 1);
-    drop(tablet.detach_decided(10));
+    drop(tablet.detach_frozen(covered(10)));
     assert_eq!(tablet.read().lookup(&2047_u16.to_be_bytes()).count(), 0);
     assert_eq!(tablet.read().lookup(b"next").count(), 1);
 }
@@ -439,9 +467,9 @@ fn late_contention_separates_key_ranges_without_losing_existing_rows() {
         assert!(inserted);
         drop(low);
         // A single-key reservation in a split range pins the entire generation.
-        assert!(tablet.freeze(Some(1)).is_err());
+        assert!(tablet.freeze(|| Some(1)).is_err());
         drop(pin);
-        let mut cursor = tablet.freeze(Some(1)).unwrap().unwrap();
+        let mut cursor = tablet.freeze(|| Some(1)).unwrap().unwrap();
         let mut seen = 0_u32;
         while let Some(page) = cursor.page(257) {
             for (key, values) in page {
@@ -468,7 +496,7 @@ fn batch_prefixes_follow_each_generations_boundaries_and_allow_unrelated_writes(
         let update = index.wait_for_admission(1).unwrap();
         tablet.apply_admission_update(update);
         if offset == 0 {
-            drop(tablet.freeze(Some(1)).unwrap());
+            drop(tablet.freeze(|| Some(1)).unwrap());
         }
     }
 
@@ -545,9 +573,9 @@ fn competing_reservations_after_a_read_share_one_slot_and_pin_the_generation() {
             .iter()
             .all(|(row, _, _)| Arc::ptr_eq(row, stored)));
     }
-    assert!(tablet.freeze(None).is_err());
+    assert!(tablet.freeze(|| unreachable!()).is_err());
     drop(reservations);
-    assert!(tablet.freeze(None).unwrap().is_some());
+    assert!(tablet.freeze(|| None).unwrap().is_some());
 }
 
 #[test]
@@ -630,7 +658,7 @@ fn point_reads_can_finish_while_an_older_partition_is_being_reclaimed() {
     for (i, key) in [b"a", b"b", b"c"].into_iter().enumerate() {
         tablet.write_active().reserve_prepared(key.as_slice().into(), i);
         if i < 2 {
-            drop(tablet.freeze(None).unwrap());
+            drop(tablet.freeze(|| None).unwrap());
         }
     }
     let oldest = tablet.older().next().unwrap();

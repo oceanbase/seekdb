@@ -211,7 +211,6 @@ impl Query {
             statement_settings,
             settings: Some((session.config.as_ref(), settings)),
             path: session.path_for(settings),
-            snapshot_dependent: None,
             bindings: RefCell::new(std::mem::take(&mut self.bindings)),
             instance: &session.instance,
             reads: None,

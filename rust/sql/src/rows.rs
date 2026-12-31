@@ -183,8 +183,6 @@ pub(crate) struct Access<'a> {
         &'a variables::SessionSettings,
     )>,
     pub path: catalog::SearchPath<'a>,
-    /// Set when planning relies on more than the schema of a refreshable snapshot.
-    pub snapshot_dependent: Option<&'a std::cell::Cell<bool>>,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
     pub statement: Option<&'a engine::Statement>,
@@ -353,7 +351,6 @@ impl Access<'_> {
             transaction_micros: self.transaction_micros,
             statement_settings: self.statement_settings,
             statement: self.statement,
-            snapshot_dependent: self.snapshot_dependent,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
@@ -819,26 +816,6 @@ impl ReadCatalog for &Access<'_> {
 
     fn can_reorder_scan(&self, source: &Source) -> bool {
         matches!(source, Source::Stored(table, _, None) if table.is_single_relation())
-    }
-
-    fn rows_at_most(&self, source: &query::RelationRef<'_>, limit: usize) -> error::Result<bool> {
-        // An optional planning probe must not create a predicate read,
-        // particularly when the statement is only being explained.
-        if self.owner.is_some_and(|tx| matches!(tx.isolation(), engine::Isolation::Serializable)) {
-            return Ok(false);
-        }
-        let relation = self.resolver()?.stored_relation(source)?.open_for_scan()?;
-        if relation.has_row_security() || relation.is_partitioned()
-            || relation.has_descendants() || relation.codec().has_virtual_columns()
-        {
-            return Ok(false);
-        }
-        let read = self.instance.engine().read(relation.leaf()?.base.tablet, &self.snapshot, None)?;
-        let bounded = read.rows_at_most(limit)?;
-        if bounded {
-            if let Some(dependent) = self.snapshot_dependent { dependent.set(true); }
-        }
-        Ok(bounded)
     }
 
     // Reading ahead can evaluate a row policy or virtual expression on

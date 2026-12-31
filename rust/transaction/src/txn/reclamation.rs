@@ -401,7 +401,7 @@ impl Engine {
             let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
             ((work.ready_after <= floor || covered)
                 && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed)
-                && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
+                && !state.rows.export_pinned(id)).then_some(id)
         }).collect();
         *remaining = entries.next().map(|(&next, _)| next..=end);
         ready
@@ -476,17 +476,21 @@ impl Engine {
             }
             require_coverage(required.as_ref(), Some(installed))?;
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
-            if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
+            if pins.blocks(installed) || state.rows.export_pinned(installed.tablet) {
                 state.defer_eviction(installed, position, through, published_floor);
                 return Ok((0, false));
             }
             let at_start = !state.rows.has_pending_committed_reclaim(installed);
+            // Detachment preserves the old view. Only in-place edits must
+            // wait for reservations that may still be reading its chains.
+            retired = state.rows.detach_decided(installed, through);
+            let writing = state.rows.writing(installed.tablet);
             let State { live, rows, .. } = &mut *state;
             let mut pending_images = Vec::new();
             let mut more_pending = false;
             if let Entry::Occupied(mut entry) = live.pending_publications.entry(installed.tablet) {
                 let publication = entry.get_mut();
-                if installed.covers(publication.coverage) {
+                if !writing && installed.covers(publication.coverage) {
                     pending_images = rows.release_published_images(
                         installed.tablet,
                         &publication.writes,
@@ -506,8 +510,11 @@ impl Engine {
                 physical_dependencies,
                 ..
             } = &mut *state;
-            retired = rows.detach_decided(installed, through);
-            let mut result = rows.reclaim_versions(&mut batch, installed, target, through, budget);
+            let mut result = if writing {
+                crate::mvcc::CommittedReclaim::default()
+            } else {
+                rows.reclaim_versions(&mut batch, installed, target, through, budget)
+            };
             if retired.is_some() {
                 result.discarded_through = through;
             }
@@ -521,8 +528,10 @@ impl Engine {
                 pins.dependencies.insert(installed.tablet, Some(installed));
             }
             result.images.append(&mut pending_images);
-            let more = more_pending || rows.has_pending_committed_reclaim(installed);
-            if result.protected_through > through {
+            let more = !writing && (more_pending || rows.has_pending_committed_reclaim(installed));
+            if writing {
+                state.defer_eviction(installed, position, through, published_floor);
+            } else if result.protected_through > through {
                 state.defer_eviction(installed, position, result.protected_through, published_floor);
             } else if let Some(entry) = state.live.deferred_evictions.get_mut(&installed.tablet) {
                 if at_start {
