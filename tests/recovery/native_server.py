@@ -22,6 +22,7 @@ import psycopg
 from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
+from postgres_tls import run_tls
 
 
 def wait_for_log(process, log, pattern):
@@ -43,9 +44,12 @@ def server_command(binary, directory):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=()):
+def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=(), tls=None):
     command = [*server_command(binary, directory), *options]
     environment = os.environ.copy()
+    for key in ("SEEKDB_PG_TLS", "SEEKDB_PG_TLS_CERT", "SEEKDB_PG_TLS_KEY"):
+        environment.pop(key, None)
+    environment.update(tls or {})
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
@@ -2630,6 +2634,7 @@ def main():
         binary = options.binary.resolve(strict=True)
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
+        run_tls(binary, Path(directory), server)
         run_role_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
