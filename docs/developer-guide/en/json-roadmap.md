@@ -179,6 +179,34 @@ separately. The former measures startup and early termination. The latter
 includes row construction, lateral join processing and aggregation. This
 workload does not measure index maintenance or concurrent clients.
 
+#### Release measurements for 100,000 items
+
+The [raw client timings in milliseconds](json-stream-samples.csv) cover
+two invocations per build. Each cell below is the median of 14 measured
+queries. Both server and client ran on logical CPU 3 of a shared Linux
+x86-64 host with an Intel Xeon Platinum 8369B, using TCP loopback and one
+connection. PostgreSQL 19.0 used `-O2` and SeekDB used the Rust release
+profile. The initial build used the implementation in `aecbafee45` before
+removing a redundant slice `as_ref()` call. The final build used the
+product sources committed in `e67e3443b6`. The CSV records execution order.
+
+| Query | PG 19.0 | Initial | e67e3443b6 |
+| --- | ---: | ---: | ---: |
+| JSON_TABLE first row | 118.88 | 5.34 | 5.73 |
+| JSON_TABLE first filtered row | 133.57 | 5.11 | 5.44 |
+| jsonb_path_query first row in SELECT | 13.59 | 0.96 | 1.01 |
+| jsonb_path_query first row in LATERAL | 41.48 | 5.20 | 5.03 |
+| JSON_TABLE count of all matches | 141.20 | 242.90 | 209.64 |
+| jsonb_path_query count in LATERAL | 49.56 | 115.63 | 99.58 |
+
+The first filtered match is the fourth array element. The two full scans
+visit all 100,000 elements and return 99,997 matches. Profiling identified
+repeated execution setup in the scan. Deferring root item conversion and
+borrowing literal operands reduced full-scan time by about 14% in this
+workload. Full scans still took 1.48 and 2.01 times the PostgreSQL elapsed
+time. Performance acceptance remains open. These results do not establish
+latency for a late first match or a different document distribution.
+
 ### SQL/JSON response handling
 
 The [response cases](../../../tests/pgtest/cases/dml/t/sql_json_behavior.test)
