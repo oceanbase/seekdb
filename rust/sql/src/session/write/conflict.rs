@@ -690,7 +690,7 @@ impl Conflict {
                 };
                 let result = executor::read_images(scan, writer, table, values, eval, control);
                 writer.probing_conflict = false;
-                let mut rows = result?;
+                let (mut rows, _retained) = result?;
                 let Some(before) = rows.pop() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
                 };
@@ -716,7 +716,7 @@ impl Conflict {
                 };
                 let candidates = executor::read_images(rows, writer, table, values, eval, control);
                 writer.probing_conflict = false;
-                let candidates = candidates?;
+                let (candidates, _retained) = candidates?;
                 let [before] = candidates.as_slice() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
                 };

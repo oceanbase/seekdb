@@ -557,7 +557,6 @@ impl Session {
                     Target::Table(table) => copy.consume(access, source, &mut writer.statement(&[], eval), table, eval, control, session, &progress),
                     Target::View(view) => {
                         let mut rows = ViewRows {
-                            images: &mut access.memory.for_execution(control).reserve(),
                             terms: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };

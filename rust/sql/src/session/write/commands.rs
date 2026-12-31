@@ -278,8 +278,7 @@ impl Command {
                     let calls =
                         crate::session::functions::Calls::new(session, access).with_checks(&checks);
                     let mut nested = writer.nested();
-                    let mut retained = access.memory.for_execution(control).reserve();
-                    let images = calls.evaluate(|eval| match &plan.target.table {
+                    let (images, retained) = calls.evaluate(|eval| match &plan.target.table {
                         ModifyTarget::Table(id) => {
                             let table = access.resolve(id)?;
                             let mut rows = plan.target.statement_rows(&mut nested, eval);
@@ -294,7 +293,6 @@ impl Command {
                         }
                         ModifyTarget::View(view) => {
                             let mut rows = super::ViewRows {
-                                images: &mut retained,
                                 terms: plan.target.terms.as_deref(),
                                 writer: &mut nested,
                                 access,
@@ -315,7 +313,7 @@ impl Command {
                         }
                     })?;
                     pending.append(checks.into_inner());
-                    Producer::Images { rows: images, _retained: retained }
+                    Producer::Images { rows: images, retained }
                 }
             }
         };
@@ -376,7 +374,7 @@ impl Command {
 enum Producer {
     Whole,
     Values(usize),
-    Images { rows: Vec<values::Row>, _retained: executor::Reservation },
+    Images { rows: Vec<values::Row>, retained: Option<executor::Reservation> },
     Source(Vec<Vec<ScalarValue>>),
 }
 
@@ -487,7 +485,7 @@ impl Results {
         // A consuming INSERT can modify the same relation as its input.
         // Preserve the order of their writes even without row triggers.
         let writes = chain[1..].iter().any(|&i| matches!(commands[i].operation, Operation::Write { .. }));
-        let producer = if chain.len() > 1 && (writes || after.has_batches()) {
+        let mut producer = if chain.len() > 1 && (writes || after.has_batches()) {
             let scope = access.with_common(&self.common[..first]);
             commands[first].producer(&scope, writer, control, pending, params)?
         } else {
@@ -517,6 +515,12 @@ impl Results {
                     let rows = output.rows()?;
                     control.account_rows(&mut self.retained, &rows)?;
                     self.common[slot].rows = rows.into();
+                }
+            }
+            if let Producer::Images { rows, retained: Some(held) } = &mut producer {
+                if let Some(row) = rows.get_mut(index) {
+                    let image = mem::replace(row, values::Row::from_values(Vec::new()));
+                    held.release_row(&image.into_values());
                 }
             }
             for (&slot, buffer) in chain.iter().zip(&mut saved) {

@@ -30,3 +30,32 @@ explain(verbose,costs off) update tagged set qty=qty+3 where qty=7 returning old
 update tagged set qty=qty+3 where qty=7 returning old.*,new.*,*;
 select * from stocks order by label;
 rollback;
+
+begin;
+create sequence image_calls;
+--delimiter //
+create function accept_image() returns trigger language plpgsql as $$
+begin
+  perform nextval('image_calls');
+  return new;
+end;
+$$//
+--delimiter ;
+-- The narrow hash input fits. Its matches still retain the wide probe payloads.
+create temp table one_key(k int,n int);
+create temp table payloads(f int,p text);
+insert into one_key values(1,0);
+insert into payloads select 1,repeat(chr(48+i),1048576) from generate_series(1,70) i;
+create temp view wide_join as select one_key.*,p from one_key join payloads on k=f;
+create trigger incoming instead of update on wide_join for each row execute function accept_image();
+savepoint before_scan;
+--error 53200
+update wide_join set n=n+1;
+rollback to before_scan;
+select nextval('image_calls') as untouched;
+-- The last assignment fits once the consumed before-images have been released.
+create temp view late_image as select n,repeat('x',1048576+n) as p from generate_series(1,56) n;
+create trigger late_change instead of update on late_image for each row execute function accept_image();
+update late_image set p=repeat('y',case when n=56 then 10485760 else 1 end);
+select currval('image_calls') as after_images;
+rollback;

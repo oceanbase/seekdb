@@ -33,7 +33,6 @@ pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub checks: &'a [ViewCheck],
     pub eval: physical_expr::EvalContext<'a>,
     pub control: ExecContext<'a>,
-    pub images: &'a mut executor::Reservation,
 }
 
 impl ViewRows<'_, '_, '_> {
@@ -157,11 +156,13 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         plan.execute(&[], self.access, control, self.eval, |mut batches| {
             let mut chunk = column_batch::DataChunk::default();
             while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
-                consume(executor::WriteInput::Batch(&chunk, batches.layout(), self.images))?;
+                consume(executor::WriteInput::Batch(&chunk, batches.layout()))?;
             }
             Ok(())
         })
     }
+
+    fn image_budget(&self) -> Option<&executor::MemoryBudget> { Some(self.access.memory) }
 
     fn image_stats(&self) -> Option<&std::cell::Cell<executor::ImageStats>> {
         self.terms.map(|t| &t.images)
@@ -226,7 +227,6 @@ impl super::WritePlan {
             .ok_or_else(sql_error::invalid_row)?;
         let (mutation, captured) = input.split_at(split);
         let mut rows = ViewRows {
-            images: &mut access.memory.for_execution(control).reserve(),
             terms,
             writer,
             access,

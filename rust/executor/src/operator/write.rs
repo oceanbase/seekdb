@@ -22,7 +22,7 @@ use physical_expr::{AssignmentSite, Error, EvalContext, ExpressionWorkspace};
 /// batch until the qualifying before-images have been retained.
 pub enum WriteInput<'a> {
     Stored(Row),
-    Batch(&'a column_batch::DataChunk, &'a RowLayout, &'a mut crate::Reservation),
+    Batch(&'a column_batch::DataChunk, &'a RowLayout),
 }
 
 /// Writes through a statement-owned snapshot and savepoint.
@@ -48,6 +48,8 @@ pub trait StatementWriter {
     /// The entire input batch reached the consumer, including rows
     /// suppressed by BEFORE triggers or conflict handling.
     fn finish_insert(&mut self, _inputs: usize) {}
+
+    fn image_budget(&self) -> Option<&crate::MemoryBudget> { None }
 
     fn image_stats(&self) -> Option<&std::cell::Cell<ImageStats>> { None }
 
@@ -117,10 +119,13 @@ impl WriteBatch<'_> {
     fn images<W: StatementWriter>(
         self, input: &WriteRows, writer: &mut W, storage: &W::Storage,
         parameters: &[ScalarValue], eval: EvalContext<'_>, control: ExecContext<'_>,
-    ) -> Result<(usize, Vec<Row>), W::Error> {
+    ) -> Result<(usize, Vec<Row>, Option<crate::Reservation>), W::Error> {
         match self {
-            Self::All => Ok((0, read_images(input, writer, storage, parameters, eval, control)?)),
-            Self::Image(index, image) => Ok((index, vec![image.clone()])),
+            Self::All => {
+                let (rows, retained) = read_images(input, writer, storage, parameters, eval, control)?;
+                Ok((0, rows, retained))
+            }
+            Self::Image(index, image) => Ok((index, vec![image.clone()], None)),
             _ => Err(Error::InvalidProgram.into()),
         }
     }
@@ -163,19 +168,20 @@ impl<W: StatementWriter> WriteState<'_, W> {
                     |writer, row| writer.insert(storage, row, *on_conflict_do_nothing))
             }
             WriteOperation::Delete(input) => {
-                let (_, mut rows) = batch.images(input, writer, storage, parameters, eval, control)?;
+                let (_, mut rows, mut retained) = batch.images(input, writer, storage, parameters, eval, control)?;
                 writer.order_deletes(storage, &mut rows)?;
                 let matched = rows.len() as u64;
                 let mut deleted = 0;
                 for row in rows {
                     control.check()?;
                     deleted += u64::from(writer.delete(storage, row.values())?);
+                    if let Some(held) = &mut retained { held.release_row(&row.into_values()); }
                 }
                 Ok((matched, deleted))
             }
             WriteOperation::Update { rows, assignments, layout } => {
                 let workspace = layout.workspace(0);
-                let (offset, rows) = batch.images(rows, writer, storage, parameters, eval, control)?;
+                let (offset, rows, mut retained) = batch.images(rows, writer, storage, parameters, eval, control)?;
                 let mut matched = 0;
                 let columns = assignments
                     .iter()
@@ -185,18 +191,21 @@ impl<W: StatementWriter> WriteState<'_, W> {
                 let mut changed = 0;
                 for (index, before) in rows.into_iter().enumerate() {
                     control.check()?;
-                    if !before_update(writer, &before)? { continue; }
+                    if !before_update(writer, &before)? {
+                        if let Some(held) = &mut retained { held.release_row(&before.into_values()); }
+                        continue;
+                    }
                     let mut after = before.clone();
                     for (assignment, &column) in assignments.iter().zip(&columns) {
                         let assignment_site = Some(AssignmentSite { column, row: (offset + index) as u64 + 1 });
                         let value = evaluate_assignment(writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval }, &workspace)?;
                         after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                     }
-                    let (before, after) = (before.values(), after.values());
-                    if writer.update(storage, before, after, &columns)? {
+                    if writer.update(storage, before.values(), after.values(), &columns)? {
                         matched += 1;
                         changed += u64::from(before != after);
                     }
+                    if let Some(held) = &mut retained { held.release_row(&before.into_values()); }
                 }
                 Ok((matched, changed))
             }
@@ -256,7 +265,8 @@ pub fn read_images<W: StatementWriter>(
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
     control: ExecContext<'_>,
-) -> Result<Vec<Row>, W::Error> {
+) -> Result<(Vec<Row>, Option<crate::Reservation>), W::Error> {
+    let mut retained = writer.image_budget().map(|budget| budget.for_execution(control).reserve());
     let condition = input.condition.bind_constants(0, parameters, eval)?;
     let workspace = condition.workspace();
     // Release the cursor before applying changes to its source.
@@ -267,7 +277,7 @@ pub fn read_images<W: StatementWriter>(
         None => crate::operator::access::resolve(input.selection, parameters)?,
     };
     let Some(selection) = bounds else {
-        return Ok(rows);
+        return Ok((rows, retained));
     };
     let sample = writer.image_stats().map(|_| std::cell::Cell::new(ImageStats::default()));
     writer.visit_images(storage, selection, sample.as_ref(), |input| {
@@ -279,22 +289,39 @@ pub fn read_images<W: StatementWriter>(
                     .borrowed(&|slot, declaration| Ok(row.owned_value(slot.0, declaration)?), parameters, eval)?
                     .matches(&condition, |_| {})?
                 {
-                    rows.push(Row::materialize(W::layout(storage), row).map_err(Error::from)?);
+                    let row = Row::materialize(W::layout(storage), row).map_err(Error::from)?;
+                    if let Some(held) = &mut retained {
+                        held.reserve_slot(&mut rows)?;
+                        let values = row.into_values();
+                        held.retain_row(&values)?;
+                        rows.push(Row::from_values(values));
+                    } else {
+                        rows.push(row);
+                    }
                 }
                 1
             }
-            WriteInput::Batch(chunk, layout, retained) => {
+            WriteInput::Batch(chunk, layout) => {
+                let retained = retained.as_mut().ok_or(Error::InvalidProgram)?;
                 // A volatile predicate may change a sequence. Check the
                 // entire delivery fits before its first observable effect.
                 // Only matched images continue to count on the next pull.
                 let materializer = chunk.materializer(layout).map_err(Error::from)?;
                 if condition.iter().any(|expr| !expr.independent()) {
-                    let mut admission = 0;
+                    let count = chunk.logical_len();
+                    if rows.capacity() - rows.len() < count {
+                        let before = rows.capacity();
+                        let extra = count - (before - rows.len());
+                        retained.grow(extra * size_of::<Row>())?;
+                        rows.try_reserve_exact(count).map_err(|_| MemoryLimit)?;
+                        retained.grow((rows.capacity() - before - extra) * size_of::<Row>())?;
+                    }
+                    let start = retained.bytes();
                     for position in chunk.rows().iter(chunk.physical_len()) {
                         let row = materializer.retain(position).map_err(Error::from)?;
-                        control.account_rows(&mut admission, std::slice::from_ref(&row))?;
+                        retained.retain_row(&row)?;
                     }
-                    if admission > retained.remaining_bytes() { return Err(MemoryLimit.into()); }
+                    retained.resize(start)?;
                 }
                 let selected = workspace.batch(chunk, parameters, eval, eval.column_cache())?
                     .select(&condition, |_, _| {})?;
@@ -323,5 +350,5 @@ pub fn read_images<W: StatementWriter>(
         total.removed += sample.get().removed;
         stats.set(total);
     }
-    Ok(rows)
+    Ok((rows, retained))
 }
