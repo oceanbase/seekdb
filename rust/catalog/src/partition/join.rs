@@ -32,7 +32,7 @@ impl JoinRestriction<'_> {
     ) -> Result<()> {
         match self {
             Self::Values(key, values) => {
-                if !key.matches(map, 0, table.codec()) {
+                if matches!(map.orders[0], super::KeyOrder::Sql(_)) || !key.matches(map, 0, table.codec()) {
                     return Ok(());
                 }
                 let mut possible = vec![false; active.len()];

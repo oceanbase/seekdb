@@ -41,7 +41,7 @@ impl Calls<'_> {
             return Err(invalid("remainder for hash partition must be less than modulus").into());
         }
         let id = oid_arg(id)?;
-        let resolver = self.access.resolver()?;
+        let resolver = self.access.session_resolver()?;
         let (name, map) = resolver.hash_partition(id)?.ok_or_else(|| {
             Diagnostic::error(SqlState::UNDEFINED_TABLE, format!("could not open relation with OID {}", id.0))
         })?;

@@ -82,6 +82,19 @@ pub enum ParallelSafety {
     Unsafe,
 }
 
+/// The caller needs no right on the functions in a SECURITY DEFINER body,
+/// but the owner does. A session checks them on entry. An evaluator without
+/// a session can only apply the decision made when the function was loaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OwnerRights {
+    /// The body calls no function, or only a session can run it.
+    #[default]
+    Unneeded,
+    Granted,
+    /// The object type and name of the first function without EXECUTE.
+    Denied(&'static str, String),
+}
+
 /// Resolved once at binding or definition load. Only the procedure OID
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
@@ -90,6 +103,13 @@ pub struct SqlFunction {
     pub parallel: ParallelSafety,
     pub cost: f32,
     pub leakproof: bool,
+    /// Name reported when the function cannot run where it is called.
+    pub name: String,
+    /// Runs as its owner. Only a session can establish that identity.
+    pub definer: bool,
+    /// The owner's rights on the functions in a SECURITY DEFINER body that
+    /// can run without a session. The catalog snapshot decides them.
+    pub owner_rights: OwnerRights,
     pub atomic: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
@@ -256,11 +276,15 @@ impl SqlFunction {
 
     /// Expression bodies can run in a standalone evaluator. Source bodies
     /// need the session's language handler and the caller's transaction.
+    /// A SECURITY DEFINER body also needs the session to become its owner.
     pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
         use sql_types::postgres::routines::RoutineCall;
-        if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
-            return None;
-        }
+        let session = match self.body {
+            FunctionBody::Expression(_) => self.definer || self.uses_block(),
+            FunctionBody::SqlQuery { .. } | FunctionBody::Block { .. } => true,
+            FunctionBody::Window { .. } | FunctionBody::Wasm { .. } => false,
+        };
+        if !session { return None; }
         Some(RoutineCall {
             oid: self.oid,
             language: self.language,
@@ -272,6 +296,19 @@ impl SqlFunction {
 
     pub fn uses_block(&self) -> bool {
         self.language.is_procedural() && (self.result.builtin().is_some() || matches!(self.body, FunctionBody::Block { .. }))
+    }
+
+    /// Index keys and row constraints are evaluated without a session, so
+    /// they cannot switch roles. A SECURITY DEFINER body qualifies only if
+    /// no effective user could make its result differ.
+    pub fn standalone_body(&self) -> Option<&crate::Expr> {
+        let FunctionBody::Expression(body) = &self.body else { return None };
+        let messages = self.assertions.iter().filter_map(|check| check.message.as_ref());
+        let independent = || {
+            std::iter::once(body.as_ref()).chain(self.assertions.iter().map(|check| &check.condition))
+                .chain(messages).all(crate::Expr::ignores_role)
+        };
+        (!self.definer || independent()).then_some(body)
     }
 
     /// Compare SQL types, as for explicit call operands. For example, the
@@ -291,8 +328,10 @@ impl SqlFunction {
     /// Inline only scalar SQL expressions. Keep a separate evaluation
     /// scope for repeated nontrivial arguments, particularly volatile ones.
     /// The original call remains in the catalog for dependency tracking.
+    /// A SECURITY DEFINER body never becomes part of the caller's query.
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
+        if self.definer { return None; }
         let FunctionBody::Expression(expr) = &self.body else { return None };
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.
@@ -456,6 +495,66 @@ impl crate::Expr {
             }
         }
         self.any_child(Self::requires_session_routine)
+    }
+
+    /// Name a SECURITY DEFINER function that a standalone evaluator cannot
+    /// run as its owner. It must never fall back to another identity.
+    pub fn owner_function(&self) -> Option<String> {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if let FunctionBody::Expression(body) = &def.body {
+                if def.standalone_body().is_none() { return Some(def.name.clone()); }
+                if let Some(inner) = body.owner_function() { return Some(inner); }
+            }
+        }
+        let mut found = None;
+        self.any_child(|child| {
+            found = child.owner_function();
+            found.is_some()
+        });
+        found
+    }
+
+    /// Combine the owners' rights of all functions this expression reaches.
+    pub fn owner_rights(&self) -> OwnerRights {
+        let mut rights = OwnerRights::Unneeded;
+        let mut visit = |next: OwnerRights| {
+            if rights == OwnerRights::Unneeded || matches!(next, OwnerRights::Denied(..)) { rights = next; }
+            matches!(rights, OwnerRights::Denied(..))
+        };
+        if let Self::Call { sql: Some(def), .. } = self {
+            if visit(def.owner_rights.clone()) { return rights; }
+            if let FunctionBody::Expression(body) = &def.body {
+                if visit(body.owner_rights()) { return rights; }
+            }
+        }
+        self.any_child(|child| visit(child.owner_rights()));
+        rights
+    }
+
+    /// Compile a body whose rights its evaluator checks separately.
+    pub fn assume_owner_rights(&mut self) {
+        if let Self::Call { sql: Some(def), .. } = self {
+            let def = std::sync::Arc::make_mut(def);
+            if matches!(def.owner_rights, OwnerRights::Denied(..)) { def.owner_rights = OwnerRights::Granted; }
+            if let FunctionBody::Expression(body) = &mut def.body { body.assume_owner_rights(); }
+        }
+        self.for_each_child_mut(Self::assume_owner_rights);
+    }
+
+    /// Immutable built-in operations read neither the session nor any
+    /// object whose privileges depend on the effective user. Others, such
+    /// as random or concat, can read a user only through a session service.
+    fn ignores_role(&self) -> bool {
+        use sql_types::postgres::routines::SessionFunction;
+        let local = match self {
+            Self::Call { function, .. } if matches!(function.implementation(), Some(Implementation::Builtin
+                | Implementation::ArrayToString | Implementation::ConcatWithCast
+                | Implementation::Session(SessionFunction::Format))) => true,
+            Self::Call { sql: Some(_), .. } => false,
+            _ => self.local_volatility() == Volatility::Immutable,
+        };
+        local && self.called_functions().into_iter().all(|oid| oid < Oid::FIRST_USER)
+            && !self.any_child(|child| !child.ignores_role())
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

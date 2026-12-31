@@ -126,7 +126,7 @@ impl Source {
         }
     }
 
-    pub(super) fn eval(&self, row: &[ScalarValue]) -> error::Result<Datum> {
+    pub(super) fn eval(&self, row: &[ScalarValue], stored: bool) -> error::Result<Datum> {
         match self {
             Self::Slot(i) => Ok(Datum::from_value(
                 row.get(*i).ok_or(Error::InvalidCatalog)?,
@@ -141,7 +141,8 @@ impl Source {
                         p.code.get_or_init(|| compiled)
                     }
                 };
-                Ok(Datum::from_value(&code.evaluate(row)?)?)
+                let value = if stored { code.recompute(row, None, None) } else { code.evaluate(row) }?;
+                Ok(Datum::from_value(&value)?)
             }
         }
     }

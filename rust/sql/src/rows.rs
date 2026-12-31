@@ -183,6 +183,9 @@ pub(crate) struct Access<'a> {
         &'a variables::SessionSettings,
     )>,
     pub path: catalog::SearchPath<'a>,
+    /// Statement text comes from a stored body with elevated privileges.
+    /// `resolver` then ignores `path`, which the caller of that body controls.
+    pub trusted_names: bool,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
     pub statement: Option<&'a engine::Statement>,
@@ -352,12 +355,23 @@ impl Access<'_> {
             statement_settings: self.statement_settings,
             statement: self.statement,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
-            path: self.path, owner: self.owner, reads: self.reads,
+            path: self.path, trusted_names: self.trusted_names, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
         }
     }
 
+    /// Resolve names written in the statement text.
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
+        Ok(self.session_resolver()?.with_search_path(self.statement_path()))
+    }
+
+    pub(crate) fn statement_path(&self) -> catalog::SearchPath<'_> {
+        if self.trusted_names { self.path.trusted() } else { self.path }
+    }
+
+    /// Resolve names in run-time values, such as the argument of nextval.
+    /// They follow the session path in every kind of function body.
+    pub(crate) fn session_resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
         let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
             resolver = resolver.with_date_style(style);
@@ -399,7 +413,7 @@ impl Access<'_> {
         let actor = self.actor()?;
         let resolve = || -> error::Result<_> {
             let snapshot = engine.catalog_snapshot(tx)?;
-            let table = catalog.resolver(&snapshot).with_search_path(self.path)
+            let table = catalog.resolver(&snapshot).with_search_path(self.statement_path())
                 .relation(name)?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
             Ok((snapshot.version(), table.lock_targets(actor, mode, only)?))
         };

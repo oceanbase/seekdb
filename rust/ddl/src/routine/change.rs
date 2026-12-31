@@ -121,8 +121,11 @@ pub(super) fn apply(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let drop_tag = drop_tag(syntax.target);
-    if let Some(alter) = syntax.alter {
+    let altering = !syntax.alter.is_empty();
+    if altering {
         validate_attributes(syntax.invalid_attribute)?;
+    }
+    for alter in syntax.alter {
         use catalog::FunctionChange;
         use parser::FunctionAlter;
         match alter {
@@ -163,6 +166,8 @@ pub(super) fn apply(
                 ddl.alter_function(oid, FunctionChange::Security(definer))?
             }
         }
+    }
+    if altering {
         return Ok(match syntax.target {
             RoutineTarget::Procedure => "ALTER PROCEDURE",
             RoutineTarget::Routine => "ALTER ROUTINE",

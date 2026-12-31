@@ -28,12 +28,134 @@ NULL
 id	amount	price
 1	4	0
 2	NULL	5
+definer_expr
+3
 pg_get_functiondef
 CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  RETURNS integer
  LANGUAGE sql
+ SECURITY DEFINER
 RETURN (v + 1)
 
+proname	prosecdef	owner	table_deps
+amounts	f	body_owner	1
+append	f	body_owner	1
+bump	f	body_owner	1
+total	f	body_owner	1
+whoami	f	body_owner	0
+whoami	outer_atomic
+saved:body_caller	body_caller>in:body_caller
+identity	same_user
+a:body_caller	f
+nested	quoted	w
+body_caller>in:body_caller	body_caller>in:body_caller	view:body_caller
+w
+default:body_caller
+domain_ok
+body_owner
+uncommitted
+7
+proname	prosecdef	owner	table_deps
+amounts	t	body_owner	1
+append	t	body_owner	1
+bump	t	body_owner	1
+total	t	body_owner	1
+whoami	t	body_owner	0
+expression_body
+CREATE OR REPLACE FUNCTION body_ns.whoami(tag text)
+ RETURNS text
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN ((tag || ':'::text) || current_user::text)
+
+combined_options
+CREATE OR REPLACE FUNCTION body_ns.guard(v integer)
+ RETURNS text
+ LANGUAGE sql
+ STABLE STRICT
+ SECURITY DEFINER
+RETURN ((current_user::text || ' '::text) || ((12 / v))::text)
+
+whoami	outer_atomic
+saved:body_owner	body_caller>in:body_owner
+total
+7
+identity	caller
+a:body_owner	body_caller
+nested	quoted	w
+body_caller>in:body_owner	body_caller>in:body_owner	view:body_owner
+w
+default:body_owner
+domain_ok
+body_caller
+amounts
+3
+4
+quoted_amounts
+3
+4
+bump	append
+	
+total	caller
+18	body_caller
+after_error	guarded	strict_null
+body_caller	body_owner 3	t
+after_rollback	whoami
+body_caller	sub:body_owner
+after_cancel	whoami
+body_caller	next:body_owner
+shout
+A
+trusted
+14
+bump	total
+	21
+session_name
+ledger
+v	caller
+4	body_caller
+v
+1
+v
+3
+4
+v
+a
+id	v
+1	a
+2	b
+3	c
+u
+A
+id
+1
+2
+id
+4
+proname	prosecdef	owner	table_deps
+amounts	t	body_owner	1
+append	t	body_owner	1
+bump	t	body_owner	1
+total	t	body_owner	1
+whoami	t	body_owner	0
+count
+4
+whoami	total	caller
+restart:body_owner	21	body_caller
+proname	prosecdef	owner	table_deps
+amounts	f	body_owner	1
+append	f	body_owner	1
+bump	f	body_owner	1
+total	f	body_owner	1
+whoami	f	body_owner	0
+expression_body
+CREATE OR REPLACE FUNCTION body_ns.whoami(tag text)
+ RETURNS text
+ LANGUAGE sql
+RETURN ((tag || ':'::text) || current_user::text)
+
+identity	nested	w
+a:body_caller	body_caller>in:body_caller	view:body_caller
 def_v1
 1
 def_v2

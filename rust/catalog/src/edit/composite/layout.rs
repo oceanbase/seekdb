@@ -47,6 +47,23 @@ impl RecordIndexes {
         Ok(true)
     }
 
+    /// Unlike a layout change, rebuilding can also repair an exclusion index.
+    pub(in crate::edit) fn include_stale(&mut self, read: Reader<'_>, dep: &Dependency) -> Result<(), Error> {
+        let id = if dep.classid == Constraint::DEF.oid {
+            let constraint = read.require::<Constraint>(dep.objid)?;
+            if constraint.contype != "x" { return Ok(()); }
+            constraint.conindid
+        } else if dep.classid == Class::DEF.oid && dep.objsubid == 0 {
+            dep.objid
+        } else {
+            return Ok(());
+        };
+        if let Some(index) = read.get::<IndexEntry>(id)? {
+            self.0.entry(index.indrelid).or_default().insert(id);
+        }
+        Ok(())
+    }
+
     pub(in crate::edit) fn lock_owners(&self, edit: &CatalogEdit<'_>) -> Result<(), Error> {
         let r = edit.writer().read;
         for &owner in self.0.keys() {
@@ -87,10 +104,13 @@ impl RecordIndexes {
                 writer.change(Some(&owner), Some(&next))?;
             } else {
                 let ns = read.require::<Namespace>(owner.relnamespace)?;
-                leaves.push((
-                    edit.open_locked(owner, &ns.nspname)?,
-                    indexes.into_iter().collect(),
-                ));
+                let table = edit.open_locked(owner, &ns.nspname)?;
+                // Another function of the same index can still need its
+                // owner. Changing that one rebuilds the index.
+                let ids = indexes.into_iter()
+                    .filter(|id| !table.table().indexes.iter().any(|index| index.oid == *id && index.uses_owner_function()))
+                    .collect::<Vec<_>>();
+                if !ids.is_empty() { leaves.push((table, ids)); }
             }
         }
         Ok(leaves)

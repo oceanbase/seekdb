@@ -127,7 +127,9 @@ pub struct ProcedureCandidate {
 /// One catalog snapshot supplies both the checked routine and its execution identity.
 pub struct BlockFunction {
     pub name: String,
+    /// prosrc, empty for a SQL-standard body.
     pub source: String,
+    pub standard: bool,
     pub names: Vec<String>,
     pub definition: Arc<SqlFunction>,
     pub role: Oid,
@@ -171,31 +173,31 @@ impl Resolver<'_, '_> {
     pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {
         let proc = self.reader.require::<Proc>(oid)?;
         if proc.prosecdef != 0 || proc.proconfig.is_some() { return Ok(None); }
-        self.block_function(oid).map(|block| Some((block.source, block.names, block.definition)))
+        let block = self.block_function(oid)?;
+        Ok(Some((self.routine_source(&block)?, block.names, block.definition)))
+    }
+
+    /// Render a SQL-standard body with names that resolve to the stored
+    /// objects on this search path. Bind the text on the same path.
+    pub fn routine_source(self, block: &BlockFunction) -> Result<String> {
+        let args = &block.definition.args;
+        match &block.definition.body {
+            query::FunctionBody::SqlQuery { insert: Some(insert), .. } => self.atomic_insert(insert, args, None),
+            query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => self.atomic_statement(updates),
+            query::FunctionBody::SqlQuery { select: Some(select), .. } => self.atomic_select(select, args, false),
+            _ => Ok(block.source.clone()),
+        }
     }
 
     pub fn block_function(self, oid: Oid) -> Result<BlockFunction> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
+        // An expression without a role boundary belongs to the calling plan.
+        if matches!(definition.body, query::FunctionBody::Expression(_)) && definition.routine_call().is_none() {
             return Err(Error::InvalidCatalog);
         }
         let config = proc.function_settings()?;
-        let source = match &definition.body {
-            query::FunctionBody::SqlQuery {
-                insert: Some(insert),
-                ..
-            } => self.atomic_insert(insert, &definition.args, None)?,
-            query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                self.atomic_statement(updates)?
-            }
-            query::FunctionBody::SqlQuery {
-                select: Some(select),
-                ..
-            } => self.atomic_select(select, &definition.args, false)?,
-            _ => proc.prosrc.clone(),
-        };
         Ok(BlockFunction {
             definition,
             oid,
@@ -203,7 +205,8 @@ impl Resolver<'_, '_> {
             definer: proc.prosecdef != 0,
             role: if proc.prosecdef != 0 { proc.proowner } else { self.current_role()? },
             names: proc.argument_names()?,
-            source,
+            standard: proc.prosqlbody.is_some(),
+            source: proc.prosrc,
             name: proc.proname,
         })
     }
@@ -395,40 +398,60 @@ impl Resolver<'_, '_> {
             }
             _ => None,
         };
-        Ok((
-            Arc::new(SqlFunction {
-                output_name,
-                result_fields,
-                variadic: p.provariadic,
-                language: if p.prolang == Proc::PLPGSQL {
-                    RoutineLanguage::Procedural(p.prolang)
-                } else {
-                    RoutineLanguage::Sql
-                },
-                polymorphic: Default::default(),
-                parallel: match p.proparallel.as_str() {
-                    "s" => query::ParallelSafety::Safe,
-                    "r" => query::ParallelSafety::Restricted,
-                    "u" => query::ParallelSafety::Unsafe,
-                    _ => return Err(Error::InvalidCatalog),
-                },
-                assertions,
-                notices,
-                defaults,
-                atomic,
-                cost: cost.unwrap_or(100.0),
-                leakproof: p.proleakproof != 0,
-                strict: p.proisstrict != 0,
-                volatility: p.provolatile,
-                oid: p.oid,
-                args,
-                result,
-                returns_set: p.proretset != 0,
-                body,
-            }),
-            refs,
-            default_refs,
-        ))
+        let mut definition = SqlFunction {
+            output_name,
+            result_fields,
+            variadic: p.provariadic,
+            language: if p.prolang == Proc::PLPGSQL {
+                RoutineLanguage::Procedural(p.prolang)
+            } else {
+                RoutineLanguage::Sql
+            },
+            polymorphic: Default::default(),
+            parallel: match p.proparallel.as_str() {
+                "s" => query::ParallelSafety::Safe,
+                "r" => query::ParallelSafety::Restricted,
+                "u" => query::ParallelSafety::Unsafe,
+                _ => return Err(Error::InvalidCatalog),
+            },
+            assertions,
+            notices,
+            defaults,
+            atomic,
+            cost: cost.unwrap_or(100.0),
+            leakproof: p.proleakproof != 0,
+            name: p.proname.clone(),
+            definer: p.prosecdef != 0,
+            owner_rights: Default::default(),
+            strict: p.proisstrict != 0,
+            volatility: p.provolatile,
+            oid: p.oid,
+            args,
+            result,
+            returns_set: p.proretset != 0,
+            body,
+        };
+        definition.owner_rights = self.owner_rights(p, &definition)?;
+        Ok((Arc::new(definition), refs, default_refs))
+    }
+
+    /// Decide what the session checks on entry to a SECURITY DEFINER body.
+    fn owner_rights(self, p: &Proc, def: &SqlFunction) -> Result<query::OwnerRights> {
+        let Some(body) = def.standalone_body().filter(|_| def.definer) else { return Ok(Default::default()) };
+        let mut calls = body.called_functions();
+        for check in &def.assertions {
+            calls.extend(check.condition.called_functions());
+            calls.extend(check.message.iter().flat_map(|message| message.called_functions()));
+        }
+        if calls.is_empty() { return Ok(Default::default()); }
+        for oid in calls {
+            // An internal procedure without a catalog row has no ACL.
+            let Some(row) = self.reader.get::<Proc>(oid)? else { continue };
+            if row.proacl.is_some() && !self.reader.has_acl(&row, p.proowner, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
+                return Ok(query::OwnerRights::Denied(row.prokind.object_type(), row.proname));
+            }
+        }
+        Ok(query::OwnerRights::Granted)
     }
 
     fn signature(self, schema: Option<&str>, name: &str, args: &str) -> Result<Option<Oid>> {

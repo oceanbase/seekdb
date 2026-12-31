@@ -2535,7 +2535,8 @@ pub struct FunctionSyntax<'a> {
     parameters: &'a [Node],
     pub target: RoutineTarget,
     pub omitted_signature: bool,
-    pub alter: Option<FunctionAlter<'a>>,
+    /// Empty unless the statement is ALTER.
+    pub alter: Vec<FunctionAlter<'a>>,
     pub name: TableNameSyntax<'a>,
     pub args: Vec<(Option<&'a [u8]>, &'a Node)>,
     pub body: Option<SqlBodySyntax<'a>>,
@@ -2627,11 +2628,12 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
-            invalid_attribute: (self.as_text() == b"procedure"
-                && ((self.kind == Kind::CreateSqlFunction && self.value & (1 << 15) != 0)
-                    || (self.kind == Kind::AlterSqlFunction
-                        && matches!(self.value, 0 | 1 | 6..=8 | 10..=12))))
-            .then_some(self.start),
+            invalid_attribute: match self.kind {
+                _ if self.as_text() != b"procedure" => None,
+                Kind::AlterSqlFunction => self.children[2..].iter()
+                    .find(|action| matches!(action.value, 0 | 1 | 6..=8 | 10..=12)).map(|action| action.start),
+                _ => (self.kind == Kind::CreateSqlFunction && self.value & (1 << 15) != 0).then_some(self.start),
+            },
             parameters: &self.children[1].children,
             target: match self.as_text() {
                 b"procedure" => RoutineTarget::Procedure,
@@ -2640,19 +2642,19 @@ impl Node {
                 _ => RoutineTarget::Function,
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
-            alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
-                2 => FunctionAlter::SetSchema(self.children[2].as_text()),
-                3 => FunctionAlter::Owner(self.children[2].as_text()),
-                4 | 5 => FunctionAlter::Security(self.value == 5),
+            alter: self.children[2..].iter().filter(|_| self.kind == Kind::AlterSqlFunction).map(|action| match action.value {
+                2 => FunctionAlter::SetSchema(action.children[0].as_text()),
+                3 => FunctionAlter::Owner(action.children[0].as_text()),
+                4 | 5 => FunctionAlter::Security(action.value == 5),
                 6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
                 7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
                 8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
-                13 => FunctionAlter::Setting(&self.children[2]),
-                9 => FunctionAlter::Rename(self.children[2].as_text()),
-                10 => FunctionAlter::Cost(self.children[2].as_text()),
-                11 | 12 => FunctionAlter::Leakproof(self.value == 11),
-                _ => FunctionAlter::Strict(self.value != 0),
-            }),
+                13 => FunctionAlter::Setting(&action.children[0]),
+                9 => FunctionAlter::Rename(action.children[0].as_text()),
+                10 => FunctionAlter::Cost(action.children[0].as_text()),
+                11 | 12 => FunctionAlter::Leakproof(action.value == 11),
+                _ => FunctionAlter::Strict(action.value != 0),
+            }).collect(),
             name: TableNameSyntax::from_relation(&self.children[0]),
             args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])

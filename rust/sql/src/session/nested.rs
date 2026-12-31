@@ -67,6 +67,7 @@ pub(super) struct NestedSql<'a> {
     relations: &'a [crate::rows::CommonRows],
     caller_snapshot: Option<&'a engine::Snapshot>,
     settings: Option<&'a functions::AttemptSettings>,
+    trusted_names: bool,
 }
 
 impl<'a> NestedSql<'a> {
@@ -78,11 +79,18 @@ impl<'a> NestedSql<'a> {
             relations: &[],
             caller_snapshot: None,
             settings: None,
+            trusted_names: false,
         }
     }
 
     pub(super) fn with_relations(mut self, relations: &'a [crate::rows::CommonRows]) -> Self {
         self.relations = relations;
+        self
+    }
+
+    /// See `Access::trusted_names`.
+    pub(super) fn with_trusted_names(mut self, trusted: bool) -> Self {
+        self.trusted_names = trusted;
         self
     }
 
@@ -135,6 +143,7 @@ impl<'a> NestedSql<'a> {
                 }
                 read_version = Some(access.snapshot.version());
                 access.transition_tables = self.relations;
+                access.trusted_names = self.trusted_names;
                 let mut checks = DeferredChecks::default();
                 let value = execute(&access, &mut checks)?;
                 Ok((value, checks))

@@ -31,6 +31,9 @@ pub(crate) trait CacheValue: Clone + Send + Sync + 'static {
     }
 
     fn heap_bytes(&self) -> usize;
+
+    /// Whether the invalidation generation covers everything it was built from.
+    fn cacheable(&self) -> bool { true }
 }
 
 impl<T: Record> CacheValue for Option<T> {
@@ -52,6 +55,8 @@ impl CacheValue for Relation {
     fn heap_bytes(&self) -> usize {
         self.retained_bytes()
     }
+
+    fn cacheable(&self) -> bool { !self.privileged() }
 }
 
 impl CacheValue for ::sql_types::SqlType {
@@ -189,6 +194,7 @@ impl Cache {
             return Ok(hit);
         }
         let value = read()?;
+        if !value.cacheable() { return Ok(value); }
         let payload = size_of::<T>() + value.heap_bytes();
         slot.fill(payload, T::MAX_BYTES, &|| std::sync::Arc::new(value.clone()));
         Ok(value)

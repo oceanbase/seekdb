@@ -78,7 +78,7 @@ pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
 pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, LogicalIndex, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
-pub use expression::{Check, CheckState, RowExpressionCompiler};
+pub use expression::{apply_owner_rights, Check, CheckState, RowExpressionCompiler};
 
 /// A user-visible dependency. Internal members are represented by their
 /// owner, so the immediate reference may differ from the original DROP root.
@@ -578,8 +578,10 @@ pub enum Error {
     PartitionKeyExpression(&'static str),
     #[error("{0} constraint on partitioned table must include all partitioning columns")]
     PartitionKeyMissing(&'static str, String, String),
-    #[error("changing security mode is not supported for SQL-standard function bodies")]
+    #[error("SECURITY DEFINER is not supported for a function used by an index, constraint, policy or generated column")]
     UnsupportedRoutineSecurity,
+    #[error("SECURITY DEFINER function \"{0}\" cannot run as its owner in an index, constraint, policy or generated column")]
+    OwnerFunction(String),
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("REINDEX is not supported for primary key indexes")]

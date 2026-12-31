@@ -73,7 +73,7 @@ impl Calls<'_> {
                     source: export,
                     definition: def,
                     ..
-                } = self.access.resolver()?.block_function(oid)?;
+                } = self.access.session_resolver()?.block_function(oid)?;
                 let query::FunctionBody::Wasm {
                     library,
                     digest,

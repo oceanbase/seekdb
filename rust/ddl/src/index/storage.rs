@@ -175,7 +175,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let target = row_store::IndexTarget {
             tablet: storage_row::TabletId(0),
             encoding, parts, column, unique, predicate: None,
-            nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
+            nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct, building: false,
         };
         self.create_projected_index(
             name, expected, index_name, kind, concurrently, catalog::IndexAccess::Btree,

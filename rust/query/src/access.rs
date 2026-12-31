@@ -95,9 +95,11 @@ impl Expr {
         } else if let Some(oid) = self.called_function() {
             calls.insert(oid);
         }
+        // The caller needs EXECUTE on a SECURITY DEFINER function, not on
+        // the functions its owner calls.
         if let Self::Call { sql: Some(def), .. } = self {
             if let crate::FunctionBody::Expression(body) = &def.body {
-                body.collect_functions(calls);
+                if !def.definer { body.collect_functions(calls); }
             }
         }
         calls.extend(self.case_functions());
@@ -176,7 +178,8 @@ impl Expr {
         // such as nextval even when all call arguments are constants.
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
-                crate::FunctionBody::Expression(body) if !def.uses_block() && !body.requires_transaction() => {}
+                crate::FunctionBody::Expression(body)
+                    if !def.definer && !def.uses_block() && !body.requires_transaction() => {}
                 _ => return true,
             }
         }

@@ -45,7 +45,8 @@ pub struct LeafStorage {
     pub base: storage_row::WriteTarget,
     /// Only valid indexes may answer reads or serve as conflict arbiters.
     pub indexes: Vec<IndexTarget>,
-    /// Catalog-owned indexes under construction or left by a failed build.
+    /// Catalog-owned indexes under construction, left by a failed build, or
+    /// whose stored keys cannot be computed anymore.
     pub write_only: Vec<IndexTarget>,
     pub codec: RowCodec,
 }
@@ -58,6 +59,8 @@ pub struct IndexTarget {
     pub encoding: IndexEncoding,
     pub unique: bool,
     pub nulls_not_distinct: bool,
+    /// The final validation of an online build can decide a key failure.
+    pub building: bool,
 }
 
 mod trigram;

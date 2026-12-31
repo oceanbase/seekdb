@@ -1406,6 +1406,7 @@ impl PartitionedReader for Access<'_> {
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> {
         let instance = self.instance;
         let path = self.path;
+        let trusted_names = self.trusted_names;
         let snapshot = self.snapshot.clone();
         let bindings = self.bindings.borrow().clone();
         // Workers share the immutable settings for this statement's scans.
@@ -1414,7 +1415,7 @@ impl PartitionedReader for Access<'_> {
         let memory = self.memory;
         Some(move || Access {
             memory,
-            instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
+            instance, path, trusted_names, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,
             common: &[], transition_tables: &[], settings, owner: None,

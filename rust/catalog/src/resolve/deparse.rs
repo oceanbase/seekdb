@@ -1461,7 +1461,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn comparison_symbol(&self, operator: query::ComparisonOperator) -> Result<String> {
         match operator {
             query::ComparisonOperator::UserComparison(_) | query::ComparisonOperator::HashedMembership { .. } => Ok("=".into()),
-            query::ComparisonOperator::NamedComparison { operator, .. } => self.resolver.operator_symbol(operator),
+            query::ComparisonOperator::NamedComparison { operator, .. } => self.resolver.qualified_operator(operator),
             query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
             query::ComparisonOperator::BooleanTest => Ok("IS".into()),
             query::ComparisonOperator::Catalog(procedure) => {
@@ -1815,7 +1815,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { operator: Some(oid), .. } => {
                     let [left, right] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let op = self.resolver.reader.require::<Operator>(*oid)?.oprname;
+                    let op = self.resolver.qualified_operator(*oid)?;
                     format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,

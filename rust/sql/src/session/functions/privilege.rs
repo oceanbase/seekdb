@@ -34,7 +34,7 @@ fn acl_items(value: &ScalarValue) -> error::Result<Vec<sql_types::postgres::acl:
 
 impl Calls<'_> {
     pub(super) fn explode_acl(&self, value: &ScalarValue) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let resolver = self.access.resolver()?;
+        let resolver = self.access.session_resolver()?;
         let mut rows = Vec::new();
         for item in acl_items(value)? {
             let grantor = resolver.role_id(&item.grantor)?;
@@ -53,7 +53,7 @@ impl Calls<'_> {
         arguments: &[ScalarValue],
     ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
-        let resolver = self.access.resolver()?;
+        let resolver = self.access.session_resolver()?;
         let (roles, relation, modes, column) = match (function, arguments) {
             (AclContains, [acl, sought]) => {
                 let sought = parse_item(text_arg(sought)?)?;

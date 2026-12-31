@@ -111,7 +111,7 @@ impl Calls<'_> {
         }
         let ty = self
             .access
-            .resolver()?
+            .session_resolver()?
             .resolve_type(oid, -1, Oid::INVALID)?;
         if !ty.base_type().is_composite() {
             return Err(Diagnostic::error(
@@ -122,7 +122,7 @@ impl Calls<'_> {
         }
         let fields = self
             .access
-            .resolver()?
+            .session_resolver()?
             .composite_fields(ty.base_type().oid())?;
         Ok((ty, fields))
     }
@@ -301,7 +301,7 @@ impl Calls<'_> {
         let value = if raw == "null" {
             ScalarValue::NULL
         } else if !raw.starts_with('"') && base.is_composite() {
-            let fields = self.access.resolver()?.composite_fields(base.oid())?;
+            let fields = self.access.session_resolver()?.composite_fields(base.oid())?;
             let row = self.populate_object(base, &fields, old, raw)?;
             record(&row, &fields)?
         } else if !raw.starts_with('"')

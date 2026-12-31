@@ -628,6 +628,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..)
             | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint
             | Catalog::ReindexPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::OwnerFunction(_) => {
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
+                report.hint = Some("Change the function to SECURITY INVOKER, or drop the object that uses it.".into());
+                return Ok(report);
+            }
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)
