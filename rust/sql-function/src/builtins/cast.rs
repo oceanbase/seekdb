@@ -146,7 +146,15 @@ pub(super) fn temporal_fields(input: &str) -> &str {
 pub fn int4_range_error(error: sql_types::postgres::Int4RangeError) -> FunctionError {
     use sql_types::postgres::Int4RangeError;
     match error {
-        Int4RangeError::Syntax => FunctionError::InvalidText,
+        Int4RangeError::Syntax { input, detail } => {
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"malformed range literal: "{input}""#),
+            );
+            report.detail = Some(detail.into());
+            FunctionError::Function(Box::new(report))
+        }
+        Int4RangeError::Bound { value, reason } => input_failure(Oid::INT4, &value, reason),
         Int4RangeError::Overflow => range_error("integer"),
         Int4RangeError::Reversed => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
             sql_error::SqlState::DATA_EXCEPTION,
