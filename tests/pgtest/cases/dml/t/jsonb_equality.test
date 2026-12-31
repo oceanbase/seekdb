@@ -23,3 +23,9 @@ INSERT INTO lhs VALUES(1,'1'),(2,'[2]'),(3,'{"k":3.00}');
 INSERT INTO rhs VALUES(4,'1.0'),(5,'[2.0]'),(6,'{"k":3}');
 SELECT a.id AS l, b.id AS r FROM lhs a JOIN rhs b ON a.k=b.k ORDER BY a.id;
 DROP TABLE lhs, rhs;
+CREATE TABLE jsonb_groups (doc jsonb);
+INSERT INTO jsonb_groups
+SELECT ('{"n":' || i::text || ',"payload":"' || repeat('x', 120) || '"}')::jsonb
+FROM generate_series(1,128) i;
+SELECT count(DISTINCT doc) AS groups_count FROM jsonb_groups;
+DROP TABLE jsonb_groups;

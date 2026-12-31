@@ -512,53 +512,55 @@ impl RowCodec {
             {
                 json = value.json_storage(sql_type.oid()).map_err(|_| Error::InvalidRow)?;
                 Some(json.as_ref())
-            } else { match (
-                storage_type_for(sql_type).ok_or(Error::Unsupported)?,
-                value.view(sql_type).map_err(|_| Error::InvalidRow)?,
-            ) {
-                (_, ScalarValueView::Null(_)) if column.nullable && (!enforce || self.columns[slot].column_type.nullable) => None,
-                (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
-                (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
-                    float = f64::from(value).to_le_bytes();
-                    Some(&float)
-                }
-                (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
-                    float = value.to_le_bytes();
-                    Some(&float)
-                }
-                (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
-                    integer = i64::from(member).to_le_bytes();
-                    Some(&integer)
-                }
-                (StorageType::I64, ScalarValueView::Signed { value, .. })
-                    if let Some(width) = sql_type
-                        .integer_width()
-                        .filter(|id| id.is_signed_integer()) =>
-                {
-                    let shift = 64 - u32::from(width.bits());
-                    if (value << shift) >> shift != value {
-                        return Err(Error::NumericOverflow);
+            } else {
+                match (
+                    storage_type_for(sql_type).ok_or(Error::Unsupported)?,
+                    value.view(sql_type).map_err(|_| Error::InvalidRow)?,
+                ) {
+                    (_, ScalarValueView::Null(_)) if column.nullable && (!enforce || self.columns[slot].column_type.nullable) => None,
+                    (_, ScalarValueView::Null(_)) => return Err(Error::NotNull { slot }),
+                    (StorageType::F64, ScalarValueView::Float32 { value, .. }) => {
+                        float = f64::from(value).to_le_bytes();
+                        Some(&float)
                     }
-                    integer = value.to_le_bytes();
-                    Some(&integer)
-                }
-                (StorageType::Bytes, ScalarValueView::Decimal { value, .. }) => {
-                    decimal = value.to_sql_text();
-                    Some(decimal.as_bytes())
-                }
-                (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
-                    Some(stored_text(sql_type, bytes)?)
-                }
-                (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    // A PostgreSQL bytea declaration has no column width.
-                    // The physical row builder enforces the overall limit.
-                    if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
-                        return Err(Error::InvalidRow);
+                    (StorageType::F64, ScalarValueView::Float64 { value, .. }) => {
+                        float = value.to_le_bytes();
+                        Some(&float)
                     }
-                    Some(value)
+                    (StorageType::I64, ScalarValueView::NamedEnum { member, .. }) => {
+                        integer = i64::from(member).to_le_bytes();
+                        Some(&integer)
+                    }
+                    (StorageType::I64, ScalarValueView::Signed { value, .. })
+                        if let Some(width) = sql_type
+                            .integer_width()
+                            .filter(|id| id.is_signed_integer()) =>
+                    {
+                        let shift = 64 - u32::from(width.bits());
+                        if (value << shift) >> shift != value {
+                            return Err(Error::NumericOverflow);
+                        }
+                        integer = value.to_le_bytes();
+                        Some(&integer)
+                    }
+                    (StorageType::Bytes, ScalarValueView::Decimal { value, .. }) => {
+                        decimal = value.to_sql_text();
+                        Some(decimal.as_bytes())
+                    }
+                    (StorageType::Bytes, ScalarValueView::Text { bytes, .. }) => {
+                        Some(stored_text(sql_type, bytes)?)
+                    }
+                    (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
+                        // A PostgreSQL bytea declaration has no column width.
+                        // The physical row builder enforces the overall limit.
+                        if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
+                            return Err(Error::InvalidRow);
+                        }
+                        Some(value)
+                    }
+                    _ => return Err(Error::InvalidRow),
                 }
-                _ => return Err(Error::InvalidRow),
-            }};
+            };
             // The ordered primary key already travels with every mutation.
             if self.key_only(slot) {
                 continue;

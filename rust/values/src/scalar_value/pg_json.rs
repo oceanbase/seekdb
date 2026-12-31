@@ -27,7 +27,7 @@ use std::{
 pub(super) struct Packed {
     pub(super) oid: Oid,
     data: Vec<u8>,
-    text: OnceLock<Result<String, Error>>,
+    text: OnceLock<Result<Box<str>, Error>>,
 }
 
 impl PartialEq for Packed {
@@ -47,21 +47,19 @@ impl Packed {
                     }
                     _ => return Err(Error::TypeMismatch),
                 }
+                .map(String::into_boxed_str)
                 .map_err(|_| Error::InvalidRow)
             })
             .as_ref()
-            .map(String::as_bytes)
+            .map(|s| s.as_bytes())
             .map_err(|err| *err)
     }
 
     pub(super) fn retained(&self) -> usize {
-        size_of::<Self>()
-            + self.data.capacity()
-            + self
-                .text
-                .get()
-                .and_then(|text| text.as_ref().ok())
-                .map_or(0, String::capacity)
+        // Blocking operators can compare a value after reserving it. Charge
+        // the same amount on release, even if a comparison needs text.
+        // Only retained values and actual text consumers populate the cache.
+        size_of::<Self>() + self.data.capacity() + self.text().map_or(0, <[u8]>::len)
     }
 }
 
