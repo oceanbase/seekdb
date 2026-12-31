@@ -63,6 +63,12 @@ pub(super) fn scalar<'a>(
     ctx: EvalContext<'_>,
     eval: &Eval<'a, '_>,
 ) -> Result<ScalarValue, Error> {
+    if !matches!(
+        opt.op,
+        Operation::Exists | Operation::Value | Operation::Query
+    ) {
+        return construct(opt, args, ty, ctx, eval);
+    }
     let [doc, path, vars, defaults @ ..] = args else {
         return Err(Error::InvalidProgram);
     };
@@ -93,10 +99,7 @@ fn items(
         ctx.functions,
         strict,
         &mut |s| {
-            matches.push(ScalarValue::from_bytes(
-                &Oid::JSONB.sql_type(),
-                s.as_bytes(),
-            )?);
+            matches.push(s);
             Ok(())
         },
     )?;
@@ -220,4 +223,101 @@ pub(super) fn table<'a>(
         exp.expand(item, i + 1, columns, 0, &mut row)?;
     }
     Ok(Box::new(exp.rows.into_iter().map(Ok)))
+}
+
+fn construct<'a>(
+    opt: Options,
+    args: &'a [Expr],
+    ty: &SqlType,
+    ctx: EvalContext<'_>,
+    eval: &Eval<'a, '_>,
+) -> Result<ScalarValue, Error> {
+    use json::postgres as pg;
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::sql_json::Shape;
+    let fail = |state, msg| Error::Function(Box::new(Diagnostic::error(state, msg)));
+    let duplicate = || {
+        fail(
+            SqlState::DUPLICATE_JSON_OBJECT_KEY_VALUE,
+            "duplicate JSON object key value",
+        )
+    };
+    let raw = if opt.op == Operation::Object {
+        let mut names = std::collections::HashSet::new();
+        let mut out = String::from("{");
+        for pair in args.chunks_exact(2) {
+            let key = eval(&pair[0])?;
+            let name = key.as_bytes()?.ok_or_else(|| {
+                fail(
+                    SqlState::NULL_VALUE_NOT_ALLOWED,
+                    "null value not allowed for object key",
+                )
+            })?;
+            let name = std::str::from_utf8(name).map_err(|_| Error::InvalidText)?;
+            if opt.unique && !names.insert(name.to_owned()) {
+                return Err(duplicate());
+            }
+            let value = eval(&pair[1])?;
+            if value.is_null() && opt.absent {
+                continue;
+            }
+            if out.len() > 1 {
+                out.push_str(", ")
+            }
+            out.push_str(name);
+            out.push_str(" : ");
+            out.push_str(
+                std::str::from_utf8(value.as_bytes()?.unwrap_or(b"null"))
+                    .map_err(|_| Error::InvalidText)?,
+            );
+        }
+        out.push('}');
+        out
+    } else {
+        let [arg] = args else {
+            return Err(Error::InvalidProgram);
+        };
+        let value = eval(arg)?;
+        if value.is_null() {
+            return Ok(value);
+        }
+        let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+        if opt.op == Operation::IsJson {
+            let first = text.trim_start().as_bytes().first();
+            let shape = match opt.shape {
+                Shape::Array => first == Some(&b'['),
+                Shape::Object => first == Some(&b'{'),
+                Shape::Scalar => !matches!(first, Some(b'{' | b'[')),
+                Shape::Value => true,
+            };
+            return Ok(ScalarValue::boolean(
+                shape
+                    && if opt.unique {
+                        pg::has_unique_keys(text).unwrap_or(false)
+                    } else {
+                        pg::validate(text).is_ok()
+                    },
+            ));
+        }
+        if opt.unique && matches!(pg::has_unique_keys(text), Ok(false)) {
+            return Err(duplicate());
+        }
+        if opt.op == Operation::Serialize {
+            sql_function::conversion::input_value(
+                Some(&ctx.functions),
+                text.into(),
+                &Oid::JSON.sql_type(),
+            )?;
+        }
+        text.to_owned()
+    };
+    if ty.oid() == Oid::BYTEA {
+        return Ok(ScalarValue::binary(raw.into_bytes().into()));
+    }
+    Ok(sql_function::conversion::input_value(
+        Some(&ctx.functions),
+        raw,
+        ty,
+    )?)
 }

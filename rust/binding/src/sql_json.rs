@@ -158,8 +158,46 @@ pub(crate) fn bind(
             }
             result
         }
-        Operation::IsJson => Oid::BOOL.sql_type(),
-        Operation::Serialize => ty.unwrap_or_else(|| Oid::TEXT.sql_type()),
+        Operation::IsJson | Operation::Serialize | Operation::Parse => {
+            let source = values[0]
+                .sql_type()
+                .map(|ty| ty.base_type().oid())
+                .unwrap_or(Oid::UNKNOWN);
+            if !matches!(
+                source,
+                Oid::UNKNOWN
+                    | Oid::TEXT
+                    | Oid::VARCHAR
+                    | Oid::BPCHAR
+                    | Oid::JSON
+                    | Oid::JSONB
+                    | Oid::BYTEA
+            ) {
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("cannot cast type {} to json", source.display_name()),
+                )
+                .into());
+            }
+            match opt.op {
+                Operation::IsJson => Oid::BOOL.sql_type(),
+                Operation::Serialize => ty.unwrap_or_else(|| Oid::TEXT.sql_type()),
+                _ => Oid::JSON.sql_type(),
+            }
+        }
+        Operation::Object => ty.unwrap_or_else(|| {
+            if values
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .any(|e| e.sql_type().is_some_and(|t| t.oid() == Oid::JSONB))
+            {
+                Oid::JSONB.sql_type()
+            } else {
+                Oid::JSON.sql_type()
+            }
+        }),
+
         _ => ty.unwrap_or_else(|| Oid::JSON.sql_type()),
     };
     Ok(call(opt, values, result))

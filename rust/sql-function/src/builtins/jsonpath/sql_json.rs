@@ -47,7 +47,7 @@ pub fn json_items(
     args: &[ScalarValue],
     context: FunctionContext<'_>,
     strict: bool,
-    push: &mut dyn FnMut(&str) -> Result<()>,
+    push: &mut dyn FnMut(ScalarValue) -> Result<()>,
 ) -> Result<()> {
     if args.iter().any(ScalarValue::is_null) {
         return Ok(());
@@ -61,7 +61,7 @@ pub fn json_items(
         vars.clone(),
         ScalarValue::boolean(!strict),
     ];
-    run(&args, context, Mode::Rows(push), true).map(|_| ())
+    run(&args, context, Mode::Documents(push), true).map(|_| ())
 }
 
 fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
@@ -125,7 +125,7 @@ fn sequence(
     }
     let mut raw = String::new();
     let mut count = 0;
-    json_items(args, ctx, true, &mut |value| {
+    let mut append = |value: &str| {
         count += 1;
         if count == 1 || opt.wrapper != Wrapper::Without {
             if count > 1 {
@@ -134,7 +134,8 @@ fn sequence(
             raw.push_str(value);
         }
         Ok(())
-    })?;
+    };
+    run(&[doc.clone(),path.clone(),vars.clone(),ScalarValue::boolean(false)],ctx,Mode::Rows(&mut append),true)?;
     if count == 0 {
         return Ok(None);
     }

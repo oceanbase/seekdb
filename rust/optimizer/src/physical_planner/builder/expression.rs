@@ -738,10 +738,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let mut arguments = Vec::with_capacity(operands.len());
                 for (i, field) in operands.iter().enumerate() {
                     let mut argument = self.expression(field)?;
-                    if opt.op == Operation::Scalar || (opt.op == Operation::Object && i % 2 == 1) {
+                    if matches!(opt.op, Operation::Scalar | Operation::Object) {
                         let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                        let function = if opt.op == Operation::Object && i % 2 == 0 {
+                            SessionFunction::JsonKey(ty)
+                        } else { SessionFunction::ToJson(Some(ty)) };
                         argument = Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
-                            function: SessionFunction::ToJson(Some(ty)), arguments: vec![argument],
+                            function, arguments: vec![argument],
                         }, Oid::JSON.sql_type())?;
                     }
                     arguments.push(argument);

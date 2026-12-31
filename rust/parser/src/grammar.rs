@@ -19,7 +19,7 @@ use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::{ExplainOption, Setting as ExplainSetting};
 use crate::CursorOption;
-use sql_types::postgres::sql_json::{Behavior, Operation, Options, Wrapper};
+use sql_types::postgres::sql_json::{Behavior, Operation, Options, Shape, Wrapper};
 
 pub enum RoutineCommand {
     Sql(Vec<u8>),
@@ -261,6 +261,7 @@ enum Tail {
     Normalized(bool, Option<Node>, usize),
     Overlaps(Node),
     Document(bool, usize),
+    IsJson(bool, Shape, bool, usize),
     Distinct(bool, Node),
 }
 
@@ -274,6 +275,13 @@ impl Tail {
                     .text(op).expression(start, end)
             }
             Tail::Compare(op, right, pos) => Node::binary(op, value, right).map(|node| node.value(pos as u64)),
+            Tail::IsJson(negated,shape,unique,end) => {
+                let mut opt=Options::new(Operation::IsJson);
+                opt.shape=shape;
+                opt.unique=unique;
+                let test=Node::json_expression(opt,None,vec![value]).expression(start,end)?;
+                if negated { Node::unary("not", test,start) } else { Ok(test) }
+            }
             Tail::Document(negated, end) => {
                 let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("xml_is_document".into()), vec![value])
                     .expression(start, end)?;
@@ -672,6 +680,7 @@ peg::parser! {
             }
             / depth(level) value:date_function(level+1) { value }
             / depth(level) value:string_function(level+1) { value }
+            / depth(level) value:json_constructor(level+1) { value }
             / depth(level) value:json_function(level+1) { value }
             / depth(level) start:position!() kw("cast") "(" _ value:expr(level+1) kw("as") target:pg_cast_type() ")" end:position!() _ failure:position!() {?
                 let result = cast_expression(value, target, start..start+4, start..end);
@@ -779,6 +788,66 @@ peg::parser! {
             keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
             Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
         }
+        rule json_unique() -> bool
+            = kw("with") kw("unique") kw("keys")? { true }
+            / kw("without") kw("unique") kw("keys")? { false }
+            / { false }
+        rule json_null_policy() -> bool
+            = kw("absent") kw("on") kw("null") { true }
+            / kw("null") kw("on") kw("null") { false }
+        rule json_arg(level: usize) -> Node
+            = start:position!() value:expr(level) fmt:(json_format() { true })? stop:position!() {?
+                if fmt.is_none() { return Ok(value); }
+                let target=Node::new(Kind::CastType,vec![]).text("json".into()).at(start,stop);
+                cast_expression(value,target,start..start,start..stop)
+            }
+        rule json_pair(level: usize) -> [Node;2]
+            = key:expr(level) (":" _ / kw("value")) value:json_arg(level) { [key,value] }
+        rule json_constructor(level: usize) -> Node
+            = start:position!() kw("json_object") "(" _
+              pairs:(json_pair(level) ** ("," _)) absent:json_null_policy()? unique:json_unique()
+              ty:json_returning() ")" end:position!() _ {?
+                let mut opt=Options::new(Operation::Object);
+                opt.absent=absent.unwrap_or(false);
+                opt.unique=unique;
+                Node::json_expression(opt,ty.0,pairs.into_iter().flatten().collect()).expression(start,end)
+            }
+            / start:position!() kw("json") "(" _ v:expr(level) json_format()? unique:json_unique()
+              ")" end:position!() _ {?
+                let mut opt=Options::new(Operation::Parse);
+                opt.unique=unique;
+                Node::json_expression(opt,None,vec![v]).expression(start,end)
+            }
+            / start:position!() kw("json_scalar") "(" _ v:expr(level) ")" end:position!() _ {?
+                Node::json_expression(Options::new(Operation::Scalar),None,vec![v]).expression(start,end)
+            }
+            / start:position!() kw("json_serialize") "(" _ v:expr(level) json_format()?
+              ty:json_returning() ")" end:position!() _ {?
+                Node::json_expression(Options::new(Operation::Serialize),ty.0,vec![v]).expression(start,end)
+            }
+            / start:position!() object:(kw("json_objectagg") { true } / kw("json_arrayagg") { false })
+              "(" _ args:(enabled(object) pair:json_pair(level) { Vec::from(pair) }
+                / enabled(!object) value:json_arg(level) { vec![value] })
+              order:(kw("order") kw("by") keys:(aggregate_order_item(level) ++ ("," _)) { keys })?
+              absent:json_null_policy()? unique:json_unique() ty:json_returning()
+              ")" close:position!() _
+              filter:(kw("filter") "(" _ kw("where") value:expr(level) ")" _ { value })?
+              window:(kw("over") value:window(level) { value })? end:position!() {?
+                let binary = ty.0.as_ref().is_some_and(|n|n.text.as_str()=="jsonb");
+                let mut name=if binary {"jsonb"} else {"json"}.to_owned();
+                if object {name.push_str("_object");}
+                name.push_str("_agg");
+                if unique {name.push_str("_unique");}
+                if absent.unwrap_or(!object) {name.push_str("_strict");}
+                let part=Name{text:name,start,end:start+if object {14}else{13},quoted:false};
+                let agg=Node::named_function(vec![part],None,args,window,start,end)?
+                    .with_aggregate_clauses(order,None,None,filter)?;
+                match ty.0 {
+                    Some(target) if !matches!(target.text.as_str(),"json"|"jsonb")=>
+                        Node::json_expression(Options::new(Operation::Serialize),Some(target),vec![agg]).expression(start,close),
+                    _=>Ok(agg),
+                }
+            }
         rule json_behavior(level: usize) -> (bool, Behavior, Option<Node>)
             = pair:(kw("default") v:expr(level+1) { (Behavior::Default,Some(v)) }
                 / kw("error") { (Behavior::Error,None) }
@@ -1063,6 +1132,11 @@ peg::parser! {
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
             / kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
+            }
+            / kw("is") negated:kw("not")? kw("json") shape:(kw("object") { Shape::Object }
+                / kw("array") { Shape::Array } / kw("scalar") { Shape::Scalar }
+                / kw("value")? { Shape::Value }) unique:json_unique() end:position!() {
+                Tail::IsJson(negated.is_some(),shape,unique,end)
             }
             / kw("is") negated:kw("not")? keyword("document") end:position!() _ {
                 Tail::Document(negated.is_some(),end)

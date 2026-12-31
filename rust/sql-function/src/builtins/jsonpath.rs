@@ -313,6 +313,7 @@ enum Mode<'a> {
     Match,
     First,
     Array,
+    Documents(&'a mut dyn FnMut(ScalarValue) -> Result<()>),
     Rows(&'a mut dyn FnMut(&str) -> Result<()>),
 }
 
@@ -408,6 +409,16 @@ fn run(
                 }
                 array.push_str(&raw);
             }
+            Mode::Documents(push) => {
+                // Preserve the binary representation when a matched subtree
+                // becomes the context item of another path.
+                let data = match value.value {
+                    Content::Container(node) => node.to_bytes(),
+                    _ => pg::jsonb::encode(&value.text()?).map_err(invalid)?,
+                };
+                held.add(size_of::<ScalarValue>() + data.len())?;
+                push(ScalarValue::from_json_storage(Oid::JSONB, data)?)?;
+            }
             Mode::Rows(push) => {
                 let raw = value.text()?;
                 held.add(size_of::<ScalarValue>() + raw.len())?;
@@ -424,7 +435,7 @@ fn run(
         }
     }
     let value = match mode {
-        Mode::Rows(_) => ScalarValue::NULL,
+        Mode::Documents(_) | Mode::Rows(_) => ScalarValue::NULL,
         Mode::Array => {
             array.push(']');
             output(&array)?

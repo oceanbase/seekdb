@@ -360,3 +360,23 @@ fn numeric_size(raw: &str) -> usize {
     let short = fraction.len() <= 63 && (-64..=63).contains(&weight);
     (if short { 6 } else { 8 }) + 2 * count
 }
+
+/// Compare decoded names within each object. Nested objects start a new
+/// namespace even when siblings use the same keys.
+pub fn has_unique_keys(input: &str) -> Result<bool, Error> {
+    use std::collections::HashSet;
+    let mut scopes: Vec<HashSet<String>> = Vec::new();
+    let mut unique = true;
+    syntax::parse(input, usize::MAX, false, |event,depth,raw| {
+        match event {
+            syntax::Event::Key(_) => {
+                scopes.resize_with(depth, HashSet::new);
+                unique &= scopes[depth-1].insert(escape::unquote(raw)?.into_owned());
+            }
+            syntax::Event::Container { .. } => scopes.truncate(depth),
+            _=>{}
+        }
+        Ok(())
+    })?;
+    Ok(unique)
+}
