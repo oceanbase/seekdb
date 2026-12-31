@@ -34,6 +34,7 @@ pub enum NodeKind {
     DeleteTargets,
     TableAlias,
     DerivedColumns,
+    JsonArraySource,
     Lateral,
     ParenthesizedTable,
     JoinOn,

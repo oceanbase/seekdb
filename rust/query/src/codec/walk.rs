@@ -541,6 +541,10 @@ impl<C: Catalog> Context<'_, C> {
                 let ty = routine.argument_type(index);
                 match ty {
                     TypeOid::ANY => false,
+                    // json_agg(anyelement) and its variants always return json or jsonb.
+                    // The input element type is independent of that fixed result.
+                    TypeOid::ANYELEMENT if sql_types::postgres::builtins::procedure::json_aggregate(procedure.oid).is_some() =>
+                        arg.sql_type().is_none(),
                     TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
                     TypeOid::ANYARRAY => arg.sql_type().is_none_or(|input| input.base_type().oid() != expected),

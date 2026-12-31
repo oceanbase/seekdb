@@ -694,8 +694,8 @@ peg::parser! {
                         default.unwrap_or_else(|| Node::new(Kind::DefaultNull,vec![]))]).expression(start,end+3)
                 }
             / depth(level) start:position!() kw("json_array") "(" _ query:select(level+1)
-              target:json_returning() ")" end:position!() _ {?
-                Node::json_array_query(query,target.0,start,end).map(|n|n.with_json_format(target.1))
+              fmt:json_format()? target:json_returning() ")" end:position!() _ {?
+                Node::json_array_query(query,fmt,target.0,start,end).map(|n|n.with_json_format(target.1))
             }
             / depth(level) start:position!() kw("json_array") "(" _
                 args:((!kw("returning") v:json_arg(level+1) { v }) ** ("," _))
@@ -1216,7 +1216,7 @@ peg::parser! {
         rule projection_label() -> Node = name:ident() { Node::name(name) }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
                 kw("as") name:qualified_ident() { Node::name(name) }
-                / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
+                / (kw("as") / !implicit_alias_keyword() !(kw("format") kw("json"))) label:projection_label() { label }
             ) { value })? { Node::projection(expression, alias) }
         rule json_column(level: usize) -> Node
             = depth(level) kw("nested") kw("path")? path:string() label:(kw("as") name:ident() {name.text})?

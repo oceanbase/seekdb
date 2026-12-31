@@ -726,6 +726,11 @@ fn bind_derived_table<'sql>(
     } else {
         None
     };
+    if let Some(position) = table.json_array.filter(|_| query.projection.len() != 1) {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::SYNTAX_ERROR, "subquery must return only one column",
+        ).at_offset(position).into());
+    }
     let aliases = table.columns.iter().map(Node::as_text).collect();
     append_derived_table(query, alias, aliases, snapshot, false, table.lateral, table.joined, scope, context)
 }

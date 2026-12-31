@@ -56,8 +56,8 @@ impl Node {
     }
 
     pub fn json_format_location(&self) -> (usize, &str) {
-        let target = &self.unparenthesized().children[0];
-        (target.start, target.text.as_str())
+        let node = self.unparenthesized();
+        node.children.first().map_or((node.start, ""), |target| (target.start, target.text.as_str()))
     }
 
     pub fn sql_json(&self) -> Option<(Options, Option<&Self>, &[Self])> {
@@ -124,13 +124,11 @@ impl Node {
     /// and correlation stay inside it. Strict aggregation drops SQL nulls.
     pub(crate) fn json_array_query(
         query: Self,
+        format: Option<(usize, Option<Name>)>,
         target: Option<Self>,
         start: usize,
         end: usize,
     ) -> Result<Self, &'static str> {
-        if crate::query::query_projection(&query).len() > 1 {
-            return Err("JSON_ARRAY subquery must return one column");
-        }
         let name = |text: &str| Name {
             text: text.to_owned(),
             quoted: false,
@@ -138,6 +136,8 @@ impl Node {
             end,
         };
         let mut source = Self::table(query, Some(name("json_array_items")))?;
+        // Validate the width after binding expands SELECT * and resolves views.
+        source.children.push(Self::new(Kind::JsonArraySource, vec![]).at(start, end));
         source.children.push(Self::new(
             Kind::DerivedColumns,
             vec![Self::name(name("item"))],
@@ -148,6 +148,13 @@ impl Node {
             start,
             end,
         )?;
+        let column = if format.is_some() {
+            Self::json_expression(Options::new(Operation::Parse), None, vec![column])
+                .with_json_format(format)
+                .expression(start, end)?
+        } else {
+            column
+        };
         let binary = target
             .as_ref()
             .is_some_and(|ty| ty.text.as_str() == "jsonb");

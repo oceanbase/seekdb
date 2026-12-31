@@ -174,6 +174,7 @@ pub struct SamplingClause<'a> {
 }
 
 pub struct DerivedTable<'a> {
+    pub json_array: Option<usize>,
     pub joined: bool,
     pub query: &'a Node,
     pub alias: Option<&'a Node>,
@@ -820,6 +821,7 @@ impl Node {
             return None;
         }
         let mut table = DerivedTable {
+            json_array: None,
             joined: self.value != 0,
             query,
             alias: None,
@@ -830,6 +832,7 @@ impl Node {
         for attr in attributes.iter().rev() {
             match attr.kind {
                 Kind::TableAlias => table.alias = Some(&attr.children[0]),
+                Kind::JsonArraySource => table.json_array = Some(attr.start),
                 Kind::DerivedColumns => table.columns = &attr.children,
                 Kind::Snapshot => table.snapshot = Some(&attr.children[0]),
                 Kind::Lateral => table.lateral = true,
