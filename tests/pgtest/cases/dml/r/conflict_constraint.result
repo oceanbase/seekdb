@@ -13,3 +13,21 @@ k	tag	n
 2	NULL	44
 nullable_rows
 2
+tableoid	batch_no	tenant	ref	qty
+cc_first	1	2	7	30
+cc_other	1	12	7	50
+cc_other	2	12	NULL	20
+batch_no	tenant	ref	qty
+1	12	7	90
+batch_no	tenant	ref	qty
+1	2	7	40
+batch_no	tenant	ref	qty
+2	12	NULL	80
+tableoid	batch_no	tenant	ref	qty
+cc_first	1	2	7	40
+cc_other	1	12	7	90
+cc_other	2	12	NULL	80
+first_count
+1
+other_count
+2

@@ -25,3 +25,30 @@ SELECT count(*) AS nullable_rows FROM cc_null;
 DROP TABLE cc_null;
 DROP TABLE cc_groups;
 DROP TABLE cc_items;
+
+CREATE TABLE cc_batch (batch_no int, tenant int, ref int, qty int,
+  CONSTRAINT cc_batch_pk PRIMARY KEY (tenant,batch_no),
+  CONSTRAINT cc_batch_ref UNIQUE (ref,tenant) INCLUDE (qty),
+  CONSTRAINT cc_batch_nulls UNIQUE NULLS NOT DISTINCT (ref,tenant)) PARTITION BY RANGE (tenant);
+CREATE TABLE cc_first PARTITION OF cc_batch FOR VALUES FROM (1) TO (10);
+CREATE TABLE cc_other (tenant int NOT NULL, qty int, batch_no int NOT NULL, ref int);
+ALTER TABLE cc_batch ATTACH PARTITION cc_other FOR VALUES FROM (10) TO (20);
+INSERT INTO cc_batch VALUES (1,2,7,30),(1,12,7,50),(2,12,NULL,20)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty;
+SELECT tableoid::regclass,batch_no,tenant,ref,qty FROM cc_batch ORDER BY tenant,batch_no;
+INSERT INTO cc_batch VALUES (3,12,7,90)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+INSERT INTO cc_batch VALUES (1,2,8,40)
+  ON CONFLICT ON CONSTRAINT cc_batch_pk DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+--error 42704
+INSERT INTO cc_batch VALUES (4,12,9,60)
+  ON CONFLICT ON CONSTRAINT cc_missing DO UPDATE SET qty=excluded.qty;
+--error 23505
+INSERT INTO cc_batch VALUES (4,12,NULL,60)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty;
+INSERT INTO cc_batch VALUES (4,12,NULL,80)
+  ON CONFLICT ON CONSTRAINT cc_batch_nulls DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+SELECT tableoid::regclass,batch_no,tenant,ref,qty FROM cc_batch ORDER BY tenant,batch_no;
+SELECT count(*) AS first_count FROM cc_first;
+SELECT count(*) AS other_count FROM cc_other;
+DROP TABLE cc_batch;

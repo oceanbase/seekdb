@@ -208,8 +208,10 @@ impl Conflict {
         let mut arbiters = Vec::new();
         let mut partial = false;
         match target {
+            ConflictTarget::Constraint(name) if table.is_partitioned() => {
+                (keys, arbiters, partition_nulls) = access.resolver()?.partition_constraint_arbiter(table, name)?;
+            }
             ConflictTarget::Constraint(name) => {
-                if table.is_partitioned() { return Err(sql_error::unsupported()); }
                 let leaf = table.leaf()?;
                 let oid = access
                     .resolver()?
