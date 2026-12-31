@@ -20,7 +20,8 @@ use values::ScalarValue;
 use variables::instance::Configuration;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}};
 
 /// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
@@ -31,8 +32,10 @@ struct StatementStatus {
     query: String,
 }
 
-#[derive(Default)]
 pub(crate) struct BackendActivity {
+    interrupt: Arc<dyn Fn() + Send + Sync>,
+    finished: Mutex<bool>,
+    exited: Condvar,
     status: Mutex<StatementStatus>,
     copy: Mutex<Option<CopyStatus>>,
     pub(crate) sleeping: AtomicBool,
@@ -89,6 +92,40 @@ impl Drop for CopyActivity {
 pub(crate) struct QueryActivity(Arc<BackendActivity>);
 
 impl BackendActivity {
+    pub(crate) fn new(interrupt: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            interrupt, finished: Mutex::new(false), exited: Condvar::new(),
+            status: Mutex::default(), copy: Mutex::default(), sleeping: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn terminate(&self) {
+        (self.interrupt)();
+    }
+
+    // 等待具体会话的清理完成。期间不持有注册表锁, 也不受同一 ID 后续复用的影响。
+    pub(crate) fn wait_for_exit(
+        &self, timeout: Duration, check: impl Fn() -> error::Result<()>,
+    ) -> error::Result<bool> {
+        let start = Instant::now();
+        let mut done = self.finished.lock().unwrap();
+        while !*done {
+            check()?;
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            let interval = remaining.min(Duration::from_millis(10));
+            done = self.exited.wait_timeout(done, interval).unwrap().0;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn finish(&self) {
+        *self.finished.lock().unwrap() = true;
+        self.exited.notify_all();
+    }
+
     pub(crate) fn start(self: &Arc<Self>, query: &[u8], track: bool) -> QueryActivity {
         // PostgreSQL reserves one byte of track_activity_query_size for NUL.
         const LIMIT: usize = 1024 - 1;
@@ -131,23 +168,25 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        user: (sql_types::postgres::Oid, &str),
         activity: Arc<BackendActivity>,
     ) {
-        // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (user.0, user.1.to_owned()),
             activity,
         });
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendActivity>)> {
+        self.0.lock().unwrap().get(&pid).map(|backend| (backend.user.0, backend.activity.clone()))
     }
 
-    pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+    pub(crate) fn remove(&self, pid: i32, activity: &Arc<BackendActivity>) {
+        let mut backends = self.0.lock().unwrap();
+        if backends.get(&pid).is_some_and(|backend| Arc::ptr_eq(&backend.activity, activity)) {
+            backends.remove(&pid);
+        }
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {

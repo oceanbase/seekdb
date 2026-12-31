@@ -270,6 +270,13 @@ def run_role_login(binary, work):
                         raise AssertionError(f"unexpected privilege for {query}")
                 user.execute("RESET SESSION AUTHORIZATION")
                 check_identity(user)
+                # 普通登录角色可以终止自己的另一个会话, 不能终止管理员。
+                expect_error(user, f"SELECT pg_terminate_backend({admin.info.backend_pid})", "42501")
+                with closing(fresh(port, first)) as peer:
+                    assert user.execute("SELECT pg_terminate_backend(%s, 5000)",
+                                        (peer.info.backend_pid,)).fetchone() == (True,)
+                    expect_error(peer, "SELECT 1", "57P01")
+                check_identity(user)
                 user.execute("BEGIN")
                 user.execute(f"ALTER USER app_login PASSWORD '{second}'")
                 rejected(port, second)
@@ -2358,6 +2365,64 @@ def check_transaction_timeout(port, password):
         assert diag.severity == "FATAL" and client.closed
 
 
+def check_backend_termination(open_connection):
+    """用独立的管理、目标和观察连接验证逻辑会话退出。"""
+    with ExitStack() as stack:
+        def client():
+            return stack.enter_context(closing(open_connection()))
+
+        admin, observer, fresh = client(), client(), client()
+        pid = fresh.info.backend_pid
+        # 刚完成认证的连接还没执行首条 SQL, 已可按协议返回的 ID 定位。
+        assert observer.execute("SELECT pid FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone() == (pid,)
+        assert admin.execute("SELECT pg_terminate_backend(%s, NULL::bigint)", (pid,)).fetchone() == (None,)
+        expect_error(admin, f"SELECT pg_terminate_backend({pid}, -1)", "22003", '"timeout" must not be negative')
+        admin.execute("SET ROLE pg_signal_backend")
+        expect_error(admin, f"SELECT pg_terminate_backend({pid})", "42501")
+        admin.execute("RESET ROLE")
+        assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+        assert admin.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone() == (False,)
+        assert not observer.execute("SELECT pid FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone()
+        expect_error(fresh, "SELECT 1", "57P01")
+        assert fresh.closed
+
+        admin.execute("CREATE TABLE terminate_rows(k int PRIMARY KEY, v int)")
+        admin.execute("INSERT INTO terminate_rows VALUES(1, 10)")
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        idle = client()
+        idle.execute("BEGIN")
+        idle.execute("UPDATE terminate_rows SET v=11 WHERE k=1")
+        idle.execute("SELECT pg_advisory_lock(72953)")
+        pending = pool.submit(observer.execute, "SELECT v FROM terminate_rows WHERE k=1 FOR UPDATE")
+        wait_for_blocker(admin, idle, observer, pending)
+        assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (idle.info.backend_pid,)).fetchone() == (True,)
+        assert pending.result(timeout=5).fetchone() == (10,)
+        assert observer.execute("SELECT pg_try_advisory_lock(72953)").fetchone() == (True,)
+        assert observer.execute("SELECT pg_advisory_unlock(72953)").fetchone() == (True,)
+        expect_error(idle, "COMMIT", "57P01")
+        assert idle.closed
+
+        active = client()
+        active.execute("BEGIN")
+        active.execute("UPDATE terminate_rows SET v=12 WHERE k=1")
+        pid = active.info.backend_pid
+        pending = pool.submit(expect_error, active, "SELECT pg_sleep(10)", "57P01")
+        deadline = time.monotonic() + 5
+        while not observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s "
+                                   "AND state='active' AND wait_event='PgSleep'", (pid,)).fetchone():
+            assert not pending.done() and time.monotonic() < deadline, "target did not enter pg_sleep"
+            time.sleep(0.005)
+        assert admin.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone() == (True,)
+        assert pending.result(timeout=5).severity == "FATAL" and active.closed
+        assert observer.execute("SELECT v FROM terminate_rows WHERE k=1 FOR UPDATE").fetchone() == (10,)
+        # 自终止时不能等待自己的资源释放。
+        own = client()
+        expect_error(own, "SELECT pg_terminate_backend(pg_backend_pid(), 5000)", "57P01")
+        assert own.closed
+        admin.execute("DROP TABLE terminate_rows")
+        assert observer.execute("SELECT 42").fetchone() == (42,)
+
+
 def run_row_lock_waits(binary, work):
     password = secrets.token_hex(16)
 
@@ -2373,6 +2438,7 @@ def run_row_lock_waits(binary, work):
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
             check_transaction_timeout(port, password)
+            check_backend_termination(lambda: connect(port, password))
             waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")

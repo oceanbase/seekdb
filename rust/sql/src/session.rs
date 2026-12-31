@@ -479,19 +479,21 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
+    pub fn register_backend(&mut self, pid: i32, interrupt: Arc<dyn Fn() + Send + Sync>) {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
+        self.backend_activity = Some(Arc::new(system_view::BackendActivity::new(interrupt)));
         self.publish_backend();
     }
 
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32, connection,
+                (sql_types::postgres::Oid(self.settings.session_role()), self.settings.session_user()),
+                active.clone(),
             );
         }
     }
@@ -2151,9 +2153,6 @@ impl Drop for Session {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
         }
@@ -2162,6 +2161,11 @@ impl Drop for Session {
             if let Err(error) = self.instance.catalog().and_then(|db| self.instance.discard_temporary(db, namespace)) {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
+        }
+        // 正超时的终止请求只有在事务和会话资源释放后才能返回成功。
+        if let Some(activity) = self.backend_activity.take() {
+            self.instance.backends.remove(self.client_id as i32, &activity);
+            activity.finish();
         }
     }
 }

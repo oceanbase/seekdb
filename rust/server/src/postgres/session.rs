@@ -30,15 +30,18 @@ pub(super) type Prepared = Arc<PreparedStatement>;
 
 /// Login, Parse, Describe and execution share one SQL session. pgwire can
 /// request a parser without retaining COPY state or a cancellation guard.
-pub(super) struct ProtocolSession(Mutex<Session>);
+pub(super) struct ProtocolSession {
+    session: Mutex<Session>,
+    pub(super) interrupt: Arc<dyn Fn() + Send + Sync>,
+}
 
 impl ProtocolSession {
-    pub(super) fn new(session: Session) -> Self {
-        Self(Mutex::new(session))
+    pub(super) fn new(session: Session, interrupt: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { session: Mutex::new(session), interrupt }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
-        self.0.lock().expect("SQL session lock poisoned")
+        self.session.lock().expect("SQL session lock poisoned")
     }
 }
 
