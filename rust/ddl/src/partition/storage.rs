@@ -197,7 +197,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     })?;
                     if let Some(version) = version {
                         key.name = format!("{}_pkey", child.table).into_bytes();
-                        self.alter_table(child, version, crate::AlterMode::Definition, |locked, plan| {
+                        self.alter_table(child, version, crate::AlterMode::Definition, None, |locked, plan| {
                             if locked.target.oid() == version.oid {
                                 plan.add_index(key.clone(), false);
                             }

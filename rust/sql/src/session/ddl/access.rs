@@ -19,6 +19,7 @@ use ddl::host::StatementAccess;
 pub(super) struct Binding<'a> {
     pub env: &'a Environment<'a>,
     pub access: crate::rows::Access<'a>,
+    pub checks: &'a std::cell::RefCell<crate::rows::DeferredChecks>,
     pub argument_settings: std::cell::OnceCell<Box<variables::SessionSettings>>,
 }
 
@@ -56,17 +57,27 @@ impl StatementAccess for Binding<'_> {
         &self,
         run: impl FnOnce(&dyn ddl::host::Evaluator) -> error::Result<T>,
     ) -> error::Result<T> {
-        let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
-        functions.evaluate(|context| run(&Evaluation(context)))
+        let functions = crate::session::functions::Calls::new(self.env.session, &self.access).with_checks(self.checks);
+        functions.evaluate(|context| run(&Evaluation {
+            context,
+            calls: &|function, args| functions.invoke(function, args),
+        }))
     }
 }
 
-struct Evaluation<'a>(physical_expr::EvalContext<'a>);
+struct Evaluation<'a> {
+    context: physical_expr::EvalContext<'a>,
+    calls: &'a row_store::RowCall<'a>,
+}
 
 impl ddl::host::Evaluator for Evaluation<'_> {
+    fn row_calls(&self) -> &row_store::RowCall<'_> {
+        self.calls
+    }
+
     fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue> {
         let program = plan_builder::build_row_expression(value, &[]).map_err(|_| sql_error::unsupported())?;
-        Ok(program.evaluate_with_context(&[], self.0)?)
+        Ok(program.evaluate_with_context(&[], self.context)?)
     }
 
     fn default_assignment(
@@ -75,7 +86,7 @@ impl ddl::host::Evaluator for Evaluation<'_> {
         target: sql_types::SqlType,
     ) -> error::Result<row_store::RowTransform<'_>> {
         let program = plan_builder::build_default_assignment(value, target).map_err(|_| sql_error::unsupported())?;
-        Ok(crate::row_transform(program, self.0))
+        Ok(crate::row_transform(program, self.context))
     }
 
     fn row_assignment(
@@ -85,7 +96,7 @@ impl ddl::host::Evaluator for Evaluation<'_> {
         target: sql_types::SqlType,
     ) -> error::Result<row_store::RowTransform<'_>> {
         let program = plan_builder::build_row_assignment(value, columns, target).map_err(|_| sql_error::unsupported())?;
-        Ok(crate::row_transform(program, self.0))
+        Ok(crate::row_transform(program, self.context))
     }
 }
 

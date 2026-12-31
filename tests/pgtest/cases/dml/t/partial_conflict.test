@@ -13,3 +13,12 @@ INSERT INTO pending_item VALUES(1,'b',NULL,9) ON CONFLICT (k) WHERE done IS NULL
 INSERT INTO pending_item VALUES(2,'a',NULL,9) ON CONFLICT (id) DO UPDATE SET n=excluded.n WHERE false;
 SELECT id,k,done,n FROM pending_item ORDER BY id;
 DROP TABLE pending_item;
+
+-- A schema-qualified built-in comparison must match the same unqualified
+-- arbiter predicate, including the binary-compatible varchar input.
+CREATE TABLE labels(id int, label varchar(8));
+CREATE UNIQUE INDEX labels_active ON labels(id) WHERE label OPERATOR(pg_catalog.=) 'active';
+INSERT INTO labels VALUES (1,'active'), (1,'idle');
+INSERT INTO labels VALUES (1,'active') ON CONFLICT (id) WHERE label = 'active'
+    DO UPDATE SET label = 'updated' RETURNING id,label;
+DROP TABLE labels;

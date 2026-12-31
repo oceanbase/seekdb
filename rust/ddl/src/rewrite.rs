@@ -68,11 +68,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(old)
     }
 
-    pub(super) fn apply_rows(&self, work: RowWork<'_>) -> error::Result<()> {
-        self.copy_rows(work, false)
-    }
-
-    pub(super) fn copy_rows(&self, work: RowWork<'_>, preserve_locator: bool) -> error::Result<()> {
+    pub(super) fn copy_rows(
+        &self, work: RowWork<'_>, preserve_locator: bool, calls: Option<&row_store::RowCall<'_>>,
+    ) -> error::Result<()> {
         let RowWork {
             source, target, schema, checks, transforms, generated, identities, action, retired,
         } = work;
@@ -103,7 +101,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 |sequence| Ok(sequence.next(&self.storage)?),
                 |row| {
                     for check in &checks {
-                        check.validate_existing(&target, row, self.notice)?;
+                        check.validate_existing(&target, row, self.notice, calls)?;
                     }
                     for (index, keys) in &mut deferred {
                         if index.constraint_key(target.codec(), row)?

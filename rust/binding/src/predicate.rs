@@ -430,7 +430,10 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 if *negated { Predicate::Not(Expr::Predicate(Box::new(test))) } else { test }
             }
-            Self::Truth(value, pos) => Predicate::Truth(boolean(bind!(value), condition_label(location), *pos)?),
+            Self::Truth(value, pos) => match boolean(bind!(value), condition_label(location), *pos)? {
+                Expr::Predicate(predicate) => *predicate,
+                value => Predicate::Truth(value),
+            },
             Self::Not(value, pos) => {
                 let value = bind!(value);
                 let value = match pos {

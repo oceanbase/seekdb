@@ -967,6 +967,11 @@ peg::parser! {
                     None => peg::RuleResult::Failed,
                 }
             }}
+        rule qualified_operator_name() -> (Name, &'input str)
+            = kw("operator") "(" _ schema:qualified_ident() "." _ symbol:pg_operator(false) _ ")" _ {
+                (schema, if symbol == "!=" { "<>" } else { symbol })
+            }
+
         // PostgreSQL 19 gram.y operator precedence tier above non-associative
         // pattern/range predicates (LIKE, ILIKE, SIMILAR TO, BETWEEN, IN) and
         // comparison operators: generic Op / || / OPERATOR(...) -> unary Op ->
@@ -981,16 +986,20 @@ peg::parser! {
             left:(@) pos:position!() "||" _ right:@ {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
-            left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:pg_operator(false) _
-                ")" _ !((kw("any") / kw("some") / kw("all")) "(") right:@ {
+            left:(@) op:qualified_operator_name() !((kw("any") / kw("some") / kw("all")) "(") right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
-                let symbol = if symbol == "!=" { "<>" } else { symbol };
+                let (schema, symbol) = op;
                 Node::new(Kind::QualifiedOperator, vec![Node::name(schema),left,right])
                     .text(symbol.into()).expression(start,end)
             }
             --
+            start:position!() op:qualified_operator_name() value:@ {
+                let value: Node = value?;
+                let end = value.end;
+                Node::new(Kind::QualifiedOperator, vec![Node::name(op.0), value])
+                    .text(op.1.into()).expression(start, end)
+            }
             start:position!() op:syntax_text(<$("~" / "@" !"@" / "|/" / "||/")>) _ value:@ {
                 Node::unary(op, value?, start)
             }
@@ -2722,7 +2731,7 @@ peg::parser! {
             }
 
         rule trigger_security() -> bool
-            = kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
+            = kw("external")? kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
 
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }

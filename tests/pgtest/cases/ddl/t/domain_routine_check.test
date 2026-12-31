@@ -38,4 +38,41 @@ DROP TABLE members;
 DROP DOMAIN heads;
 DROP DOMAIN pos;
 DROP FUNCTION positive(int);
+
+-- DDL validation needs the same effective user as incoming domain values.
+CREATE ROLE domain_guard;
+CREATE FUNCTION guarded_positive(n int) RETURNS boolean LANGUAGE sql
+RETURN n > 0 AND current_user::text = 'domain_guard';
+ALTER FUNCTION guarded_positive(int) OWNER TO domain_guard;
+CREATE DOMAIN checked_value AS int;
+CREATE TABLE domain_data(n checked_value);
+INSERT INTO domain_data VALUES (-1), (1);
+ALTER DOMAIN checked_value ADD CONSTRAINT guarded CHECK (guarded_positive(VALUE)) NOT VALID;
+ALTER FUNCTION guarded_positive(int) SECURITY DEFINER;
+--error 23514
+ALTER DOMAIN checked_value VALIDATE CONSTRAINT guarded;
+SELECT convalidated FROM pg_constraint WHERE conname = 'guarded';
+DELETE FROM domain_data WHERE n < 0;
+ALTER DOMAIN checked_value VALIDATE CONSTRAINT guarded;
+SELECT convalidated FROM pg_constraint WHERE conname = 'guarded';
+--error 23514
+INSERT INTO domain_data VALUES (-2);
+INSERT INTO domain_data VALUES (2);
+SELECT n FROM domain_data ORDER BY n;
+-- ALTER TYPE validates existing rows with the same domain predicate.
+CREATE TABLE to_convert(n int);
+INSERT INTO to_convert VALUES (-1), (1);
+--error 23514
+ALTER TABLE to_convert ALTER COLUMN n TYPE checked_value;
+SELECT pg_typeof(n), n FROM to_convert ORDER BY n;
+DELETE FROM to_convert WHERE n < 0;
+ALTER TABLE to_convert ALTER COLUMN n TYPE checked_value;
+SELECT pg_typeof(n), n FROM to_convert;
+--error 23514
+INSERT INTO to_convert VALUES (-2);
+DROP TABLE to_convert;
+DROP TABLE domain_data;
+DROP DOMAIN checked_value;
+DROP FUNCTION guarded_positive(int);
+DROP ROLE domain_guard;
 --enable_query_log

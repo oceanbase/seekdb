@@ -27,6 +27,10 @@ impl Reader<'_> {
 }
 
 impl Proc {
+    fn needs_sql_scope(&self) -> bool {
+        self.prolang == Self::SQL && (self.prosecdef != 0 || self.proconfig.is_some())
+    }
+
     pub(crate) fn function_settings(&self) -> Result<Vec<String>> {
         self.proconfig.as_deref().map(|raw| {
             sql_types::postgres::decode_text_array(raw).ok_or(Error::InvalidCatalog)
@@ -177,23 +181,37 @@ impl Resolver<'_, '_> {
     pub fn block_function(self, oid: Oid) -> Result<BlockFunction> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
-            return Err(Error::InvalidCatalog);
-        }
+        // SQL-standard bodies have no prosrc to reparse. Keep the analyzed
+        // expression for evaluation inside the routine's execution scope.
+        let definition = if proc.prosqlbody.is_some() && proc.needs_sql_scope() {
+            self.function_program(&proc)?.0
+        } else {
+            let definition = self.load_function(proc.clone())?;
+            if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
+                return Err(Error::InvalidCatalog);
+            }
+            definition
+        };
         let config = proc.function_settings()?;
+        // A definer can have a different "$user" schema. Qualify bound
+        // objects so the reconstructed statement still targets their OIDs.
+        let renderer = if proc.prosecdef != 0 {
+            self.with_search_path(SearchPath::empty())
+        } else {
+            self
+        };
         let source = match &definition.body {
             query::FunctionBody::SqlQuery {
                 insert: Some(insert),
                 ..
-            } => self.atomic_insert(insert, &definition.args, None)?,
+            } => renderer.atomic_insert(insert, &definition.args, None)?,
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                self.atomic_statement(updates)?
+                renderer.atomic_statement(updates, true)?
             }
             query::FunctionBody::SqlQuery {
                 select: Some(select),
                 ..
-            } => self.atomic_select(select, &definition.args, false)?,
+            } => renderer.atomic_select(select, &definition.args, false)?,
             _ => proc.prosrc.clone(),
         };
         Ok(BlockFunction {
@@ -209,10 +227,23 @@ impl Resolver<'_, '_> {
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_definition(p)?.0)
+        let mut function = self.function_program(&p)?.0;
+        // An expression visible to the caller can be inlined and its nested
+        // EXECUTE checks would run as the caller. Expose only a session call
+        // when the routine changes the effective user or settings.
+        if p.needs_sql_scope() && matches!(function.body, query::FunctionBody::Expression(_)) {
+            Arc::make_mut(&mut function).body = query::FunctionBody::SqlQuery {
+                result: p.prorettype,
+                outputs: Vec::new(),
+                updates: Vec::new(),
+                select: None,
+                insert: None,
+            };
+        }
+        Ok(function)
     }
 
-    pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
+    pub(crate) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
         match &p.proargdefaults {
             None if p.pronargdefaults == 0 => Ok(Default::default()),
             Some(data) if p.pronargdefaults > 0 && p.pronargdefaults <= p.pronargs => {
@@ -317,20 +348,6 @@ impl Resolver<'_, '_> {
             && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
         {
             return Err(Error::InvalidCatalog);
-        }
-        // ALTER FUNCTION SET can turn a previously inlined quoted expression
-        // into a session-dependent call. RESET can reuse its stored expression.
-        if (p.proconfig.is_some() || (p.prosecdef != 0 && p.prosqlbody.is_none()))
-            && p.prolang == Proc::SQL
-            && matches!(body, query::FunctionBody::Expression(_))
-        {
-            body = query::FunctionBody::SqlQuery {
-                result: p.prorettype,
-                outputs: Vec::new(),
-                updates: Vec::new(),
-                select: None,
-                insert: None,
-            };
         }
         // Named result types follow the relation's current live attributes.
         if let query::FunctionBody::Block { result, outputs, .. }

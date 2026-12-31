@@ -150,6 +150,7 @@ pub trait StatementAccess {
 /// Programs can borrow the function and security context of this statement.
 /// No transform can outlive the call to with_evaluator.
 pub trait Evaluator {
+    fn row_calls(&self) -> &row_store::RowCall<'_>;
     fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue>;
     fn default_assignment(
         &self,

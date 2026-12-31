@@ -384,7 +384,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Field(value, ..)
         | OperandInput::NamedCast(value, ..)
-        | OperandInput::UnaryOperator(_, value)
+        | OperandInput::UnaryOperator(.., value)
         | OperandInput::ConvertCharset { value, .. }
         | OperandInput::Collate { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),

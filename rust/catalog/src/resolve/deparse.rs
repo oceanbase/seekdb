@@ -156,6 +156,7 @@ impl<'s> Resolver<'s, '_> {
         let mut out = Definition::new(self, None);
         out.write_params = Some(&parameters);
         out.pretty = describe;
+        out.rebind = !describe;
         out.keep_predicate_parens = true;
         out.select(&query, None)
     }
@@ -1458,15 +1459,26 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(text)
     }
 
+    // Executable SQL may be rebound with a different effective search path.
+    // Qualify the operator itself, not just its implementation function.
+    fn operator_sql(&self, oid: Oid) -> Result<String> {
+        let op = self.resolver.reader.require::<Operator>(oid)?;
+        if self.rebind || (op.oprleft == Oid::INVALID && oid >= Oid(crate::FIRST)) {
+            let schema = self.resolver.reader.require::<super::Namespace>(op.oprnamespace)?;
+            return Ok(format!("OPERATOR({}.{})", super::identifier::quote(schema.nspname), op.oprname));
+        }
+        Ok(op.oprname)
+    }
+
     fn comparison_symbol(&self, operator: query::ComparisonOperator) -> Result<String> {
         match operator {
             query::ComparisonOperator::UserComparison(_) | query::ComparisonOperator::HashedMembership { .. } => Ok("=".into()),
-            query::ComparisonOperator::NamedComparison { operator, .. } => self.resolver.operator_symbol(operator),
+            query::ComparisonOperator::NamedComparison { operator, .. } => self.operator_sql(operator),
             query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
             query::ComparisonOperator::BooleanTest => Ok("IS".into()),
             query::ComparisonOperator::Catalog(procedure) => {
                 let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
-                Ok(self.resolver.reader.require::<Operator>(oid)?.oprname)
+                self.operator_sql(oid)
             }
         }
     }
@@ -1814,9 +1826,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 ),
                 Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { operator: Some(oid), .. } => {
-                    let [left, right] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let op = self.resolver.reader.require::<Operator>(*oid)?.oprname;
-                    format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
+                    let op = self.operator_sql(*oid)?;
+                    match operands.as_ref() {
+                        [arg] => format!("({op} {})", self.expr(arg)?),
+                        [left, right] => format!("({} {op} {})", self.expr(left)?, self.expr(right)?),
+                        _ => return Err(Error::InvalidCatalog),
+                    }
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
@@ -1845,7 +1860,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                     let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
-                    let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
+                    // Array comparisons resolve solely in pg_catalog. Their
+                    // grammar uses the bare symbol even for pattern operators.
+                    let op = self.resolver.operator_symbol(oid)?;
                     let quantifier = if *all { "ALL" } else { "ANY" };
                     format!("({} {op} {quantifier} ({}))", self.expr(value)?, self.expr(array)?)
                 }
@@ -2063,9 +2080,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
                 Function::Procedure(p) => {
                     if let Some(oid) = p.operator {
-                        let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
+                        let op = self.operator_sql(oid)?;
                         match operands.as_ref() {
-                            [a] if self.plan_aliases.is_some() => format!("({op} {})", self.expr(a)?),
+                            [a] if self.plan_aliases.is_some() || self.rebind => format!("({op} {})", self.expr(a)?),
                             [a] => format!("({op}{})", self.expr(a)?),
                             [a, b] if (self.plan_aliases.is_some() || self.write_range.is_some()) && matches!(p.oid,
                                 procedure::ANYTEXTCAT | procedure::TEXTANYCAT | procedure::TEXTCAT) => {
@@ -2119,7 +2136,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 _ => return Err(Error::InvalidCatalog),
                             },
                             n => {
-                                let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
+                                let prefix = if !self.rebind && (self.fields.is_some() || self.pretty || self.show_operators) {
+                                    ""
+                                } else {
+                                    "pg_catalog."
+                                };
                                 let name = super::identifier::quote(n.into());
                                 let args = if p.variadic_array {
                                     let (last, fixed) = operands.split_last().ok_or(Error::InvalidCatalog)?;

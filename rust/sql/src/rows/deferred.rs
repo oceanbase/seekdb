@@ -17,6 +17,7 @@
 //! reject pre-existing NOT VALID rows.
 use super::references::DeferredReference;
 use catalog::Oid;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 mod foreign;
@@ -52,6 +53,19 @@ enum Check {
 }
 
 impl DeferredChecks {
+    // A nested read may itself invoke a writer. Give it a reentrant queue
+    // only when the caller supports writes, and publish changes on success.
+    pub(crate) fn with_nested<T>(
+        pending: Option<&mut Self>,
+        run: impl FnOnce(Option<&RefCell<Self>>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let Some(parent) = pending else { return run(None) };
+        let checks = RefCell::default();
+        let value = run(Some(&checks))?;
+        parent.append(checks.into_inner());
+        Ok(value)
+    }
+
     pub(crate) fn append(&mut self, mut statement: Self) {
         self.catalog_changed |= statement.catalog_changed;
         self.on_commit.append(&mut statement.on_commit);

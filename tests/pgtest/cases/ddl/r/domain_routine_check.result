@@ -6,3 +6,15 @@ a	n
 {0}	1
 {1}	1
 {6}	6
+convalidated
+f
+convalidated
+t
+n
+1
+2
+pg_typeof	n
+integer	-1
+integer	1
+pg_typeof	n
+checked_value	1

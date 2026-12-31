@@ -193,14 +193,15 @@ impl Check {
         table: &crate::Relation,
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
+        calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
-        self.verify_row(&table.name, row, notice, Some(&table.schema_name), None)
+        self.verify_row(&table.name, row, notice, Some(&table.schema_name), calls)
     }
 
     pub fn accepts_domain_value(
-        &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
+        &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>, calls: &row_store::RowCall<'_>,
     ) -> error::Result<bool> {
-        self.accepts(std::slice::from_ref(value), notice, None, None)
+        self.accepts(std::slice::from_ref(value), notice, None, Some(calls))
     }
 
     fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>,
