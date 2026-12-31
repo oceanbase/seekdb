@@ -1060,7 +1060,17 @@ fn comparison_operands(
     predicate: bool,
 ) -> error::Result<ResolvedFunction> {
     let signature = [operator_input(left), operator_input(right)];
-    let mut selected = comparison_candidate(catalog, operator, signature)?;
+    let selected = comparison_candidate(catalog, operator, signature)?;
+    comparison_conversions(selected, &signature, [left, right], predicate, &[])
+}
+
+fn comparison_conversions(
+    mut selected: ResolvedFunction,
+    signature: &[Option<Oid>],
+    operands: [&Expr; 2],
+    predicate: bool,
+    positions: &[usize],
+) -> error::Result<ResolvedFunction> {
     if selected.routine.args == [Oid::ANYARRAY, Oid::ANYARRAY] {
         let array = signature[0].or(signature[1]).ok_or_else(sql_error::unsupported)?;
         for (index, source) in signature.iter().enumerate() {
@@ -1071,12 +1081,12 @@ fn comparison_operands(
             };
         }
     }
-    for (index, value) in [left, right].into_iter().enumerate() {
+    for (index, value) in operands.into_iter().enumerate() {
         let target = selected.routine.argument_type(index);
         if predicate && value.comparison_relabel(signature[index], target) {
             selected.conversions[index] = ArgumentConversion::Exact;
         } else if let ArgumentConversion::Unknown(oid) = selected.conversions[index] {
-            validate_literal(value, oid, -1, None, None)?;
+            validate_literal(value, oid, -1, positions.get(index).copied(), None)?;
         }
     }
     Ok(selected)
@@ -1154,6 +1164,15 @@ fn bind_comparison(
             return Err(error);
         }
     };
+    apply_comparison(catalog, selected, left, right)
+}
+
+fn apply_comparison(
+    catalog: &dyn Builtins,
+    selected: ResolvedFunction,
+    left: &mut Expr,
+    right: &mut Expr,
+) -> error::Result<query::ComparisonOperator> {
     for (index, value) in [left, right].into_iter().enumerate() {
         let expr = std::mem::replace(value, Expr::Null);
         *value = apply_conversion(catalog, selected.conversions[index], expr)?;
@@ -1550,6 +1569,20 @@ pub(super) fn like_operator(
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
     let inputs = values.iter().map(operator_input).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
+    // Rebinding stored predicates spells built-ins as OPERATOR(pg_catalog.op).
+    // Keep the resolved comparison and its coercions identical to the infix form.
+    if selected.routine.comparison.is_some() {
+        let [mut left, mut right]: [Expr; 2] = values.try_into().map_err(|_| sql_error::unsupported())?;
+        crate::type_rules::explicit_collation([&left, &right])?;
+        let selected = comparison_conversions(selected, &inputs, [&left, &right], true, positions)?;
+        let operator = apply_comparison(catalog, selected, &mut left, &mut right)?;
+        return Ok(Expr::Predicate(Box::new(query::Predicate::Compare {
+            operator,
+            comparison_type: crate::type_rules::postgres_comparison_type(&left, &right),
+            left,
+            right,
+        })));
+    }
     // Unknown literals pass through the chosen type's input function at
     // analysis time, even in defaults that are not evaluated until INSERT.
     for ((value, conversion), &pos) in values.iter().zip(&selected.conversions).zip(positions) {

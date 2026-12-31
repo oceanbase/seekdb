@@ -13,6 +13,9 @@ EXPLAIN (COSTS OFF) SELECT k,n FROM onek2 WHERE k > 980;
 SELECT k,n FROM onek2 WHERE k > 980;
 EXPLAIN (COSTS OFF) SELECT n FROM onek2 WHERE k = 5;
 SELECT n FROM onek2 WHERE k = 5;
+-- A qualified comparison alone can also imply the index predicate.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+    SELECT n FROM onek2 WHERE k OPERATOR(pg_catalog.=) 5;
 EXPLAIN (COSTS OFF) SELECT k FROM onek2 WHERE k < -1;
 SELECT k FROM onek2 WHERE k < -1;
 -- Use the tightest bound even when the broader range appears first.

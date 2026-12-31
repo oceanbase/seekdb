@@ -17,6 +17,9 @@ Index Scan using onek2_partial on onek2
 n
 3
 QUERY PLAN
+Index Scan using onek2_partial on onek2 (actual rows=1.00 loops=1)
+  Index Cond: (k = 5)
+QUERY PLAN
 Index Scan using onek2_partial on onek2
   Index Cond: (k <= -2)
 k
