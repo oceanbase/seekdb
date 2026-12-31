@@ -19,8 +19,9 @@ mod ordered_set;
 pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
+use column_batch::{DataChunk, VectorCache};
 use crate::operator::query::columnar::{ChunkCursor, Columns};
-use crate::operator::query::ColumnPull;
+use crate::operator::query::{ColumnPull, PullResult};
 use crate::operator::memory::{row_bytes, MemoryBudget};
 use physical_plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::operator::MemoryLimit;
@@ -82,45 +83,65 @@ pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<Sc
 mod stream;
 pub(super) use stream::GroupStream;
 
+/// Bind the fields a state transition reads. Preserve slot numbers so
+/// existing comparison and transition code can use its original bindings.
+struct Fields(Vec<usize>);
+
+impl Fields {
+    fn new(slots: impl Iterator<Item = InputSlot>) -> Self {
+        let mut slots: Vec<_> = slots.map(|slot| slot.0).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        Self(slots)
+    }
+
+    fn read(&self, chunk: &DataChunk, layout: &RowLayout, position: usize, row: &mut Vec<ScalarValue>) -> Result<(), Error> {
+        if let Some(last) = self.0.last() {
+            if *last >= layout.len() { return Err(Error::MissingInput); }
+            row.resize(last + 1, ScalarValue::NULL);
+        }
+        for &slot in &self.0 {
+            row[slot] = chunk.value(layout, position, slot)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Distinct {
-    input: ChunkCursor,
     previous: Option<Vec<ScalarValue>>,
     memory: crate::Reservation,
 }
 
 impl Distinct {
     pub(super) fn new(budget: &MemoryBudget) -> Self {
-        Self { input: ChunkCursor::default(), previous: None, memory: budget.reserve() }
+        Self { previous: None, memory: budget.reserve() }
     }
 
-    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn select<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        child: &mut ColumnPull<'_, E>,
+        chunk: &mut DataChunk,
         input_layout: &RowLayout,
         keys: &[SortKey],
         layout: &RowLayout,
-        max: std::num::NonZeroUsize,
-        columns: &mut Columns<'_>,
-    ) -> Result<(), E> {
+        cache: &VectorCache,
+    ) -> Result<bool, E> {
         let bound_keys = SortKey::bind_all(keys, layout)?;
-        let mut row = Vec::with_capacity(input_layout.len());
-        while columns.is_empty() || self.input.remaining() != 0 {
-            if !self.input.next_into(child, input_layout, max, &mut row)? {
-                break;
-            }
+        let fields = Fields::new(keys.iter().map(|key| key.slot));
+        let mut row = Vec::new();
+        let rows = chunk.rows().filter(chunk.physical_len(), cache, |position| {
+            fields.read(chunk, input_layout, position, &mut row)?;
             if let Some(prior) = &self.previous {
                 if same_group(prior, &row, &bound_keys)? {
-                    continue;
+                    return Ok::<_, GroupError>(false);
                 }
             }
             let key = group_keys(&row, keys)?;
             self.memory.resize(row_bytes(&key))?;
             self.previous = Some(key);
-            if !columns.append_group(&row, self.input.remaining() + 1)? {
-                break;
-            }
-        }
-        Ok(())
+            Ok(true)
+        }).map_err(GroupError::into_operator::<E>)?;
+        chunk.select(rows).map_err(Error::from)?;
+        Ok(chunk.logical_len() != 0)
     }
 }
 
@@ -129,7 +150,7 @@ pub(super) use window::WindowStream;
 
 // Kept across successive pulls, including suspended cursor fetches.
 struct StreamingRows {
-    input: ChunkCursor,
+    fields: Fields,
     number: i64,
     stopped: bool,
     prior: Vec<ScalarValue>,
@@ -139,12 +160,24 @@ struct StreamingRows {
 }
 
 impl StreamingRows {
-    fn new(width: usize, budget: &MemoryBudget) -> Result<Self, MemoryLimit> {
-        let prior = vec![ScalarValue::NULL; width];
+    fn new(
+        partition: &[SortKey],
+        outputs: &[(InputSlot, physical_plan::WindowValue)],
+        conditions: &physical_plan::WindowConditions,
+        budget: &MemoryBudget,
+    ) -> Result<Self, MemoryLimit> {
+        let fields = Fields::new(partition.iter().map(|key| key.slot)
+            .chain(outputs.iter().map(|(slot, _)| *slot))
+            .chain(outputs.iter().filter_map(|(_, op)| match op {
+                physical_plan::WindowValue::Lag(source) => Some(*source),
+                _ => None,
+            }))
+            .chain(conditions.stop.iter().chain(&conditions.recheck).map(|condition| condition.slot)));
+        let prior = vec![ScalarValue::NULL; outputs.len()];
         let mut retained = budget.reserve();
         retained.resize(row_bytes(&prior))?;
         Ok(Self {
-            input: ChunkCursor::default(),
+            fields,
             number: 0,
             stopped: false,
             prior,
@@ -156,13 +189,17 @@ impl StreamingRows {
 
     fn advance(
         &mut self,
-        row: &mut [ScalarValue],
+        chunk: &DataChunk,
+        layout: &RowLayout,
+        position: usize,
+        row: &mut Vec<ScalarValue>,
         keys: &[SortKey],
         bound_keys: &[BoundSortKey<'_>],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
         pass: &[physical_plan::WindowCondition],
     ) -> Result<(), GroupError> {
         use physical_plan::WindowValue;
+        self.fields.read(chunk, layout, position, row)?;
         let Self { number, stopped, prior, retained, previous, memory, .. } = self;
         if !keys.is_empty()
             && !previous
@@ -234,6 +271,10 @@ enum GroupError {
 
 impl From<Error> for GroupError {
     fn from(error: Error) -> Self { Self::Scalar(error) }
+}
+
+impl From<column_batch::BatchError> for GroupError {
+    fn from(error: column_batch::BatchError) -> Self { Self::Scalar(error.into()) }
 }
 
 impl From<MemoryLimit> for GroupError {

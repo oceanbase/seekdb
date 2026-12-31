@@ -27,6 +27,32 @@ type Row = Vec<ScalarValue>;
 pub(in crate::operator) struct GroupStream {
     phase: Phase,
     pending: ChunkCursor,
+    fields: Option<Fields>,
+}
+
+// Bind the simple transitions once. Sort-based grouping sets retain full
+// tuples for replay, as do transitions with variable argument layouts.
+fn aggregate_fields<T, I>(kind: &OperatorKind<T, I>, phase: &Phase) -> Option<Fields> {
+    use AggregateExpr::*;
+    let OperatorKind::Aggregate { keys, sets, expressions, input_layout, .. } = kind else {
+        return None;
+    };
+    if matches!(phase, Phase::Grouping(_)) { return None; }
+    let mut inputs: Vec<_> = keys.iter().map(|key| key.slot).collect();
+    for set in sets {
+        inputs.extend(set.order.iter().map(|key| key.slot));
+    }
+    for expression in expressions {
+        match expression {
+            CountAll | Grouping(_) | GroupKey(_) => {}
+            Count(slot) | CountDistinct(slot) | Dependent(slot) | NumericSum(slot)
+            | Extremum { slot, .. } | Sum { slot, .. } => inputs.push(*slot),
+            Call(call) => inputs.extend(call.inputs()),
+            _ => return None,
+        }
+    }
+    let fields = Fields::new(inputs.into_iter());
+    (fields.0.len() < input_layout.len()).then_some(fields)
 }
 
 /// Decode with the child's own descriptor. A comparison layout can substitute
@@ -34,6 +60,7 @@ pub(in crate::operator) struct GroupStream {
 struct Input<'a, 'stream, E> {
     child: &'a mut ColumnPull<'stream, E>,
     layout: &'a RowLayout,
+    fields: Option<&'a Fields>,
     demand: NonZeroUsize,
 }
 
@@ -45,13 +72,26 @@ impl<E: From<Error>> Input<'_, '_, E> {
         check: &dyn Fn() -> Result<(), E>,
         mut visit: impl FnMut(&mut Row) -> Result<(), E>,
     ) -> Result<(), E> {
-        let mut input = ChunkCursor::default();
-        let mut row = Vec::with_capacity(self.layout.len());
-        while input.next_into(self.child, self.layout, self.demand, &mut row)? {
-            check()?;
-            visit(&mut row)?;
+        let mut chunk = DataChunk::default();
+        let mut row = Vec::new();
+        while (self.child)(self.demand, &mut chunk)? == PullResult::Data {
+            for position in chunk.rows().iter(chunk.physical_len()) {
+                check()?;
+                decode(self.fields, &chunk, self.layout, position, &mut row)?;
+                visit(&mut row)?;
+            }
+            chunk.clear();
         }
         Ok(())
+    }
+}
+
+fn decode(
+    fields: Option<&Fields>, chunk: &DataChunk, layout: &RowLayout, position: usize, row: &mut Row,
+) -> Result<(), Error> {
+    match fields {
+        Some(fields) => fields.read(chunk, layout, position, row),
+        None => Ok(chunk.row(layout, position, row)?),
     }
 }
 
@@ -97,6 +137,7 @@ impl GroupStream {
             _ => return Err(Error::InvalidProgram),
         };
         Ok(Self {
+            fields: aggregate_fields(kind, &phase),
             phase,
             pending: ChunkCursor::default(),
         })
@@ -130,7 +171,9 @@ impl GroupStream {
                     if self.pending.remaining() == 0 {
                         check()?;
                     }
-                    if !self.pending.next_into(child, input_layout, max, &mut row)? {
+                    if self.pending.read(child, max, |chunk, position| {
+                        Ok(chunk.row(input_layout, position, &mut row)?)
+                    })?.is_none() {
                         break;
                     }
                     let probe = row
@@ -177,6 +220,7 @@ impl GroupStream {
                 let source = Input {
                     child,
                     layout: input_layout,
+                    fields: self.fields.as_ref(),
                     demand: if consume_all { INPUT_BATCH } else { max },
                 };
                 let layout = comparison_layout(input_layout, keys, eval)?;
@@ -373,12 +417,14 @@ impl Ordered {
         columns: &mut Columns<'_>,
     ) -> Result<(), E> {
         let bound_keys = SortKey::bind_all(keys, layout)?;
-        let mut row = Vec::with_capacity(input.layout.len());
+        let mut row = Vec::new();
         while !self.end {
             if pending.remaining() == 0 {
                 check()?;
             }
-            if !pending.next_into(input.child, input.layout, input.demand, &mut row)? {
+            if pending.read(input.child, input.demand, |chunk, position| {
+                decode(input.fields, chunk, input.layout, position, &mut row)
+            })?.is_none() {
                 self.end = true;
                 if self.group.is_none() && keys.is_empty() {
                     self.group = Some(Group::new(&[], &[], exprs)?);

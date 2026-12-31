@@ -19,6 +19,8 @@ use super::{
     InputSlot, MemoryBudget, MemoryLimit, RowLayout, ScalarValue, SortKey,
 };
 use crate::operator::memory::Reservation;
+use column_batch::{ColumnWriter, DataChunk, VectorCache};
+use super::PullResult;
 use physical_plan::{BoundSortKey, WindowInput, WindowValue};
 use sql_error::{Diagnostic, SqlState};
 
@@ -379,7 +381,7 @@ impl WindowStream {
                         .iter()
                         .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
                 {
-                    WindowState::Streaming(super::StreamingRows::new(outputs.len(), budget)?)
+                    WindowState::Streaming(super::StreamingRows::new(partition, outputs, conditions, budget)?)
                 } else {
                     WindowState::Partition(Box::new(Partition::new(outputs, budget)))
                 };
@@ -436,14 +438,17 @@ impl WindowStream {
         budget: &MemoryBudget,
         check: &dyn Fn() -> Result<(), E>,
         max: NonZeroUsize,
-        columns: &mut Columns<'_>,
-    ) -> Result<(), E> {
+        cache: &VectorCache,
+        output_layout: &RowLayout,
+        output: &mut DataChunk,
+    ) -> Result<bool, E> {
         let Self {
             state,
             comparison,
             conditions: filter,
             stats,
         } = self;
+        let mut columns = Columns::new(output_layout, cache, max.get());
         match kind {
             OperatorKind::WindowAggregates {
                 input_layout,
@@ -473,8 +478,8 @@ impl WindowStream {
                     max,
                     filter,
                     conditions,
-                    columns,
-                )
+                    &mut columns,
+                )?;
             }
             OperatorKind::WindowRows {
                 input_layout,
@@ -493,65 +498,64 @@ impl WindowStream {
                 } else {
                     &[]
                 };
-                // Stop at the first productive input chunk or partition. A
-                // recheck can discard its entire selection without ending it.
-                let mut row = Vec::new();
-                while columns.is_empty() && !filter.finished(partition) {
+                if let WindowState::Streaming(rows) = state {
+                    // ROW_NUMBER and LAG only replace their own columns.
+                    // Preserve physical positions, including holes from a filter.
+                    let mut row = Vec::new();
+                    while !filter.finished(partition) {
+                        check()?;
+                        if child(filter.demand(max), output)? == PullResult::End {
+                            return Ok(false);
+                        }
+                        let physical = output.physical_len();
+                        let mut writers = outputs.iter().map(|(slot, _)| {
+                            let field = output_layout.column(slot.0).ok_or(Error::MissingInput)?;
+                            Ok((slot.0, ColumnWriter::new(&field.sql_type, physical, cache)?))
+                        }).collect::<Result<Vec<_>, Error>>()?;
+                        let selected = output.rows().filter(physical, cache, |position| {
+                            if filter.finished(partition) { return Ok::<_, GroupError>(false); }
+                            rows.advance(output, input_layout, position, &mut row, partition, &bound_keys, outputs, pass)?;
+                            if !filter.keep::<GroupError>(&row, &bound_keys, partition, conditions)? {
+                                return Ok(false);
+                            }
+                            for (slot, writer) in &mut writers {
+                                writer.append_at(position, &row[*slot])?;
+                            }
+                            Ok(true)
+                        }).map_err(GroupError::into_operator::<E>)?;
+                        if selected.len(physical) == 0 { continue; }
+                        let mut vectors = output.columns().to_vec();
+                        for (slot, writer) in writers {
+                            *vectors.get_mut(slot).ok_or(Error::MissingInput)? = writer.seal().map_err(Error::from)?;
+                        }
+                        output.replace(output_layout, physical, vectors, selected).map_err(Error::from)?;
+                        return Ok(true);
+                    }
+                    return Ok(false);
+                }
+                let WindowState::Partition(rows) = state else { return Err(Error::InvalidProgram.into()) };
+                // A recheck can discard a partition's entire selection.
+                'partitions: while columns.is_empty() && !filter.finished(partition) {
                     check()?;
                     let request = filter.demand(max);
                     for _ in 0..request.get() {
-                        let remaining = match state {
-                            WindowState::Streaming(rows) => {
-                                if !rows
-                                    .input
-                                    .next_into(child, input_layout, request, &mut row)?
-                                {
-                                    return Ok(());
-                                }
-                                rows.advance(&mut row, partition, &bound_keys, outputs, pass)
-                                    .map_err(GroupError::into_operator::<E>)?;
-                                rows.input.remaining()
-                            }
-                            WindowState::Partition(rows) => {
-                                let Some(next) = rows.next(
-                                    stats,
-                                    child,
-                                    input_layout,
-                                    partition,
-                                    peers,
-                                    &bound_keys,
-                                    &bound_peers,
-                                    layout,
-                                    outputs,
-                                    frame.as_deref(),
-                                    pass,
-                                    params,
-                                    eval,
-                                    check,
-                                    request,
-                                )?
-                                else {
-                                    return Ok(());
-                                };
-                                row = next;
-                                rows.remaining()
-                            }
-                            _ => return Err(Error::InvalidProgram.into()),
-                        };
+                        let Some(row) = rows.next(
+                            stats, child, input_layout, partition, peers, &bound_keys, &bound_peers,
+                            layout, outputs, frame.as_deref(), pass, params, eval, check, request,
+                        )? else { break 'partitions };
+                        let remaining = rows.remaining();
                         if filter.keep::<E>(&row, &bound_keys, partition, conditions)?
                             && !columns.append_group(&row, (remaining + 1).min(request.get()))?
                         {
-                            return Ok(());
+                            break 'partitions;
                         }
-                        if remaining == 0 || filter.finished(partition) {
-                            break;
-                        }
+                        if remaining == 0 || filter.finished(partition) { break; }
                     }
                 }
-                Ok(())
             }
-            _ => Err(Error::InvalidProgram.into()),
+            _ => return Err(Error::InvalidProgram.into()),
         }
+        columns.finish(output).map_err(E::from)
     }
 }
 

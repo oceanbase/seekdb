@@ -65,7 +65,7 @@ impl ChunkCursor {
         self.position = 0;
     }
 
-    fn read<E: From<Error>, T>(
+    pub(in crate::operator) fn read<E: From<Error>, T>(
         &mut self,
         child: &mut ColumnPull<'_, E>,
         max: NonZeroUsize,
@@ -103,20 +103,6 @@ impl ChunkCursor {
             chunk.row(layout, position, &mut row)?;
             Ok(row)
         })
-    }
-
-    pub(in crate::operator) fn next_into<E: From<Error>>(
-        &mut self,
-        child: &mut ColumnPull<'_, E>,
-        layout: &RowLayout,
-        max: NonZeroUsize,
-        row: &mut Vec<ScalarValue>,
-    ) -> Result<bool, E> {
-        row.clear();
-        self.read(child, max, |chunk, position| {
-            Ok(chunk.row(layout, position, row)?)
-        })
-        .map(|value| value.is_some())
     }
 
     pub(in crate::operator) fn next_value<E: From<Error>>(
@@ -378,6 +364,43 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
         }
         match (self, node) {
             (Self::Gather(state), _) => state.next(node, ctx, measurements, limit, output),
+            (Self::Distinct(child, state), Operator {
+                kind: OperatorKind::Distinct { input, input_layout, keys, .. }, ..
+            }) => {
+                let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
+                while child.next(input, ctx, measurements, stream, limit, output)? == PullResult::Data {
+                    if state.select::<E>(output, &input.output, keys, &layout, cache)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            (Self::Window(child, state), Operator {
+                kind: OperatorKind::WindowRows { input, conditions, .. }
+                    | OperatorKind::WindowAggregates { input, conditions, .. }, ..
+            }) => {
+                if state.is_none() {
+                    let window = crate::operator::groups::WindowStream::open::<_, _, E>(
+                        &node.kind, ctx.memory, eval,
+                    )?;
+                    *state = Some(Box::new(window));
+                }
+                let window = state.as_mut().unwrap();
+                let before = window.removed();
+                let result = window.next(
+                    &node.kind,
+                    &mut |n, batch| child.next(input, ctx, measurements, stream, n, batch),
+                    params, eval, ctx.memory, &|| ctx.control.check().map_err(E::from),
+                    limit, cache, layout, output,
+                );
+                if let Some(metrics) = ctx.control.metrics {
+                    metrics.record_window(node, window.stats);
+                    if !conditions.pass_through && !conditions.recheck.is_empty() {
+                        metrics.record_filter(node, window.removed() - before);
+                    }
+                }
+                result
+            }
             (Self::Apply(child, cache), _) => {
                 let application = node.scalar_application().ok_or_else(R::invalid_row)?;
                 if cache.is_none() {

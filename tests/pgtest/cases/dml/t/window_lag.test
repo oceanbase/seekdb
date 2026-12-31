@@ -15,3 +15,8 @@ create view lagged_clocks as select id,lag(v) over(partition by part order by id
 select * from lagged_clocks order by id;
 drop view lagged_clocks;
 drop table lag_data;
+SELECT id, length(payload) AS len, rn, prev FROM (
+    SELECT id, payload, row_number() OVER (ORDER BY id) AS rn, lag(id) OVER (ORDER BY id) AS prev
+    FROM (SELECT i id, repeat('z', i+4) payload FROM generate_series(1,391) i) t
+    WHERE id%3=1
+) w WHERE id IN (1,97,388) ORDER BY id;

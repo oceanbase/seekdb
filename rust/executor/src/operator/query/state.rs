@@ -1257,10 +1257,6 @@ impl<
                 }
                 state.as_mut().unwrap().next(&node.kind, pull!(child, input), params, eval, memory, &check, max, columns)
             }
-            (Self::Distinct(child, state), N { kind: OperatorKind::Distinct { input, input_layout, keys, .. }, .. }) => {
-                let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
-                state.next(pull!(child, input), &input.output, keys, &layout, max, columns)
-            }
             (Self::Sort(child, sort), N { kind: OperatorKind::Sort { input, input_layout, keys, .. }, .. }) => {
                 let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
                 let order = SortContext::bind(keys, &layout, &check, memory)?;
@@ -1271,21 +1267,6 @@ impl<
                 Ok(())
             }
             (Self::Empty, _) => Ok(()),
-            (Self::Window(child, state), N { kind: OperatorKind::WindowRows { input, conditions, .. } | OperatorKind::WindowAggregates { input, conditions, .. }, .. }) => {
-                if state.is_none() {
-                    *state = Some(Box::new(WindowStream::open::<_, _, E>(&node.kind, memory, eval)?));
-                }
-                let window = state.as_mut().unwrap();
-                let before = window.removed();
-                let result = window.next(&node.kind, pull!(child, input), params, eval, memory, &check, max, columns);
-                if let Some(metrics) = control.metrics { metrics.record_window(node, window.stats); }
-                if !conditions.pass_through && !conditions.recheck.is_empty() {
-                    if let Some(metrics) = control.metrics {
-                        metrics.record_filter(node, window.removed() - before);
-                    }
-                }
-                result
-            }
             _ => Err(R::invalid_row()),
         }
     }
