@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL JSONPath grammar. Build the execution AST directly.
-use super::{lexer, Expr, ParseError as Error, Path, Result, Step};
+use super::{lexer, program::METHODS, Expr, ParseError as Error, Path, Result, Step};
 use peg::RuleResult;
 use std::cell::Cell;
 
@@ -171,13 +171,7 @@ peg::parser! {
         rule when(test: bool) = {? test.then_some(()).ok_or("operand") }
         rule method_name(name: &str) -> &'static str
             = &"(" {?
-                const NAMES: &[&str] = &[
-                    "type", "size", "abs", "floor", "ceiling", "double", "integer", "bigint",
-                    "boolean", "number", "decimal", "string", "keyvalue", "lower", "upper",
-                    "initcap", "replace", "split_part", "ltrim", "rtrim", "btrim", "datetime",
-                    "date", "time", "time_tz", "timestamp", "timestamp_tz",
-                ];
-                NAMES.iter().copied().find(|s| name.eq_ignore_ascii_case(s)).ok_or("method")
+                METHODS.iter().copied().find(|s| name.eq_ignore_ascii_case(s)).ok_or("method")
             }
         rule args(name: &'static str) -> Vec<String>
             = when((name == "replace")) a:quoted() "," _ b:quoted() { vec![a, b] }

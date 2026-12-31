@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL JSONPath syntax shared by type input, GIN and execution.
+pub mod program;
 mod lexer;
 mod parser;
 mod render;
