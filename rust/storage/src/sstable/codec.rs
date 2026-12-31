@@ -168,7 +168,6 @@ pub(super) enum Selection<'a> {
 /// across the whole micro-block, including nested column references.
 #[derive(Default)]
 pub(super) struct Scratch {
-    decoder: zstd::Decoder,
     decoded: Vec<u8>,
     visiting: Vec<usize>,
 }
@@ -205,12 +204,27 @@ pub(super) enum Reader<'a> {
     Encoded(Block<'a>),
 }
 
+// A posting lookup can open many short-lived cursors on one thread. A
+// complete frame borrows no bytes afterwards, so share one native workspace
+// across those cursors. Never return a failed decoder to the cache.
+fn decode_frame(body: &[u8], output: &mut [u8]) -> Result<usize> {
+    use std::cell::Cell;
+
+    thread_local! {
+        static IDLE: Cell<Option<zstd::Decoder>> = const { Cell::new(None) };
+    }
+
+    let mut decoder = IDLE.try_with(Cell::take).ok().flatten().unwrap_or_default();
+    let size = decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?;
+    let _ = IDLE.try_with(|idle| idle.set(Some(decoder)));
+    Ok(size)
+}
+
 /// Keep the encoding tag but normalize compressed children to the plain
 /// envelope so the cache is independent of the calling query's selection.
 fn expand<'a>(
     bytes: &'a [u8],
     scratch: &'a mut Vec<u8>,
-    decoder: &mut zstd::Decoder,
 ) -> Result<&'a [u8]> {
     if !bytes.starts_with(MAGIC) {
         return Ok(bytes);
@@ -228,7 +242,7 @@ fn expand<'a>(
             scratch[5] = 0;
             let output = &mut scratch[HEADER..];
             let actual = if kind == 1 {
-                decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?
+                decode_frame(body, output)?
             } else {
                 zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
             };
@@ -245,18 +259,16 @@ impl<'a> Reader<'a> {
     pub(super) fn open(
         bytes: &'a [u8],
         buffer: &'a mut Vec<u8>,
-        scratch: &mut Scratch,
     ) -> Result<Self> {
-        Self::open_with_bytes(bytes, buffer, scratch).map(|(reader, _)| reader)
+        Self::open_with_bytes(bytes, buffer).map(|(reader, _)| reader)
     }
 
     /// The point cache retains the expanded envelope, independent of the projection.
     pub(super) fn open_with_bytes(
         bytes: &'a [u8],
         buffer: &'a mut Vec<u8>,
-        scratch: &mut Scratch,
     ) -> Result<(Self, &'a [u8])> {
-        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
+        let bytes = expand(bytes, buffer)?;
         Ok((Self::expanded(bytes)?, bytes))
     }
 

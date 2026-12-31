@@ -523,7 +523,7 @@ impl Sstable {
                 Read::Children(spans) => {
                     let mut scratch = Scratch::default();
                     let mut buffer = Vec::new();
-                    let micro = Reader::open(spans.get(0), &mut buffer, &mut scratch)?;
+                    let micro = Reader::open(spans.get(0), &mut buffer)?;
                     return select(&micro, &mut scratch);
                 }
                 Read::Whole => {}
@@ -679,13 +679,7 @@ impl ReadPlan {
                 block = data.view();
                 block.reader(position, &mut batch.buffer, &mut batch.scratch)?
             }
-            Children::Partial(spans) => {
-                Reader::open(
-                    spans.get(position),
-                    &mut batch.buffer,
-                    &mut batch.scratch,
-                )?
-            }
+            Children::Partial(spans) => Reader::open(spans.get(position), &mut batch.buffer)?,
         };
         batch.position = position;
         // Each batch borrows one read. Advance the range without moving rows.

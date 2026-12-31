@@ -321,7 +321,7 @@ impl<'a> Block<'a> {
     ) -> Result<super::codec::Reader<'b>> {
         let (start, end) = self.child_range(position)?;
         let block = super::codec::Reader::open(
-            self.data.get(start..end).ok_or(Error::InvalidData)?, buffer, scratch,
+            self.data.get(start..end).ok_or(Error::InvalidData)?, buffer,
         )?;
         // Fence validation is independent of the caller's row and column selection.
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
