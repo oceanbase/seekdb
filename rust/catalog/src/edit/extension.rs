@@ -15,6 +15,7 @@
 //! A database-local extension and its members form one dependency group.
 use super::*;
 use crate::DependencyEdge;
+use sql_types::postgres::builtins::procedure::TRGM_SIMILARITY;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
 use std::collections::BTreeSet;
 
@@ -47,19 +48,30 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
 
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
-    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
+    if proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
         return Err(Error::InvalidCatalog);
     }
+    let args: Vec<_> = proc.args.iter().map(|ty| ty.sql_type()).collect();
+    let operands = args.iter().enumerate().map(|(i, ty)| {
+        query::Expr::Column(query::ColumnRef::Column(query::Var {
+            relation: query::RelationIndex(0),
+            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(i as u64 + 1)),
+            generated: false,
+            column_type: sql_types::ColumnDesc::new(ty.clone(), true),
+            width: catalog_types::ColumnWidth::Default,
+        }))
+    }).collect();
+    let parameters = (1..=args.len()).map(|i| format!("${i}")).collect::<Vec<_>>().join(", ");
     let result = proc.result.sql_type();
     let body = query::Expr::Call {
         sql: None,
         function: proc.into(),
-        operands: Box::default(),
-        nullable: false,
+        operands,
+        nullable: !args.is_empty(),
         return_type: result.clone(),
     };
     Ok((
-        proc.name,
+        if oid == TRGM_SIMILARITY { "similarity" } else { proc.name },
         FunctionDefinition {
             security_definer: false,
             config: Vec::new(),
@@ -71,17 +83,17 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             replace: false,
             standard: false,
             atomic: false,
-            args: vec![],
-            names: vec![],
+            names: vec![String::new(); args.len()],
+            args,
             outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
             internal: false,
-            strict: false,
+            strict: !proc.args.is_empty() && proc.null_behavior.is_strict(),
             notices: vec![],
             returns_set: false,
             volatility: proc.volatility,
-            source: format!("SELECT pg_catalog.{}()", proc.name),
+            source: format!("SELECT pg_catalog.{}({parameters})", proc.name),
             body: query::FunctionBody::Expression(Box::new(body)),
         },
     ))
@@ -131,7 +143,7 @@ impl CatalogEdit<'_> {
         let functions = match module.members {
             Members::Trigram => {
                 self.install_trigram(namespace, owner)?;
-                return Ok(true);
+                &[TRGM_SIMILARITY][..]
             }
             Members::Functions(functions) => functions,
         };
@@ -208,6 +220,19 @@ impl Reader<'_> {
                 match (members, edge.dependent.class_id) {
                     (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
                         if !self.require::<Proc>(id)?.user_defined() {
+                            return Err(Error::InvalidCatalog);
+                        }
+                        functions += 1;
+                    }
+                    // 旧版扩展只有 GIN 成员。新安装的扩展另含唯一的相似度函数。
+                    (Some(Members::Trigram), ty) if ty == Proc::DEF.oid && functions == 0 => {
+                        let proc = self.require::<Proc>(id)?;
+                        if !proc.user_defined()
+                            || proc.pronamespace != row.extnamespace
+                            || proc.proname != "similarity"
+                            || proc.proargtypes != crate::records::argument_vector(&[Oid::TEXT, Oid::TEXT])
+                            || proc.prorettype != Oid::FLOAT4
+                        {
                             return Err(Error::InvalidCatalog);
                         }
                         functions += 1;

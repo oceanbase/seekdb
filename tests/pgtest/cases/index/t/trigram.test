@@ -8,7 +8,13 @@ CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
 INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
 --error 42704
 CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
+--error 42883
+SELECT trig.similarity('cat','cats');
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+SELECT trig.similarity('ocean', 'ocean') AS identical, trig.similarity('cat','cats') AS overlap, trig.similarity('foo','bar') AS separate;
+SELECT trig.similarity('Ocean Base','ocean-base') AS words, trig.similarity('abc abc','ABC') AS repeated, trig.similarity('abcabc','abc') AS dup;
+SELECT trig.similarity('café','caffè') AS accents, trig.similarity('搜索引擎','搜索') AS utf8, trig.similarity('','') AS empty, trig.similarity(NULL::text,'ocean') IS NULL AS strict_null;
+SELECT trig.similarity('cat','cats')=trig.similarity('cats','cat') AS symmetric, trig.similarity('foo_bar','foo bar') AS boundary;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
@@ -41,12 +47,15 @@ DELETE FROM text_items WHERE id=6;
 REINDEX INDEX test_gin;
 --kill
 --start
+SELECT trig.similarity('cat','cats') AS restored;
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
 --error 2BP01
 DROP EXTENSION pg_trgm;
 DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
+--error 42883
+SELECT trig.similarity('cat','cats');
 SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';
 INSERT INTO text_items VALUES (9,'abc',NULL);
 SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;

@@ -18,6 +18,31 @@ use charset::substring::Unit;
 use sql_types::Oid;
 use values::{ScalarValue, ScalarValueView};
 
+pub(crate) fn trgm_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use std::collections::HashSet;
+    // 每个单词左补两个空格，右补一个空格。按字符取窗口，相同片段只计一次。
+    fn trigrams(text: &str) -> HashSet<[char; 3]> {
+        let mut result = HashSet::new();
+        for word in text.split(|ch: char| !ch.is_alphanumeric()).filter(|s| !s.is_empty()) {
+            let mut previous = [' ', ' '];
+            for ch in word.chars().flat_map(char::to_lowercase).chain([' ']) {
+                result.insert([previous[0], previous[1], ch]);
+                previous = [previous[1], ch];
+            }
+        }
+        result
+    }
+
+    let left = trigrams(&call.text(0)?);
+    if left.is_empty() {
+        return Ok(ScalarValue::float(0.0));
+    }
+    let right = trigrams(&call.text(1)?);
+    let common = left.intersection(&right).count();
+    let union = left.len() + right.len() - common;
+    Ok(ScalarValue::float(common as f32 / union as f32))
+}
+
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let text = call.text(0)?;
     let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
