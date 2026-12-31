@@ -196,17 +196,30 @@ impl<'a> ColumnEvaluation<'a> {
         rows: &RowSet,
         input: &'a PhysicalExpr,
         members: impl Iterator<
-            Item = (
-                &'a Arc<PhysicalExpr>,
-                &'a PreparedComparison,
-                Option<&'a SubjectCast>,
-            ),
-        >,
+                Item = (
+                    &'a Arc<PhysicalExpr>,
+                    &'a PreparedComparison,
+                    Option<&'a SubjectCast>,
+                ),
+            > + Clone,
         all: bool,
         strict_input: bool,
+        evaluate_list: bool,
     ) -> Result<Vector, Error> {
         let length = self.length();
         let subject = self.operand(input, rows)?;
+        // Scalar-array expressions construct the whole list before the
+        // first comparison, even if the subject is NULL or matches early.
+        let mut evaluated = if evaluate_list {
+            let mut values = Vec::new();
+            for (offset, (member, _, _)) in members.clone().enumerate() {
+                self.context.check_iteration(offset)?;
+                values.push(self.operand(member, rows)?);
+            }
+            Some(values.into_iter())
+        } else {
+            None
+        };
         let mut result = vec![Truth::from(all); length];
         let mut pending = rows.clone();
         if strict_input {
@@ -225,7 +238,10 @@ impl<'a> ColumnEvaluation<'a> {
             self.context.check_iteration(step)?;
             let (converted, declaration) =
                 self.subject(&pending, &subject, input.result_type(), cast)?;
-            let column = self.operand(member, &pending)?;
+            let column = match &mut evaluated {
+                Some(values) => values.next().ok_or(Error::InvalidProgram)?,
+                None => self.operand(member, &pending)?,
+            };
             let matched = self.compare(
                 &pending,
                 operator,

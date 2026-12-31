@@ -20,9 +20,15 @@ use physical_plan::{IndexEndpoint, IndexSearch, ScanAccess};
 use query::{ColumnRef, Comparison, Expr, Predicate};
 use sql_types::postgres::builtins::procedure;
 
+// GROUP BY () produces one group even over an empty input, just like
+// an ungrouped aggregate. Repeated empty sets must retain their duplicates.
+fn one_group(spec: &ProjectionSpec<'_>) -> bool {
+    spec.group_keys.is_empty()
+        && (spec.group_sets.is_empty() || matches!(spec.group_sets.as_slice(), [set] if set.is_empty()))
+}
+
 fn extremum(spec: &ProjectionSpec<'_>) -> Option<(u64, bool)> {
-    if !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
+    if !one_group(spec)
         || !spec.having.is_empty()
         || spec.lock.is_some()
         || spec.distinct_on != 0
@@ -92,7 +98,7 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
     use physical_plan::{Operator as Node, ScalarProbe, ProbeKind, SortKey};
     use sql_types::{ColumnDesc, RowLayout};
     if !input.ordinary || !catalog.index_scans_enabled() || !spec.filter.is_empty()
-        || !spec.group_keys.is_empty() || !spec.group_sets.is_empty() || !spec.having.is_empty()
+        || !one_group(spec) || !spec.having.is_empty()
         || spec.distinct_on != 0 || spec.lock.is_some() || spec.requested_order != 0
         || spec.projection.is_empty() {
         return Ok(None);
@@ -130,6 +136,7 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
         });
     }
     let mut spec = std::mem::take(spec);
+    spec.group_sets.clear();
     let bindings = super::PhysicalExprBuilder::new(&[]).with_scalars(probes.len());
     let root = Node::draft(OperatorKind::ScalarApply { outer: Box::new(Node::draft(OperatorKind::OneRow)), probes });
     let mut originals = Vec::new();
@@ -294,6 +301,7 @@ pub(super) fn project<'a, T, I>(
         replace(&mut key.expression, &original, &var);
     }
     spec.filter.clear();
+    spec.group_sets.clear();
     let hashed = hash && spec.distinct && spec.requested_order == 0 && spec.projection.len() == 1;
     spec.hash_distinct = hashed;
     let root = Node::draft(OperatorKind::ScalarSubquery {
@@ -324,8 +332,7 @@ pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<values::ScalarValue>
     let [item] = spec.projection.as_slice() else {
         return None;
     };
-    if !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
+    if !one_group(spec)
         || !spec.having.is_empty()
         || spec.lock.is_some()
         || !spec.order.is_empty()

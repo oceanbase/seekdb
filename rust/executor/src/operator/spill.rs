@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Temporary storage for byte payloads that do not participate in sort keys.
+//! Temporary storage for signed rows, sorted runs and non-key byte payloads.
+
+mod signed;
+pub(super) use signed::SignedSpool;
+mod runs;
+pub(super) use runs::{Reader as RunReader, RunFile};
 
 use std::sync::Arc;
 use std::fs::{File, OpenOptions};
@@ -115,6 +120,16 @@ impl SortRow {
             } => {
                 retained_bytes(values, values.len()).saturating_add(size_of_val(payloads.as_ref()))
             }
+        }
+    }
+
+    /// Estimate a restored row before advancing the sorted iterator. Each
+    /// payload entry in retained_bytes already covers the shared byte header.
+    pub(super) fn restored_bytes(&self) -> usize {
+        let retained = self.retained_bytes().saturating_add(size_of::<Vec<ScalarValue>>());
+        match &self.data {
+            RowData::Scalars { payloads, .. } => payloads.iter().fold(retained, |bytes, p| bytes.saturating_add(p.len)),
+            RowData::Signed(_) => retained,
         }
     }
 
@@ -301,10 +316,14 @@ impl Spill {
             .try_reserve_exact(len)
             .map_err(|_| Error::SpillMemory)?;
         buffer.resize(len, 0);
+        self.read_into(offset, &mut buffer)?;
+        Ok(buffer)
+    }
+
+    fn read_into(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), Error> {
         let file = self.file.as_mut().ok_or(Error::InvalidRow)?;
         file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
-        file.read_exact(&mut buffer).map_err(io_error)?;
-        Ok(buffer)
+        file.read_exact(buffer).map_err(io_error)
     }
 }
 

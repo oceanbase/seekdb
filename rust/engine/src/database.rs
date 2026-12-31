@@ -196,13 +196,6 @@ impl DatabaseStore {
         Ok(version)
     }
 
-    pub fn commit_grouped(&self, tx: &Transaction) -> Result<u64, Error> {
-        self.stage_private_positions(tx)?;
-        let version = self.storage.commit_grouped(tx)?;
-        self.cleanup(tx);
-        Ok(version)
-    }
-
     fn read_state(
         view: &Snapshot,
         id: TabletId,

@@ -1,0 +1,90 @@
+QUERY PLAN
+Nested Loop (actual rows=15.00 loops=1)
+  ->  Sort (actual rows=5.00 loops=1)
+        Sort Key: d.k, (SubPlan expr_1).col1
+        Sort Method: heapsort  Memory: 1kB
+        ->  Result (actual rows=5.00 loops=1)
+              ->  Seq Scan on source_keys d (actual rows=5.00 loops=1)
+              SubPlan expr_1
+                ->  Index Only Scan using labels_k on labels i (actual rows=0.60 loops=5)
+                      Index Cond: (k = d.k)
+                      Filter: (i.k = d.k)
+  ->  Function Scan on generate_series (actual rows=3.00 loops=5)
+k	v
+3	15
+3	15
+3	15
+2	NULL
+2	NULL
+2	NULL
+1	11
+1	11
+1	11
+1	12
+1	12
+1	12
+NULL	NULL
+NULL	NULL
+NULL	NULL
+QUERY PLAN
+Unique (actual rows=4.00 loops=1)
+  ->  Nested Loop (actual rows=15.00 loops=1)
+        ->  Sort (actual rows=5.00 loops=1)
+              Sort Key: d.k, (SubPlan expr_1).col1
+              Sort Method: heapsort  Memory: 1kB
+              ->  Result (actual rows=5.00 loops=1)
+                    ->  Seq Scan on source_keys d (actual rows=5.00 loops=1)
+                    SubPlan expr_1
+                      ->  Index Only Scan using labels_k on labels i (actual rows=0.60 loops=5)
+                            Index Cond: (k = d.k)
+                            Filter: (d.k = i.k)
+        ->  Function Scan on generate_series (actual rows=3.00 loops=5)
+k	v
+1	1
+2	NULL
+3	3
+NULL	NULL
+n	v
+11	11
+11	NULL
+12	12
+12	NULL
+13	13
+13	NULL
+14	14
+14	NULL
+15	15
+15	NULL
+n	v
+11	1
+11	2
+12	1
+12	2
+13	NULL
+13	NULL
+14	NULL
+14	NULL
+15	1
+15	2
+v
+1
+2
+3
+4
+5
+6
+NULL
+currval
+6
+k	v
+k	v
+1	1
+1	1
+1	1
+1	1
+2	NULL
+2	NULL
+3	3
+3	3
+NULL	NULL
+NULL	NULL

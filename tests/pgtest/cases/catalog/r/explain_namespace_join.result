@@ -1,0 +1,46 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Result
+  ->  Result
+        One-Time Filter: false
+        ->  Nested Loop Left Join
+              ->  Seq Scan on pg_class c
+                    Filter: (relkind = 'r'::text)
+              ->  Index Scan using pg_namespace_oid_index on pg_namespace n
+                    Index Cond: (oid = c.relnamespace)
+nspname
+NULL
+QUERY PLAN
+Nested Loop Left Join (actual rows=1.00 loops=1)
+  Join Filter: false
+  ->  Result (actual rows=1.00 loops=1)
+  ->  Result (actual rows=0.00 loops=1)
+        One-Time Filter: false
+        ->  Nested Loop Left Join (never executed)
+              ->  Seq Scan on pg_class c (never executed)
+                    Filter: (relkind = 'r'::text)
+              ->  Index Scan using pg_namespace_oid_index on pg_namespace n (never executed)
+                    Index Cond: (oid = c.relnamespace)
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on pg_class c
+        Filter: (relname = 'marker'::text)
+  ->  Index Scan using pg_namespace_oid_index on pg_namespace n
+        Index Cond: (oid = c.relnamespace)
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on pg_class c
+        Filter: (relname = 'marker'::text)
+  ->  Index Scan using pg_namespace_oid_index on pg_namespace n
+        Index Cond: (oid = c.relnamespace)
+nspname	relname
+public	marker
+nspname	relname
+public	marker
+nspname	relname
+public	marker
+relname	nspname
+marker	NULL
+nspname	relname
+public	marker

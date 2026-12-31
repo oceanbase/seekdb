@@ -190,15 +190,21 @@ impl<'a> NestedSql<'a> {
         command: crate::DdlStatement<'_>,
         notices: &mut super::ddl::Notices,
         pending: &mut DeferredChecks,
-    ) -> error::Result<()> {
+    ) -> error::Result<super::Reply> {
         self.control.check()?;
+        if command.explain_options().is_some() {
+            self.check_explain()?;
+        }
+        if self.session.in_parallel() {
+            return Err(crate::diagnostic::parallel_write("a utility command"));
+        }
         command.check_nested()?;
         self.advance_command();
         let mut checks = DeferredChecks::default();
-        self.session
+        let (reply, _) = self.session
             .instance
             .engine()
-            .with_savepoint(self.tx, || -> error::Result<()> {
+            .with_savepoint(self.tx, || {
                 self.session.stage_utility(
                     self.tx,
                     command,
@@ -206,11 +212,10 @@ impl<'a> NestedSql<'a> {
                     self.settings.ok_or_else(sql_error::invalid_row)?,
                     &mut checks,
                     self.relations,
-                )?;
-                Ok(())
+                )
             })?;
         pending.append(checks);
-        Ok(())
+        Ok(reply)
     }
 
     pub(super) fn set_constraints(
@@ -225,34 +230,74 @@ impl<'a> NestedSql<'a> {
         Ok(())
     }
 
+    // Earlier statements in the same function can change resource limits.
+    // Use the settings snapshot for this attempt.
+    fn statement_control(&self, access: &Access<'_>) -> ExecContext<'a> {
+        match access.settings {
+            Some((_, settings)) => self.session.statement_limits(
+                self.control.with_sort_target(settings.work_mem_bytes()),
+                settings,
+                &self.session.instance.active_workers,
+            ),
+            None => self.control,
+        }
+    }
+
     pub(super) fn write(
         &self,
         pending: &mut DeferredChecks,
         write: WriteSource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<QueryRows>)> {
+        // A PARALLEL SAFE function can still invoke a SQL script containing DML.
+        self.session.check_parallel_write(write.command_tag())?;
         let (result, checks) = self.statement(|access, checks| {
             let notice = |message| self.session.function_notice(message);
             let mut writer = self
                 .session
                 .statement_writer(access, &notice, self.can_rebind())?;
             self.session
-                .nested_write(access, &mut writer, self.control, checks, write, params)
+                .nested_write(access, &mut writer, self.statement_control(access), checks, write, params, None)
         })?;
         pending.append(checks);
         Ok(result)
     }
 
-    pub(super) fn explain(
-        &self,
-        query: QuerySource<'_>,
-        format: parser::query::ExplainFormat,
-        params: (Parameters<'_>, &[ScalarValue]),
-        pending: Option<&mut DeferredChecks>,
-    ) -> error::Result<QueryRows> {
-        use super::explain;
-        let options = explain::options(format)?;
+    fn check_parallel_query(
+        &self, access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>, analyze: bool,
+    ) -> error::Result<()> {
+        if !self.session.in_parallel() {
+            return Ok(());
+        }
         let read = query.node.as_query().is_some();
+        let modifies = !read || query.node.materialized_with_clause().definitions()
+            .any(|definition| definition.query.as_query().is_none());
+        if !modifies && !query.node.contains_query_lock() {
+            return Ok(());
+        }
+        // As for a direct mutation, check permanent targets before rejecting
+        // the operation in parallel mode. Plain EXPLAIN does not write.
+        if analyze && read && self.tx.is_read_only() {
+            super::write::commands::check_read_only_select(access, query, types, self.control)?;
+        }
+        // Even EXPLAIN without ANALYZE initializes an output command ID
+        // for DML, modifying CTEs and row locks. SPI cannot advance it in
+        // parallel mode. ANALYZE instead checks actual writes at startup.
+        if !analyze || !modifies {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TRANSACTION_STATE,
+                "cannot start commands during a parallel operation",
+            ).into());
+        }
+        if read {
+            return Err(crate::diagnostic::parallel_write("SELECT"));
+        }
+        // For an executing mutation, bind_mutation checks the resolved
+        // target's read-only and parallel restrictions in that order.
+        Ok(())
+    }
+
+    fn check_explain(&self) -> error::Result<()> {
         if self.caller_snapshot.is_some() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::FEATURE_NOT_SUPPORTED,
@@ -260,12 +305,103 @@ impl<'a> NestedSql<'a> {
             )
             .into());
         }
-        let (result, checks) = self.statement(|access, checks| {
-            if !options.analyze {
-                return explain::describe(access, query, params.0, options);
+        Ok(())
+    }
+
+    // A shared NOT MATERIALIZED read needs the same volatility and locking
+    // checks as a top-level SELECT. Bind the definition against this attempt's
+    // snapshot and search path, keeping its scan bindings private.
+    fn inline_requested_cte(
+        access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
+    ) -> error::Result<Option<parser::Node>> {
+        if !query.node.with_clause().definitions().next().is_some_and(|d| d.inline_requested)
+            || !query.node.requires_cte_materialization()
+        {
+            return Ok(None);
+        }
+        Session::resolve_read_ctes(query, types, || Ok(access.with_common(access.common)))
+    }
+
+    pub(super) fn explain(
+        &self,
+        access: &Access<'_>,
+        parsed: &crate::ParsedStatement<'_>,
+        command: &crate::Statement<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+        pending: Option<&mut DeferredChecks>,
+    ) -> error::Result<QueryRows> {
+        use super::{explain, prepared::ExplainedRead, write::NamedWrite, SessionCommand, Statement};
+        self.check_explain()?;
+        let statement;
+        let body;
+        let values;
+        let (query, options, params, metadata) = match *command {
+            Statement::Select { query, explain: Some(format) } => {
+                (query, explain::options(format)?, params, None)
             }
-            if pending.is_none() {
-                return Err(sql_error::unsupported());
+            Statement::Session(SessionCommand::Execute { name, args, explain: Some(options) }) => {
+                // EXECUTE arguments are utility expressions. They have no SPI
+                // USING parameters and must be evaluated once, outside retries.
+                statement = self.session.require_statement(name, args.len())?;
+                parsed.check_parameters(0)?;
+                let metadata = &statement.metadata;
+                let arguments = self.session.bind_execute_arguments(access, metadata, args)?;
+                values = arguments.evaluate(self.session, access, None)?;
+                let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
+                body = statement.parse(Session::compile_settings_for(settings))?;
+                let query = match body.classify()? {
+                    Statement::Select { query, explain: None } => query,
+                    Statement::Write(write) => write.into(),
+                    _ => return Err(sql_error::unsupported()),
+                };
+                let params = (metadata.binding_parameters(), values.as_slice());
+                (query, options, params, Some(metadata))
+            }
+            _ => return Err(sql_error::invalid_row()),
+        };
+        if options.analyze && (pending.is_none() || self.session.procedural_argument.get()) {
+            return Err(sql_error::unsupported());
+        }
+        let read = query.node.as_query().is_some();
+        let named = metadata.filter(|_| !read).map(|metadata| {
+            // Argument evaluation can call set_config. Choose the plan using
+            // the same settings as the nested statement, once across retries.
+            let pending = self.settings.map(|settings| settings.borrow());
+            let settings = pending.as_ref().and_then(|s| s.as_deref())
+                .or_else(|| access.settings.map(|(_, settings)| settings))
+                .ok_or_else(sql_error::invalid_row)?;
+            NamedWrite::new(query.analyzed_write(options), metadata, params.1,
+                Session::force_generic_plan_for(settings), options)
+        }).transpose()?;
+        let (result, checks) = self.statement(|access, checks| {
+            self.check_parallel_query(access, query, params.0, options.analyze)?;
+            let output = explain::PlanOutput::new(access, query.node, options);
+            let rewritten = if read && metadata.is_none() {
+                Self::inline_requested_cte(access, query, params.0)?
+            } else {
+                None
+            };
+            let query = QuerySource { node: rewritten.as_ref().unwrap_or(query.node), ..query };
+            if let Some(metadata) = metadata.filter(|meta| read && meta.write_targets.is_empty()) {
+                let plan = ExplainedRead::compile(access, query, metadata, params.1, output);
+                if self.can_rebind() && access.needs_rebind(&plan)? {
+                    return Err(error::transaction::Failure::StaleWrite.into());
+                }
+                return if options.analyze {
+                    plan?.analyze(self.session, access, self.statement_control(access), checks)
+                } else {
+                    plan?.describe(access)
+                };
+            }
+            if !options.analyze {
+                if let Some(named) = &named {
+                    let result = explain::mutation::describe(
+                        access, query.analyzed_write(options), params.0, output, Some(named),
+                    )?;
+                    named.record();
+                    return Ok(result);
+                }
+                return explain::describe(access, query, params, output);
             }
             let notice = |message| self.session.function_notice(message);
             let mut writer = self
@@ -275,22 +411,23 @@ impl<'a> NestedSql<'a> {
                 self.session.analyze_query(
                     access,
                     &mut writer,
-                    self.control,
+                    self.statement_control(access),
                     checks,
                     query,
                     params,
-                    options,
-                    &[],
+                    output,
+                    metadata.map_or(&[], |meta| meta.write_targets.as_slice()),
                 )
             } else {
                 let write = query.analyzed_write(options);
                 let (_, rows) = self.session.nested_write(
                     access,
                     &mut writer,
-                    self.control,
+                    self.statement_control(access),
                     checks,
                     write,
                     params,
+                    Some((output, named.as_ref())),
                 )?;
                 rows.ok_or_else(sql_error::invalid_row)
             }
@@ -322,6 +459,9 @@ impl<'a> NestedSql<'a> {
         observe: Option<parser::query::PgExplainOptions>,
     ) -> error::Result<(QueryRows, Option<super::explain::Plan>)> {
         let (result, checks) = self.statement(|access, checks| {
+            self.check_parallel_query(access, query, params.0, true)?;
+            let rewritten = Self::inline_requested_cte(access, query, params.0)?;
+            let query = QuerySource { node: rewritten.as_ref().unwrap_or(query.node), ..query };
             if query.node.requires_cte_materialization() {
                 if pending.is_none() {
                     return Err(sql_error::unsupported());
@@ -333,7 +473,7 @@ impl<'a> NestedSql<'a> {
                 let (output, mut rows) = self.session.execute_writable_query(
                     access,
                     &mut writer,
-                    self.control,
+                    self.statement_control(access),
                     checks,
                     query,
                     params,
@@ -357,9 +497,10 @@ impl<'a> NestedSql<'a> {
             }
             let (plan, origins) = plan?;
             let metrics = observe.map(|_| executor::PlanMetrics::default());
+            let control = self.statement_control(access);
             let control = metrics
                 .as_ref()
-                .map_or(self.control, |m| self.control.with_metrics(m));
+                .map_or(control, |m| control.with_metrics(m));
             let calls = RefCell::default();
             let functions = functions::Calls::new(self.session, access);
             let functions = if pending.is_some() {
@@ -393,6 +534,7 @@ impl<'a> NestedSql<'a> {
                 let mut description = origins
                     .bound(access, &plan, options.verbose, params.1)
                     .ok_or_else(sql_error::unsupported)?;
+                description.track_memory(&plan, options.memory);
                 description.attach(&metrics);
                 Some(description.finish())
             } else {

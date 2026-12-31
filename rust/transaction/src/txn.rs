@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod state_lock;
-use state_lock::{StateLock, StateRead, StateWrite};
+use state_lock::{StateLock, StateRead};
 
 mod effect_commit;
 pub use effect_commit::{CommitProgress, EffectCommit, EffectCommitError};
@@ -23,7 +23,7 @@ use error::transaction::Failure as TxFailure;
 use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
 mod redo;
-use redo::{RedoAppend, RedoSpill};
+use redo::PendingRedo;
 mod parallel;
 mod statement;
 mod serializable;
@@ -49,12 +49,12 @@ pub use parallel::{ParallelLaunch, ParallelLockWait, ParallelStatement, Partitio
 use parallel::{BranchRead, ParallelScope};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     num::{NonZeroU64, NonZeroUsize},
     ops::{Bound, Bound::{Excluded, Unbounded}, Deref},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak,
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        mpsc::{self, Receiver, SyncSender},
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -653,6 +653,18 @@ impl Snapshot {
     /// new tablet has no physical rows outside the creating transaction.
     pub fn owns_unpublished_tablet(&self, tablet: TabletId) -> Result<bool> {
         self.owns_new_tablet(tablet, false)
+    }
+
+    /// Check the live owner's effects, including savepoint rollback. A
+    /// snapshot without that owner must not inherit a private storage view.
+    pub fn owns_storage_effect(&self, effect: StorageEffect<&[u8]>) -> bool {
+        let Some(own) = self.view.transaction else { return false };
+        let state = self.handles.reader.state.read().unwrap();
+        state.transactions.get(&own.tx).is_some_and(|entry| {
+            entry.outcome() == Outcome::Active && entry.workspace().effects.as_ref().is_some_and(|effects| {
+                effects.iter().any(|item| item.kind == effect.kind && item.payload.as_ref() == effect.payload)
+            })
+        })
     }
 
     /// A named savepoint starts a SQL subtransaction. Internal statement
@@ -1518,6 +1530,18 @@ impl TxEntry {
         self.workspace.get().map_or(0, |w| w.grants.lock().unwrap().len())
     }
 
+    // A transaction can outlive many rotations. Consume only this generation's
+    // ownership markers, leaving transaction-wide DDL and rollback state intact.
+    fn freeze_rows(&self, tablet: TabletId) -> bool {
+        let Some(work) = self.workspace.get() else { return false };
+        let mut touched = work.writer.lock().unwrap().tablets.get_mut(&tablet)
+            .is_some_and(|write| std::mem::take(&mut write.in_active));
+        for grant in work.grants.lock().unwrap().iter_mut().filter(|grant| grant.tablet == tablet) {
+            touched |= std::mem::take(&mut grant.in_active);
+        }
+        touched
+    }
+
     fn holds_rows(&self, tablet: TabletId) -> bool {
         self.workspace.get().is_some_and(|w| w.grants.lock().unwrap().iter().any(|g| g.tablet == tablet))
     }
@@ -1595,6 +1619,7 @@ type BranchGrants = Arc<()>;
 // acquired together have the same transaction and rollback boundary.
 struct RowGrant {
     tablet: TabletId,
+    in_active: bool,
     status: Arc<GrantStatus>,
     branch: Option<BranchGrants>,
 }
@@ -1752,8 +1777,7 @@ struct ActiveWriter {
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
     // Reserved parts count for encoding the next record, never for checkpointing.
-    queued_parts: u64,
-    redo_completion: Option<Receiver<()>>,
+    pending_redo: Option<Box<PendingRedo>>,
     dml_stats: Vec<DmlDelta>,
 }
 
@@ -1768,6 +1792,7 @@ enum TabletAccess {
 #[derive(Clone, Copy)]
 struct ActiveTabletWrite {
     access: TabletAccess,
+    in_active: bool,
     oldest_schema: Option<NonZeroU64>,
     first_version: Option<u64>,
 }
@@ -1851,7 +1876,7 @@ impl State {
     fn last_part(&self, id: TxId) -> u64 {
         let writer = self.transactions[&id].workspace().writer.lock().unwrap();
         let buffered = writer.buffered_redo.as_ref();
-        self.transactions[&id].part + writer.queued_parts + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
+        self.transactions[&id].part + writer.queued_parts() + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
     }
 
     fn buffered_records(&self, id: TxId) -> Vec<Vec<u8>> {
@@ -1884,7 +1909,7 @@ impl State {
         let entry = self.transactions.get_mut(&id).unwrap();
         let through = entry.current_sequence();
         let writer = entry.workspace_mut().writer.get_mut().unwrap();
-        debug_assert_eq!(writer.queued_parts, 0);
+        debug_assert_eq!(writer.queued_parts(), 0);
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
         debug_assert_eq!(applied.len(), redo.records);
@@ -2077,6 +2102,7 @@ impl State {
     fn fence(&mut self) {
         self.live.fenced = true;
         self.live.lock_waits.wake_all();
+        self.cancel_redo_waiters();
     }
 
     fn tablet_retired_at(&self, tablet: TabletId, version: u64) -> bool {
@@ -2670,77 +2696,36 @@ impl DeadlineQueue {
     }
 }
 
-type CommitCallback = Box<dyn FnOnce(Result<Outcome>) + Send>;
-
-type PendingCommits = BTreeMap<u64, PendingCommit>;
-
-#[derive(Default)]
-struct PendingCommit {
-    rows: Option<RowPublication>,
-    delivery: CommitDelivery,
-}
-
-enum CommitDelivery {
-    Wait(Arc<CommitTurn>),
-    Callback(CommitCallback),
-}
-
-impl Default for CommitDelivery {
-    fn default() -> Self { Self::Wait(Arc::default()) }
-}
-
-impl CommitDelivery {
-    fn waiter(&self) -> Result<Arc<CommitTurn>> {
-        match self {
-            Self::Wait(turn) => Ok(Arc::clone(turn)),
-            Self::Callback(_) => Err(Error::Outcome(TxFailure::CommitUnknown)),
-        }
+/// A dropped waiter never cancels a decision accepted by WAL.
+pub struct CommitHandle(Receiver<Outcome>);
+impl CommitHandle {
+    pub fn wait(self) -> Result<Outcome> {
+        self.0
+            .recv()
+            .map_err(|_| Error::Outcome(TxFailure::CommitUnknown))
     }
 }
 
-#[derive(Clone, Copy, Default)]
-enum CommitStatus {
-    #[default]
-    Waiting,
-    Head,
-    Published(Outcome),
-    Fenced,
-}
-
-#[derive(Default)]
-struct CommitTurn {
-    status: Mutex<CommitStatus>,
-    changed: Condvar,
-}
-
-impl CommitTurn {
-    fn wait(&self) -> CommitStatus {
-        *self.changed.wait_while(self.status.lock().unwrap(), |status| {
-            matches!(*status, CommitStatus::Waiting)
-        }).unwrap()
-    }
-
-    fn wait_outcome(&self) -> Result<Outcome> {
-        let status = self.changed.wait_while(self.status.lock().unwrap(), |status| {
-            matches!(*status, CommitStatus::Waiting | CommitStatus::Head)
-        }).unwrap();
-        match *status {
-            CommitStatus::Published(outcome) => Ok(outcome),
-            CommitStatus::Fenced => Err(Error::Outcome(TxFailure::CommitUnknown)),
-            _ => unreachable!("wait returns only after a decision"),
-        }
-    }
-
-    fn signal(&self, status: CommitStatus) {
-        *self.status.lock().unwrap() = status;
-        self.changed.notify_one();
-    }
-}
-
-struct RowPublication {
+struct RowCommit {
     id: TxId,
     part: u64,
-    ticket: TrackedAppendBatch,
+    result: SyncSender<Outcome>,
+    _permit: Option<DeferredPermit>,
+}
+
+enum ApplyRequest {
+    Redo {
+        id: TxId,
+        through: u64,
+    },
+    Abort {
+        id: TxId,
+        part: u64,
+        wait_end: WaitEnd,
+        result: SyncSender<Outcome>,
+    },
+    Rows(RowCommit),
+    Effects(TxId, SyncSender<TrackedAppendBatch>),
 }
 
 fn release_decision_resources(
@@ -2786,23 +2771,15 @@ fn release_decision_resources(
 }
 
 const MAX_DEFERRED_COMMITS: usize = 4096;
-type DeferredGroup = Vec<DeferredCommit>;
-
-struct DeferredCommit {
-    id: TxId,
-    part: u64,
-    records: Vec<Vec<u8>>,
-    bytes: usize,
-    notify: CommitCallback,
-}
-
 struct DeferredPermit(Arc<AtomicUsize>);
 
 impl DeferredPermit {
     fn take(outstanding: &Arc<AtomicUsize>) -> Option<Self> {
-        outstanding.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-            (count < MAX_DEFERRED_COMMITS).then_some(count + 1)
-        }).ok()?;
+        outstanding
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_DEFERRED_COMMITS).then_some(count + 1)
+            })
+            .ok()?;
         Some(Self(Arc::clone(outstanding)))
     }
 }
@@ -2816,203 +2793,155 @@ impl Drop for DeferredPermit {
 struct CommitPublisher {
     reader: Arc<Reader>,
     deadlines: Arc<DeadlineQueue>,
-    pending: Mutex<PendingCommits>,
-    ready: Condvar,
-    stopped: AtomicBool,
-    failed_callbacks: Mutex<Vec<CommitCallback>>,
+    // A storage install temporarily hands publication to its caller. There
+    // can be only one such handoff, and ordinary commits never take this lock.
+    installing: Mutex<Option<(TxId, u64)>>,
+    submissions: Weak<wal::OrderedBatches<ApplyRequest>>,
 }
 
 impl CommitPublisher {
-    fn stop(&self) {
-        let _pending = self.pending.lock().unwrap();
-        self.stopped.store(true, Ordering::Relaxed);
-        self.ready.notify_one();
-    }
-
-    fn fence_pending(&self, pending: &mut PendingCommits) {
+    fn fence_pending(&self) {
+        let mut installing = self.installing.lock().unwrap();
         self.reader.fence();
         self.deadlines.stop();
-        self.stopped.store(true, Ordering::Relaxed);
-        self.ready.notify_one();
-        self.failed_callbacks.lock().unwrap().extend(std::mem::take(pending).into_values().filter_map(|entry| {
-            match entry.delivery {
-                CommitDelivery::Wait(turn) => { turn.signal(CommitStatus::Fenced); None }
-                CommitDelivery::Callback(notify) => Some(notify),
-            }
-        }));
-    }
-
-    fn report_unknown(callbacks: Vec<CommitCallback>) {
-        for callback in callbacks {
-            callback(Err(Error::Outcome(TxFailure::CommitUnknown)));
+        *installing = None;
+        if let Some(submissions) = self.submissions.upgrade() {
+            submissions.interrupt();
         }
     }
 
-    fn wake_head(&self, pending: &PendingCommits) {
-        if let Some((_, next)) = pending.first_key_value() {
-            if next.rows.is_some() {
-                self.ready.notify_one();
-            } else if let CommitDelivery::Wait(turn) = &next.delivery {
-                turn.signal(CommitStatus::Head);
-            }
+    fn run(&self, receiver: wal::OrderedReceipts<ApplyRequest>) {
+        if self.drain(&receiver).is_err() {
+            self.fence_pending();
         }
     }
 
-    fn run(&self) {
-        loop {
-            let pending = self.ready.wait_while(self.pending.lock().unwrap(), |pending| {
-                !self.stopped.load(Ordering::Relaxed)
-                    && !pending.first_key_value().is_some_and(|(_, entry)| entry.rows.is_some())
-            }).unwrap();
-            if self.stopped.load(Ordering::Relaxed) {
-                let callbacks = std::mem::take(&mut *self.failed_callbacks.lock().unwrap());
-                drop(pending);
-                Self::report_unknown(callbacks);
-                return;
-            }
-            let lsn = *pending.first_key_value().unwrap().0;
-            if self.publish_rows(lsn, pending).is_err() {
-                let mut pending = self.pending.lock().unwrap();
-                self.fence_pending(&mut pending);
-            }
-        }
-    }
-
-    fn reserve_deferred(
-        &self,
-        wal: &Stream,
-        receiver: Receiver<DeferredCommit>,
-        admission: &Mutex<()>,
-        lifetime: &RwLock<()>,
-    ) {
-        let mut carry: Option<DeferredCommit> = None;
-        while let Some(first) = carry.take().or_else(|| receiver.recv().ok()) {
-            let mut count = first.records.len();
-            let mut bytes = first.bytes;
-            let mut group = DeferredGroup::with_capacity(32);
-            group.push(first);
-            while group.len() < 32 {
-                let Ok(next) = receiver.try_recv() else { break };
-                count += next.records.len();
-                bytes += next.bytes;
-                if count > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
-                    carry = Some(next);
-                    break;
+    fn drain(&self, receiver: &wal::OrderedReceipts<ApplyRequest>) -> Result<()> {
+        use wal::BatchEvent;
+        const PUBLISH_BATCH: usize = 32;
+        let mut rows = Vec::new();
+        let mut commits = VecDeque::new();
+        let mut installing = false;
+        while let Some(first) = receiver.recv() {
+            let batch = std::iter::once(first)
+                .chain(std::iter::from_fn(|| receiver.try_recv()).take(PUBLISH_BATCH - 1));
+            for item in batch {
+                match item.map_err(Error::Wal)? {
+                    BatchEvent::Durable(ApplyRequest::Redo { id, through }, ticket) => {
+                        self.apply_spill(id, through, ticket)?;
+                    }
+                    BatchEvent::Durable(
+                        ApplyRequest::Abort {
+                            id,
+                            part,
+                            wait_end,
+                            result,
+                        },
+                        ticket,
+                    ) => {
+                        let outcome = self.apply_abort(id, part, wait_end, ticket)?;
+                        let _ = result.send(outcome);
+                    }
+                    BatchEvent::Durable(request, ticket) => commits.push_back((request, ticket)),
+                    BatchEvent::Wake => installing = false,
                 }
-                group.push(next);
-            }
-            self.reserve_group(wal, group, admission, lifetime);
-        }
-    }
-
-    fn reserve_group(
-        &self,
-        wal: &Stream,
-        group: DeferredGroup,
-        admission: &Mutex<()>,
-        lifetime: &RwLock<()>,
-    ) {
-        let (records, completions): (Vec<_>, Vec<_>) = group.into_iter().map(|request| {
-            (request.records, (request.id, request.part, request.notify))
-        }).unzip();
-        let admission_guard = admission.lock().unwrap();
-        let tickets = {
-            let _lifetime = lifetime.read().unwrap();
-            if self.reader.fenced.load(Ordering::Acquire) {
-                Err(wal::Error::Closed)
-            } else {
-                wal.submit_grouped_for_apply(records)
-            }
-        };
-        let mut pending = self.pending.lock().unwrap();
-        if let Ok(tickets) = tickets {
-            if !self.reader.fenced.load(Ordering::Acquire) {
-                let wake = pending.is_empty();
-                for ((id, part, notify), ticket) in completions.into_iter().zip(tickets) {
-                    let lsn = ticket.position().lsn;
-                    let rows = Some(RowPublication { id, part, ticket });
-                    pending.insert(lsn, PendingCommit { rows, delivery: CommitDelivery::Callback(notify) });
+                // Only commits advance visibility. Keep consuming Redo and Abort
+                // behind an external install, without passing it with a commit.
+                while !installing {
+                    let Some((request, ticket)) = commits.pop_front() else {
+                        break;
+                    };
+                    match request {
+                        ApplyRequest::Rows(row) => {
+                            rows.push((row, ticket));
+                            if rows.len() == PUBLISH_BATCH {
+                                self.publish_rows(&mut rows)?;
+                            }
+                        }
+                        ApplyRequest::Effects(id, send) => {
+                            self.publish_rows(&mut rows)?;
+                            let mut slot = self.installing.lock().unwrap();
+                            if self.reader.fenced.load(Ordering::Acquire) {
+                                return Err(Error::Fenced);
+                            }
+                            *slot = Some((id, ticket.position().lsn));
+                            send.send(ticket).map_err(|_| Error::Fenced)?;
+                            installing = true;
+                        }
+                        _ => unreachable!("only commits can be delayed by an install"),
+                    }
                 }
-                if wake {
-                    self.ready.notify_one();
-                }
-                return;
             }
-        }
-        self.fence_pending(&mut pending);
-        drop(pending);
-        drop(admission_guard);
-        for (_, _, notify) in completions {
-            notify(Err(Error::Outcome(TxFailure::CommitUnknown)));
-        }
-    }
-
-    fn publish_rows<'a>(&'a self, lsn: u64, mut pending: MutexGuard<'a, PendingCommits>) -> Result<()> {
-        const MAX_PUBLICATION_BATCH: usize = 32;
-        // Keep the queue head registered until application is acknowledged
-        // while producers keep admitting transactions in reservation order.
-        let first = pending.get_mut(&lsn).unwrap().rows.take().unwrap();
-        drop(pending);
-        let mut ready = vec![self.await_rows(first)?];
-        pending = self.pending.lock().unwrap();
-        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            return Err(TxFailure::CommitUnknown.into());
-        }
-        let mut following = Vec::new();
-        for entry in pending.values_mut().skip(1).take(MAX_PUBLICATION_BATCH - 1) {
-            if !entry.rows.as_ref().is_some_and(|rows| rows.ticket.is_complete()) {
-                break;
-            }
-            following.push(entry.rows.take().unwrap());
-        }
-        drop(pending);
-        for rows in following {
-            ready.push(self.await_rows(rows)?);
-        }
-
-        let mut retired = Vec::with_capacity(ready.len());
-        let mut state = self.reader.state.write().unwrap();
-        state.running().map_err(|_| TxFailure::CommitUnknown)?;
-        let mut receipts = Vec::new();
-        let mut completed = Vec::with_capacity(ready.len());
-        for (id, part, mut apply) in ready {
-            let outcome = state.publish_rows(id, part, &apply, &[]);
-            retired.extend(release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled));
-            receipts.append(&mut apply.redo);
-            receipts.push(apply.decision);
-            completed.push((id, outcome));
-        }
-        drop(state);
-        drop(retired);
-        let decision = receipts.pop().expect("the publication head has a durable decision");
-        let marked = decision.mark_applied_with(receipts);
-        pending = self.pending.lock().unwrap();
-        if marked.is_err() {
-            return Err(TxFailure::CommitUnknown.into());
-        }
-        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            return Err(TxFailure::CommitUnknown.into());
-        }
-        let mut callbacks = Vec::new();
-        for (_, outcome) in completed {
-            let (_, entry) = pending.pop_first().expect("published entries are at the head");
-            match entry.delivery {
-                CommitDelivery::Callback(notify) => callbacks.push((notify, outcome)),
-                CommitDelivery::Wait(turn) => turn.signal(CommitStatus::Published(outcome)),
-            }
-        }
-        self.wake_head(&pending);
-        drop(pending);
-        for (notify, outcome) in callbacks {
-            notify(Ok(outcome));
+            self.publish_rows(&mut rows)?;
         }
         Ok(())
     }
 
-    fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
-        let (redo, decision) = rows.ticket.wait().map_err(|_| TxFailure::CommitUnknown)?;
-        self.reader.wait_for_redo(rows.id).map_err(|_| TxFailure::CommitUnknown)?;
-        Ok((rows.id, rows.part, DurableCommit { decision, redo, metadata: Vec::new(), metadata_records: 0 }))
+    fn apply_abort(
+        &self,
+        id: TxId,
+        part: u64,
+        wait_end: WaitEnd,
+        ticket: TrackedAppendBatch,
+    ) -> Result<Outcome> {
+        let (redo, decision) = ticket.wait().map_err(Error::Wal)?;
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        if !redo.is_empty() {
+            state.confirm_buffered_redo(id, &redo);
+        }
+        let outcome = state.apply_decision::<&[u8]>(id, part, Decision::Abort, decision.position().scn, &[]);
+        let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
+        drop(state);
+        drop(retired);
+        decision.mark_applied_with(redo).map_err(Error::Wal)?;
+        Ok(outcome)
+    }
+
+    fn publish_rows(&self, rows: &mut Vec<(RowCommit, TrackedAppendBatch)>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut ready = Vec::with_capacity(rows.len());
+        for (row, ticket) in rows.drain(..) {
+            let (redo, decision) = ticket.wait().map_err(Error::Wal)?;
+            ready.push((
+                row,
+                DurableCommit {
+                    decision,
+                    redo,
+                    metadata: Vec::new(),
+                    metadata_records: 0,
+                },
+            ));
+        }
+        let mut retired = Vec::with_capacity(ready.len());
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        let mut receipts = Vec::new();
+        let mut completed = Vec::with_capacity(ready.len());
+        for (row, mut apply) in ready {
+            let id = row.id;
+            let outcome = state.publish_rows(id, row.part, &apply, &[]);
+            retired.extend(release_decision_resources(
+                &self.deadlines,
+                &mut state,
+                id,
+                outcome,
+                WaitEnd::Cancelled,
+            ));
+            receipts.append(&mut apply.redo);
+            receipts.push(apply.decision);
+            completed.push((row, outcome));
+        }
+        drop(state);
+        drop(retired);
+        let decision = receipts.pop().unwrap();
+        decision.mark_applied_with(receipts).map_err(Error::Wal)?;
+        for (row, outcome) in completed {
+            let _ = row.result.send(outcome);
+        }
+        Ok(())
     }
 }
 
@@ -3044,11 +2973,10 @@ pub struct Engine {
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
     deadlines: Arc<DeadlineQueue>,
-    // Reservation and queue registration share one order, independent of publication.
-    commit_admission: Arc<Mutex<()>>,
+    // Only serializable writers participate in SSI admission.
+    serial_order: Mutex<()>,
+    notices: Arc<wal::OrderedBatches<ApplyRequest>>,
     publisher: Arc<CommitPublisher>,
-    spills: SyncSender<RedoSpill>,
-    deferred: SyncSender<DeferredCommit>,
     deferred_count: Arc<AtomicUsize>,
 }
 
@@ -3057,7 +2985,6 @@ impl Drop for Engine {
         if self.deferred_count.load(Ordering::Relaxed) != 0 {
             self.fence_unpublished_effects();
         }
-        self.publisher.stop();
         self.deadlines.stop();
         self.reader.state.write().unwrap().live.lock_waits.wake_all();
     }
@@ -3546,14 +3473,16 @@ impl Engine {
                 .map_or(state.latest_version, |retired| retired - 1);
             let upper = decided_through.min(position.prev_scn);
             let eligible = state.can_export_tablet(tablet, lower, upper, !writers.is_empty())?;
-            // A transaction with only private redo is absent from FrozenWriters.
-            // Its rows must survive publication until a later confirmed cut.
-            // A locked row needs per-key reclamation until the owner releases it.
-            let decided = !state.transactions.active_entries().any(|(_, entry)| {
-                entry.holds_rows(tablet) || entry.workspace.get().is_some_and(|workspace|
-                    workspace.writer.lock().unwrap().tablets.contains_key(&tablet))
-            });
-            let mut export = match state.rows.freeze(tablet, decided.then_some(decided_through)) {
+            // Include private redo and lock-only owners, even though neither
+            // necessarily appears in the export's confirmed writer set.
+            let State { transactions, rows, .. } = &mut *state;
+            let cut = || crate::mvcc::FreezeCut {
+                through: decided_through,
+                owners: transactions.active_entries()
+                    .filter(|(_, entry)| entry.freeze_rows(tablet))
+                    .map(|(_, entry)| Arc::clone(&entry.visibility)).collect(),
+            };
+            let mut export = match rows.freeze(tablet, cut) {
                 Ok(cursor) => cursor.filter(|_| eligible),
                 Err(Error::Wal(wal::Error::ApplyPending)) => return Ok(None),
                 Err(e) => return Err(e),
@@ -3647,7 +3576,14 @@ impl Engine {
         };
         let guards = acquire()?;
         let multiple = pressure(&guards.1);
-        if multiple == 0 { return Ok(guards); }
+        // Pace new writers once. Repeated sleeps inside a transaction can
+        // pin the history needed for writeback (including checkpoint data).
+        // The hard limit still applies to every write.
+        if multiple == 0 || (multiple < STOP_MULTIPLE
+            && guards.1.transactions.get(&tx.id).is_some_and(|entry| entry.current_sequence() != 0))
+        {
+            return Ok(guards);
+        }
         drop(guards);
         // The client's own snapshot may prevent reclamation. Bound the wait
         // and reject before reserving a key rather than waiting indefinitely.
@@ -3665,8 +3601,8 @@ impl Engine {
     }
 
     pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
-        let (deferred, receiver) = mpsc::sync_channel(1024);
-        let (spills, spill_rx) = mpsc::sync_channel(128);
+        let (notices, receiver) = wal.ordered_batches();
+        let notices = Arc::new(notices);
         let deadlines = Arc::new(DeadlineQueue::default());
         let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
@@ -3677,10 +3613,8 @@ impl Engine {
             publisher: Arc::new(CommitPublisher {
                 reader: reader.clone(),
                 deadlines: Arc::clone(&deadlines),
-                pending: Mutex::new(PendingCommits::new()),
-                ready: Condvar::new(),
-                stopped: AtomicBool::new(false),
-                failed_callbacks: Mutex::new(Vec::new()),
+                installing: Mutex::new(None),
+                submissions: Arc::downgrade(&notices),
             }),
             reader,
             wal,
@@ -3690,33 +3624,20 @@ impl Engine {
             reserve_ids: Mutex::new(()),
             checkpoint_generation: AtomicU64::new(0),
             deadlines,
-            commit_admission: Arc::default(),
-            spills,
-            deferred,
+            serial_order: Mutex::new(()),
+            notices,
             deferred_count: Arc::default(),
         };
-        if let Err(error) = engine.finish_replay() {
-            engine.reader.fence();
-            return Err(error);
-        }
         let publisher = Arc::clone(&engine.publisher);
         std::thread::Builder::new()
             .name("txn-publisher".into())
-            .spawn(move || publisher.run())
+            .spawn(move || publisher.run(receiver))
             .map_err(|_| Error::Exhausted)?;
-        let publisher = Arc::clone(&engine.publisher);
-        std::thread::Builder::new()
-            .name("txn-redo".into())
-            .spawn(move || publisher.apply_spills(spill_rx))
-            .map_err(|_| Error::Exhausted)?;
-        let publisher = Arc::clone(&engine.publisher);
-        let admission = Arc::clone(&engine.commit_admission);
-        let lifetime = Arc::clone(&engine.append_lifetime);
-        let wal = engine.wal.clone();
-        std::thread::Builder::new()
-            .name("txn-intake".into())
-            .spawn(move || publisher.reserve_deferred(&wal, receiver, &admission, &lifetime))
-            .map_err(|_| Error::Exhausted)?;
+        // Recovery can submit aborts for transactions without a decision.
+        if let Err(error) = engine.finish_replay() {
+            engine.publisher.fence_pending();
+            return Err(error);
+        }
         Ok(engine)
     }
 
@@ -3872,10 +3793,8 @@ impl Engine {
 
     /// Revoke retained handles after the instance has drained WAL writes and application.
     pub fn retire(&self) {
-        // Commit submission takes the publication queue before the append lease.
-        let mut pending = self.publisher.pending.lock().unwrap();
         let _enqueues = self.append_lifetime.write().unwrap();
-        self.publisher.fence_pending(&mut pending);
+        self.publisher.fence_pending();
     }
 
     fn reserve_ids(&self) -> Result<()> {
@@ -4362,7 +4281,7 @@ impl Engine {
             )?;
             if let Some(status) = acquired {
                 let branch = new_locks.map(|slot| Arc::clone(slot.get_or_insert_with(Default::default)));
-                entry.workspace().grants.lock().unwrap().push(RowGrant { tablet, status, branch });
+                entry.workspace().grants.lock().unwrap().push(RowGrant { tablet, in_active: true, status, branch });
             }
             return Ok(());
         }
@@ -4449,7 +4368,7 @@ impl Engine {
             let writer = entry.workspace().writer.lock().unwrap();
             let buffered = writer.buffered_redo.clone();
             let records = buffered.as_ref().map_or(0, |redo| redo.lock().unwrap().records as u64);
-            let part = entry.part.checked_add(writer.queued_parts)
+            let part = entry.part.checked_add(writer.queued_parts())
                 .and_then(|p| p.checked_add(records)).and_then(|p| p.checked_add(1)).ok_or(Error::Exhausted)?;
             let sequence = entry.current_sequence();
             let first = sequence.checked_add(1).ok_or(Error::Exhausted)?;
@@ -4470,7 +4389,7 @@ impl Engine {
         // WASI has no background worker. Zero budget forces synchronous writes.
         let async_redo = !cfg!(target_os = "wasi") && parallel.is_none()
             && self.redo_buffer_budget.load(Ordering::Relaxed) != 0
-            && payload.len() <= self.wal.max_log_body_size();
+            && payload.len() <= self.wal.max_log_body_size().min(wal::MAX_APPEND_BATCH_BYTES);
         let reuse_buffer = match buffered {
             Some(redo) if can_buffer && {
                 let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
@@ -4594,8 +4513,9 @@ impl Engine {
             let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
-                access, oldest_schema: target.schema_version, first_version: None,
+                access, in_active: false, oldest_schema: target.schema_version, first_version: None,
             });
+            write.in_active = true;
             write.oldest_schema = write.oldest_schema.min(target.schema_version);
             // The operation guard excludes decisions for this transaction. Register
             // the tablet first so DDL observes the writer throughout staging.
@@ -4681,7 +4601,12 @@ impl Engine {
             drop(state);
             break;
         }
-        let receipt = match self.append_redo(tx.id, tablet, part, first, payload, async_redo) {
+        let append = if async_redo {
+            self.spill_row(tx.id, tablet, through, mutations.len(), payload).map(|_| None)
+        } else {
+            self.append_redo(tx.id, tablet, part, first, payload).map(Some)
+        };
+        let receipt = match append {
             Err(error @ Error::Wal(wal::Error::LocalAppendDisabled)) => {
                 let mut state = self.reader.state.write().unwrap();
                 state.rows.remove_staged(tablet, tx.id, first, mutations);
@@ -4698,20 +4623,8 @@ impl Engine {
         if dml_counts != DmlCounts::default() {
             writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
         }
-        let (apply, earlier) = match receipt {
-            RedoAppend::Durable(apply, earlier) => (apply, earlier),
-            RedoAppend::Queued(ticket) => {
-                let entry = &state.transactions[&tx.id];
-                entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
-                entry.visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
-                debug_assert_eq!(entry.current_sequence(), through);
-                let writer = state.transactions.get_mut(&tx.id).unwrap().workspace_mut().writer.get_mut().unwrap();
-                let spill = RedoSpill::prepare(writer, tx.id, through, vec![tablet], ticket.into());
-                drop(state);
-                drop(write_pin);
-                self.queue_spill(spill)?;
-                return Ok(log::UndoRange { after: first - 1, through });
-            }
+        let Some((apply, earlier)) = receipt else {
+            return Ok(log::UndoRange { after: first - 1, through });
         };
         let head = earlier.first().unwrap_or(&apply).position();
         if part == 1 {
@@ -4743,13 +4656,10 @@ impl Engine {
     }
 
     fn append_redo(
-        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>, async_redo: bool,
-    ) -> Result<RedoAppend> {
-        if async_redo {
-            return self.enqueue(payload, 0, |error| self.handle_append_error(error)).map(RedoAppend::Queued);
-        }
+        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>,
+    ) -> Result<(DurableApply, Vec<DurableApply>)> {
         if payload.len() <= self.wal.max_log_body_size() {
-            return self.append(payload).map(|record| RedoAppend::Durable(record, Vec::new()));
+            return self.append(payload).map(|record| (record, Vec::new()));
         }
 
         let mut earlier = Vec::new();
@@ -4761,7 +4671,7 @@ impl Engine {
             let record = self.encode_log(id, first_part + index as u64, Event::RedoChunk(chunk))
                 .and_then(|record| self.append(record));
             match record {
-                Ok(apply) if chunk.is_last() => return Ok(RedoAppend::Durable(apply, earlier)),
+                Ok(apply) if chunk.is_last() => return Ok((apply, earlier)),
                 Ok(apply) => earlier.push(apply),
                 Err(error) if earlier.is_empty() => return Err(error),
                 // A durable prefix cannot be retried with the same part numbers.
@@ -4776,7 +4686,7 @@ impl Engine {
     }
 
     fn flush_buffered_redo(&self, id: TxId) -> Result<()> {
-        self.reader.wait_for_redo(id)?;
+        self.wait_for_redo(id)?;
         let records = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
@@ -5183,8 +5093,19 @@ impl Engine {
             let state = self.reader.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
+            // An active row writer already owns the operation guard. Only
+            // publication needs exclusive state, and it runs on the publisher.
+            let part = state.last_part(tx.id);
+            if part != 0 && entry.outcome() == Outcome::Active && entry.workspace().effects.is_none() {
+                let next = part.checked_add(1).ok_or(Error::Exhausted)?;
+                let records = state.buffered_records(tx.id);
+                drop(state);
+                let outcome = self.submit_rows(tx.id, next, records, None)?.wait()?;
+                let Outcome::Committed { version } = outcome else { unreachable!() };
+                return Ok(CommitProgress::Published(version));
+            }
             entry.workspace().effects.as_ref().map(|effects| {
-                (state.last_part(tx.id), entry.current_sequence(), Arc::clone(effects))
+                (part, entry.current_sequence(), Arc::clone(effects))
             })
         };
         let Some((prior_part, sequence, effects)) = staged else {
@@ -5194,9 +5115,6 @@ impl Engine {
             };
         };
         let (part, apply) = self.enqueue_metadata(tx.id, prior_part, sequence, &effects)?;
-        let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
-        drop(state);
-        drop(pending);
         if effects.iter().all(StorageEffect::installs_in_engine) {
             return match self.publish_commit(tx.id, part, apply, effects.as_slice())? {
                 Outcome::Committed { version } => Ok(CommitProgress::Published(version)),
@@ -5372,74 +5290,55 @@ impl Engine {
         if decision == Decision::Commit {
             return self.commit_durable(id, next_part);
         }
-        self.flush_buffered_redo(id)?;
-        let apply = self.append(self.encode_log(id, next_part, Event::Decision(decision))?)?;
-        let position = apply.position();
-        let mut state = self.reader.state.write().unwrap();
-        let outcome = state.apply_decision::<&[u8]>(id, next_part, decision, position.scn, &[]);
-        let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
-        drop(state);
-        drop(retired);
-        self.check_append(apply.mark_applied())?;
-        tracing::debug!(tx_id = id.0, scn = position.scn, lsn = position.lsn, "transaction aborted");
-        Ok(outcome)
+        let mut records = self.reader.state.read().unwrap().buffered_records(id);
+        records.push(self.encode_log(id, next_part, Event::Decision(Decision::Abort))?);
+        let (result, recv) = mpsc::sync_channel(1);
+        let request = ApplyRequest::Abort { id, part: next_part, wait_end, result };
+        self.submit_apply(records, request)?;
+        recv.recv().map_err(|_| Error::Fenced)
     }
 
-    /// Submit a row-only decision. A successful admission transfers the
-    /// callback and leaves commit publication with the engine.
-    pub fn submit_row_commit(
-        &self,
-        tx: &Transaction,
-        notify: impl FnOnce(Result<Outcome>) + Send + 'static,
-    ) -> Result<bool> {
+    /// Submit row writes without waiting on the caller's thread. A returned
+    /// handle waits for durable publication. None leaves the transaction
+    /// with the caller for a synchronous commit (e.g. DDL or serializable).
+    pub fn submit_row_commit(&self, tx: &Transaction) -> Result<Option<CommitHandle>> {
         self.reader.check_owner(&tx.owner)?;
-        // Serializable admission can fail. Retain ownership until the
-        // ordinary commit path checks predicates before submitting to WAL.
         if tx.isolation == Isolation::Serializable
             || matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_))
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut operation = self.lock_active_operation(tx)?;
         let id = tx.id;
-        let (part, mut records) = {
+        let (part, records) = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&id];
             let part = state.last_part(id);
             if entry.outcome() != Outcome::Active || entry.workspace().effects.is_some() || part == 0 {
-                return Ok(false);
+                return Ok(None);
             }
             (part.checked_add(1).ok_or(Error::Exhausted)?, state.buffered_records(id))
         };
-        records.push(self.encode_log(id, part, Event::Decision(Decision::Commit))?);
-        let bytes = records.iter().map(Vec::len).sum();
-        if records.len() > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
-            return Ok(false);
+        let bytes = records.iter().map(Vec::len).sum::<usize>() + log::DECISION_BYTES;
+        if records.len() >= wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
+            return Ok(None);
         }
-        let Some(permit) = DeferredPermit::take(&self.deferred_count) else { return Ok(false) };
-        let notify = Box::new(move |result| {
-            drop(permit);
-            notify(result)
-        });
-        match self.deferred.try_send(DeferredCommit { id, part, records, bytes, notify }) {
-            Ok(()) => {
-                *operation = TransactionOperation::Committing;
-                Ok(true)
-            }
-            Err(TrySendError::Full(_)) => Ok(false),
-            Err(TrySendError::Disconnected(_)) => Err(Error::Fenced),
-        }
+        let Some(permit) = DeferredPermit::take(&self.deferred_count) else { return Ok(None) };
+        let handle = self.submit_rows(id, part, records, Some(permit))?;
+        *operation = TransactionOperation::Committing;
+        Ok(Some(handle))
+    }
+
+    fn submit_rows(&self, id: TxId, part: u64, records: Vec<Vec<u8>>, permit: Option<DeferredPermit>) -> Result<CommitHandle> {
+        let (result, recv) = mpsc::sync_channel(1);
+        self.reserve_commit(id, part, records, ApplyRequest::Rows(RowCommit { id, part, result, _permit: permit }))?;
+        Ok(CommitHandle(recv))
     }
 
     fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
         let records = self.reader.state.read().unwrap().buffered_records(id);
-        let turn = self.reserve_commit(id, part, records, |ticket| {
-            let rows = Some(RowPublication { id, part, ticket });
-            let turn = Arc::new(CommitTurn::default());
-            (PendingCommit { rows, delivery: CommitDelivery::Wait(Arc::clone(&turn)) }, turn)
-        })?;
-        turn.wait_outcome()
+        self.submit_rows(id, part, records, None)?.wait()
     }
 
     fn enqueue_metadata(&self, id: TxId, prior_part: u64, sequence: u64,
@@ -5472,74 +5371,29 @@ impl Engine {
             }
         }
         buffered.extend(records);
-        let ticket = self.reserve_commit(id, part, buffered, |ticket| (PendingCommit::default(), ticket))
+        let (send, recv) = mpsc::sync_channel(1);
+        self.reserve_commit(id, part, buffered, ApplyRequest::Effects(id, send))
             .inspect_err(|_| {
                 // Never retry part numbers after a durable, uncommitted prefix.
                 if !prefix.is_empty() { self.fence_unpublished_effects(); }
             })?;
+        let ticket = recv.recv().map_err(|_| TxFailure::CommitUnknown)?;
         let (mut redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
-        self.reader.wait_for_redo(id).map_err(|_| TxFailure::CommitUnknown)?;
         prefix.append(&mut redo);
         Ok((part, DurableCommit { decision, redo: prefix, metadata, metadata_records }))
     }
 
-    fn reserve_commit<T>(
-        &self,
-        id: TxId,
-        part: u64,
-        mut records: Vec<Vec<u8>>,
-        register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
-    ) -> Result<T> {
+    fn reserve_commit(&self, id: TxId, part: u64, mut records: Vec<Vec<u8>>, entry: ApplyRequest) -> Result<()> {
         let serial = self.reader.state.read().unwrap().transactions[&id].workspace().serial.clone();
-        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
-        let result = {
-            let _admission = self.commit_admission.lock().unwrap();
-            if let Some(serial) = serial {
-                serial.admit()?;
-            }
-            let on_error = |error| self.handle_append_error(error);
-            let ticket = if records.is_empty() {
-                self.enqueue(payload, 0, on_error)?.into()
-            } else {
-                records.push(payload);
-                self.submit_append(|wal| wal.submit_owned_batch_for_apply(records), on_error)?
-            };
-            let mut pending = self.publisher.pending.lock().unwrap();
-            // Retirement may fence the engine after a durable reservation was accepted.
-            if self.reader.fenced.load(Ordering::Acquire) {
-                return Err(TxFailure::CommitUnknown.into());
-            }
-            let lsn = ticket.position().lsn;
-            let (entry, result) = register(ticket);
-            let wake = pending.is_empty() && entry.rows.is_some();
-            pending.insert(lsn, entry);
-            if wake {
-                self.publisher.ready.notify_one();
-            }
-            result
-        };
-        Ok(result)
+        records.push(self.encode_log(id, part, Event::Decision(Decision::Commit))?);
+        let _serial = serial.as_ref().map(|_| self.serial_order.lock().unwrap());
+        if let Some(serial) = serial { serial.admit()?; }
+        self.submit_apply(records, entry)
     }
 
-    fn wait_for_commit(
-        &self,
-        lsn: u64,
-    ) -> Result<(MutexGuard<'_, PendingCommits>, StateWrite<'_>)> {
-        let mut pending = self.publisher.pending.lock().unwrap();
-        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            let turn = pending.get(&lsn).ok_or(Error::Outcome(TxFailure::CommitUnknown))?.delivery.waiter()?;
-            drop(pending);
-            if !matches!(turn.wait(), CommitStatus::Head) {
-                return Err(TxFailure::CommitUnknown.into());
-            }
-            pending = self.publisher.pending.lock().unwrap();
-            if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-                return Err(TxFailure::CommitUnknown.into());
-            }
-        }
-        let state = self.reader.state.write().unwrap();
-        state.running().map_err(|_| TxFailure::CommitUnknown)?;
-        Ok((pending, state))
+    fn submit_apply(&self, records: Vec<Vec<u8>>, entry: ApplyRequest) -> Result<()> {
+        self.submit_append(|wal| wal.submit_ordered_batch(records, entry, &self.notices),
+            |error| self.handle_append_error(error))
     }
 
     fn publish_commit(
@@ -5550,18 +5404,24 @@ impl Engine {
         effects: &[StorageEffect<Box<[u8]>>],
     ) -> Result<Outcome> {
         let receipt = apply.decision.position();
-        let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
+        let mut installing = self.publisher.installing.lock().unwrap();
+        if *installing != Some((id, receipt.lsn)) {
+            return Err(TxFailure::CommitUnknown.into());
+        }
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
         let outcome = state.publish_rows(id, part, &apply, effects);
         let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         drop(retired);
         if apply.decision.mark_applied_with(apply.redo).is_err() {
-            self.publisher.fence_pending(&mut pending);
+            drop(installing);
+            self.publisher.fence_pending();
             return Err(TxFailure::CommitUnknown.into());
         }
-        pending.pop_first();
-        self.publisher.wake_head(&pending);
-        drop(pending);
+        *installing = None;
+        drop(installing);
+        self.check_append(self.notices.wake())?;
         tracing::debug!(tx_id = id.0, scn = receipt.scn, lsn = receipt.lsn, "transaction committed");
         Ok(outcome)
     }
@@ -5606,8 +5466,7 @@ impl Engine {
     }
 
     fn fence_unpublished_effects(&self) {
-        let mut pending = self.publisher.pending.lock().unwrap();
-        self.publisher.fence_pending(&mut pending);
+        self.publisher.fence_pending();
     }
 
     fn finish_replay(&self) -> Result<()> {

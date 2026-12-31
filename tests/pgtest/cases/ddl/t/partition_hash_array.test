@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE ha (id int, a int[]) PARTITION BY HASH (a);
+CREATE TABLE ha0 PARTITION OF ha FOR VALUES WITH (MODULUS 5, REMAINDER 0);
+CREATE TABLE ha1 PARTITION OF ha FOR VALUES WITH (MODULUS 5, REMAINDER 1);
+CREATE TABLE ha2 PARTITION OF ha FOR VALUES WITH (MODULUS 5, REMAINDER 2);
+CREATE TABLE ha3 PARTITION OF ha FOR VALUES WITH (MODULUS 5, REMAINDER 3);
+CREATE TABLE ha4 PARTITION OF ha FOR VALUES WITH (MODULUS 5, REMAINDER 4);
+INSERT INTO ha VALUES (1, NULL), (2, '{}'), (3, '{1}'), (4, '{1,2}'), (5, '{4,5}'),
+  (6, '{-2147483648,2147483647}'), (7, '{-1,0,NULL}'), (8, '{NULL}'),
+  (9, '{{1,2},{3,4}}'), (10, '[0:1]={1,2}'), (11, '{0}'), (12, '{NULL,1}'), (13, '{1,NULL}');
+--kill
+--start
+SELECT id, tableoid::regclass AS part, a FROM ha ORDER BY id;
+SELECT id FROM ha WHERE a='{1,2}' ORDER BY id;
+SELECT id FROM ha WHERE a IS NULL;
+SELECT id FROM ha WHERE a IN ('{4,5}', '{1}') ORDER BY id;
+SELECT id FROM ha WHERE a='{1,NULL}';
+--error 23514
+INSERT INTO ha0 VALUES (99, '{1}');
+UPDATE ha SET a='{1,2}' WHERE id=3;
+SELECT id, tableoid::regclass AS part, a FROM ha WHERE id=3;
+DELETE FROM ha WHERE a='{4,5}';
+SELECT count(*) AS remaining FROM ha;
+DROP TABLE ha;
+CREATE TABLE wide_hash(id int, a smallint[], b bigint[]) PARTITION BY HASH (a, b);
+CREATE TABLE wide0 PARTITION OF wide_hash FOR VALUES WITH (MODULUS 3, REMAINDER 0);
+CREATE TABLE wide1 PARTITION OF wide_hash FOR VALUES WITH (MODULUS 3, REMAINDER 1);
+CREATE TABLE wide2 PARTITION OF wide_hash FOR VALUES WITH (MODULUS 3, REMAINDER 2);
+INSERT INTO wide_hash VALUES
+  (1, '{-32768,NULL,32767}', '{-9223372036854775808,9223372036854775807}'),
+  (2, '{-2,0}', '{4294967296,-4294967296}'),
+  (3, NULL, '{-1,NULL,1}'), (4, '{1,NULL,0}', NULL),
+  (5, '{-32768}', '{-128,0,128}'), (6, '{}', '{}');
+SELECT id, tableoid::regclass AS part FROM wide_hash ORDER BY id;
+DROP TABLE wide_hash;

@@ -40,11 +40,14 @@ pub(super) fn gather<R: StatementReader>(
             .name("sql-gather".into())
             .stack_size(4 << 20)
             .spawn_scoped(scope, move || {
+                let metrics = worker_control.worker_metrics(0);
+                let worker_control = metrics.as_ref().map_or(worker_control, |m| worker_control.with_metrics(m));
                 worker.serve(|run| {
                     run_worker(
                         input,
                         parameters,
                         Worker::SingleCopy,
+                        None,
                         open(),
                         worker_control,
                         &output,

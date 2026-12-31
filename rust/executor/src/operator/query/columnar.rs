@@ -146,6 +146,7 @@ pub(in crate::operator) struct Columns<'a> {
     count: usize,
     slots: Option<&'a [usize]>,
     writers: Vec<ColumnWriter<'a>>,
+    singleton: Option<Vec<Vector>>,
 }
 
 impl<'a> Columns<'a> {
@@ -161,6 +162,7 @@ impl<'a> Columns<'a> {
             count: 0,
             slots: None,
             writers: Vec::new(),
+            singleton: None,
         }
     }
 
@@ -179,10 +181,35 @@ impl<'a> Columns<'a> {
         row: &[ScalarValue],
         group_rows: usize,
     ) -> Result<bool, Error> {
-        if self.count == 0 {
+        self.limit_group(group_rows);
+        self.append(row)
+    }
+
+    pub(in crate::operator) fn limit_group(&mut self, group_rows: usize) {
+        if self.is_empty() {
             self.capacity = self.capacity.min(group_rows);
         }
-        self.append(row)
+    }
+
+    // Reassign a completed row's reservation to the output. Only rows
+    // already filling a batch on their own can bypass the variable writer.
+    pub(in crate::operator) fn transfer(
+        &mut self, row: &[ScalarValue], held: &mut crate::Reservation, bytes: usize,
+    ) -> Result<bool, Error> {
+        if self.is_empty() && self.slots.is_none() && row.len() == self.layout.len()
+            && row.iter().any(|v| v.retained_payload_bytes() >= SCAN_BYTES)
+        {
+            held.release(bytes);
+            let vectors = self.layout.columns().iter().zip(row)
+                .map(|(column, value)| ColumnWriter::singleton(&column.sql_type, value, self.cache))
+                .collect::<Result<_, _>>()?;
+            self.singleton = Some(vectors);
+            self.count = 1;
+            return Ok(false);
+        }
+        let more = self.append(row)?;
+        held.release(bytes);
+        Ok(more)
     }
 
     pub(in crate::operator) fn append(&mut self, row: &[ScalarValue]) -> Result<bool, Error> {
@@ -236,7 +263,9 @@ impl<'a> Columns<'a> {
         if self.count == 0 {
             return Ok(false);
         }
-        let columns = if let Some(slots) = self.slots {
+        let columns = if let Some(vectors) = self.singleton {
+            vectors
+        } else if let Some(slots) = self.slots {
             // Keep slot numbers intact for the bound expressions without
             // allocating even a validity buffer for an unused table field.
             let mut columns = vec![Vector::Constant(ScalarValue::NULL); self.layout.len()];

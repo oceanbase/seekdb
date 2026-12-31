@@ -123,6 +123,9 @@ impl Plan {
                 output: self.steps[child.0].output.clone(),
                 filter: Vec::new(),
                 runtime: rows.map_or(Runtime::NotRequested, |n| Runtime::measured(n, 1, None)),
+                estimate: None,
+                memory: Default::default(),
+                workers: Vec::new(),
                 fallbacks: 0,
             });
         }
@@ -253,6 +256,9 @@ impl Plan {
                         output: vec![],
                         filter: vec![],
                         children: vec![],
+                        estimate: None,
+                        memory: Default::default(),
+                        workers: Vec::new(),
                         fallbacks: 0,
                     }],
                 })
@@ -290,6 +296,9 @@ impl Plan {
                 children: Vec::new(),
                 filter,
                 runtime,
+                estimate: None,
+                memory: Default::default(),
+                workers: Vec::new(),
                 fallbacks: 0,
             }],
         }
@@ -435,6 +444,9 @@ impl Plan {
                 child,
                 role: Role::Outer,
             }],
+            estimate: None,
+            memory: Default::default(),
+            workers: Vec::new(),
             fallbacks: 0,
         });
         Ok(Self { steps })
@@ -457,7 +469,7 @@ impl Plan {
             let storage = base.resolve(target.table.stored().ok()?).ok()?;
             // Partition cursors deliver the root row layout. Inheritance
             // has a separately compiled operation for each child layout.
-            for leaf in storage.leaves() {
+            for leaf in crate::rows::write::scan_leaves(&storage, target.scan_slots.as_deref()) {
                 let range = if family {
                     format!("{alias}_{}", children.len() + 1)
                 } else {
@@ -491,6 +503,9 @@ impl Plan {
                 filter: Vec::new(),
                 children,
                 runtime: Runtime::NotRequested,
+                estimate: None,
+                memory: Default::default(),
+                workers: Vec::new(),
                 fallbacks: 0,
             });
         }
@@ -587,6 +602,9 @@ impl Plan {
             filter,
             children: Vec::new(),
             runtime: Runtime::NotRequested,
+            estimate: None,
+            memory: Default::default(),
+            workers: Vec::new(),
             fallbacks: 0,
         })
     }

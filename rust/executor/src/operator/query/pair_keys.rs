@@ -93,7 +93,9 @@ pub(super) fn build<'a, R: StatementReader>(
     let mut index = Index::new(memory);
     while let Some(row) = rows.advance()? {
         control.check()?;
-        if let Some(count) = read.as_deref_mut() { *count += 1; }
+        if let Some(count) = read.as_deref_mut() {
+            *count += 1;
+        }
         let get = |slot: InputSlot| {
             row.value(slot.0, &sql_types::Oid::INT8.sql_type())
                 .and_then(|value| value.as_i64())
@@ -104,4 +106,78 @@ pub(super) fn build<'a, R: StatementReader>(
         }
     }
     Ok(Some(index))
+}
+
+// A filtered pair probe can stop as soon as one visible match settles it.
+// Keep the same snapshot cursor and indexed prefix across suspended pulls.
+pub(super) struct Probe<E> {
+    rows: Option<OwnedScan<E>>,
+    started: bool,
+    keys: [(InputSlot, InputSlot); 2],
+    index: Index,
+}
+
+impl<E> Probe<E> {
+    pub(super) fn new(
+        rows: OwnedScan<E>,
+        keys: [(InputSlot, InputSlot); 2],
+        memory: &MemoryBudget,
+    ) -> Self {
+        Self {
+            started: false,
+            rows: Some(rows),
+            keys,
+            index: Index::new(memory),
+        }
+    }
+
+    pub(super) fn accepts<T, I>(
+        &mut self,
+        node: &Operator<T, I>,
+        left: &[ScalarValue],
+        any: bool,
+        control: ExecContext<'_>,
+        keep: impl Fn(&[ScalarValue]) -> Result<bool, Error>,
+    ) -> Result<Option<bool>, E>
+    where
+        E: From<Error> + From<ReadInterruption>,
+    {
+        let integer = |row: &[ScalarValue], slot: InputSlot| {
+            row.get(slot.0)
+                .ok_or(Error::MissingInput)?
+                .as_i64()
+                .map_err(Error::from)
+        };
+        let [(a, x), (b, y)] = self.keys;
+        let (a, b) = (integer(left, a)?, integer(left, b)?);
+        let before = self.index.len();
+        let mut read = 0;
+        let mut complete = true;
+        if let Some(rows) = &mut self.rows {
+            while self.index.accepts(a, b, any) != any {
+                control.check()?;
+                let Some(right) = rows.next().transpose()? else {
+                    self.rows = None;
+                    break;
+                };
+                read += 1;
+                if keep(&right)? && !self.index.insert(integer(&right, x)?, integer(&right, y)?) {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if let Some(metrics) = control.metrics {
+            if !self.started || read > 0 {
+                metrics.record_build_part(
+                    node,
+                    read,
+                    complete.then(|| self.index.len() - before),
+                    !self.started,
+                );
+                self.started = true;
+            }
+        }
+        Ok(complete.then(|| self.index.accepts(a, b, any)))
+    }
 }

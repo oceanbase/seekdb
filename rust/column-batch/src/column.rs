@@ -461,17 +461,41 @@ impl<'a> ColumnWriter<'a> {
         data + bitmap + self.storage.as_ref().map_or(0, |_| 4 * rows)
     }
 
+    /// In a one-row batch the entire byte payload is already contiguous.
+    /// Keep its owner in Arrow and write only the offsets and storage width.
+    pub fn singleton(
+        declaration: &'a SqlType,
+        value: &ScalarValue,
+        cache: &VectorCache,
+    ) -> Result<Vector, BatchError> {
+        let mut writer = Self::new(declaration, 1, cache)?;
+        let retained = value.retained_payload_bytes();
+        if retained == 0 || !has_raw_bytes(declaration.base_type()) {
+            writer.append(value)?;
+            return writer.seal_written();
+        }
+        value.validate_type(declaration)?;
+        let bytes = value.clone().into_bytes()?;
+        writer.validity.bytes_mut()[0] = 1;
+        writer.finish_value(value.column_storage_width(), bytes.len())?;
+        writer.finish(false, Some(cache.share(bytes, retained)?))
+    }
+
     pub fn seal_written(self) -> Result<Vector, BatchError> {
-        self.finish(false)
+        self.finish(false, None)
     }
 
     /// A retained cursor prefix can outlive an arbitrary number of later
     /// pulls. Release unused fixed regions before lending it to Arrow.
     pub(super) fn seal_retained(self) -> Result<Vector, BatchError> {
-        self.finish(true)
+        self.finish(true, None)
     }
 
-    fn finish(mut self, retain: bool) -> Result<Vector, BatchError> {
+    fn finish(
+        mut self,
+        retain: bool,
+        shared: Option<arrow_buffer::Buffer>,
+    ) -> Result<Vector, BatchError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -511,7 +535,7 @@ impl<'a> ColumnWriter<'a> {
             ..
         } = self;
         let nulls = nullable.then(|| NullBuffer::new(BooleanBuffer::new(validity.seal(), 0, len)));
-        let values = values.seal();
+        let values = shared.unwrap_or_else(|| values.seal());
         macro_rules! primitive {
             ($array:ident) => {
                 Arc::new($array::new(ScalarBuffer::new(values, 0, len), nulls))

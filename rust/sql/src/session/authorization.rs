@@ -63,6 +63,18 @@ impl ExecutionRoles {
 }
 
 impl Session {
+    // SET ROLE always checks the session user, even after an earlier SET ROLE.
+    pub(super) fn can_set_role(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        target: Oid,
+    ) -> error::Result<bool> {
+        let session = Oid(self.settings.session_role());
+        Ok(self.settings.session_superuser()
+            || session == target
+            || resolver.has_role_id(session, target, "SET")?)
+    }
+
     pub(super) fn execution_settings(&self) -> &SessionSettings {
         match self.execution_roles.current.get() {
             None => &self.settings,

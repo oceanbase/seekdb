@@ -24,7 +24,7 @@ use physical_plan::{
 use crate::{LogicalPlan, ScalarProbe, SubqueryTest};
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
-use sql_types::{Oid, RowLayout};
+use sql_types::{postgres::builtins::procedure, Oid, RowLayout};
 use std::collections::BTreeMap;
 
 pub(super) struct Keys(Vec<(u64, u64)>);
@@ -155,14 +155,29 @@ impl Keys {
         slots: &[u64],
         inner: Input<T, I>,
     ) -> Result<Node<T, I>, Unsupported> {
-        let inner = distinct(inner, self.0.iter().map(|k| k.1))?;
+        let inner = grouped(inner, self.0.iter().map(|k| k.1), None)?;
+        self.join_unique(outer, slots, inner)
+    }
+
+    fn join_unique<T, I>(
+        self,
+        outer: Node<T, I>,
+        slots: &[u64],
+        inner: Inner<T, I>,
+    ) -> Result<Node<T, I>, Unsupported> {
         let keys = self
             .0
             .iter()
             .enumerate()
             .map(|(i, (a, _))| Ok((slot(slots, *a)?, InputSlot(i))))
             .collect::<Result<Vec<_>, Unsupported>>()?;
-        let join = hash(outer, inner, keys, (slots.len(), self.0.len()), false)?;
+        let join = hash(
+            outer,
+            inner,
+            keys,
+            (slots.len(), self.0.len()),
+            HashJoin::Inner { build_left: false },
+        )?;
         Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::Prefix(slots.len()),
@@ -176,9 +191,82 @@ fn slot(slots: &[u64], id: u64) -> Result<InputSlot, Unsupported> {
     ))
 }
 
-fn distinct<T, I>(
+struct Extremum {
+    column: u64,
+    procedure: Oid,
+    observe: Option<crate::physical_planner::TargetObserver>,
+}
+
+// The MIN index orders the value, not the correlation column. A missing
+// group exhausts the index. Prefer a parameterized lookup only when both
+// fields of the memo key estimate a single combination, so a miss is reused.
+fn ordered_minimum<C: PlanCatalog>(
+    catalog: &C,
+    candidate: Option<&query::RelationRef<'_>>,
+    source: &LogicalPlan<'_>,
+    keys: &Keys,
+) -> Result<Option<u64>, C::Error> {
+    let (Some(candidate), LogicalPlan::Scan { table, .. }, [(group, foreign), (subject, value)]) =
+        (candidate, source, keys.0.as_slice())
+    else {
+        return Ok(None);
+    };
+    if !catalog.index_scans_enabled()
+        || !catalog.memoize_enabled()
+        || catalog.estimated_groups(candidate, *group)? != Some(1.0)
+        || catalog.estimated_groups(candidate, *subject)? != Some(1.0)
+    {
+        return Ok(None);
+    }
+    let (Some(rows), Some(groups)) =
+        (catalog.analyzed_rows(table)?, catalog.estimated_groups(table, *foreign)?)
+    else {
+        return Ok(None);
+    };
+    // One tree descent and, for uniformly distributed values, one index
+    // entry per group on average before the first match.
+    let rows = f64::from(rows).max(1.0);
+    let visits = rows.log2() + f64::from(groups).max(1.0);
+    Ok((visits * catalog.random_page_cost().max(1.0) < rows).then_some(*value))
+}
+
+// Keep the parameterized probe for small candidate sets. A grouped build
+// cannot spill, so require a cardinality estimate for the correlation key.
+fn prefer_grouped_extremum<C: PlanCatalog>(
+    catalog: &C,
+    candidates: Option<f32>,
+    source: &LogicalPlan<'_>,
+    keys: &Keys,
+) -> Result<bool, C::Error> {
+    let (LogicalPlan::Scan { table, .. }, [(_, group), _]) = (source, keys.0.as_slice()) else {
+        return Ok(false);
+    };
+    if !catalog.eager_aggregate_enabled()
+        || !catalog.hash_aggregation_enabled()
+        || catalog.locks_rows()
+        || candidates.is_none_or(super::scan_cost::cheap_rescan)
+        || !catalog.can_reorder_scan(table)
+        || table.snapshot.is_some()
+        || table.index_hints.is_some()
+        || table.partitions.is_some()
+    {
+        return Ok(false);
+    }
+    let Some(groups) = catalog.estimated_groups(table, *group)? else {
+        return Ok(false);
+    };
+    // Include both transition states, key storage and the hash table resize.
+    let state = size_of::<sql_function::AggregateState>() + 2 * size_of::<values::ScalarValue>();
+    let slots = 4 * (size_of::<usize>() + 3 * size_of::<Vec<u8>>());
+    let per_group = 2 * state + 2 * size_of::<values::ScalarValue>() + slots;
+    let bytes = f64::from(groups) * per_group as f64 + catalog.single_key_build_bytes(groups as usize);
+    Ok(bytes <= catalog.work_mem_bytes().unwrap_or_default() as f64)
+}
+
+fn grouped<T, I>(
     inner: Input<T, I>,
     ids: impl Iterator<Item = u64>,
+    extremum: Option<Extremum>,
 ) -> Result<Inner<T, I>, Unsupported> {
     let mut layout = Vec::new();
     inner.append_columns(&mut layout)?;
@@ -196,10 +284,32 @@ fn distinct<T, I>(
         });
         expressions.push(AggregateExpr::GroupKey(i));
     }
+    let input_layout = RowLayout::new(layout).into();
+    if let Some(extremum) = extremum {
+        let field = slot(&inner.slots, extremum.column)?;
+        if let Some(observe) = extremum.observe {
+            observe(
+                &input_layout,
+                InputSlot(expressions.len()),
+                extremum.procedure,
+                crate::physical_planner::TargetOrigin::Aggregate {
+                    filter: None,
+                    star: false,
+                    order: Some(Vec::new()),
+                },
+            );
+        }
+        output.push(sql_types::ColumnDesc::new(Oid::INT4.sql_type(), true));
+        expressions.push(AggregateExpr::Extremum {
+            slot: field,
+            maximum: extremum.procedure == procedure::MAX_INT4,
+            phase: physical_plan::TransitionPhase::Serial,
+        });
+    }
     let root = Node::draft(OperatorKind::Aggregate {
         hashed: true,
         input: Box::new(outer_node(inner.source)),
-        input_layout: RowLayout::new(layout).into(),
+        input_layout,
         keys: group,
         sets: Vec::new(),
         expressions,
@@ -210,12 +320,18 @@ fn distinct<T, I>(
     })))
 }
 
+#[derive(Clone, Copy)]
+enum HashJoin {
+    Inner { build_left: bool },
+    PreserveRight,
+}
+
 fn hash<T, I>(
     outer: Node<T, I>,
     inner: Inner<T, I>,
     keys: Vec<(InputSlot, InputSlot)>,
     widths: (usize, usize),
-    build_left: bool,
+    kind: HashJoin,
 ) -> Result<Node<T, I>, Unsupported> {
     // Bucket hashes can collide. Recheck every equality on the compact
     // aggregate tuple, not the original heap offsets.
@@ -240,7 +356,7 @@ fn hash<T, I>(
         inner,
         method: JoinMethod::HashPairs {
             keys,
-            build_left,
+            build_left: matches!(kind, HashJoin::Inner { build_left: true }),
             widths,
         },
         condition: JoinCondition {
@@ -250,7 +366,7 @@ fn hash<T, I>(
             parent_width: 0,
             predicates: physical_expr::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
-            left_nulls: None,
+            left_nulls: matches!(kind, HashJoin::PreserveRight).then_some(widths.0),
         },
     }))
 }
@@ -260,7 +376,7 @@ fn on_keys(
     probes: &[(usize, ScalarProbe<'_>)],
     relation: RelationIndex,
     tested: RelationIndex,
-) -> Option<(Keys, bool)> {
+) -> Option<(Keys, Option<Oid>)> {
     let [Predicate::Truth(Expr::Call {
         function: query::Function::ArrayMember,
         operands,
@@ -285,10 +401,14 @@ fn on_keys(
     {
         return None;
     }
-    let (target, minimum) = match &probe.target.expression {
+    let (target, extremum) = match &probe.target.expression {
         Expr::Aggregate(agg)
             if relation == tested
-                && agg.function?.oid == sql_types::postgres::builtins::procedure::MIN_INT4
+                && probe.kind == query::SubqueryKind::Array
+                && matches!(&probe.input, LogicalPlan::Scan { table, .. } if table.sampling.is_none())
+                && matches!(agg.function?.oid, procedure::MIN_INT4 | procedure::MAX_INT4)
+                && agg.ordered_alias.is_none()
+                && !agg.distinct
                 && agg.filter.is_none()
                 && agg.order.is_empty()
                 && probe.predicates.len() == 1 =>
@@ -296,13 +416,13 @@ fn on_keys(
             let [e] = agg.arguments.as_slice() else {
                 return None;
             };
-            (e, true)
+            (e, Some(agg.function?.oid))
         }
-        e => (e, false),
+        e => (e, None),
     };
     Some((
         Keys::new(subject, target, &probe.predicates, relation, tested)?,
-        minimum,
+        extremum,
     ))
 }
 
@@ -390,6 +510,8 @@ fn existence(
 pub(super) fn restrict_right<C: PlanCatalog>(
     mut input: Input<C::Table, C::Index>,
     relation: RelationIndex,
+    candidates: Option<f32>,
+    candidate_table: Option<&query::RelationRef<'_>>,
     conditions: &mut Vec<Predicate>,
     probes: &mut Vec<(usize, ScalarProbe<'_>)>,
     catalog: &mut C,
@@ -428,28 +550,53 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         )?;
         parameters.extend(bindings.parameter_types());
         input.source = Inner::Query(Box::new(PhysicalPlan {
-            root: Node::draft(OperatorKind::SubqueryFilter {
-                outer: Box::new(outer),
-                inner: inner.source,
-                predicates: physical_expr::ExpressionGroup::predicates(predicates),
-                test,
-            }),
+            root: Node::subquery_filter(Box::new(outer), inner.source, predicates, test),
             output: RowLayout::new(columns),
         }));
         conditions.remove(index);
         return Ok((input, true));
     }
-    let Some((keys, minimum)) = on_keys(conditions, probes, relation, relation) else {
+    let Some((keys, extremum)) = on_keys(conditions, probes, relation, relation) else {
         return Ok((input, false));
     };
     let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
         return Err(Unsupported.into());
     };
+    let preaggregate = extremum.is_some()
+        && prefer_grouped_extremum(catalog, candidates, &probe.input, &keys)?;
+    // Check logical statistics before input() consumes the scan's binding.
+    let ordered = if preaggregate && extremum == Some(procedure::MIN_INT4) {
+        ordered_minimum(catalog, candidate_table, &probe.input, &keys)?
+    } else {
+        None
+    };
     let inner = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
+    let prefer_ordered = match (&inner.source, ordered) {
+        (Inner::Table(scan), Some(value)) =>
+            catalog.positive_key_index(scan, slot(&inner.slots, value)?.0)?.is_some(),
+        _ => false,
+    };
     let mut columns = Vec::new();
     input.append_columns(&mut columns)?;
-    let root = if minimum {
-        minimum_join(
+    let root = match extremum {
+        Some(procedure) if preaggregate && !prefer_ordered
+            && matches!(&inner.source, Inner::Table(table) if catalog.can_prefilter_scan(table)?) =>
+        {
+            // A positive membership test needs only TRUE. Missing groups,
+            // NULL keys and all-NULL extrema cannot pass either equality.
+            // One aggregate tuple per key preserves duplicate candidate rows.
+            let [(_, group), (_, value)] = keys.0.as_slice() else {
+                return Err(Unsupported.into());
+            };
+            let aggregate = Extremum {
+                column: *value,
+                procedure,
+                observe: catalog.target_observer(),
+            };
+            let unique = grouped(inner, std::iter::once(*group), Some(aggregate))?;
+            keys.join_unique(outer_node(input.source), &input.slots, unique)?
+        }
+        Some(_) => extremum_join(
             outer_node(input.source),
             &input.slots,
             inner,
@@ -458,9 +605,8 @@ pub(super) fn restrict_right<C: PlanCatalog>(
             probe.predicates,
             relation,
             catalog,
-        )?
-    } else {
-        keys.join(outer_node(input.source), &input.slots, inner)?
+        )?,
+        None => keys.join(outer_node(input.source), &input.slots, inner)?,
     };
     input.source = Inner::Query(Box::new(PhysicalPlan {
         root,
@@ -471,10 +617,10 @@ pub(super) fn restrict_right<C: PlanCatalog>(
 }
 
 pub(super) struct Split {
-    subject: u64,
-    correlated: u64,
+    first_key: u64,
+    second_key: u64,
     group: [u64; 2],
-    build_left: bool,
+    finish: HashJoin,
 }
 
 /// An inner join may test a column of A against C correlated only to B.
@@ -488,7 +634,7 @@ pub(super) fn split<C: PlanCatalog>(
     filters: &[Predicate],
     catalog: &C,
 ) -> Result<Option<Split>, C::Error> {
-    let Some((keys, false)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
+    let Some((keys, None)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
     else {
         return Ok(None);
     };
@@ -516,14 +662,168 @@ pub(super) fn split<C: PlanCatalog>(
     let matched = catalog.estimated_rows(left)?.unwrap_or(1000.) * selectivity * pairs / distinct;
     let build_left = matched < catalog.estimated_rows(right)?.unwrap_or(1000.);
     Ok(Some(Split {
-        subject: *subject,
-        correlated: *correlated,
+        first_key: *subject,
+        second_key: *correlated,
         group: [*x, *y],
-        build_left,
+        finish: HashJoin::Inner { build_left },
+    }))
+}
+
+/// The two equalities in a positive ON test can use either side as
+/// the subject. Normalize them to B = group[1], A = group[0].
+/// Stream B joined to the distinct pairs into a right join preserving A.
+/// Building A avoids retaining a potentially large expansion of B.
+pub(super) fn split_left<C: PlanCatalog>(
+    left: &query::RelationRef<'_>,
+    right: &query::RelationRef<'_>,
+    conditions: &[Predicate],
+    probes: &[(usize, ScalarProbe<'_>)],
+    catalog: &C,
+) -> Result<Option<Split>, C::Error> {
+    let [(_, ScalarProbe::Rows(probe))] = probes else {
+        return Ok(None);
+    };
+    let LogicalPlan::Scan {
+        table,
+        relation: RelationIndex(0),
+        lock: None,
+    } = &probe.input
+    else {
+        return Ok(None);
+    };
+    if probe.kind != query::SubqueryKind::Array
+        || probe.independent
+        || !matches!(probe.predicates.as_slice(), [Predicate::Compare {
+            operator, comparison_type: query::ComparisonType::Value, ..
+        }] if operator.is_immutable())
+        || !catalog.hash_aggregation_enabled()
+        || !catalog.join_methods().materialize
+        || catalog.locks_rows()
+        || catalog.join_search().is_none()
+        || [left, right, table].into_iter().any(|source| {
+            source.returning_image
+                || source.sampling.is_some()
+                || source.snapshot.is_some()
+                || source.index_hints.is_some()
+                || source.partitions.is_some()
+                || !catalog.can_reorder_scan(source)
+        })
+    {
+        return Ok(None);
+    }
+    // on_keys accepts only direct int4 columns and built-in equalities.
+    // An immutable cast or expression could still fail on an unmatched row.
+    let keys = |outer, tested| {
+        let (keys, None) = on_keys(
+            conditions,
+            probes,
+            RelationIndex(outer),
+            RelationIndex(tested),
+        )?
+        else {
+            return None;
+        };
+        let [correlation, subject] = keys.0.as_slice() else {
+            return None;
+        };
+        Some((*correlation, *subject))
+    };
+    let Some(((first_key, first), (second_key, second))) =
+        keys(1, 0).or_else(|| keys(0, 1).map(|(a, b)| (b, a)))
+    else {
+        return Ok(None);
+    };
+    let (Some(rows), Some(candidates), Some(pairs), Some(work_mem)) = (
+        catalog.analyzed_rows(left)?,
+        catalog.analyzed_rows(right)?,
+        catalog.analyzed_rows(table)?,
+        catalog.work_mem_bytes(),
+    ) else {
+        return Ok(None);
+    };
+    const MAX_CHECK_ROWS: f32 = 16_384.0;
+    let (rows, pairs) = (rows.ceil(), pairs.ceil());
+    if super::scan_cost::cheap_rescan(rows * candidates)
+        || rows > MAX_CHECK_ROWS
+        || pairs > MAX_CHECK_ROWS
+    {
+        return Ok(None);
+    }
+    // The right join keeps all slots of A, including hidden columns.
+    // An analyzed average cannot bound a variable-size value after UPDATE.
+    let Some(layout) = catalog.scan_layout(left) else {
+        return Ok(None);
+    };
+    let width = layout.len();
+    let mut payload = 0;
+    for column in layout {
+        let bytes = match column.sql_type.builtin() {
+            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::XID) => {
+                i64::from(column.sql_type.oid().len_bytes())
+            }
+            // Charge even a non-inline name and its shared allocation header.
+            Some(Oid::NAME) => i64::from(Oid::NAME.len_bytes()) + 2 * size_of::<usize>() as i64,
+            _ => return Ok(None),
+        };
+        payload += bytes;
+    }
+    // Budget one distinct pair per input row, regardless of duplicates.
+    if !super::scan_cost::fits_buffer(rows, payload, width, work_mem)
+        || !super::scan_cost::fits_buffer(pairs, 8, 2, work_mem)
+    {
+        return Ok(None);
+    }
+    let scalar = size_of::<values::ScalarValue>();
+    let state = size_of::<sql_function::AggregateState>() + 2 * scalar;
+    let slots = 4 * (size_of::<usize>() + 3 * size_of::<Vec<u8>>());
+    let materialized = 2 * size_of::<Vec<values::ScalarValue>>() + 2 * scalar;
+    let group_bytes = slots + 2 * state + 2 * scalar + materialized;
+    let grouped = f64::from(pairs) * group_bytes as f64;
+    let pair_hash = catalog.single_key_build_bytes(pairs as usize)
+        + f64::from(pairs) * (materialized + scalar) as f64;
+    let retained = catalog.single_key_build_bytes(rows as usize)
+        + f64::from(rows) * (width.saturating_sub(1) as f64 * scalar as f64 + payload as f64);
+    let limit = InnerReuse::buffer_limit(sql_function::DEFAULT_MEMORY_BUDGET_BYTES) as f64;
+    if grouped > limit || pair_hash + retained > limit {
+        return Ok(None);
+    }
+    Ok(Some(Split {
+        first_key,
+        second_key,
+        group: [second, first],
+        finish: HashJoin::PreserveRight,
     }))
 }
 
 impl Split {
+    /// Recheck each physical range before consuming the last handle.
+    /// References to one table can have different row policies via views.
+    pub(super) fn can_bind<C: PlanCatalog>(
+        &self,
+        catalog: &C,
+        left: &Node<C::Table, C::Index>,
+        right: &Inner<C::Table, C::Index>,
+        probes: &[(usize, ScalarProbe<'_>)],
+    ) -> Result<bool, C::Error> {
+        use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
+        if matches!(self.finish, HashJoin::Inner { .. }) {
+            return Ok(true);
+        }
+        let Node { kind: OperatorKind::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        }, .. } = left
+        else {
+            return Ok(false);
+        };
+        let (Inner::Table(candidate), [(_, ScalarProbe::Rows(probe))]) = (right, probes) else {
+            return Ok(false);
+        };
+        Ok(catalog.can_prefilter_scan(table)?
+            && catalog.can_prefilter_scan(candidate)?
+            && matches!(&probe.input, LogicalPlan::Scan { table, .. } if catalog.can_reorder_scan(table)))
+    }
+
     pub(super) fn join<T, I>(
         &self,
         left: Node<T, I>,
@@ -532,23 +832,39 @@ impl Split {
         b: &[u64],
         keys: Input<T, I>,
     ) -> Result<Node<T, I>, Unsupported> {
+        let (outer, outer_slots, inner, inner_slots) = match self.finish {
+            HashJoin::Inner { .. } => (left, a, right, b),
+            HashJoin::PreserveRight => {
+                let Node { kind: OperatorKind::Scan { table, .. }, .. } = left else {
+                    return Err(Unsupported);
+                };
+                (outer_node(right), b, Inner::Table(table), a)
+            }
+        };
         let first = hash(
-            left,
-            distinct(keys, self.group.into_iter())?,
-            vec![(slot(a, self.subject)?, InputSlot(1))],
-            (a.len(), 2),
-            false,
+            outer,
+            grouped(keys, self.group.into_iter(), None)?,
+            vec![(slot(outer_slots, self.first_key)?, InputSlot(1))],
+            (outer_slots.len(), 2),
+            HashJoin::Inner { build_left: false },
         )?;
-        let width = a.len() + 2;
+        let width = outer_slots.len() + 2;
         let joined = hash(
             first,
-            right,
-            vec![(InputSlot(a.len()), slot(b, self.correlated)?)],
-            (width, b.len()),
-            self.build_left,
+            inner,
+            vec![(
+                InputSlot(outer_slots.len()),
+                slot(inner_slots, self.second_key)?,
+            )],
+            (width, inner_slots.len()),
+            self.finish,
         )?;
-        let items = (0..a.len())
-            .chain(width..width + b.len())
+        let (left_start, right_start) = match self.finish {
+            HashJoin::Inner { .. } => (0, width),
+            HashJoin::PreserveRight => (width, 0),
+        };
+        let items = (left_start..left_start + a.len())
+            .chain(right_start..right_start + b.len())
             .map(|i| physical_plan::ProjectionItem::Forward(InputSlot(i)))
             .collect();
         Ok(Node::draft(OperatorKind::Projection {
@@ -561,7 +877,7 @@ impl Split {
 /// Evaluate the aggregate for a right-hand candidate, before null extension.
 /// The ordered path stops at the first qualifying non-null value. An empty
 /// scan yields SQL NULL, just as the ordinary aggregate does.
-fn minimum_join<C: PlanCatalog>(
+fn extremum_join<C: PlanCatalog>(
     outer: Node<C::Table, C::Index>,
     slots: &[u64],
     inner: Input<C::Table, C::Index>,
@@ -598,7 +914,9 @@ fn minimum_join<C: PlanCatalog>(
         )
         .map_err(|_| Unsupported)
     };
-    let index = if catalog.index_scans_enabled() {
+    let minimum = matches!(&target.expression, Expr::Aggregate(agg)
+        if agg.function.is_some_and(|proc| proc.oid == procedure::MIN_INT4));
+    let index = if minimum && catalog.index_scans_enabled() {
         catalog.positive_key_index(&table, field.0)?
     } else {
         None

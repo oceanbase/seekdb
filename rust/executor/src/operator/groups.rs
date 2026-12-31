@@ -58,9 +58,14 @@ pub(super) fn same_group(
     row: &[ScalarValue],
     keys: &[BoundSortKey<'_>],
 ) -> Result<bool, Error> {
-    for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
-        let slot = key.slot.0;
-        let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
+    for (value, bound) in previous.iter().zip(keys) {
+        let next = row.get(bound.key.slot.0).ok_or(Error::MissingInput)?;
+        if let Some(order) = bound.simple_order(value, next)? {
+            if !order.is_eq() { return Ok(false); }
+            continue;
+        }
+        let declaration = bound.declaration;
+        let next = next.view(declaration)?;
         if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
@@ -349,7 +354,7 @@ impl Group {
                     }
                     continue;
                 }
-                AggregateExpr::Extremum{slot,maximum}=>{
+                AggregateExpr::Extremum { slot, maximum, .. }=>{
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
                     if let State::Value(prev)=state {
@@ -463,7 +468,7 @@ impl Group {
                 }
                 AggregateExpr::Call(call) => {
                     if matches!(state, State::Empty) {
-                        *state = State::Call(call::Accumulator::new(call));
+                        *state = State::Call(call::Accumulator::default());
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
                     let eval = match eval.functions.batch_row {
@@ -617,7 +622,7 @@ impl Group {
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
                 let accumulator = match state {
-                    State::Empty => call::Accumulator::new(call),
+                    State::Empty => call::Accumulator::default(),
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };

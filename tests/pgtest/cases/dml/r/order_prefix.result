@@ -1,0 +1,264 @@
+QUERY PLAN
+Limit (actual rows=55.00 loops=1)
+  ->  Incremental Sort (actual rows=55.00 loops=1)
+        Sort Key: s.a, s.b
+        Presorted Key: s.a
+        Sort Method: heapsort  Memory: NkB
+        ->  Subquery Scan on s (actual rows=101.00 loops=1)
+              ->  Sort (actual rows=101.00 loops=1)
+                    Sort Key: prefix_runs.a
+                    Sort Method: heapsort  Memory: NkB
+                    ->  Seq Scan on prefix_runs (actual rows=1000.00 loops=1)
+a	b
+0	999
+0	1000
+1	901
+1	902
+1	903
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: s.a, s.b
+        ->  Subquery Scan on s
+              ->  Sort
+                    Sort Key: prefix_runs.a
+                    ->  Seq Scan on prefix_runs
+QUERY PLAN
+Limit
+  ->  Incremental Sort
+        Sort Key: s.x DESC NULLS LAST, s.y, s.z
+        Presorted Key: s.x DESC NULLS LAST, s.y
+        ->  Subquery Scan on s
+              ->  Sort
+                    Sort Key: prefix_data.a DESC NULLS LAST, prefix_data.b
+                    ->  Seq Scan on prefix_data
+x	y	z
+2	1	5
+2	4	9
+1	5	2
+1	5	2
+1	5	4
+a	b	c
+NULL	1	2
+1	NULL	1
+1	5	2
+1	5	2
+1	5	4
+2	4	9
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: prefix_data.a, prefix_data.b
+        ->  Seq Scan on prefix_data
+QUERY PLAN
+Sort
+  Sort Key: s.a DESC NULLS LAST, s.b
+  ->  Subquery Scan on s
+        ->  Sort
+              Sort Key: prefix_data.a
+              ->  Seq Scan on prefix_data
+QUERY PLAN
+Sort
+  Sort Key: s.a NULLS FIRST, s.b
+  ->  Subquery Scan on s
+        ->  Sort
+              Sort Key: prefix_data.a
+              ->  Seq Scan on prefix_data
+a	b	c
+NULL	1	2
+NULL	2	3
+1	5	2
+1	5	2
+1	5	4
+1	NULL	1
+2	1	5
+2	4	9
+QUERY PLAN
+Sort
+  Sort Key: (- s.a), s.b
+  ->  Result
+        ->  Subquery Scan on s
+              ->  Sort
+                    Sort Key: prefix_data.a
+                    ->  Seq Scan on prefix_data
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: s.a, s.b
+        ->  Subquery Scan on s
+              ->  Sort
+                    Sort Key: prefix_data.a
+                    ->  Seq Scan on prefix_data
+QUERY PLAN
+Limit
+  ->  Incremental Sort
+        Sort Key: a, sum(c), b
+        Presorted Key: a
+        ->  GroupAggregate
+              Group Key: a, b
+              ->  Sort
+                    Sort Key: a, b
+                    ->  Seq Scan on prefix_data
+b	a	sum
+NULL	1	1
+5	1	8
+1	2	5
+4	2	9
+QUERY PLAN
+Limit
+  ->  Sort
+        Sort Key: a DESC, sum(c), b
+        ->  GroupAggregate
+              Group Key: a, b
+              ->  Sort
+                    Sort Key: a, b
+                    ->  Seq Scan on prefix_data
+QUERY PLAN
+Sort
+  Sort Key: count(DISTINCT l.b) DESC, l.a
+  ->  GroupAggregate
+        Group Key: l.a
+        Filter: (count(*) > 1)
+        ->  Incremental Sort
+              Sort Key: l.a, l.b
+              Presorted Key: l.a
+              ->  Merge Join
+                    Merge Cond: (l.a = r.a)
+                    ->  Sort
+                          Sort Mode: If Needed
+                          Sort Key: l.a
+                          ->  Seq Scan on prefix_data l
+                    ->  Sort
+                          Sort Mode: If Needed
+                          Sort Key: r.a
+                          ->  Seq Scan on prefix_data r
+a	count	count	count
+2	2	2	4
+1	1	3	16
+a	count	count
+1	1	8
+2	1	2
+NULL	2	5
+QUERY PLAN
+Merge Append
+  Sort Key: ordered_parts.a, ordered_parts.b
+  ->  Incremental Sort
+        Sort Key: ordered_parts.a, ordered_parts.b
+        Presorted Key: ordered_parts.a
+        ->  Index Scan using part_left_a on part_left ordered_parts
+  ->  Index Only Scan using part_right_ab on part_right ordered_parts_1
+a	b
+2	3
+2	NULL
+3	4
+3	4
+3	8
+12	7
+13	2
+13	NULL
+QUERY PLAN
+Merge Append
+  Sort Key: part_left.a, part_left.b
+  ->  Incremental Sort
+        Sort Key: part_left.a, part_left.b
+        Presorted Key: part_left.a
+        ->  Index Scan using part_left_a on part_left
+  ->  Index Only Scan using part_right_ab on part_right
+a	b
+2	3
+2	NULL
+3	4
+3	4
+3	8
+12	7
+13	2
+13	NULL
+a	b
+2	3
+2	NULL
+3	4
+3	8
+12	7
+13	2
+13	NULL
+b	a
+3	2
+NULL	2
+4	3
+4	3
+8	3
+a	b
+13	NULL
+13	2
+12	7
+3	4
+3	4
+3	8
+2	NULL
+2	3
+a	b
+2	NULL
+12	7
+13	2
+13	NULL
+QUERY PLAN
+Merge Append
+  Sort Key: part_left.a, part_left.b
+  ->  Sort
+        Sort Key: part_left.a, part_left.b
+        ->  Index Scan using part_left_a on part_left
+  ->  Index Only Scan using part_right_ab on part_right
+QUERY PLAN
+Incremental Sort
+  Sort Key: k, v DESC
+  Presorted Key: k
+  ->  Index Scan using ties_k on ties
+k	v
+2	NULL
+2	3
+3	8
+3	4
+3	4
+NULL	4
+NULL	2
+k	v
+2	3
+2	NULL
+3	4
+3	8
+NULL	2
+NULL	4
+k	v
+2	3
+2	3
+2	NULL
+2	NULL
+3	4
+3	4
+3	4
+3	4
+3	8
+3	8
+NULL	2
+NULL	2
+NULL	4
+NULL	4
+v
+3
+NULL
+a	b
+1	1
+1	2
+b	a
+1	1
+2	1
+b	a
+1	1
+b
+1
+2
+n	a	b
+1	1	1
+2	1	1
+1	1	2
+2	1	2

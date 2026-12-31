@@ -210,12 +210,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
             },
         })
     } else {
-        Node::draft(OperatorKind::SubqueryFilter {
-            outer,
-            inner: rhs.source,
-            predicates: Default::default(),
-            test,
-        })
+        Node::subquery_filter(outer, rhs.source, Vec::new(), test)
     };
     input.source = Inner::Query(Box::new(PhysicalPlan {
         root,

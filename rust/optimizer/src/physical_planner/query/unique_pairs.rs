@@ -128,7 +128,10 @@ pub(super) fn candidate<C: PlanCatalog>(
 }
 
 enum Strategy<T, I> {
-    Partitioned(Vec<super::JoinPartition<T, I>>),
+    Partitioned {
+        leaves: Vec<super::JoinPartition<T, I>>,
+        random_page_cost: f64,
+    },
     Ordered {
         pairs: I,
         left: I,
@@ -207,7 +210,10 @@ pub(super) fn choose<C: PlanCatalog>(
         let mut columns = Vec::new();
         inner.append_columns(&mut columns)?;
         return Ok(Some(Path {
-            strategy: Strategy::Partitioned(leaves),
+            strategy: Strategy::Partitioned {
+                leaves,
+                random_page_cost: catalog.random_page_cost(),
+            },
             keys: [*x, y, *a, *b],
             memoize: false,
             pair_columns: [columns[a.0].clone(), columns[b.0].clone()],
@@ -462,9 +468,10 @@ impl<T, I> Path<T, I> {
             spec.input_order.push(i);
         }
         let (pairs, left, right, bitmap) = match self.strategy {
-            Strategy::Partitioned(leaves) => {
+            Strategy::Partitioned { leaves, random_page_cost } => {
                 return partitioned(
                     leaves,
+                    random_page_cost,
                     [x, y, a],
                     columns,
                     right_columns,
@@ -615,6 +622,7 @@ impl<T, I> Path<T, I> {
 /// lookup key before the left row until after the final merge.
 fn partitioned<T, I>(
     leaves: Vec<super::JoinPartition<T, I>>,
+    random_page_cost: f64,
     [x, y, a]: [InputSlot; 3],
     left: Vec<ColumnDesc>,
     right: Vec<ColumnDesc>,
@@ -631,7 +639,7 @@ fn partitioned<T, I>(
         // comparison sort, using the estimated size of this leaf.
         let rows = f64::from(leaf.rows).max(1.);
         let pages = (rows * (24. + 4. * layout.len() as f64) / 8192.).ceil();
-        let ordered = 4. * (1. + (rows * 16. / 8192.).ceil()) + 0.015 * rows;
+        let ordered = random_page_cost * (1. + (rows * 16. / 8192.).ceil()) + 0.015 * rows;
         let sorted = pages + rows * (0.01 + 0.005 * rows.log2());
         let keys = vec![key(InputSlot(0))];
         let input = if ordered <= sorted {

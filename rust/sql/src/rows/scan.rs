@@ -138,7 +138,9 @@ impl Access<'_> {
                 self.instance.backends.rows(&waiting, settings)
             }
             VirtualSource::System(SystemView::Settings) => {
-                crate::Session::settings_rows(config, settings, self.owner, |_, row| row.into())
+                self.with_scan_settings(settings, |current| {
+                    crate::Session::settings_rows(config, current, self.owner, |_, row| row.into())
+                })
             }
             VirtualSource::System(SystemView::FileSettings) => crate::system_view::file_settings(config)?,
             _ => {
@@ -162,8 +164,20 @@ impl Access<'_> {
         Ok(rows)
     }
 
+    // The data snapshot may have been refreshed inside a SQL wrapper.
+    // Read the current statement's settings without replacing its identity.
+    fn with_scan_settings<T>(&self, active: &variables::SessionSettings,
+        read: impl FnOnce(&variables::SessionSettings) -> T,
+    ) -> T {
+        let pending = self.statement_settings.map(|frame| frame.borrow());
+        let settings = pending.as_deref().and_then(Option::as_deref)
+            .filter(|settings| settings.current_role() == active.current_role())
+            .unwrap_or(active);
+        read(settings)
+    }
+
     fn open_base(
-        &self, version: &BindingId, slots: Option<&[usize]>, payload: Option<&[usize]>,
+        &self, version: &BindingId, slots: Option<&[usize]>, payload: Option<&[usize]>, bounds: ScanBounds,
     ) -> error::Result<BaseRead> {
         if let Some(slot) = version.common_slot() {
             let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
@@ -191,8 +205,12 @@ impl Access<'_> {
         // Sorted system slots follow all stored columns. The physical key
         // travels separately even when no user values are selected.
         let slots = payload.or(slots).filter(|_| !table.has_row_security()).map(|s| &s[..s.partition_point(|&i| i < layout.len())]);
+        let (start, count) = match bounds {
+            ScanBounds::Leaves { start, end } => (start, end - start),
+            _ => (0, usize::MAX),
+        };
         let reads = self.binding(version)?
-            .leaves()
+            .leaves().skip(start).take(count)
             .map(|(i, leaf)| {
                 let mut projection = match slots {
                     Some(slots) => leaf.codec().projection(&leaf.leaf_slots(slots)?)?,
@@ -328,7 +346,14 @@ impl storage_row::RowRead for Resumable {
             // being written. Keep them bounded even when a later row is
             // much larger than the first few pages.
             const PAGE_BYTES: usize = 256 * 1024;
-            let mut ahead = PAGE_BYTES.saturating_sub(first.0.capacity().saturating_add(first.1.len()));
+            // A small compressed record can expand to a full column buffer.
+            // Under pressure keep only the restart key and fetch on demand.
+            let prefetch = reserved.remaining_bytes() >= 4 * PAGE_BYTES;
+            let mut ahead = if prefetch {
+                PAGE_BYTES.saturating_sub(first.0.capacity().saturating_add(first.1.len()))
+            } else {
+                0
+            };
             while ahead != 0 {
                 let Some(row) = scan.next() else { break };
                 // If the next record fails or does not fit, retry it on demand
@@ -353,7 +378,7 @@ impl storage_row::RowRead for Resumable {
             let consumed = buffer.len() + 1;
             let used = PAGE_BYTES - ahead;
             let estimate = PAGE_BYTES * consumed / used.max(1);
-            width = (width * 4).min(64).min(estimate.max(1));
+            width = if prefetch { (width * 4).min(64).min(estimate.max(1)) } else { 1 };
             page = buffer.into_iter();
             charge = Some(reserved);
             Some(Ok(first))
@@ -417,6 +442,32 @@ fn clustered_range<T>(
         lower: Included(&lower), upper: upper.as_deref().map_or(Unbounded, Excluded),
         reverse: false, limit: usize::MAX,
     })
+}
+
+// The partial tuple path uses a single ascending signed key. An open
+// upper end would also visit NULLs, sorted after the largest integer.
+fn partial_tuple_rows<R: storage_row::RowRead>(
+    read: &R, target: &row_store::IndexTarget, key: &physical_plan::TupleSearch,
+) -> error::Result<R::Rows> {
+    use sql_types::postgres::Comparison;
+    // An unbounded covering walk must include even NULL keys.
+    if key.bound.is_empty() {
+        return Ok(row_store::tuple_range(read, target, None, None)?);
+    }
+    if matches!(key.heap, Some(physical_plan::HeapFetch::BoundedRange)) {
+        let [lower, upper] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+        return Ok(row_store::tuple_range(read, target,
+            Some(std::slice::from_ref(lower)), Some(std::slice::from_ref(upper)))?);
+    }
+    let bound = Some(key.bound.as_slice());
+    let maximum = [ScalarValue::bigint(i64::MAX)];
+    let (lower, upper) = match key.comparison {
+        Comparison::Eq => (bound, bound),
+        Comparison::Le => (None, bound),
+        Comparison::Ge => (bound, Some(maximum.as_slice())),
+        _ => return Err(sql_error::invalid_row()),
+    };
+    Ok(row_store::tuple_range(read, target, lower, upper)?)
 }
 
 fn locator_cursor<R: storage_row::RowRead>(
@@ -483,6 +534,11 @@ fn index_interval<R: storage_row::RowRead>(
         }
         IndexEncoding::Signed if key.bound.is_empty() =>
             row_store::tuple_range(index, leaf.index_target(id)?, None, None)?,
+        IndexEncoding::Tuple if !key.bitmap && matches!(key.heap, Some(
+            physical_plan::HeapFetch::Condition(_) | physical_plan::HeapFetch::BoundedRange
+            | physical_plan::HeapFetch::CoveredPrefix
+        )) && leaf.index_target(id)?.predicate.is_some() =>
+            partial_tuple_rows(index, leaf.index_target(id)?, key)?,
         IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
             row_store::tuple_before(index, leaf.index_target(id)?, &key.bound)?,
         IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
@@ -648,6 +704,27 @@ fn bitmap_paths(
     Ok(bitmap)
 }
 
+// Hold the snapshot across pulls. Advancing a candidate
+// opens one heap point and lets the caller check cancellation before the next.
+fn resume_locators(
+    table: Relation, index: usize, extended: Option<RowLayout>, heap: Resumable,
+    mut next: impl FnMut(&row_store::RowCodec) -> Option<Result<row_store::RowKey, row_store::Error>> + Send + 'static,
+) -> executor::ScanRows<error::Error> {
+    let candidates = std::iter::from_fn(move || {
+        let leaf = &table.leaves()[index];
+        next(leaf.codec()).map(|key| {
+            let key = key?;
+            let read = heap.open()?;
+            let mut cursor = scan(&table, leaf, &read, ScanBounds::Encoded(key.as_ref()))?;
+            let Some((data, writer)) = cursor.advance_with_writer()? else { return Ok(None) };
+            let row = ScanRow { data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)) };
+            let layout = extended.as_ref().unwrap_or_else(|| table.codec().layout());
+            Ok(Some(row.into_row_values(layout).map_err(physical_expr::Error::from)?))
+        })
+    });
+    executor::ScanRows::Candidates(Box::new(candidates))
+}
+
 impl executor::ResumableReader for Access<'_> {
     fn resume_bitmap(
         &self, memory: &executor::MemoryBudget, base: &BaseRead,
@@ -716,6 +793,21 @@ impl executor::ResumableReader for Access<'_> {
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
         let (index, read) = &reads[0];
+        if let (Some((first, last)), IndexSearch::SignedRange { lower, upper }) = (partition, key) {
+            // The worker owns index keys, not heap locators. NULL index
+            // entries do not satisfy a strict signed comparison.
+            let (lower, upper) = (first.max(*lower), last.min(*upper));
+            if lower > upper { return Ok(ScanRows::Visible(Box::new(std::iter::empty()))); }
+            let Probe::Secondary(index_read, IndexEncoding::Signed, id, _) = probe else {
+                return Err(sql_error::invalid_row());
+            };
+            let source = Resumable::new(memory, self, index_read, leaf.index_target(*id)?.tablet);
+            let mut locators = row_store::signed_range(&source, lower, upper)?.signed();
+            let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
+            return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                locators.next().map(|id| id.map(|id| row_store::RowKey::from_slice(&row_store::key(id))))
+            }));
+        }
         if let Some((first,last)) = partition {
             if extended.is_some() || !matches!(key, IndexSearch::Tuple(search)
                 if search.bound.is_empty() && !search.bitmap && search.heap.is_none()) {
@@ -859,28 +951,16 @@ impl executor::ResumableReader for Access<'_> {
         // Append and suspended cursors may stop after a single match. Page
         // the index on the same snapshot and fetch heap rows only on demand.
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
-        let mut keys = match probe {
-            Probe::Clustered => return Err(sql_error::invalid_row()),
-            Probe::PackedCatalog(encoding) => locator_cursor(&heap, *encoding, Default::default(), key)?,
-            Probe::Secondary(read, encoding, id, format) => {
+        let mut keys = match (probe, key) {
+            (Probe::Clustered, _) => return Err(sql_error::invalid_row()),
+            (Probe::PackedCatalog(encoding), _) => locator_cursor(&heap, *encoding, Default::default(), key)?,
+            (Probe::Secondary(read, encoding, id, format), _) => {
                 let index = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
                 locator_cursor(&index, *encoding, format.clone(), key)?
             }
         };
-        let (table, index, extended) = (table.clone(), *index, extended.clone());
-        let candidates = std::iter::from_fn(move || {
-            let leaf = &table.leaves()[index];
-            keys.next_locator(leaf.codec()).map(|key| {
-                let key = key?;
-                let read = heap.open()?;
-                let mut cursor = scan(&table, leaf, &read, ScanBounds::Encoded(key.as_ref()))?;
-                let Some((data, writer)) = cursor.advance_with_writer()? else { return Ok(None) };
-                let row = ScanRow { data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)) };
-                let layout = extended.as_ref().unwrap_or_else(|| table.codec().layout());
-                Ok(Some(row.into_row_values(layout).map_err(physical_expr::Error::from)?))
-            })
-        });
-        Ok(ScanRows::Candidates(Box::new(candidates)))
+        Ok(resume_locators(table.clone(), *index, extended.clone(), heap,
+            move |codec| keys.next_locator(codec)))
     }
 
     fn resume_scan(
@@ -888,7 +968,7 @@ impl executor::ResumableReader for Access<'_> {
         slots: Option<&[usize]>, payload: Option<&[usize]>, bounds: ScanBounds<'_>,
         owner: Option<executor::ScanOwner>,
     ) -> error::Result<executor::OwnedScan<error::Error>> {
-        let base = self.open_base(version, slots, payload)?;
+        let base = self.open_base(version, slots, payload, bounds)?;
         match base {
             BaseRead::Virtual { source, oid, .. } if matches!(bounds, ScanBounds::Full) =>
                 Ok(Box::new(self.virtual_rows(source, oid)?.into_iter().map(Ok))),
@@ -896,13 +976,32 @@ impl executor::ResumableReader for Access<'_> {
                 Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone())))),
             BaseRead::Virtual { .. } | BaseRead::Transition { .. } => Err(sql_error::unsupported()),
             BaseRead::Stored { table, reads, extended } => {
+                // Parallel heap splits are relative to the first visible
+                // locator on this snapshot. Keep both tails unbounded even
+                // if statistics are stale or the last split saturates.
+                let bounds = match (bounds, reads.as_slice()) {
+                    (ScanBounds::PrimaryRange { first, last }, [(_, read)]) if super::has_heap_locator(&table) => {
+                        let mut rows = read.scan(engine::ScanRange {
+                            lower: Unbounded, upper: Unbounded, reverse: false, limit: 1,
+                        })?;
+                        let Some((key, _)) = rows.next().transpose()? else {
+                            return Ok(Box::new(std::iter::empty()));
+                        };
+                        let offset = row_store::LocatorBitmap::locator(&key)?.saturating_sub(1).max(0);
+                        let first = if first == i64::MIN { first } else { first.saturating_add(offset) };
+                        let last = if last == i64::MAX { last } else { last.saturating_add(offset).min(i64::MAX - 1) };
+                        if first > last { return Ok(Box::new(std::iter::empty())); }
+                        ScanBounds::PrimaryRange { first, last }
+                    }
+                    _ => bounds,
+                };
                 let streams = reads.into_iter().map(|(index, read)| {
                     let table = table.clone();
                     let extended = extended.clone();
                     let leaf = &table.leaves()[index];
                     let read = Resumable::new(memory, self, &read, leaf.leaf()?.base.tablet);
                     let (first, last) = match bounds {
-                        ScanBounds::Full => (None, None),
+                        ScanBounds::Full | ScanBounds::Leaves { .. } => (None, None),
                         ScanBounds::PrimaryKey(key) => {
                             let key = row_store::key(key).to_vec();
                             (Some(key.clone()), Some(key))
@@ -922,8 +1021,14 @@ impl executor::ResumableReader for Access<'_> {
                         limit: usize::MAX,
                     })
                 }).collect::<error::Result<Vec<_>>>()?;
-                if let Some(owner) = owner.filter(|_| streams.len() > 1) {
-                    let leaves = LeafCounts::new(owner, streams.len());
+                if let Some(owner) = owner {
+                    let (total, end) = match bounds {
+                        ScanBounds::Leaves { end, .. } => (self.binding(version)?.leaves().count(), end),
+                        _ => (streams.len(), streams.len()),
+                    };
+                    if total <= 1 { return Ok(Box::new(streams.into_iter().flatten())); }
+                    let mut leaves = LeafCounts::new(owner, total);
+                    leaves.end = end;
                     return Ok(Box::new(MeasuredStreams { streams: streams.into_iter(), leaves }));
                 }
                 Ok(Box::new(streams.into_iter().flatten()))
@@ -939,7 +1044,7 @@ pub(super) fn scan<'a>(
     selection: ScanBounds,
 ) -> error::Result<LeafCursor<'a>> {
     let (first, last) = match selection {
-        ScanBounds::Full => (None, None),
+        ScanBounds::Full | ScanBounds::Leaves { .. } => (None, None),
         ScanBounds::Point(values) => {
             let key = table.codec().encode_primary(values)?;
             return scan(parent, table, read, ScanBounds::Encoded(&key));
@@ -961,15 +1066,16 @@ pub(super) fn scan<'a>(
 struct LeafCounts {
     owner: executor::ScanOwner,
     samples: Vec<executor::ProbeStats>,
+    end: usize,
 }
 
 impl LeafCounts {
     fn new(owner: executor::ScanOwner, count: usize) -> Self {
-        Self { owner, samples: vec![executor::ProbeStats::default(); count] }
+        Self { owner, samples: vec![executor::ProbeStats::default(); count], end: count }
     }
 
     fn advance(&mut self, remaining: usize, returned: bool) {
-        let index = self.samples.len() - remaining;
+        let index = self.end - remaining;
         let leaf = &mut self.samples[index];
         leaf.loops = 1;
         leaf.rows += u64::from(returned);
@@ -1012,6 +1118,36 @@ pub(crate) enum QueryCursor<'a> {
     Measured(Box<MeasuredCursor<'a>>),
     Virtual { layout: &'a RowLayout, rows: std::vec::IntoIter<Vec<ScalarValue>> },
     Catalog(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
+}
+
+impl<'a> QueryCursor<'a> {
+    fn base(
+        table: &'a Relation,
+        reads: &'a [(usize, TabletRead)],
+        selection: ScanBounds,
+        extended: Option<&'a RowLayout>,
+        owner: Option<executor::ScanOwner>,
+    ) -> error::Result<Self> {
+        // Slice before opening any cursor. Measurements retain the original
+        // ordinal of each leaf even when different probes skip a prefix.
+        let count = reads.len();
+        let (start, end) = match selection {
+            ScanBounds::Leaves { start, end } => (start, end),
+            _ => (0, count),
+        };
+        let inputs = reads.get(start..end).ok_or_else(sql_error::invalid_row)?;
+        let cursors = inputs.iter()
+            .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
+            .collect::<error::Result<Vec<_>>>()?;
+        let cursor = StoredCursor { cursors: cursors.into_iter(), extended };
+        if let Some(owner) = owner.filter(|_| count > 1) {
+            let mut leaves = LeafCounts::new(owner, count);
+            leaves.end = end;
+            Ok(Self::Measured(Box::new(MeasuredCursor { cursor, leaves })))
+        } else {
+            Ok(Self::Stored(cursor))
+        }
+    }
 }
 
 /// A scan can expose the physical leaf identity without extending the
@@ -1231,7 +1367,7 @@ impl ScanReader for Access<'_> {
     }
 
     fn prepare(&self, table: &BindingId) -> error::Result<BaseRead> {
-        self.open_base(table, None, None)
+        self.open_base(table, None, None, ScanBounds::Full)
     }
 
     fn validate(&self, table: &BindingId) -> error::Result<()> {
@@ -1256,7 +1392,7 @@ impl ScanReader for Access<'_> {
         table: &BindingId,
         slots: &[usize],
     ) -> error::Result<BaseRead> {
-        self.open_base(table, Some(slots), None)
+        self.open_base(table, Some(slots), None, ScanBounds::Full)
     }
 
     fn scan<'a>(
@@ -1265,14 +1401,9 @@ impl ScanReader for Access<'_> {
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, extended } => {
-                let cursors = reads.iter()
-                    .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
-                    .collect::<error::Result<Vec<_>>>()?;
-                Ok(QueryCursor::Stored(StoredCursor {
-                    cursors: cursors.into_iter(), extended: extended.as_ref(),
-                }))
-            }
+            BaseRead::Stored { table, reads, extended } => QueryCursor::base(
+                table, reads, selection, extended.as_ref(), None,
+            ),
             BaseRead::Virtual { layout, source, oid, replay } if matches!(selection, ScanBounds::Full) =>
                 replay.open(layout, *source, || self.virtual_rows(*source, *oid)),
             BaseRead::Transition { layout, rows } if matches!(selection, ScanBounds::Full) =>
@@ -1284,12 +1415,11 @@ impl ScanReader for Access<'_> {
     fn measured_scan<'a>(
         &'a self, table: &'a BaseRead, selection: ScanBounds, owner: executor::ScanOwner,
     ) -> error::Result<QueryCursor<'a>> {
-        match self.scan(table, selection)? {
-            QueryCursor::Stored(cursor) if cursor.cursors.len() > 1 => {
-                let leaves = LeafCounts::new(owner, cursor.cursors.len());
-                Ok(QueryCursor::Measured(Box::new(MeasuredCursor { cursor, leaves })))
-            }
-            cursor => Ok(cursor),
+        match table {
+            BaseRead::Stored { table, reads, extended } => QueryCursor::base(
+                table, reads, selection, extended.as_ref(), Some(owner),
+            ),
+            _ => self.scan(table, selection),
         }
     }
 }
@@ -1375,15 +1505,16 @@ impl PartitionedReader for Access<'_> {
         let path = self.path;
         let snapshot = self.snapshot.clone();
         let bindings = self.bindings.borrow().clone();
-        // Range, partition and single-copy workers share the pinned read
-        // view and bindings. Session-only services stay on the leader.
+        // Workers share the immutable settings for this statement's scans.
+        // Mutable session state stays on the leader.
+        let settings = self.settings;
         let memory = self.memory;
         Some(move || Access {
             memory,
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,
-            common: &[], transition_tables: &[], settings: None, owner: None,
+            common: &[], transition_tables: &[], settings, owner: None,
             statement: None, reads: None,
         })
     }

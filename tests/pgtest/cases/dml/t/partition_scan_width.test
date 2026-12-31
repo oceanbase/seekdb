@@ -1,0 +1,25 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE widths(k smallint, label varchar) PARTITION BY LIST (k);
+CREATE TABLE widths_min PARTITION OF widths FOR VALUES IN (-32768);
+CREATE TABLE widths_max PARTITION OF widths FOR VALUES IN (32767);
+CREATE TABLE widths_rest PARTITION OF widths DEFAULT;
+INSERT INTO widths VALUES (-32768,'min'), (32767,'max'), (0,'zero'), (NULL,'null');
+EXPLAIN (COSTS OFF) SELECT * FROM widths WHERE k = 32767::bigint;
+EXPLAIN (COSTS OFF) SELECT * FROM widths WHERE (-32768)::int = k;
+EXPLAIN (COSTS OFF) SELECT * FROM widths WHERE k = 32768::bigint;
+EXPLAIN (COSTS OFF) SELECT * FROM widths WHERE -32769::bigint = k;
+SELECT label FROM widths WHERE k = (-32768)::bigint OR k = 32768::bigint;
+SELECT label FROM widths WHERE k < 32768::bigint ORDER BY label;
+EXPLAIN (COSTS OFF) SELECT * FROM widths WHERE k = 0::numeric;
+CREATE TABLE labels(k int, label varchar COLLATE "C") PARTITION BY RANGE(k);
+CREATE TABLE labels_min PARTITION OF labels FOR VALUES FROM (MINVALUE) TO (1);
+CREATE TABLE labels_text (label varchar COLLATE "C", k int) PARTITION BY LIST(label);
+CREATE TABLE labels_a PARTITION OF labels_text FOR VALUES IN ('a');
+CREATE TABLE labels_rest PARTITION OF labels_text DEFAULT;
+ALTER TABLE labels ATTACH PARTITION labels_text FOR VALUES FROM (1) TO (MAXVALUE);
+INSERT INTO labels VALUES (0,'a'), (1,'a'), (1,'b'), (2,null);
+EXPLAIN (COSTS OFF) SELECT * FROM labels WHERE k = 1::bigint AND label = 'a';
+EXPLAIN (COSTS OFF) SELECT * FROM labels WHERE k = 1::bigint AND label COLLATE "POSIX" = 'a' COLLATE "POSIX";
+SELECT k, label FROM labels WHERE k = 0::bigint OR label = 'a' ORDER BY k;
+ROLLBACK;

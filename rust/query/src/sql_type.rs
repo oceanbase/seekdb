@@ -46,6 +46,7 @@ impl Expr {
         let source = self.sql_type().map(|ty| ty.base_type().oid());
         source == Some(target)
             || (target == Oid::ANYARRAY && source.is_some_and(|ty| ty.category() == "A"))
+            || (target == Oid::ANY_RANGE && source == Some(Oid::INT4_RANGE))
             || matches!(self, Expr::Null)
             || self.comparison_relabel(source, target)
             || (matches!(self, Expr::Literal(literal) if literal.form == LiteralForm::Text)

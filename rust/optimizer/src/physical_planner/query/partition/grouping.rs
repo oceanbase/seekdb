@@ -17,7 +17,7 @@
 use physical_plan::OperatorKind;
 mod workers;
 use super::*;
-use physical_plan::{Projection, SortKey};
+use physical_plan::{Projection, SortKey, TransitionPhase};
 use crate::LogicalPlan;
 use query::{Expr, Predicate};
 use physical_expr::PhysicalExpr;
@@ -129,7 +129,7 @@ impl Request {
     pub(in super::super) fn apply<C: PlanCatalog>(
         mut self,
         mut root: &mut Node<C::Table, C::Index>,
-        catalog: &C,
+        catalog: &mut C,
     ) -> Result<(), C::Error> {
         while let Node { kind: OperatorKind::Projection {
             input,
@@ -184,7 +184,7 @@ impl Request {
     fn rewrite<C: PlanCatalog>(
         self,
         mut root: &mut Node<C::Table, C::Index>,
-        catalog: &C,
+        catalog: &mut C,
     ) -> Result<(), C::Error> {
         let mut outer_sort = false;
         loop {
@@ -282,11 +282,13 @@ impl Request {
             }
             if let Node { kind: OperatorKind::Aggregate {
                 input,
+                input_layout,
                 hashed: use_hash,
                 ..
             }, .. } = n
             {
                 *use_hash = self.impossible && hashed;
+                catalog.observe_empty_group(input_layout, input);
                 **input = Node::draft(OperatorKind::Values { rows: vec![] });
             }
             return Ok(());
@@ -497,12 +499,17 @@ fn phases(exprs: &[Agg], layout: &RowLayout, keys: &[SortKey]) -> Option<Phases>
                 local.push(expr.clone());
                 combine.push(Agg::GroupKey(output));
             }
-            Agg::Extremum { slot, maximum } => {
+            Agg::Extremum { slot, maximum, phase: TransitionPhase::Serial } => {
                 fields.push(layout.column(slot.0)?.clone());
-                local.push(expr.clone());
+                local.push(Agg::Extremum {
+                    slot: *slot,
+                    maximum: *maximum,
+                    phase: TransitionPhase::Partial,
+                });
                 combine.push(Agg::Extremum {
                     slot: output,
                     maximum: *maximum,
+                    phase: TransitionPhase::Combine,
                 });
             }
             _ => return None,

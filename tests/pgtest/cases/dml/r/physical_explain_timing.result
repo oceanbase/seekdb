@@ -1,18 +1,21 @@
 QUERY PLAN
 WindowAgg (actual time=START..END rows=10.00 loops=1)
   Window: w1 AS ()
+  Storage: Memory  Maximum Storage: NkB
   ->  Function Scan on generate_series a (actual time=START..END rows=10.00 loops=1)
 Planning Time: TIME ms
 Execution Time: TIME ms
 QUERY PLAN
 WindowAgg (actual time=START..END rows=2500.00 loops=1)
   Window: w1 AS ()
+  Storage: Disk  Maximum Storage: NkB
   ->  Function Scan on generate_series a (actual time=START..END rows=2500.00 loops=1)
 Planning Time: TIME ms
 Execution Time: TIME ms
 QUERY PLAN
 WindowAgg (actual time=START..END rows=2500.00 loops=1)
   Window: w1 AS (PARTITION BY (n < 3))
+  Storage: Disk  Maximum Storage: NkB
   ->  Sort (actual time=START..END rows=2500.00 loops=1)
         Sort Key: (n < 3)
         Sort Method: heapsort  Memory: 310kB

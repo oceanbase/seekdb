@@ -15,8 +15,54 @@
 use super::{
     details::Detail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
 };
+use super::super::BufferReads;
+use parser::query::PgExplainOptions;
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
+
+impl Runtime {
+    fn json(self, plan: &mut Value, modification: bool) {
+        match self.per_loop() {
+            Runtime::Measured {
+                rows,
+                loops,
+                removed,
+                timing,
+            } => {
+                if let Some([startup, total]) = timing {
+                    plan["Actual Startup Time"] = json!(startup);
+                    plan["Actual Total Time"] = json!(total);
+                }
+                plan["Actual Rows"] =
+                    if modification && rows.fract() == 0.0 {
+                        json!(rows as u64)
+                    } else {
+                        json!(rows)
+                    };
+                plan["Actual Loops"] = json!(loops);
+                if let Some(n) = removed {
+                    plan["Rows Removed by Filter"] = json!(n);
+                }
+            }
+            Runtime::NeverExecuted => {
+                plan["Actual Rows"] = json!(0);
+                plan["Actual Loops"] = json!(0);
+            }
+            Runtime::NotRequested | Runtime::Unavailable => {}
+        }
+    }
+}
+
+impl super::SortRun {
+    fn json(&self, plan: &mut Value) {
+        plan["Sort Method"] = json!(self.method);
+        plan["Sort Space Used"] = json!(self.space_kb);
+        plan["Sort Space Type"] = json!("Memory");
+        if self.spilled {
+            plan["Spilled"] = json!(true);
+        }
+    }
+}
 
 impl Step {
     fn label(&self) -> &'static str {
@@ -26,6 +72,7 @@ impl Step {
             | Operator::Membership { .. }
             | Operator::ReplacedAggregate(_)
             | Operator::Gate(_)
+            | Operator::EmptyAggregate
             | Operator::EmptyScan(_)
             | Operator::EmptyJoin(_) => "Result",
             Operator::Window { .. } => "WindowAgg",
@@ -81,7 +128,7 @@ impl Step {
                 ..
             } => "Merge Join",
             Operator::Join {
-                algorithm: Algorithm::Hash(_),
+                algorithm: Algorithm::Hash(_) | Algorithm::ParallelHash(_),
                 ..
             } => "Hash Join",
             Operator::Join {
@@ -91,7 +138,7 @@ impl Step {
             Operator::Probe { kind, .. } => kind,
             Operator::Memoize { .. } => "Memoize",
             Operator::Materialize => "Materialize",
-            Operator::Hash => "Hash",
+            Operator::Hash | Operator::ParallelHash => "Hash",
         }
     }
 }
@@ -129,7 +176,28 @@ impl Role {
 }
 
 impl Plan {
-    pub(in crate::session) fn text(&self) -> Vec<String> {
+    // A statement includes its inputs. A nested write can also report
+    // the block count of its own action.
+    fn buffer_reads(
+        &self, options: PgExplainOptions, statement: Option<BufferReads>, index: usize,
+    ) -> Option<BufferReads> {
+        if !options.buffers || !options.analyze {
+            return None;
+        }
+        if index + 1 == self.steps.len() && statement.is_some() {
+            return statement;
+        }
+        match &self.steps[index].op {
+            Operator::Modification(action) => action.reads,
+            _ => None,
+        }
+    }
+
+    pub(in crate::session) fn text_with_costs(
+        &self,
+        options: PgExplainOptions,
+        reads: Option<BufferReads>,
+    ) -> Vec<String> {
         let mut todo = vec![(Id(self.steps.len() - 1), 0usize, &Role::Outer)];
         let mut lines = Vec::new();
         while let Some((id, mut indent, role)) = todo.pop() {
@@ -177,8 +245,8 @@ impl Plan {
                         line.push_str(&quote(schema.clone()));
                         line.push('.');
                     }
-                    line.push_str(&quote(name.clone()));
-                    if alias != name {
+                    line.push_str(&quote(name.as_ref().unwrap_or(alias).clone()));
+                    if name.as_ref().is_some_and(|name| alias != name) {
                         line.push(' ');
                         line.push_str(&quote(alias.clone()));
                     }
@@ -231,6 +299,7 @@ impl Plan {
                     let method = match algorithm {
                         Algorithm::Merge(_) => "Merge",
                         Algorithm::Hash(_) => "Hash",
+                        Algorithm::ParallelHash(_) => "Parallel Hash",
                         Algorithm::NestedLoop { .. } => "Nested Loop",
                     };
                     line.push_str(&format!("{method} {kind} Join"))
@@ -251,7 +320,14 @@ impl Plan {
                     });
                 }
                 Operator::Append { parallel: true } => line.push_str("Parallel Append"),
+                Operator::ParallelHash => line.push_str("Parallel Hash"),
                 _ => line.push_str(step.label()),
+            }
+            if let Some(estimate) = step.estimate.filter(|_| options.costs) {
+                line.push_str(&format!(
+                    "  (cost={:.2}..{:.2} rows={} width={})",
+                    estimate.startup, estimate.total, estimate.rows, estimate.width
+                ));
             }
             let mut rejected = None;
             match step.runtime.per_loop() {
@@ -299,6 +375,7 @@ impl Plan {
                         "Hits: {}  Misses: {}  Overflows: {}",
                         c.hits, c.misses, c.overflows
                     ),
+                    Storage(medium, kb) => format!("Storage: {medium}  Maximum Storage: {kb}kB"),
                     Runs(sorted, ordered) => {
                         format!("Sort Runs: {sorted}  Presorted Runs: {ordered}")
                     }
@@ -358,6 +435,9 @@ impl Plan {
             if let Some(n) = rejected {
                 lines.push(format!("{detail}Rows Removed by Filter: {n:.0}"));
             }
+            if let Some(reads) = self.buffer_reads(options, reads, id.0) {
+                reads.text(&detail, |line| lines.push(line));
+            }
             todo.extend(
                 step.children
                     .iter()
@@ -368,11 +448,14 @@ impl Plan {
         lines
     }
 
-    pub(in crate::session) fn json(&self) -> Value {
+    pub(in crate::session) fn json_with_costs(&self, options: PgExplainOptions, reads: Option<BufferReads>) -> Value {
         let steps = &self.steps;
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             let mut plan = json!({});
+            if let Some(reads) = self.buffer_reads(options, reads, index) {
+                reads.json(&mut plan);
+            }
             step.details(|field| {
                 use Detail::*;
                 match field {
@@ -397,18 +480,15 @@ impl Plan {
                         plan["Cache Misses"] = json!(c.misses);
                         plan["Cache Overflows"] = json!(c.overflows);
                     }
+                    Storage(medium, kb) => {
+                        plan["Storage"] = json!(medium);
+                        plan["Maximum Storage"] = json!(kb);
+                    }
                     Runs(sorted, ordered) => {
                         plan["Sort Runs"] = json!(sorted);
                         plan["Presorted Runs"] = json!(ordered);
                     }
-                    Sort(stats) => {
-                        plan["Sort Method"] = json!(stats.method);
-                        plan["Sort Space Used"] = json!(stats.space_kb);
-                        plan["Sort Space Type"] = json!("Memory");
-                        if stats.spilled {
-                            plan["Spilled"] = json!(true);
-                        }
-                    }
+                    Sort(stats) => stats.json(&mut plan),
                     Targets(action) => {
                         plan["Target Tables"] = Value::Array(
                             action
@@ -466,9 +546,6 @@ impl Plan {
                     plan["Relation Name"] = json!(action.relation);
                     plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
                     plan["Disabled"] = json!(false);
-                    if let Some(reads) = action.reads {
-                        plan["Shared Read Blocks"] = json!(reads);
-                    }
                 }
                 Operator::BitmapIndex { name, .. } => plan["Index Name"] = json!(name),
                 Operator::SetOp { command, hashed } => {
@@ -489,7 +566,9 @@ impl Plan {
                     alias,
                     ..
                 } => {
-                    plan["Function Name"] = json!(name);
+                    if let Some(name) = name {
+                        plan["Function Name"] = json!(name);
+                    }
                     plan["Alias"] = json!(alias);
                     if let Some(schema) = schema {
                         plan["Schema"] = json!(schema);
@@ -526,7 +605,13 @@ impl Plan {
                         plan["Schema"] = json!(schema);
                     }
                 }
-                Operator::Join { kind, .. } => plan["Join Type"] = json!(kind),
+                Operator::Join { kind, algorithm, .. } => {
+                    plan["Join Type"] = json!(kind);
+                    if matches!(algorithm, Algorithm::ParallelHash(_)) {
+                        plan["Parallel Aware"] = json!(true);
+                    }
+                }
+                Operator::ParallelHash => plan["Parallel Aware"] = json!(true),
                 Operator::Aggregate {
                     phase, strategy, ..
                 } => {
@@ -552,6 +637,7 @@ impl Plan {
                 | Operator::Window { .. }
                 | Operator::ReplacedAggregate(_)
                 | Operator::Gate(_)
+                | Operator::EmptyAggregate
                 | Operator::EmptyJoin(_)
                 | Operator::EmptyScan(_)
                 | Operator::Gather { .. }
@@ -567,33 +653,22 @@ impl Plan {
                 | Operator::LockRows { .. } => {}
             }
             plan["Node Type"] = Value::from(step.label());
-            match step.runtime.per_loop() {
-                Runtime::Measured {
-                    rows,
-                    loops,
-                    removed,
-                    timing,
-                } => {
-                    if let Some([startup, total]) = timing {
-                        plan["Actual Startup Time"] = json!(startup);
-                        plan["Actual Total Time"] = json!(total);
+            if let Some(estimate) = step.estimate.filter(|_| options.costs) {
+                plan["Startup Cost"] = json!(estimate.startup);
+                plan["Total Cost"] = json!(estimate.total);
+                plan["Plan Rows"] = json!(estimate.rows);
+                plan["Plan Width"] = json!(estimate.width);
+            }
+            step.runtime.json(&mut plan, matches!(step.op, Operator::Modification(_)));
+            if options.verbose && options.analyze && !step.workers.is_empty() {
+                plan["Workers"] = Value::Array(step.workers.iter().map(|run| {
+                    let mut worker = json!({"Worker Number": run.number});
+                    run.runtime.json(&mut worker, false);
+                    if let Some(sort) = &run.sort {
+                        sort.json(&mut worker);
                     }
-                    plan["Actual Rows"] =
-                        if matches!(step.op, Operator::Modification(_)) && rows.fract() == 0.0 {
-                            json!(rows as u64)
-                        } else {
-                            json!(rows)
-                        };
-                    plan["Actual Loops"] = json!(loops);
-                    if let Some(n) = removed {
-                        plan["Rows Removed by Filter"] = json!(n);
-                    }
-                }
-                Runtime::NeverExecuted => {
-                    plan["Actual Rows"] = json!(0);
-                    plan["Actual Loops"] = json!(0);
-                }
-                Runtime::NotRequested | Runtime::Unavailable => {}
+                    worker
+                }).collect());
             }
             if !step.children.is_empty() {
                 plan["Plans"] = Value::Array(Self::children_json(step, &mut plans));

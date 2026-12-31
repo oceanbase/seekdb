@@ -1474,6 +1474,7 @@ dependencies = [
  "sql-error",
  "sql-function",
  "sql-types",
+ "stacker",
  "values",
 ]
 

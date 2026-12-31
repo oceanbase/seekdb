@@ -193,7 +193,10 @@ impl Preserved {
     ) -> Result<Self, E> {
         let mut saved = budget.reserve();
         let mut inner = Vec::new();
-        while let Some(row) = next()? {
+        while let Some(mut row) = next()? {
+            // The storage decoder can leave spare slots for system columns.
+            // Retain only cells used by this side of the join.
+            row.shrink_to_fit();
             saved.reserve_slot(&mut inner)?;
             saved.grow(row_bytes(&row))?;
             inner.push((row, false));
@@ -239,15 +242,15 @@ impl Preserved {
                 let mut row = std::mem::take(right);
                 let bytes = row_bytes(&row);
                 let more = if *seen {
+                    self.saved.release(bytes);
                     true
                 } else {
                     pair.resize(left_width, ScalarValue::NULL);
                     pair.append(&mut row);
-                    let more = columns.append(&pair)?;
+                    let more = columns.transfer(&pair, &mut self.saved, bytes)?;
                     pair.clear();
                     more
                 };
-                self.saved.release(bytes);
                 self.cursor += 1;
                 if self.cursor == self.inner.len() {
                     self.inner = Vec::new();
@@ -295,7 +298,8 @@ impl Preserved {
                 if let Some(width) = right_width.filter(|_| !self.matched) {
                     pair.extend_from_slice(left);
                     pair.resize(left_width + width, ScalarValue::NULL);
-                    more = columns.append(&pair)?;
+                    let bytes = self.reservation.bytes();
+                    more = columns.transfer(&pair, &mut self.reservation, bytes)?;
                     pair.clear();
                 }
                 self.held = None;

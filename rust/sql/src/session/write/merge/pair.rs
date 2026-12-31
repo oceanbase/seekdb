@@ -16,7 +16,9 @@
 //! on the ON key excludes both rows from the unmatched arms even when no
 //! WHEN predicate succeeds.
 use super::{Access, Candidate, ExecContext, ScalarValue};
-use crate::{rows::BindingId, write::{Interval, ModifyTarget}, CompiledWrite, WriteKind};
+use crate::rows::BindingId;
+use crate::select::{PlanStorage, PlanningMemory};
+use crate::{write::{Interval, ModifyTarget}, CompiledWrite, WriteKind};
 use catalog::Relation;
 use error::Result;
 use query::{ColumnRef, Expr, Predicate};
@@ -52,6 +54,13 @@ fn scannable(r: &Relation) -> bool {
 }
 
 impl Side {
+    fn account(&self, storage: &mut PlanStorage<'_>) {
+        storage.vector(&self.alias);
+        storage.fixed(self.required.len() * size_of::<usize>());
+        storage.expressions(&self.projection);
+        storage.expressions(&self.filters);
+    }
+
     fn default_rows(&self) -> f64 {
         (10.0
             * super::super::heap_density(&self.table)
@@ -466,6 +475,35 @@ pub(in crate::session) struct PairJoin {
 }
 
 impl PairJoin {
+    // Candidate selection owns one input pair shared by all WHEN branches.
+    // The write plan accounts for action targets separately. Leave execution
+    // statistics and display-only origins out of the retained plan.
+    pub(in crate::session) fn planning_memory(&self) -> PlanningMemory {
+        let mut storage = PlanStorage::default();
+        storage.fixed(size_of_val(self));
+        self.target.account(&mut storage);
+        match &self.source {
+            SourceInput::Scan(side) => side.account(&mut storage),
+            SourceInput::Query { plan, .. } => {
+                // The read's own charge includes its inline storage in Joined.
+                storage.fixed(size_of::<Joined>() - size_of_val(&plan.read));
+                storage.totals += plan.read.planning_memory();
+                for (_, _, name) in storage.vector(&plan.fields) {
+                    storage.totals.used_bytes += name.len();
+                    storage.totals.allocated_bytes += name.capacity();
+                }
+            }
+        }
+        for branch in storage.vector(&self.branches) {
+            storage.expressions(&branch.guards);
+            storage.expressions(&branch.fields);
+            for probe in storage.vector(&branch.probes) {
+                probe.account(&mut storage);
+            }
+        }
+        storage.totals
+    }
+
     pub(in crate::session::write) fn observe(&mut self, timing: bool) {
         self.stats = Some(Box::new(JoinStats {
             times: timing.then(Default::default),

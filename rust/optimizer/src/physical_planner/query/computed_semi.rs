@@ -76,12 +76,7 @@ impl<T> Join<T> {
             input: Box::new(input),
             expressions: self.projection,
         });
-        Node::draft(OperatorKind::SubqueryFilter {
-            outer: Box::new(outer),
-            inner: Inner::Table(self.table),
-            predicates: Default::default(),
-            test: self.test,
-        })
+        Node::subquery_filter(Box::new(outer), Inner::Table(self.table), Vec::new(), self.test)
     }
 }
 
@@ -226,7 +221,7 @@ pub(super) fn prepare<C: PlanCatalog>(
         comparison,
         any: true,
         text: None,
-        floating: None,
+        numeric_probe: None,
         pair: None,
         membership,
     };

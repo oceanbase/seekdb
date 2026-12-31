@@ -248,6 +248,325 @@ END $$//
 --delimiter ;
 DROP TYPE vr_live;
 
+-- An anonymous record can outlive the named layout nested inside it.
+CREATE TABLE vr_source (n int);
+--delimiter //
+DO $$
+DECLARE r record;
+BEGIN
+  r := ROW(ROW(ROW(7)::vr_source));
+  r := ROW(r, 42);
+  ALTER TABLE vr_source ALTER COLUMN n TYPE text;
+  ASSERT r.f2 = 42;
+END $$//
+-- A plain projection forwards the original descriptor without consuming it.
+DO $$
+DECLARE r record; s record; forwarded record;
+BEGIN
+  SELECT ROW(ROW('a')::vr_source, 42) AS obj INTO r;
+  ALTER TABLE vr_source ALTER COLUMN n TYPE varchar;
+  s := r.obj;
+  ASSERT s.f2 = 42;
+  ASSERT s IS NOT NULL;
+  SELECT s AS obj, 43 AS k INTO forwarded;
+  ASSERT forwarded.k = 43;
+  BEGIN
+    RAISE NOTICE 'unexpected %', s;
+    RAISE EXCEPTION 'expected an old row version';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'assigned row checked on output';
+  END;
+  SELECT r.obj AS obj, 42 AS k INTO s;
+  ASSERT s.k = 42;
+  BEGIN
+    RAISE NOTICE 'unexpected %', s;
+    RAISE EXCEPTION 'expected an old row version';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'forwarded row checked on output';
+  END;
+  ASSERT r IS NOT NULL;
+  SELECT r AS obj, 42 AS k INTO s;
+  ASSERT s.k = 42;
+  BEGIN
+    RAISE NOTICE 'unexpected %', s;
+    RAISE EXCEPTION 'expected an old row version';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'whole row checked on output';
+  END;
+  SELECT CASE WHEN s.k = 42 THEN r.obj ELSE ROW(1) END AS obj INTO s;
+  BEGIN
+    RAISE NOTICE 'unexpected %', s;
+    RAISE EXCEPTION 'expected an old row version';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'case row checked on output';
+  END;
+  ALTER TABLE vr_source ALTER COLUMN n TYPE text;
+END $$//
+--error 22P07
+DO $$
+DECLARE r record;
+BEGIN
+  r := ROW(ROW(ROW('seven')::vr_source));
+  r := ROW(r, 42);
+  ALTER TABLE vr_source ALTER COLUMN n TYPE varchar;
+  RAISE NOTICE '%', r;
+END $$//
+--delimiter ;
+-- Forwarding a record must not decode its unrelated fields.
+CREATE TYPE vr_label AS ENUM ('x');
+--delimiter //
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT ROW(ROW('a')::vr_source, '{x}'::vr_label[]) AS obj, 42 AS k INTO r;
+  ASSERT r.k = 42;
+  SELECT ROW(NULL::vr_source, CASE WHEN true THEN ROW(1) ELSE ROW(2,3) END) AS obj, 43 AS k INTO r;
+  ASSERT r.k = 43;
+END $$//
+DO $$
+DECLARE r record; s text; fresh record;
+BEGIN
+  SELECT ROW(ROW('a')::vr_source, '{x}'::vr_label[],
+             CASE WHEN true THEN ROW(1) ELSE ROW(2,3) END) INTO s;
+  RAISE NOTICE 'mixed text %', s;
+  SELECT ROW(NULL::vr_source, '{x}'::vr_label[],
+             CASE WHEN true THEN ROW(1) ELSE ROW(2,3) END) AS obj,
+         ROW(ARRAY[NULL::vr_source]::vr_source[], '{}'::vr_source[]) AS missing INTO r;
+  ALTER TABLE vr_source ALTER COLUMN n TYPE varchar;
+  RAISE NOTICE 'mixed %', r;
+  fresh := r.missing;
+  RAISE NOTICE 'assigned arrays %', fresh;
+  SELECT ROW(r.obj, ROW('b')::vr_source) AS pair INTO fresh;
+  RAISE NOTICE 'new field beside null %', fresh;
+END $$//
+--delimiter ;
+ALTER TABLE vr_source ALTER COLUMN n TYPE text;
+DROP TYPE vr_label;
+CREATE TYPE vr_wrap AS (x vr_source);
+CREATE TYPE vr_outer AS (part vr_wrap);
+--delimiter //
+DO $$
+DECLARE z vr_outer; s text; r record;
+BEGIN
+  SELECT ROW(ROW('a')::vr_source) INTO z;
+  RAISE NOTICE 'assigned %', z;
+  SELECT ROW(ROW('a')::vr_source) INTO s;
+  RAISE NOTICE 'as text %', s;
+  SELECT ROW(ROW(NULL::vr_source)::vr_wrap) AS obj INTO r;
+  ALTER TABLE vr_source ALTER COLUMN n TYPE varchar;
+  RAISE NOTICE 'null child %', r;
+END $$//
+--delimiter ;
+DROP TYPE vr_outer, vr_wrap;
+--delimiter //
+DO $$
+DECLARE r record; fresh record;
+BEGIN
+  SELECT ROW(ROW('a')::vr_source) AS obj,
+         ROW(ARRAY[ROW('a')::vr_source]::vr_source[]) AS batch INTO r;
+  ALTER TABLE vr_source ADD COLUMN tag int;
+  RAISE NOTICE 'added %', r;
+  SELECT ROW(ROW('b', 8)::vr_source, r.obj) AS pair INTO fresh;
+  RAISE NOTICE 'two versions %', fresh;
+  SELECT ROW(ROW('a', 7)::vr_source) AS obj,
+         ROW(ARRAY[ROW('a', 7)::vr_source]::vr_source[]) AS batch INTO r;
+  ALTER TABLE vr_source DROP COLUMN tag;
+  RAISE NOTICE 'dropped %', r;
+END $$//
+--error 22P07
+DO $$
+DECLARE r record;
+BEGIN
+  SELECT ROW(ARRAY[ROW('a')::vr_source]::vr_source[]) AS obj INTO r;
+  ALTER TABLE vr_source ALTER COLUMN n TYPE text;
+  RAISE NOTICE '%', r.obj;
+END $$//
+DO $$
+DECLARE r record; s record; flag boolean := true;
+BEGIN
+  SELECT ROW(NULL::vr_source) AS obj INTO r;
+  DROP TABLE vr_source;
+  RAISE NOTICE 'absent %', r;
+  SELECT r.obj AS obj INTO s;
+  RAISE NOTICE 'forwarded null %', s;
+  s := r.obj;
+  SELECT s AS obj, 44 AS k INTO s;
+  ASSERT s.k = 44;
+  SELECT r AS obj, ROW(r.obj, 42) AS wrapped INTO s;
+  RAISE NOTICE 'whole null %', s;
+  SELECT CASE WHEN flag THEN r.obj ELSE ROW(1, 2) END AS obj INTO s;
+  RAISE NOTICE 'case null %', s;
+END $$//
+--delimiter ;
+
+-- A missing type must not pin other fields to their old column positions.
+CREATE TABLE vr_missing (i int);
+CREATE TABLE vr_alive (a int, n int);
+--delimiter //
+DO $$
+DECLARE r record; s record;
+BEGIN
+  SELECT ROW(NULL::vr_missing, NULL::vr_alive) AS obj INTO r;
+  DROP TABLE vr_missing;
+  ALTER TABLE vr_alive ALTER COLUMN n TYPE text;
+  SELECT ROW(r.obj, ROW(1, 'a')::vr_alive) AS pair INTO s;
+  RAISE NOTICE 'current type %', s;
+  ALTER TABLE vr_alive ALTER COLUMN n TYPE int USING n::int;
+  ALTER TABLE vr_alive ADD COLUMN c int;
+  SELECT ROW(r.obj, ROW(7, 8, 9)::vr_alive) AS pair INTO s;
+  RAISE NOTICE 'current width %', s;
+  ALTER TABLE vr_alive DROP COLUMN a;
+  SELECT ROW(r.obj, ROW(8, 9)::vr_alive) AS pair INTO s;
+  RAISE NOTICE 'current slots %', s;
+END $$//
+--delimiter ;
+DROP TABLE vr_alive;
+
+-- The same named type can have an old and a current value in one row.
+CREATE TABLE vr_generation (n int);
+--delimiter //
+DO $$
+DECLARE r record; s record; x record;
+BEGIN
+  SELECT ROW(ROW(7)::vr_generation) AS obj INTO r;
+  ALTER TABLE vr_generation ALTER COLUMN n TYPE text;
+  SELECT ROW(r.obj, ROW('abc')::vr_generation) AS pair INTO s;
+  x := s.pair;
+  RAISE NOTICE 'fresh second %', x.f2;
+  SELECT x.f1 AS obj, 42 AS k INTO s;
+  ASSERT s.k = 42;
+  BEGIN
+    RAISE NOTICE 'unexpected %', x.f1;
+    RAISE EXCEPTION 'expected an old row version';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'old first checked on output';
+  END;
+  SELECT ROW(ROW('xyz')::vr_generation, r) AS pair INTO s;
+  x := s.pair;
+  RAISE NOTICE 'fresh first %', x.f1;
+END $$//
+-- Direct NULL fields also have to survive a whole-row parameter.
+DO $$
+DECLARE r record; s record;
+BEGIN
+  SELECT NULL::vr_generation AS obj, 42 AS k INTO r;
+  DROP TABLE vr_generation;
+  SELECT r AS obj, 43 AS k INTO s;
+  ASSERT s.k = 43;
+  RAISE NOTICE 'direct null %', s;
+  SELECT (ROW(r, 42)).f1 AS obj, 43 AS k INTO s;
+  ASSERT s.k = 43;
+  RAISE NOTICE 'extracted null %', s;
+END $$//
+--delimiter ;
+
+CREATE TABLE vr_key (n int);
+CREATE TABLE vr_output (n int);
+--delimiter //
+DO $$
+DECLARE r record; s record; v text;
+BEGIN
+  SELECT ROW(7)::vr_output AS obj, 42 AS k INTO r;
+  ALTER TABLE vr_output ALTER COLUMN n TYPE text;
+  SELECT r AS obj, 43 AS k INTO s;
+  ASSERT s.k = 43;
+  BEGIN
+    SELECT r::text INTO v;
+    RAISE EXCEPTION 'expected text output to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'text checked';
+  END;
+  BEGIN
+    PERFORM record_send(r);
+    RAISE EXCEPTION 'expected binary output to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    RAISE NOTICE 'binary checked';
+  END;
+  ASSERT pg_typeof(r)::text = 'record';
+  ASSERT num_nulls(r) = 0;
+  ASSERT (ROW(r, 42)).f2 = 42;
+  SELECT (ROW(r, 42)).f1 AS obj, 43 AS k INTO s;
+  ASSERT s.k = 43;
+  BEGIN
+    SELECT (ROW(r)).f1::text INTO v;
+    RAISE EXCEPTION 'expected the selected field to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT (ROW(r) = ROW(r))::text INTO v;
+    RAISE EXCEPTION 'expected pairwise comparison to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT concat(r) INTO v;
+    RAISE EXCEPTION 'expected concatenation to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT format('%s',r) INTO v;
+    RAISE EXCEPTION 'expected formatting to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT row_to_json(r)::text INTO v;
+    RAISE EXCEPTION 'expected JSON to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT ARRAY[r]::text INTO v;
+    RAISE EXCEPTION 'expected array to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    SELECT (r = r)::text INTO v;
+    RAISE EXCEPTION 'expected comparison to check the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+END $$//
+-- Compare the old field only when the leading key does not decide the result.
+DO $$
+DECLARE r record; s record; z record; x record; y record; v boolean;
+BEGIN
+  SELECT ROW(ROW(1)::vr_key, ROW('a')::vr_output) AS obj INTO x;
+  SELECT ROW(ROW(2)::vr_key, ROW('b')::vr_output) AS obj INTO y;
+  SELECT ROW(ROW(1)::vr_key, ROW('c')::vr_output) AS obj INTO z;
+  ALTER TABLE vr_output ALTER COLUMN n TYPE varchar;
+  ASSERT x <> y;
+  BEGIN
+    SELECT x = z INTO v;
+    RAISE EXCEPTION 'expected equal named keys to reach the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  ALTER TABLE vr_output ALTER COLUMN n TYPE text;
+  SELECT 1 AS k, ROW(ROW('a')::vr_output) AS obj INTO r;
+  SELECT 2 AS k, ROW(ROW('b')::vr_output) AS obj INTO s;
+  SELECT NULL::int AS k, ROW(ROW('c')::vr_output) AS obj INTO z;
+  SELECT r AS obj INTO x;
+  SELECT s AS obj INTO y;
+  ALTER TABLE vr_output ALTER COLUMN n TYPE varchar;
+  ASSERT r <> s;
+  ASSERT r < s;
+  ASSERT r IS DISTINCT FROM z;
+  ASSERT ROW(r) <> ROW(s);
+  ASSERT x <> y;
+  BEGIN
+    SELECT r = r INTO v;
+    RAISE EXCEPTION 'expected matching keys to reach the old row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+END $$//
+--delimiter ;
+DROP TABLE vr_output, vr_key;
+
 CREATE TYPE vr_prep AS (i int);
 CREATE TYPE vr_prep_h AS (v vr_prep);
 CREATE DOMAIN vr_prep_d AS vr_prep;

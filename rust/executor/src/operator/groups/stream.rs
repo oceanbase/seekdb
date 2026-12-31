@@ -194,7 +194,7 @@ impl GroupStream {
                     ),
                     Phase::Hash(state) => state.next(
                         source,
-                        !sets.is_empty(),
+                        sets,
                         keys,
                         &layout,
                         expressions,
@@ -423,22 +423,20 @@ impl Ordered {
 }
 
 struct Hashed {
-    pending: Option<Box<dyn Iterator<Item = Group> + Send>>,
+    pending: Option<Box<dyn Iterator<Item = (Option<usize>, Group)> + Send>>,
     payload: Reservation,
-    total: Option<Group>,
 }
 impl Hashed {
     fn new(budget: &MemoryBudget) -> Self {
         Self {
             pending: None,
             payload: budget.reserve(),
-            total: None,
         }
     }
     fn next<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         input: Input<'_, '_, E>,
-        include_total: bool,
+        sets: &[GroupingSet],
         keys: &[SortKey],
         layout: &RowLayout,
         exprs: &[AggregateExpr],
@@ -448,40 +446,52 @@ impl Hashed {
         budget: &MemoryBudget,
         columns: &mut Columns<'_>,
     ) -> Result<(), E> {
+        // Only keep the set index across pulls. Its descriptors belong to
+        // the plan and are rebound, just like the ordinary grouping keys.
+        let group_keys = |set: Option<usize>| match set {
+            Some(i) => &sets[i].order[..sets[i].key_count],
+            None => keys,
+        };
         if self.pending.is_none() {
-            self.total = include_total
-                .then(|| Group::new(&[], &[], exprs))
-                .transpose()?;
-            if let Some(group) = &self.total {
-                self.payload.grow(group.bytes())?;
+            let mut tables = Vec::new();
+            let mut totals = Vec::new();
+            if sets.is_empty() {
+                tables.push((None, tuple_hash::Table::new(budget)));
             }
-            let mut groups = tuple_hash::Table::new(budget);
+            for (index, set) in sets.iter().enumerate() {
+                if set.key_count == 0 {
+                    let group = Group::new(&[], &[], exprs)?;
+                    self.payload.grow(group.bytes())?;
+                    totals.push((Some(index), group));
+                } else {
+                    tables.push((Some(index), tuple_hash::Table::new(budget)));
+                }
+            }
+            self.payload.grow(size_of_val(tables.as_slice()) + size_of_val(totals.as_slice()))?;
             input.drain(check, |row| {
-                let group = groups.get_or_insert::<E>(row, layout, keys, || {
-                    let group = Group::new(row, keys, exprs)?;
-                    let bytes = group.bytes();
-                    Ok((group, bytes))
-                })?;
-                group.accumulate::<E>(row, exprs, layout, eval, &mut self.payload)?;
-                if let Some(group) = &mut self.total {
+                for (index, table) in &mut tables {
+                    let keys = group_keys(*index);
+                    let group = table.get_or_insert::<E>(row, layout, keys, || {
+                        let group = Group::new(row, keys, exprs)?;
+                        let bytes = group.bytes();
+                        Ok((group, bytes))
+                    })?;
+                    group.accumulate::<E>(row, exprs, layout, eval, &mut self.payload)?;
+                }
+                for (_, group) in &mut totals {
                     group.accumulate::<E>(row, exprs, layout, eval, &mut self.payload)?;
                 }
                 Ok(())
             })?;
-            self.pending = Some(Box::new(groups.into_groups()));
+            let keyed = tables.into_iter().flat_map(|(index, table)| {
+                table.into_groups().map(move |group| (index, group))
+            });
+            self.pending = Some(Box::new(totals.into_iter().chain(keyed)));
         }
-        for group in self.pending.as_mut().ok_or(Error::InvalidProgram)? {
+        for (index, group) in self.pending.as_mut().ok_or(Error::InvalidProgram)? {
             check()?;
-            let result =
-                group.finish(&mut self.payload, params, eval, keys, exprs, layout, check)?;
-            if !columns.append(&result)? {
-                return Ok(());
-            }
-        }
-        if let Some(group) = self.total.take() {
-            let result =
-                group.finish(&mut self.payload, params, eval, &[], exprs, layout, check)?;
-            columns.append_group(&result, 1)?;
+            let result = group.finish(&mut self.payload, params, eval, group_keys(index), exprs, layout, check)?;
+            if !columns.append(&result)? { break; }
         }
         Ok(())
     }

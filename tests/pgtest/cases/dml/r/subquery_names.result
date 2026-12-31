@@ -4,3 +4,9 @@ id	renamed	count
 9	9	1
 outer_name	missing
 9	f
+now	current_timestamp	current_timestamp	localtimestamp	now	now
+same_instant
+t
+id	has_now	has_timestamp
+9	t	t
+started_at	recorded_at

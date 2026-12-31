@@ -87,6 +87,7 @@ pub(super) struct Join<E> {
     active: crate::operator::nested_loop::JoinState<ScanRows<E>>,
     inner: Option<inner::Suspended>,
     prefiltered: bool,
+    first: Option<DataChunk>,
     tests: Option<JoinState>,
 }
 
@@ -191,7 +192,7 @@ pub(super) enum OperatorState<E> {
     RightAnti(Box<Self>, Option<Box<(inner::JoinInput<E>, merge_join::RightAnti)>>),
     ConstantFull(Box<Self>, Option<Box<crate::operator::merge_join::ConstantFull>>),
     Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
-    Subquery(Box<Self>, Option<Box<subquery::Filter>>),
+    Subquery(Box<Self>, Option<Box<subquery::Filter<E>>>),
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
     Images(usize),
@@ -262,6 +263,7 @@ impl<
         if let Some(input) = tail {
             instantiate_scoped(
                 input,
+                ctx.eval,
                 inputs,
                 reader,
                 control,
@@ -380,7 +382,7 @@ impl<
             }
             N { kind: OperatorKind::Join {
                 outer, condition, ..
-            }, .. } if condition.lateral => {
+            }, .. } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Lateral(child(outer, ctx)?, None)
             }
@@ -440,7 +442,7 @@ impl<
             }
             return Ok(());
         }
-        match (self, &node.kind) {
+        match (&mut *self, &node.kind) {
             (Self::Join(child, state), Join { outer, inner: source, condition, method }) => {
                 let table = match source {
                     physical_plan::Inner::Table(table) => Some(table),
@@ -449,6 +451,19 @@ impl<
                 if state.inner.is_none() {
                     use inner::{Prepared, Suspended};
                     child.open_outer(outer, ctx, measurements, stream)?;
+                    if matches!(method, JoinMethod::ParameterizedHash { .. })
+                        || matches!(condition.reuse, physical_plan::InnerReuse::Filtered { .. })
+                    {
+                        let mut first = DataChunk::default();
+                        if child.next(outer, ctx, measurements, stream, NonZeroUsize::MIN, &mut first)? == PullResult::End {
+                            if let Some(metrics) = control.metrics {
+                                metrics.record_probes(node, crate::operator::ProbeStats::default());
+                            }
+                            *self = Self::Empty;
+                            return Ok(());
+                        }
+                        state.first = Some(first);
+                    }
                     let mut rejected = control.metrics.map(|_| 0);
                     state.inner = Some(
                         if condition.reuse == physical_plan::InnerReuse::Empty {
@@ -458,12 +473,25 @@ impl<
                             // An empty outer input never opens the first live probe.
                             reader.validate(table)?;
                             Suspended::Rescan
-                        } else if table.is_some() && matches!(method, JoinMethod::NestedLoop { .. })
+                        } else if table.is_some() && matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
                             && condition.reuse == physical_plan::InnerReuse::Scan
                         {
                             Suspended::Rescan
                         } else {
-                            let base = inner::prepare(source, ctx.inputs, reader, control, eval, memory, node)?;
+                            let base = if condition.reuse == physical_plan::InnerReuse::EagerAggregate {
+                                let (build, exhausted) = memory.for_inner_build();
+                                match inner::prepare(source, ctx.inputs, reader, control, eval, &build, node) {
+                                    Ok(prepared) => prepared,
+                                    Err(_) if exhausted.load(Ordering::Relaxed) => {
+                                        control.check()?;
+                                        state.inner = Some(Suspended::Eager);
+                                        return Ok(());
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                            } else {
+                                inner::prepare(source, ctx.inputs, reader, control, eval, memory, node)?
+                            };
                             let (storage, _) = reuse_inner::<R>(
                                 base, source, condition, ctx.inputs, reader, control, eval, memory, &mut rejected,
                             )?;
@@ -471,7 +499,9 @@ impl<
                                 && matches!(storage, Prepared::Buffered { .. });
                             let storage = match method {
                                 JoinMethod::Hash { inner, .. } => storage
-                                    .with_lookup(reader, *inner, control, memory, node)?,
+                                    .with_lookup(reader, inner::LookupKey::Column(*inner), control, memory, node)?,
+                                JoinMethod::ParameterizedHash { inner, .. } => storage
+                                    .with_lookup(reader, inner::LookupKey::Expression(inner, eval), control, memory, node)?,
                                 JoinMethod::RecordHash { outer, inner } =>
                                     storage.with_record_lookup::<R>(*outer, *inner, control)?,
                                 _ => storage,
@@ -495,7 +525,7 @@ impl<
                         },
                     );
                     if let Some(metrics) = control.metrics.filter(|_| {
-                        matches!(method, JoinMethod::NestedLoop { .. })
+                        matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
                             && table.is_some()
                             && matches!(condition.reuse, physical_plan::InnerReuse::Materialize
                                 | physical_plan::InnerReuse::Filtered { .. })
@@ -580,12 +610,15 @@ impl<
                 }
             }
             (Self::Counts(child, counts), Join { outer, inner: physical_plan::Inner::Query(build), .. }) => {
-                if counts.is_none() {
+                if counts.is_none() && ctx.inputs.counts.is_some() {
+                    *counts = Some(Box::new(crate::operator::full_hash::Counts::shared(memory)));
+                    child.open_outer(outer, ctx, measurements, stream)?;
+                } else if counts.is_none() {
                     let request = inner::build_request(&build.root, NonZeroUsize::new(64).unwrap());
                     instantiate(&build.root, ctx.inputs.subquery(), reader, control, eval, memory, &mut |keys| {
                         *counts = Some(Box::new(crate::operator::full_hash::Counts::build(
                             &mut |max, chunk| keys(max.min(request), chunk),
-                            &build.root.output, control, memory,
+                            &build.root.output, control, memory, node,
                         )?));
                         Ok(())
                     })?;
@@ -594,11 +627,37 @@ impl<
             }
             (Self::Hash(child, state), Join {
                 outer, inner, method: method @ (JoinMethod::HashPairs { keys, .. }
-                    | JoinMethod::HashRightSemi { keys, .. }), ..
+                    | JoinMethod::HashRightSemi { keys, .. }), condition,
             }) => {
                 let build_left = matches!(method, JoinMethod::HashPairs { build_left: true, .. });
                 if state.state.is_none() {
                     child.open_outer(outer, ctx, measurements, stream)?;
+                    if condition.reuse == physical_plan::InnerReuse::ScalarHash {
+                        let physical_plan::Inner::Query(plan) = inner else { return Err(R::invalid_row()) };
+                        if build_left { return Err(R::invalid_row()); }
+                        // No probe has been consumed. Only failure of this
+                        // speculative reservation permits a rescan.
+                        let (build, exhausted) = memory.for_inner_build();
+                        let result = instantiate(&plan.root, ctx.inputs.subquery(), reader, control, eval, &build, &mut |right| {
+                            let mut cursor = columnar::ChunkCursor::default();
+                            state.state = Some(crate::operator::full_hash::ProbeState::build(
+                                || cursor.next(right, &plan.output, NonZeroUsize::MIN),
+                                keys, false, control, &build,
+                            )?);
+                            Ok(())
+                        });
+                        let stored = match result {
+                            Ok(()) => state.state.as_mut().ok_or_else(R::invalid_row)?.start_probing(memory),
+                            Err(_) if exhausted.load(Ordering::Relaxed) => {
+                                control.check()?;
+                                *self = Self::Lateral(std::mem::replace(child, Box::new(Self::Empty)), None);
+                                0
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        if let Some(metrics) = control.metrics { metrics.record_build(node, stored as u64, Some(stored)); }
+                        return Ok(());
+                    }
                     let mut input = inner::join_input(inner, ctx, node, measurements)?;
                     let mut stored = 0;
                     let request = inner::build_request(outer, NonZeroUsize::new(column_batch::MAX_ROWS).unwrap());
@@ -687,7 +746,7 @@ impl<
     fn new_join(child: Box<Self>, memory: &MemoryBudget) -> Self {
         Self::Join(child, Box::new(Join {
             active: crate::operator::nested_loop::JoinState::new(memory),
-            inner: None, prefiltered: false,
+            inner: None, prefiltered: false, first: None,
             tests: None,
         }))
     }
@@ -720,7 +779,7 @@ impl<
                 Self::Recursive(child(input), Box::new(recursive::Recursive::new(memory))),
             N { kind: OperatorKind::Join {
                 outer, condition, ..
-            }, .. } if condition.lateral => Self::Lateral(child(outer), None),
+            }, .. } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => Self::Lateral(child(outer), None),
             N { kind: OperatorKind::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                 outer,
                 ..
@@ -728,6 +787,8 @@ impl<
             => Self::new_join(child(outer), memory),
             N { kind: OperatorKind::Join {
                 outer, method: physical_plan::JoinMethod::NestedLoop { .. }
+                    | physical_plan::JoinMethod::PartitionLoop { .. }
+                    | physical_plan::JoinMethod::ParameterizedHash { .. }
                     | physical_plan::JoinMethod::Hash { .. } | physical_plan::JoinMethod::RecordHash { .. },
                 condition, ..
             }, .. } => {
@@ -998,7 +1059,7 @@ impl<
                 N { kind: OperatorKind::Join {
                     outer, method: physical_plan::JoinMethod::CountedHash { probe }, ..
                 }, .. },
-            ) => counts.next(pull!(child, outer), &outer.output, *probe, control, max, columns),
+            ) => counts.next(pull!(child, outer), &outer.output, *probe, ctx.inputs.counts, control, max, columns),
             (
                 Self::Hash(child, hash),
                 N { kind: OperatorKind::Join {
@@ -1053,6 +1114,13 @@ impl<
                 result
             }
             (Self::Join(child, state), N { kind: OperatorKind::IndexNestedLoopJoin(join), .. }) => {
+                if state.tests.is_none() && join.condition.reuse == physical_plan::InnerReuse::CheckNonEmpty {
+                    control.check()?;
+                    let storage = reader.prepare(&join.inner.table)?;
+                    if reader.scan(&storage, ScanBounds::Full)?.advance()?.is_none() {
+                        return Ok(());
+                    }
+                }
                 let tests = state
                     .tests
                     .get_or_insert_with(|| JoinState::new(&join.condition, control));
@@ -1110,6 +1178,8 @@ impl<
                 use physical_plan::JoinMethod;
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
+                    JoinMethod::PartitionLoop { .. } => (None, &[][..]),
+                    JoinMethod::ParameterizedHash { outer, .. } => (None, std::slice::from_ref(outer)),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
                     JoinMethod::RecordHash { outer, .. } => (None, std::slice::from_ref(&outer.input)),
                     _ => return Err(R::invalid_row()),
@@ -1119,21 +1189,29 @@ impl<
                     physical_plan::Inner::Query(_) => None,
                 };
                 let inner = state.inner.as_ref().ok_or_else(R::invalid_row)?;
+                if matches!(inner, inner::Suspended::Eager) {
+                    let (physical_plan::Inner::Query(plan), [key]) = (source, slots) else { return Err(R::invalid_row()) };
+                    return eager::rescan(plan, *key, pull!(child, outer), &outer.output, &mut state.active, ctx, max, columns);
+                }
                 let tests = state
                     .tests
                     .get_or_insert_with(|| JoinState::new(condition, control));
                 let mut probes = control
                     .metrics
-                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. }))
+                    .filter(|_| matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. }))
                     .map(|_| crate::operator::ProbeStats::default());
                 let result = state.active.pull_with(
-                    pull!(child, outer), &outer.output,
+                    &mut |max, batch| match state.first.take() {
+                        Some(first) => { *batch = first; Ok(PullResult::Data) }
+                        None => child.next(outer, ctx, measurements, stream, max, batch),
+                    },
+                    &outer.output,
                     probe,
                     probes.as_mut(),
                     |left, key| {
                         check()?;
                         let bounds = match key {
-                            None => ScanBounds::Full,
+                            None => inner::partition_bounds(method, left)?,
                             Some(value) => ScanBounds::PrimaryKey(
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),
@@ -1214,6 +1292,7 @@ impl<
                 let window = state.as_mut().unwrap();
                 let before = window.removed();
                 let result = window.next(&node.kind, pull!(child, input), params, eval, memory, &check, max, columns);
+                if let Some(metrics) = control.metrics { metrics.record_window(node, window.stats); }
                 if !conditions.pass_through && !conditions.recheck.is_empty() {
                     if let Some(metrics) = control.metrics {
                         metrics.record_filter(node, window.removed() - before);

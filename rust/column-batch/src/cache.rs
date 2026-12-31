@@ -421,6 +421,30 @@ impl VectorCache {
         self.0.drain(true);
     }
 
+    // Keep the reservation with the immutable payload even after its
+    // producing operator and its local cache have been dropped.
+    pub(super) fn share(&self, bytes: Arc<[u8]>, retained: usize) -> Result<Buffer, BatchError> {
+        struct Shared {
+            data: Arc<[u8]>,
+            _charge: Option<Box<dyn CapacityReservation>>,
+        }
+        impl AsRef<[u8]> for Shared {
+            fn as_ref(&self) -> &[u8] {
+                &self.data
+            }
+        }
+        let charge = self
+            .0
+            .account
+            .as_ref()
+            .map(|a| a.reserve_bytes(retained))
+            .transpose()?;
+        Ok(Buffer::from(Bytes::from_owner(Shared {
+            data: bytes,
+            _charge: charge,
+        })))
+    }
+
     pub fn borrow(&self, capacity: usize) -> Result<BufferWriter, BatchError> {
         if capacity == 0 {
             if self.0.lock().closed {

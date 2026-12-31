@@ -105,6 +105,8 @@ pub(super) fn native_comparison(
             left.as_bytes()?.ok_or(Error::TypeMismatch)?,
             right.as_bytes()?.ok_or(Error::TypeMismatch)?,
             fields,
+            left.nested_records(),
+            right.nested_records(),
         )?
     } else if left_type.is_composite() && right_type.is_composite() {
         let types = context

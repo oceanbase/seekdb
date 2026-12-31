@@ -34,18 +34,37 @@ use physical_plan::IndexSearch;
 use crate::operator::reader::Invocation;
 
 impl<'a> Inputs<'a> {
+    fn parameter_prefix(self, parameter: usize, bitmap: bool) -> Result<Option<IndexSearch>, Error> {
+        use physical_plan::{HeapFetch, TupleSearch};
+        let value = self.parameters.get(parameter).ok_or(Error::MissingInput)?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        // A point lookup on a tuple index encodes the first component and
+        // streams the entire prefix, including duplicate and NULL suffixes.
+        if !bitmap {
+            return Ok(Some(IndexSearch::Point(value.clone())));
+        }
+        Ok(Some(IndexSearch::Tuple(TupleSearch {
+            heap: Some(HeapFetch::BitmapPoints),
+            comparison: sql_types::postgres::Comparison::Eq,
+            bound: vec![value.clone()],
+            bitmap,
+        })))
+    }
+
     fn subquery(self) -> Self {
-        Self { scan_slots: None, worker: None, range: None, ..self }
+        Self { scan_slots: None, worker: None, range: None, counts: None, ..self }
     }
 
     // An assigned branch runs serially on one owner. A shared branch
     // keeps its worker id to select the matching primary-key range.
     fn append_child(self, index: usize) -> Result<Option<Self>, Error> {
         let worker = match self.worker {
-            Some((id, owners)) => match owners.get(index).ok_or(Error::InvalidProgram)? {
-                Some(owner) if *owner != id => return Ok(None),
+            Some(worker) => match worker.owners.get(index).ok_or(Error::InvalidProgram)? {
+                Some(owner) if *owner % worker.count != worker.id => return Ok(None),
                 Some(_) => None,
-                None => Some((id, &[][..])),
+                None => Some(PartitionWorker { owners: &[], ..worker }),
             },
             None => None,
         };
@@ -195,11 +214,7 @@ pub fn execute<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let memory = match reader.memory_budget() {
         Some(shared) => shared.for_execution(control),
-        None => {
-            let mut budget = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-            budget.sort_target = control.sort_target;
-            budget
-        }
+        None => MemoryBudget::from_context(control),
     };
     let execution = control.execution();
     let eval = eval.with_control(&execution);
@@ -207,7 +222,7 @@ pub fn execute<R: StatementReader>(
     let slots = crate::operator::projection::scan_slots(&plan.root);
     let constants = apply::Constants::default();
     let cache = column_cache(&memory);
-    let inputs = Inputs { cache: &cache, parameters, emitting: true, worker: None, range: None, scan_slots: slots.as_deref(), constants: &constants };
+    let inputs = Inputs { cache: &cache, parameters, emitting: true, worker: None, range: None, counts: None, scan_slots: slots.as_deref(), constants: &constants };
     let ctx = Context { reader, control, eval, inputs, memory: &memory };
     OperatorState::run(
         &plan.root, ctx,
@@ -216,10 +231,18 @@ pub fn execute<R: StatementReader>(
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct PartitionWorker<'a> {
+    id: usize,
+    count: usize,
+    owners: &'a [Option<usize>],
+}
+
+#[derive(Clone, Copy)]
 struct Inputs<'a> {
     cache: &'a VectorCache,
-    worker: Option<(usize, &'a [Option<usize>])>,
+    worker: Option<PartitionWorker<'a>>,
     range: Option<(i64, i64)>,
+    counts: Option<&'a crate::operator::parallel::KeySet>,
     parameters: &'a [ScalarValue],
     scan_slots: Option<&'a [usize]>,
     // A retained motion has no receiver to see a partial result.
@@ -241,6 +264,7 @@ fn instantiate<R: StatementReader>(
 
 fn instantiate_scoped<R: StatementReader>(
     node: &Operator<R::Table, R::Index>,
+    eval: EvalContext<'_>,
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
@@ -248,19 +272,46 @@ fn instantiate_scoped<R: StatementReader>(
     run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<(), R::Error> {
     if let OperatorKind::Scan { access: ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)), .. } = &node.kind {
-        // The participating scans already report this node's measurements.
-        return partition_workers::gather(node, node, ranges.len(), &[], inputs.scan_slots, &[],
-            inputs.parameters, reader, control, memory, run);
+        let reserved = control.reserve_workers(ranges.len());
+        if reserved.count() > 0 && partition_workers::gather(node, node, reserved.count(), &[],
+            inputs.scan_slots, &[], inputs.parameters, reader, control, memory, run)? {
+            return Ok(());
+        }
+        let worker = Some(PartitionWorker { id: 0, count: 1, owners: &[] });
+        return instantiate(node, Inputs { worker, ..inputs }, reader, control.without_workers(), eval, memory, run);
     }
     let execute = |run: &mut ColumnRun<'_, R::Error>| {
         let params = inputs.parameters;
-        match node {
-            Operator { kind: OperatorKind::Gather { input, mode: physical_plan::GatherMode::SingleCopy, .. }, .. } =>
-                single_copy::gather(node, input, params, reader, control, memory, run),
-            Operator { kind: OperatorKind::Gather { input, keys, mode: physical_plan::GatherMode::Partitions { workers, owners }, .. }, .. } =>
-                partition_workers::gather(node, input, *workers, owners, None, keys, params, reader, control, memory, run),
-            Operator { kind: OperatorKind::Gather { input, splits, leader_end, keys, mode: physical_plan::GatherMode::Ranges }, .. } =>
-                crate::operator::parallel::gather(node, input, splits, *leader_end, keys, params, reader, control, memory, run),
+        let serial = control.without_workers();
+        match &node.kind {
+            OperatorKind::Gather { input, mode: physical_plan::GatherMode::SingleCopy, .. } => {
+                let reserved = control.reserve_workers(1);
+                if reserved.count() == 0 {
+                    if let Some(metrics) = control.metrics { metrics.record_workers(node, 0); }
+                    instantiate(input, inputs, reader, serial, eval, memory, run)
+                } else {
+                    single_copy::gather(node, input, params, reader, serial, memory, run)
+                }
+            }
+            OperatorKind::Gather { input, keys, mode: physical_plan::GatherMode::Partitions { workers, owners }, .. } => {
+                let reserved = control.reserve_workers(*workers);
+                if reserved.count() > 0 && partition_workers::gather(
+                    node, input, reserved.count(), owners, None, keys, params, reader, control, memory, run,
+                )? { return Ok(()); }
+                control.check()?;
+                if reserved.count() == 0 {
+                    if let Some(metrics) = control.metrics { metrics.record_workers(node, 0); }
+                }
+                let worker = Some(PartitionWorker { id: 0, count: 1, owners });
+                instantiate(input, Inputs { worker, ..inputs }, reader, serial, eval, memory, run)
+            }
+            OperatorKind::Gather { input, splits, leader_end, keys, mode: physical_plan::GatherMode::Ranges } =>
+                if crate::operator::parallel::gather(node, input, splits, *leader_end, keys, params, reader, control, memory, run)? {
+                    Ok(())
+                } else {
+                    control.check()?;
+                    instantiate(input, inputs, reader, serial, eval, memory, run)
+                },
             _ => Err(R::invalid_row()),
         }
     };
@@ -348,26 +399,27 @@ fn validate_tables<R: StatementReader>(
 
 pub(super) enum Worker<'a> {
     SingleCopy,
-    Partition { id: usize, owners: &'a [Option<usize>], slots: Option<&'a [usize]> },
-    Range { range: (i64, i64), semi: Option<&'a crate::operator::parallel::KeySet> },
+    Partition { worker: PartitionWorker<'a>, slots: Option<&'a [usize]> },
+    Range { range: (i64, i64), shared: Option<&'a crate::operator::parallel::KeySet> },
 }
 
 pub(super) fn run_worker<R: StatementReader>(
     input: &Operator<R::Table, R::Index>,
     parameters: &[ScalarValue],
     assignment: Worker<'_>,
+    budget: Option<MemoryBudget>,
     reader: R,
     control: ExecContext<'_>,
     cache: &VectorCache,
     run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    let (worker, range, semi, scan_slots) = match assignment {
+    let (worker, range, shared, scan_slots) = match assignment {
         Worker::SingleCopy => (None, None, None, None),
-        Worker::Partition { id, owners, slots } => (Some((id, owners)), None, None, slots),
-        Worker::Range { range, semi } => (None, Some(range), semi, None),
+        Worker::Partition { worker, slots } => (Some(worker), None, None, slots),
+        Worker::Range { range, shared } => (None, Some(range), shared, None),
     };
     let slots = scan_slots.is_none().then(|| crate::operator::projection::scan_slots(input)).flatten();
-    super::streams::with_context(control, |eval, memory| {
+    super::streams::with_context(control, budget, |eval, memory| {
         let local = column_cache(memory);
         let inputs = Inputs {
             cache: &local,
@@ -375,6 +427,7 @@ pub(super) fn run_worker<R: StatementReader>(
             parameters,
             worker,
             range,
+            counts: shared.filter(|table| table.semi.is_none()),
             scan_slots: scan_slots.or(slots.as_deref()),
             constants: &apply::Constants::default(),
         };
@@ -386,7 +439,7 @@ pub(super) fn run_worker<R: StatementReader>(
                 if pull(max, &mut batch)? == PullResult::End {
                     return Ok(PullResult::End);
                 }
-                if let Some(probe) = semi {
+                if let Some(probe) = shared.filter(|table| table.semi.is_some()) {
                     probe.select(&mut batch, &input.output, &local)?;
                     if batch.logical_len() == 0 {
                         batch.clear();
@@ -418,6 +471,7 @@ impl Drop for StopWorkers<'_> {
     }
 }
 
+mod eager;
 mod inner;
 mod partition_workers;
 mod partitions;

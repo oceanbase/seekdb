@@ -89,6 +89,22 @@ impl ScalarValue {
                     output.append_bytes(&oid.0.to_le_bytes())?;
                     4
                 }
+                ValueLayout::ForwardedRecord(record) => {
+                    let nested = record
+                        .nested
+                        .iter()
+                        .map(|field| {
+                            (
+                                &field.path,
+                                field.descriptor.oid,
+                                &*field.descriptor.slots,
+                                field.version_mismatch,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    serialize(output, &(&record.ty, nested))?;
+                    7
+                }
                 ValueLayout::EmptyVector => 5,
                 ValueLayout::RecordArray(declarations) => {
                     serialize(output, declarations)?;
@@ -150,6 +166,24 @@ impl ScalarValue {
             ))),
             5 if descriptor.is_empty() && value == b"{}" => ValueLayout::EmptyVector,
             6 => ValueLayout::RecordArray(deserialize(descriptor)?),
+            7 => {
+                type Field = (Vec<usize>, Oid, Vec<Option<(String, SqlType)>>, bool);
+                let (ty, fields): (Option<SqlType>, Vec<Field>) = deserialize(descriptor)?;
+                let nested = fields
+                    .into_iter()
+                    .map(
+                        |(path, oid, slots, version_mismatch)| crate::record::FieldDescriptor {
+                            path,
+                            descriptor: Descriptor {
+                                oid,
+                                slots: slots.into(),
+                            },
+                            version_mismatch,
+                        },
+                    )
+                    .collect();
+                ValueLayout::ForwardedRecord(Box::new(super::ForwardedRecord { ty, nested }))
+            }
             _ => return Err(Error::InvalidRow),
         };
         Ok((Some(layout), value))

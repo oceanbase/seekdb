@@ -251,6 +251,7 @@ impl<'a> ColumnEvaluation<'a> {
             &args,
             expr.result_type(),
             fields,
+            &|index| arguments[index].result_type().base_type().oid(),
             memory,
         )?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))

@@ -1493,7 +1493,8 @@ fn spill_checkpoint_replays_private_tail_and_savepoint_undo() {
     write(&engine, &tx, tablet, &[Mutation::put(b"f", &vec![9; 80_000])]).unwrap();
     write(&engine, &tx, tablet, &[Mutation::put(b"g", b"tail")]).unwrap();
     let (send, recv) = std::sync::mpsc::channel();
-    assert!(engine.submit_row_commit(&tx, move |r| send.send(r).unwrap()).unwrap());
+    let handle = engine.submit_row_commit(&tx).unwrap().unwrap();
+    thread::spawn(move || send.send(handle.wait()).unwrap());
     assert!(matches!(recv.recv_timeout(Duration::from_secs(5)), Ok(Ok(Outcome::Committed { .. }))));
     drop((tx, engine, wal));
 
@@ -1773,6 +1774,97 @@ fn insert_rechecks_physical_coverage_across_eviction_and_checkpoint() {
 }
 
 #[test]
+fn an_insert_racing_eviction_cannot_miss_a_late_commit() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(71);
+    let root = || {
+        let position = wal.applied_tail().unwrap();
+        TabletPublication { tablet, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn }
+    };
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let first = begin();
+    write(&engine, &first, tablet, &[Mutation::put(b"first", b"v")]).unwrap();
+    engine.commit(&first).unwrap();
+    let old = root();
+    let owner = begin();
+    write(&engine, &owner, tablet, &[Mutation::put(b"duplicate", b"v")]).unwrap();
+    drop(engine.freeze_for_publication(tablet, 0).unwrap());
+    let evict = |proof| engine.evict_installed_tablet_rows(proof, NonZeroUsize::MAX).unwrap();
+    assert_eq!(evict(old).0, 1);
+    assert_eq!(engine.reader().frozen_count(tablet), 1);
+    engine.commit(&owner).unwrap();
+    assert_eq!(evict(old).0, 0);
+
+    // The old physical probe predates the commit. Admission must either
+    // preserve the resident duplicate or require a fresh physical probe.
+    let installed = root();
+    let tx = begin();
+    let probe = || {
+        let stmt = engine.begin_statement(&tx).unwrap();
+        let result = engine.insert_statement_batch(
+            &tx, &stmt, tablet, &[Mutation::insert(b"duplicate", b"new")],
+            InsertBase {
+                publication: Some(old), physical_after: 0, physical_through: old.through,
+                upper_version: old.through, rows: &[BaseRow::Absent],
+            },
+        );
+        engine.end_statement(&tx, &stmt, true).unwrap();
+        result
+    };
+    let duplicate = Err(Error::Outcome(TxFailure::DuplicateKey { row: 0 }));
+    assert_eq!(probe(), duplicate);
+    let gate = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            gate.wait();
+            evict(installed)
+        });
+        gate.wait();
+        let result = probe();
+        assert!(result == duplicate || result == Err(Error::PhysicalMergeRequired), "{result:?}");
+        assert_eq!(worker.join().unwrap(), (1, false));
+    });
+    assert_eq!(probe(), Err(Error::PhysicalMergeRequired));
+    engine.abort(&tx).unwrap();
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
+}
+
+#[test]
+fn old_writes_and_locks_do_not_pin_later_generations() {
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(72);
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writer = begin();
+    let locker = begin();
+    write(&engine, &writer, tablet, &[Mutation::put(b"pending", b"v")]).unwrap();
+    lock_row(&engine, &locker, tablet, b"locked", RowLockMode::Update).unwrap();
+    drop(engine.freeze_for_publication(tablet, 0).unwrap());
+
+    // The next generation has no pending owner. A one-version incremental
+    // budget must still allow the entire covered generation to retire.
+    let other = begin();
+    write(&engine, &other, tablet, &[Mutation::put(b"a", b"1"), Mutation::put(b"b", b"2")]).unwrap();
+    engine.commit(&other).unwrap();
+    drop(engine.freeze_for_publication(tablet, 0).unwrap());
+    let position = wal.applied_tail().unwrap();
+    let root = TabletPublication {
+        tablet, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    assert_eq!(engine.evict_installed_tablet_rows(root, NonZeroUsize::MIN).unwrap().0, 2);
+    assert_eq!(engine.reader().frozen_count(tablet), 1);
+    let waiter = begin();
+    for key in [b"pending".as_slice(), b"locked"] {
+        assert_eq!(lock_row(&engine, &waiter, tablet, key, RowLockMode::Update),
+            Err(Error::Outcome(TxFailure::Conflict)));
+    }
+    engine.abort(&waiter).unwrap();
+    engine.abort(&locker).unwrap();
+    engine.abort(&writer).unwrap();
+}
+
+#[test]
 fn incremental_eviction_preserves_writes_on_both_sides_of_the_cursor() {
     let (_dir, wal) = new_wal();
     let engine = recover(wal.clone());
@@ -1912,4 +2004,397 @@ fn restarting_a_scan_preserves_disjoint_serializable_ranges() {
     write(&engine, &b, tablet, &[Mutation::put(b"b8000", b"2")]).unwrap();
     engine.commit(&a).unwrap();
     engine.commit(&b).unwrap();
+}
+
+#[test]
+fn abort_passes_held_ddl_but_a_later_commit_waits() {
+    use std::sync::mpsc;
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let ddl = begin();
+    engine.stage_tablet_creation(&ddl, &[TabletId(73)]).unwrap();
+    let CommitProgress::Install(hold) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!()
+    };
+    let pinned = wal.applied_boundary().unwrap();
+    assert!(pinned.prev_scn < hold.version());
+    let tablet = TabletId(80);
+    let tx = begin();
+    let data = vec![7u8; 40000];
+    for key in [b"a", b"b", b"c"] {
+        write(&engine, &tx, tablet, &[Mutation::put(key, &data)]).unwrap();
+    }
+    let (done, wait) = mpsc::channel();
+    let worker = engine.clone();
+    let t = thread::spawn(move || done.send(worker.abort(&tx)).unwrap());
+    wait.recv_timeout(Duration::from_secs(3))
+        .expect("abort stalled behind DDL")
+        .unwrap();
+    t.join().unwrap();
+    assert_eq!(wal.applied_boundary().unwrap(), pinned);
+    let next = begin();
+    write(&engine, &next, tablet, &[Mutation::put(b"a", b"later")]).unwrap();
+    let before = wal.recovery_bounds().unwrap().durable_end_lsn;
+    let (flush, flushed) = mpsc::channel();
+    wal.set_flush_callback(move |end, scn| {
+        if end > before {
+            let _ = flush.send(scn);
+        }
+    })
+    .unwrap();
+    let (done, wait) = mpsc::channel();
+    let handle = engine.submit_row_commit(&next).unwrap().unwrap();
+    thread::spawn(move || done.send(handle.wait()).unwrap());
+    let scn = flushed.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(scn > hold.version());
+    assert_eq!(wal.applied_boundary().unwrap(), pinned);
+    assert!(matches!(wait.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    let read = || {
+        let view = engine.snapshot(None).unwrap();
+        view.reader()
+            .read_batch(&view, tablet, &[b"a", b"b", b"c"])
+            .unwrap()
+    };
+    assert_eq!(read(), [None, None, None]);
+    hold.publish().unwrap();
+    assert_eq!(
+        wait.recv_timeout(Duration::from_secs(3)).unwrap().unwrap(),
+        Outcome::Committed { version: scn }
+    );
+    assert_eq!(wal.applied_tail().unwrap().prev_scn, scn);
+    assert_eq!(read(), [Some(b"later".to_vec()), None, None]);
+}
+
+#[test]
+fn concurrent_spills_publish_only_committed_rows() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tablet = TabletId(80);
+    thread::scope(|scope| {
+        for i in 0..16u8 {
+            let engine = engine.clone();
+            scope.spawn(move || {
+                let value = vec![i; 40_000];
+                for j in 0..18u8 {
+                    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                    for n in 0..4 {
+                        write(&engine, &tx, tablet, &[Mutation::put(&[i, j, n], &value)]).unwrap();
+                    }
+                    match j % 3 {
+                        0 => {
+                            engine.abort(&tx).unwrap();
+                        }
+                        1 => {
+                            engine.commit(&tx).unwrap();
+                        }
+                        _ => {
+                            let handle = engine.submit_row_commit(&tx).unwrap().unwrap();
+                            assert!(matches!(handle.wait().unwrap(), Outcome::Committed { .. }));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    wal.applied_tail().unwrap();
+    let snap = engine.snapshot(None).unwrap();
+    for i in 0..16u8 {
+        for j in 0..18u8 {
+            for n in 0..4 {
+                let row = snap.reader().read_batch(&snap, tablet, &[&[i, j, n]]).unwrap();
+                assert_eq!(row, [if j % 3 == 0 { None } else { Some(vec![i; 40_000]) }]);
+            }
+        }
+    }
+}
+
+#[test]
+fn dropped_waiter_does_not_cancel_accepted_commit() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let id = TabletId(85);
+    for key in [b"first", b"other"] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, id, &[Mutation::put(key, key)]).unwrap();
+        let handle = engine.submit_row_commit(&tx).unwrap().unwrap();
+        if key == b"first" {
+            drop(handle);
+        } else {
+            handle.wait().unwrap();
+        }
+    }
+    drop((engine, wal));
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(
+        view.reader()
+            .read_batch(&view, id, &[b"first", b"other"])
+            .unwrap(),
+        [Some(b"first".to_vec()), Some(b"other".to_vec())]
+    );
+}
+
+#[test]
+fn stop_during_wal_delay_wakes_the_waiter() {
+    use std::sync::mpsc;
+    let (_dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let id = TabletId(86);
+    let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &seed, id, &[Mutation::put(b"a", b"0")]).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, id, &[Mutation::put(b"b", b"1")]).unwrap();
+    let (arrived, ready) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let gate = std::sync::Mutex::new(Some(gate));
+    let min = wal.applied_tail().unwrap().prev_scn;
+    wal.set_flush_callback(move |_, scn| {
+        if scn <= min {
+            return;
+        }
+        if let Some(stop) = gate.lock().unwrap().take() {
+            arrived.send(()).unwrap();
+            let _ = stop.recv_timeout(Duration::from_secs(5));
+        }
+    })
+    .unwrap();
+    engine.commit(&seed).unwrap();
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    let handle = engine.submit_row_commit(&tx).unwrap().unwrap();
+    drop(engine);
+    let (sent, wait) = mpsc::channel();
+    let waiter = thread::spawn(move || sent.send(handle.wait()).unwrap());
+    let result = wait.recv_timeout(Duration::from_secs(2));
+    resume.send(()).unwrap();
+    waiter.join().unwrap();
+    assert!(matches!(
+        result,
+        Ok(Err(Error::Outcome(TxFailure::CommitUnknown)))
+    ));
+}
+
+#[test]
+fn concurrent_serializable_write_skew_still_rejects_one_writer() {
+    let (_dir, wal) = new_wal();
+    let engine = &recover(wal);
+    for round in 0..24 {
+        let table = TabletId(100 + round);
+        let mut writers = Vec::new();
+        for key in [b"a", b"b"] {
+            let tx = engine.begin(Isolation::Serializable, false).unwrap();
+            let stmt = engine.begin_statement(&tx).unwrap();
+            let snap = engine.statement_snapshot(&stmt).unwrap();
+            assert_eq!(
+                engine.reader().read_batch(&snap, table, &[b"a", b"b"]).unwrap(),
+                [None, None]
+            );
+            engine
+                .write_statement_batch(&tx, &stmt, table, &[Mutation::put(key, b"yes")])
+                .unwrap();
+            engine.end_statement(&tx, &stmt, false).unwrap();
+            writers.push(tx);
+        }
+        let gate = &std::sync::Barrier::new(2);
+        let commits = thread::scope(|scope| {
+            let works = writers
+                .into_iter()
+                .map(|tx| {
+                    scope.spawn(move || {
+                        gate.wait();
+                        match engine.commit(&tx) {
+                            Ok(_) => 1,
+                            Err(Error::Outcome(TxFailure::Serialization)) => {
+                                engine.abort(&tx).unwrap();
+                                0
+                            }
+                            result => panic!("unexpected commit result {result:?}"),
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            works.into_iter().map(|work| work.join().unwrap()).sum::<usize>()
+        });
+        assert_eq!(commits, 1);
+        let view = engine.snapshot(None).unwrap();
+        let rows = engine.reader().read_batch(&view, table, &[b"a", b"b"]).unwrap();
+        assert_eq!(rows.iter().flatten().count(), 1);
+    }
+}
+
+#[test]
+fn uninstalled_ddl_fences_a_later_completed_batch() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.stage_tablet_creation(&ddl, &[TabletId(99)]).unwrap();
+    let CommitProgress::Install(hold) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!()
+    };
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(80), &[Mutation::put(b"k", b"v")]).unwrap();
+    let before = wal.recovery_bounds().unwrap().durable_end_lsn;
+    let handle = engine.submit_row_commit(&tx).unwrap().unwrap();
+    let limit = Instant::now() + Duration::from_secs(3);
+    while wal.recovery_bounds().unwrap().durable_end_lsn <= before {
+        assert!(Instant::now() < limit);
+        thread::yield_now();
+    }
+    drop(hold);
+    assert_eq!(handle.wait(), Err(Error::Outcome(TxFailure::CommitUnknown)));
+    assert!(matches!(engine.snapshot(None), Err(Error::Fenced)));
+}
+
+#[test]
+fn stalled_install_does_not_exhaust_redo_or_block_savepoint_and_abort() {
+    use std::sync::mpsc;
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let ddl = begin();
+    engine.stage_tablet_creation(&ddl, &[TabletId(72)]).unwrap();
+    let CommitProgress::Install(hold) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!()
+    };
+    let pinned = wal.applied_boundary().unwrap();
+    let table = TabletId(80);
+    let mut commits = Vec::new();
+    for i in 0..65u8 {
+        let tx = begin();
+        write(&engine, &tx, table, &[Mutation::put(&[i], &[i])]).unwrap();
+        commits.push(engine.submit_row_commit(&tx).unwrap().unwrap());
+    }
+
+    let other = engine.clone();
+    let (send, recv) = mpsc::channel();
+    let task = thread::spawn(move || {
+        let tx = other.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&other, &tx, table, &[Mutation::put(b"prefix", b"keep")]).unwrap();
+        let point = other.savepoint(&tx).unwrap();
+        let value = vec![42; 70_000];
+        for i in 0..150u8 {
+            write(&other, &tx, table, &[Mutation::put(&[255, i], &value)]).unwrap();
+        }
+        other.rollback_to(&tx, &point).unwrap();
+        write(&other, &tx, table, &[Mutation::put(b"tail", b"discard")]).unwrap();
+        other.abort(&tx).unwrap();
+        send.send(()).unwrap();
+    });
+    recv.recv_timeout(Duration::from_secs(8))
+        .expect("redo stalled behind install");
+    task.join().unwrap();
+    assert_eq!(wal.applied_boundary().unwrap(), pinned);
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(
+        view.reader().read_batch(&view, table, &[&[0], &[64]]).unwrap(),
+        [None, None]
+    );
+    let mut version = hold.publish().unwrap();
+    for handle in commits {
+        let Outcome::Committed { version: current } = handle.wait().unwrap() else {
+            panic!()
+        };
+        assert!(current > version);
+        version = current;
+    }
+    assert!(!wal.apply_progress().unwrap().has_pending);
+    let view = engine.snapshot(None).unwrap();
+    let rows = view
+        .reader()
+        .read_batch(&view, table, &[&[0], &[64], b"prefix", &[255, 0], b"tail"])
+        .unwrap();
+    assert_eq!(rows, [Some(vec![0]), Some(vec![64]), None, None, None]);
+}
+
+#[test]
+fn rejected_direct_redo_can_retry_then_fragment_and_recover() {
+    let (dir, wal) = new_wal();
+    let table = TabletId(87);
+    let engine = recover(wal.clone());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let value = vec![8; 95_000];
+    let large = vec![9; wal.max_log_body_size() + 4096];
+    wal.set_local_append_enabled(false).unwrap();
+    assert_eq!(
+        write(&engine, &tx, table, &[Mutation::put(b"a", &value)]),
+        Err(Error::Wal(wal::Error::LocalAppendDisabled))
+    );
+    wal.set_local_append_enabled(true).unwrap();
+    write(&engine, &tx, table, &[Mutation::put(b"a", &value)]).unwrap();
+    write(&engine, &tx, table, &[Mutation::put(b"b", &large)]).unwrap();
+    engine.commit(&tx).unwrap();
+    drop((tx, engine, wal));
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    let rows = view.reader().read_batch(&view, table, &[b"a", b"b"]).unwrap();
+    assert!(rows == [Some(value), Some(large)]);
+}
+
+#[test]
+fn a_stalled_writer_waits_only_for_its_own_redo_and_is_woken_by_fencing() {
+    use std::sync::{mpsc, Mutex};
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let ddl = begin();
+    let first = begin();
+    let second = begin();
+    let tablet = TabletId(83);
+    engine.stage_tablet_creation(&ddl, &[TabletId(73)]).unwrap();
+    let (release, paused) = mpsc::channel();
+    let gate = Mutex::new(Some(paused));
+    let (ready, entered) = mpsc::channel();
+    let before = wal.applied_tail().unwrap().prev_scn;
+    wal.set_flush_callback(move |_, scn| {
+        if scn <= before {
+            return;
+        }
+        if let Some(wait) = gate.lock().unwrap().take() {
+            ready.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+        }
+    })
+    .unwrap();
+    let CommitProgress::Install(hold) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!()
+    };
+    entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (full, fence) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let a = engine.clone();
+    let task = thread::spawn(move || {
+        let bytes = vec![1; 96_000];
+        for k in 0..4 {
+            write(&a, &first, tablet, &[Mutation::put(&[k], &bytes)]).unwrap();
+        }
+        full.send(()).unwrap();
+        done.send(write(&a, &first, tablet, &[Mutation::put(b"fifth", &bytes)]))
+            .unwrap();
+    });
+    fence.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(matches!(
+        result.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    let (sent, received) = mpsc::channel();
+    let b = engine.clone();
+    let sibling = thread::spawn(move || {
+        sent.send(write(
+            &b,
+            &second,
+            tablet,
+            &[Mutation::put(b"other", &vec![2; 96_000])],
+        ))
+        .unwrap();
+    });
+    received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("unrelated writer stalled")
+        .unwrap();
+    drop(hold);
+    let stopped = result.recv_timeout(Duration::from_secs(2));
+    release.send(()).unwrap();
+    assert_eq!(stopped.unwrap(), Err(Error::Fenced));
+    task.join().unwrap();
+    sibling.join().unwrap();
 }

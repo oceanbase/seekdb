@@ -53,6 +53,7 @@ impl ColumnOrigins {
     }
 }
 
+#[derive(Clone)]
 pub struct ScanTable<T> {
     pub columns: Vec<catalog_types::Column>,
     pub handle: T,
@@ -66,7 +67,9 @@ pub struct ScanTable<T> {
 pub struct JoinMethods {
     pub partitionwise: bool,
     pub nested_loop: bool,
+    pub materialize: bool,
     pub hash: bool,
+    pub parallel_hash: bool,
     pub merge: bool,
 }
 
@@ -75,7 +78,9 @@ impl Default for JoinMethods {
         Self {
             partitionwise: false,
             nested_loop: true,
+            materialize: true,
             hash: true,
+            parallel_hash: true,
             merge: true,
         }
     }
@@ -102,12 +107,15 @@ pub struct ExtremumPath<T, I> {
 
 pub struct PartitionParallelism {
     pub workers: usize,
+    pub parallel_append: bool,
     pub setup: f32,
     pub transfer: f32,
     pub scan_workers: Vec<usize>,
 }
 
 pub struct ParallelScan {
+    /// Estimated rows in the whole relation before dividing it into ranges.
+    pub estimated_rows: f64,
     pub leader_end: Option<i64>,
     pub splits: Vec<i64>,
 }
@@ -199,6 +207,15 @@ pub trait PlanCatalog {
     ) {
     }
 
+    /// A pruned group keeps the input layout, but loses the projection
+    /// that identifies its grouping keys and aggregate arguments.
+    fn observe_empty_group(
+        &mut self,
+        _layout: &std::sync::Arc<sql_types::RowLayout>,
+        _input: &Operator<Self::Table, Self::Index>,
+    ) {
+    }
+
     /// The inline input is still identifiable here, before the parent
     /// projection consumes it. Ordinary planning retains no extra state.
     fn observe_inline(
@@ -223,6 +240,11 @@ pub trait PlanCatalog {
     ) -> Result<Option<Self::Index>, Self::Error> {
         Ok(None)
     }
+    fn parallel_index_range(
+        &self, _table: &Self::Table, _index: &Self::Index, _lower: i64, _upper: i64, _slots: &[usize],
+    ) -> Result<Option<ParallelScan>, Self::Error> {
+        Ok(None)
+    }
     fn parallel_scan(
         &self,
         _table: &Self::Table,
@@ -236,6 +258,18 @@ pub trait PlanCatalog {
         Ok(false)
     }
     fn is_working_table(&self, _: &Self::Table) -> bool {
+        false
+    }
+    /// A policy or a computed column may evaluate expressions on rows a
+    /// short-circuiting probe would never read. Require a plain scan.
+    fn can_prefilter_scan(&self, _: &Self::Table) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Row marks identify their source by its position in the join tree.
+    fn locks_rows(&self) -> bool {
+        false
+    }
+    fn can_reorder_scan(&self, _: &RelationRef<'_>) -> bool {
         false
     }
     fn join_methods(&self) -> JoinMethods {
@@ -400,6 +434,10 @@ pub trait PlanCatalog {
     ) -> Result<Option<f32>, Self::Error> {
         Ok(None)
     }
+    /// Ordered, inclusive intervals for a native integer partition key.
+    fn integer_leaf_ranges(&self, _: &Self::Table, _: u64) -> Result<Vec<(i64, i64)>, Self::Error> {
+        Ok(Vec::new())
+    }
     /// Position of a single selected leaf in its parent's partition map.
     fn partition_slot(&self, _: &Self::Table) -> Result<Option<usize>, Self::Error> {
         Ok(None)
@@ -460,6 +498,16 @@ pub trait PlanCatalog {
     ) -> Result<Vec<ExtremumPath<Self::Table, Self::Index>>, Self::Error> {
         Ok(Vec::new())
     }
+    /// All selected partitions must have an index path. An empty result
+    /// leaves the parent scan intact, including its pruning decisions.
+    fn ordered_partitions(
+        &self,
+        _table: &Self::Table,
+        _keys: &[u64],
+        _required: &[u64],
+    ) -> Result<Vec<(Self::Table, OrderedIndex<Self::Index>)>, Self::Error> {
+        Ok(Vec::new())
+    }
     fn ordered_leaves(
         &self,
         _table: &Self::Table,
@@ -488,6 +536,9 @@ pub trait PlanCatalog {
     fn seqscan_enabled(&self) -> bool {
         true
     }
+    fn random_page_cost(&self) -> f64;
+    /// Memory needed by the executor's integer hash chains and retained build rows.
+    fn single_key_build_bytes(&self, rows: usize) -> f64;
     fn memoize_enabled(&self) -> bool {
         true
     }
@@ -520,6 +571,11 @@ pub trait PlanCatalog {
     fn index_scans_enabled(&self) -> bool {
         true
     }
+    /// Non-partial tuple index with a direct leading key, and whether
+    /// heap locators may be collected into a bitmap.
+    fn parameter_prefix(&self, _: &Self::Table, _: u64) -> Result<Option<(Self::Index, bool)>, Self::Error> {
+        Ok(None)
+    }
     type Table;
     type Index;
     type Error: From<Unsupported> + From<PlanBuildError>;
@@ -548,10 +604,13 @@ pub trait PlanCatalog {
     ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
+    /// Only a plain read may drop an index-guaranteed filter. In this
+    /// case output lists every column used above the filter.
     fn tuple_index(
         &mut self,
         table: &Self::Table,
-        filter: &[query::Predicate],
+        filter: &mut Vec<query::Predicate>,
+        output: Option<&[u64]>,
         order: &[u64],
         bounded: bool,
     ) -> Result<Option<(Self::Index, physical_plan::TupleSearch)>, Self::Error>;

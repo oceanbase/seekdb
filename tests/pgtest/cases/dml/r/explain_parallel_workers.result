@@ -1,0 +1,38 @@
+k	v
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+7	g
+8	h
+NULL	i
+plan
+{"Plans": [{"Plans": [{"Alias": "worker_input", "Output": ["worker_input.k", "worker_input.v"], "Schema": "public", "Workers": [{"Actual Rows": 4.0, "Actual Loops": 1, "Worker Number": 0, "Actual Total Time": TIME, "Actual Startup Time": TIME}, {"Actual Rows": 5.0, "Actual Loops": 1, "Worker Number": 1, "Actual Total Time": TIME, "Actual Startup Time": TIME}], "Node Type": "Seq Scan", "Actual Rows": 4.5, "Actual Loops": 2, "Relation Name": "worker_input", "Parallel Aware": true, "Actual Total Time": TIME, "Actual Startup Time": TIME, "Parent Relationship": "Outer"}], "Output": ["worker_input.k", "worker_input.v"], "Workers": [{"Actual Rows": 4.0, "Sort Method": "heapsort", "Actual Loops": 1, "Worker Number": 0, "Sort Space Type": "Memory", "Sort Space Used": 1, "Actual Total Time": TIME, "Actual Startup Time": TIME}, {"Actual Rows": 5.0, "Sort Method": "heapsort", "Actual Loops": 1, "Worker Number": 1, "Sort Space Type": "Memory", "Sort Space Used": 1, "Actual Total Time": TIME, "Actual Startup Time": TIME}], "Sort Key": ["worker_input.k"], "Node Type": "Sort", "Actual Rows": 4.5, "Sort Method": "heapsort", "Actual Loops": 2, "Sort Space Type": "Memory", "Sort Space Used": 1, "Actual Total Time": TIME, "Actual Startup Time": TIME, "Parent Relationship": "Outer"}], "Output": ["worker_input.k", "worker_input.v"], "Node Type": "Gather Merge", "Actual Rows": 9.0, "Actual Loops": 1, "Workers Planned": 4, "Workers Launched": 2, "Actual Total Time": TIME, "Shared Read Blocks": 0, "Actual Startup Time": TIME}
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["count(*)"],"Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Output":["PARTIAL count(*)"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Output":["PARTIAL count(*)"],"Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":1.3333333333333333,"Alias":"worker_input","Filter":"(worker_input.k > 4)","Node Type":"Seq Scan","Output":["k","v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"worker_input","Rows Removed by Filter":1.6666666666666667,"Schema":"public","Workers":[{"Actual Loops":1,"Actual Rows":1.0,"Rows Removed by Filter":3.0,"Worker Number":0},{"Actual Loops":1,"Actual Rows":2.0,"Rows Removed by Filter":2.0,"Worker Number":1}]}],"Strategy":"Plain","Workers":[{"Actual Loops":1,"Actual Rows":1.0,"Worker Number":0},{"Actual Loops":1,"Actual Rows":1.0,"Worker Number":1}]}],"Workers Launched":2,"Workers Planned":4}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Aggregate","Partial Mode":"Finalize","Plans":[{"Actual Loops":1,"Actual Rows":3.0,"Node Type":"Gather","Parent Relationship":"Outer","Plans":[{"Actual Loops":3,"Actual Rows":1.0,"Node Type":"Aggregate","Parent Relationship":"Outer","Partial Mode":"Partial","Plans":[{"Actual Loops":3,"Actual Rows":3.0,"Alias":"worker_input","Node Type":"Seq Scan","Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"worker_input"}],"Strategy":"Plain"}],"Workers Launched":2,"Workers Planned":4}],"Strategy":"Plain"}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Gather Merge","Output":["worker_input.k","worker_input.v"],"Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Node Type":"Sort","Output":["worker_input.k","worker_input.v"],"Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":9.0,"Alias":"worker_input","Node Type":"Seq Scan","Output":["worker_input.k","worker_input.v"],"Parallel Aware":true,"Parent Relationship":"Outer","Relation Name":"worker_input","Schema":"public"}],"Sort Key":["worker_input.k"],"Sort Method":"heapsort","Sort Space Type":"Memory","Sort Space Used":2}],"Workers Launched":0,"Workers Planned":4}}]
+k	v
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+7	g
+8	h
+NULL	i
+QUERY PLAN
+Sort
+  Sort Key: k DESC
+  ->  Seq Scan on worker_input
+QUERY PLAN
+Sort
+  Sort Key: v
+  ->  Seq Scan on worker_input
+ordered	launched	delivered
+Gather Merge	4	8.0

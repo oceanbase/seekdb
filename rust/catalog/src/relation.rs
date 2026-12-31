@@ -47,6 +47,8 @@ pub struct Index {
 #[derive(Clone)]
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
+    // Scan-local prefix of the descriptor's validated secondary indexes.
+    readable_indexes: usize,
     virtuals: query::VirtualColumns,
     // None bypasses RLS. An empty policy list is default-deny.
     pub(crate) policies: Option<Arc<[RowPolicy]>>,
@@ -351,6 +353,7 @@ impl Table {
         }
         let write_only = targets.split_off(valid);
         Ok(Relation {
+            readable_indexes: valid,
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
@@ -565,6 +568,21 @@ impl Relation {
         self.primary_index_oid
     }
 
+    /// A direct key lookup reads the base tablet. Single-column bootstrap
+    /// indexes on that tablet have no separate logical index descriptor.
+    pub fn primary_probe_key(&self) -> Option<(&str, u64)> {
+        let [slot] = self.codec().primary_slots() else { return None };
+        let column = self.codec().columns().get(*slot)?;
+        let name = self.primary_name.as_deref().or_else(|| {
+            let definition = crate::TABLES.iter().find(|d| d.oid == self.oid)?;
+            let index = definition.indexes.iter().find(|index| {
+                index.primary && matches!(index.keys, [key] if column.name == key.as_bytes())
+            })?;
+            Some(index.name)
+        })?;
+        Some((name, column.id))
+    }
+
     pub fn is_temporary(&self) -> bool {
         crate::temporary_schema(&self.schema_name)
     }
@@ -651,7 +669,7 @@ impl Relation {
                     exclusion: false,
                     timing: crate::ConstraintTiming::Immediate,
                 });
-            let secondary = self.indexes.iter().zip(&leaf.indexes).map(|(index, target)| {
+            let secondary = self.indexes().iter().zip(&leaf.indexes).map(|(index, target)| {
                 LogicalIndex {
                     name: &index.name,
                     oid: index.oid,
@@ -669,10 +687,29 @@ impl Relation {
 
     /// The planner only sees validated indexes.
     pub fn indexes(&self) -> &[IndexDescriptor] {
-        match &self.storage {
-            Storage::Leaf(leaf) => &self.indexes[..leaf.indexes.len()],
-            _ => &self.indexes,
+        &self.indexes[..self.readable_indexes]
+    }
+
+    // A build can include its owner's earlier changes. Readers pinned
+    // before publication need the old heap, even if the new index's build
+    // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
+    pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
+        if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        for (slot, index) in self.indexes().iter().enumerate() {
+            let target = &self.leaf()?.indexes[slot];
+            if target.tablet == self.leaf()?.base.tablet { continue; }
+            if !view.get::<crate::records::IndexEntry>(index.oid)?
+                .is_some_and(|entry| entry.indrelid == self.oid() && entry.indisvalid != 0)
+                || !view.get::<Class>(index.oid)?
+                    .is_some_and(|class| view.db.tablet(class.relfilenode) == target.tablet)
+            {
+                // Keep descriptor slots aligned with storage. The write
+                // targets and the shared catalog descriptor are untouched.
+                self.readable_indexes = slot;
+                break;
+            }
         }
+        Ok(())
     }
     pub(crate) fn parent(
         class: &crate::records::Class,
@@ -699,6 +736,7 @@ impl Relation {
     ) -> Result<Self> {
         let revision = NonZeroU64::new(class._revision.try_into()?).ok_or(Error::InvalidCatalog)?;
         Ok(Self {
+            readable_indexes: 0,
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),

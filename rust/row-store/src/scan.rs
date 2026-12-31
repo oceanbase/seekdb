@@ -215,6 +215,11 @@ pub struct IndexCursor<I> {
 }
 
 impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
+    /// Follow heap locators from a tuple range without materializing its entries.
+    pub fn tuple(rows: I) -> Self {
+        Self { rows, encoding: IndexEncoding::Tuple }
+    }
+
     /// A resumable scan owns the relation and borrows its codec for one step.
     pub fn next_locator(&mut self, codec: &RowCodec) -> Option<Result<crate::RowKey, Error>> {
         self.rows.next().map(|entry| {
@@ -348,13 +353,16 @@ impl LocatorBitmap {
         row_format::decode_signed(bytes)
     }
 
-    pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
-        self.insert_id(Self::locator(payload)?);
-        Ok(())
+    pub fn insert(&mut self, payload: &[u8]) -> Result<usize, Error> {
+        Ok(self.insert_id(Self::locator(payload)?))
     }
 
-    pub fn insert_id(&mut self, id: i64) {
+    /// A signed locator consumes space only on the first hit in its block,
+    /// whichever index supplied that hit.
+    pub fn insert_id(&mut self, id: i64) -> usize {
+        let before = self.0.len();
         *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
+        (self.0.len() - before) * size_of::<(i64, u64)>()
     }
 
     pub fn intersect(&mut self, other: &Self) {
@@ -379,14 +387,17 @@ impl LocatorBitmap {
         self.0.values().map(|bits| u64::from(bits.count_ones())).sum::<u64>() + self.1.len() as u64
     }
 
-    pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<(), Error> {
+    /// Return newly retained locator bytes. Adjacent signed rows share
+    /// one 64-bit block and repeated probes need no additional space.
+    pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<usize, Error> {
         let locator = codec.index_locator(&key, &payload)?;
         if codec.compact_primary() {
-            self.insert(locator)?;
+            self.insert(locator)
+        } else if self.1.insert(crate::RowKey::from_slice(locator)) {
+            Ok(size_of::<crate::RowKey>() + locator.len())
         } else {
-            self.1.insert(crate::RowKey::from_slice(locator));
+            Ok(0)
         }
-        Ok(())
     }
 
     pub fn keys(mut self) -> impl Iterator<Item = crate::RowKey> {

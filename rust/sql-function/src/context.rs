@@ -50,6 +50,8 @@ impl FunctionContext<'_> {
 
 pub struct SetContext<'a> {
     pub fields: &'a [(String, Oid)],
+    /// Array and vector arguments may have the same element type but different storage.
+    pub argument_type: &'a dyn Fn(usize) -> Oid,
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
@@ -86,6 +88,7 @@ pub trait ExecutionServices {
         _arguments: &[ScalarValue],
         _result: &sql_types::SqlType,
         _fields: &[(String, Oid)],
+        _argument_type: &dyn Fn(usize) -> Oid,
         _memory: &dyn column_batch::MemoryAccount,
     ) -> Result<crate::SetRows, FunctionError> {
         Err(FunctionError::MissingInput)

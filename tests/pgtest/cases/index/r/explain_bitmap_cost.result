@@ -1,0 +1,15 @@
+cost_lines
+Bitmap Heap Scan on bitmap_items  (cost=N..N rows=10 width=8)
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on bitmap_keys  (cost=N..N rows=10 width=0)
+        Index Cond: (k = $1)
+cost_lines
+Bitmap Heap Scan on bitmap_items
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on bitmap_keys
+        Index Cond: (k = $1)
+cost_lines
+Bitmap Heap Scan on bitmap_items  (cost=N..N rows=10 width=12)
+  Recheck Cond: (k = $1)
+  ->  Bitmap Index Scan on bitmap_keys  (cost=N..N rows=10 width=0)
+        Index Cond: (k = $1)

@@ -2952,7 +2952,7 @@ fn only_the_surviving_sequence_generation_publishes_its_private_lease() {
         reserve(replacement, 52);
         db.rollback_to_named(&tx, b"keep").unwrap();
         assert_eq!(edit.sequence_position(key).unwrap().unwrap().value, 3);
-        db.commit_grouped(&tx).unwrap();
+        db.commit(&tx).unwrap();
     }
     let db = open(root.path(), false).bind(5);
     let position = db.sequence_position(key).unwrap().unwrap();

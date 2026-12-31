@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+SET LOCAL work_mem = '64MB';
+CREATE TABLE replay_outer(id int, k int);
+CREATE TABLE replay_inner(v int, pad text);
+INSERT INTO replay_outer VALUES (1, 1025), (2, 1043);
+INSERT INTO replay_inner SELECT i, 'a' FROM generate_series(1, 1025) s(i);
+ANALYZE replay_outer;
+ANALYZE replay_inner;
+-- Keep the narrow estimate, then overflow the materialization budget mid-scan.
+INSERT INTO replay_inner SELECT i, repeat('b', 1048576) FROM generate_series(1026, 1033) s(i);
+INSERT INTO replay_inner SELECT i, repeat('c', 1048576) FROM generate_series(1034, 1041) s(i);
+INSERT INTO replay_inner VALUES (1042, 'd');
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+  SELECT * FROM replay_outer a, replay_inner b WHERE a.k > b.v;
+-- One outer row ends on the batch boundary. The next also reads the tail
+-- past the row that could not be buffered.
+SELECT a.id, count(*), count(DISTINCT b.v), min(b.v), max(b.v), sum(length(b.pad))
+  FROM replay_outer a, replay_inner b WHERE a.k > b.v
+  GROUP BY a.id ORDER BY a.id;
+ROLLBACK;

@@ -663,3 +663,27 @@ fn retained_short_batches_release_unused_fixed_capacity() {
         assert_eq!(row[63], ScalarValue::bigint((group * 32 + 31) as i64));
     }
 }
+
+#[test]
+fn a_single_wide_value_moves_to_arrow_with_its_storage_metadata_and_charge() {
+    const LIMIT: usize = 512 * 1024;
+    let budget = Arc::new(MemoryBudget::new(LIMIT, None));
+    let cache = VectorCache::with_account(0, budget.clone());
+    let declaration = Oid::TEXT.sql_type();
+    let payload: Arc<[u8]> = vec![b'x'; 384 * 1024].into();
+    let owner = Arc::downgrade(&payload);
+    let value = ScalarValue::stored_bytes(&declaration, payload, 128, true).unwrap();
+    let column = ColumnWriter::singleton(&declaration, &value, &cache).unwrap();
+    drop(value);
+    cache.close();
+    assert!(owner.upgrade().is_some());
+    assert!(budget.reserve().grow(LIMIT / 2).is_err());
+    let restored = column.read(&declaration, 0).unwrap();
+    assert_eq!(restored.stored_size(), Some(128));
+    assert!(restored.is_pglz());
+    assert_eq!(restored.as_bytes().unwrap().unwrap().len(), 384 * 1024);
+    drop(restored);
+    drop(column);
+    assert!(owner.upgrade().is_none());
+    budget.reserve().grow(LIMIT).unwrap();
+}

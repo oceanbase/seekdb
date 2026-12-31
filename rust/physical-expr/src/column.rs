@@ -499,9 +499,11 @@ impl<'a> ColumnEvaluation<'a> {
                     .map(|(bound, test)| (bound, &test.comparison, test.cast.as_deref())),
                 !negated,
                 false,
+                false,
             ),
             In {
                 index: None,
+                evaluate_list,
                 operator,
                 input,
                 members,
@@ -512,9 +514,11 @@ impl<'a> ColumnEvaluation<'a> {
                 members.iter().map(|member| (member, operator, None)),
                 *all,
                 !matches!(operator, PreparedComparison::UserComparison(_)),
+                *evaluate_list,
             ),
             In {
                 index: Some(index),
+                evaluate_list: _,
                 operator,
                 input,
                 members,

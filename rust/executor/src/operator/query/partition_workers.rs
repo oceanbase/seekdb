@@ -31,10 +31,15 @@ pub(super) fn gather<R: StatementReader>(
     control: ExecContext<'_>,
     memory: &MemoryBudget,
     run: &mut ColumnRun<'_, R::Error>,
-) -> Result<(), R::Error> {
+) -> Result<bool, R::Error> {
     if workers == 0 {
         return Err(Error::InvalidProgram.into());
     }
+    let private_count = matches!(&input.kind, OperatorKind::Aggregate { input, keys, sets, .. }
+        if keys.is_empty() && sets.is_empty() && matches!(input.unary_input().map(|op| &op.kind),
+            Some(OperatorKind::Join { method: physical_plan::JoinMethod::CountedHash { .. }, .. })));
+    let retry = AtomicBool::new(false);
+    let mut partials = Vec::new();
     let bound = match input {
         Operator {
             kind: OperatorKind::Sort { input_layout, .. },
@@ -47,9 +52,10 @@ pub(super) fn gather<R: StatementReader>(
     let interrupted =
         |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let worker_control = control
-        .participant(workers + 1)
+        .participant(workers + 1).without_workers()
         .with_cancellation_probe(&interrupted);
-    std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
+        let retry = &retry;
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
         let failure = Default::default();
@@ -62,16 +68,24 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let metrics = worker_control.worker_metrics(id);
+                    let worker_control = metrics.as_ref().map_or(worker_control, |m| worker_control.with_metrics(m));
+                    let (budget, exhausted) = private_count.then(|| memory.private_count_worker(workers + 1, worker_control)).unzip();
                     tx.serve(|run| {
-                        run_worker(
+                        let result = run_worker(
                             input,
                             parameters,
-                            Worker::Partition { id, owners, slots },
+                            Worker::Partition { worker: PartitionWorker { id, count: workers, owners }, slots },
+                            budget,
                             open(),
                             worker_control,
                             &output,
                             run,
-                        )
+                        );
+                        if result.is_err() && exhausted.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                            retry.store(true, Ordering::Relaxed);
+                        }
+                        result
                     });
                 })
                 .map_err(|_| R::worker_unavailable())?;
@@ -82,6 +96,15 @@ pub(super) fn gather<R: StatementReader>(
         }
         let compare = |a: &[ScalarValue], b: &[ScalarValue]| {
             crate::operator::sort::compare_rows(a, b, &bound)
+        };
+        // Retain partial counts until all workers finish so a serial
+        // retry cannot return the same count twice.
+        let mut collect = |pull: &mut ColumnPull<'_, R::Error>| {
+            loop {
+                let mut chunk = DataChunk::default();
+                if pull(NonZeroUsize::MIN, &mut chunk)? == PullResult::End { return Ok(()); }
+                partials.push(chunk);
+            }
         };
         crate::operator::streams::combine(
             streams,
@@ -95,7 +118,17 @@ pub(super) fn gather<R: StatementReader>(
             memory,
             &cache,
             control,
-            run,
+            if private_count { &mut collect } else { run },
         )
-    })
+    });
+    if result.is_err() && retry.load(Ordering::Relaxed) { return Ok(false); }
+    result?;
+    if private_count {
+        let mut chunks = partials.into_iter();
+        run(&mut |_, output| match chunks.next() {
+            Some(chunk) => { *output = chunk; Ok(PullResult::Data) }
+            None => { output.clear(); Ok(PullResult::End) }
+        })?;
+    }
+    Ok(true)
 }

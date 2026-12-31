@@ -51,6 +51,39 @@ impl RecordLayouts {
         Ok(layouts)
     }
 
+    pub fn descriptors(
+        &self,
+        version_mismatch: bool,
+        mut include: impl FnMut(Oid) -> bool,
+    ) -> Vec<values::record::FieldDescriptor> {
+        self.0.iter()
+            .filter(|(oid, _)| include(**oid))
+            .map(|(&oid, slots)| values::record::FieldDescriptor {
+                path: Vec::new(),
+                version_mismatch,
+                descriptor: values::record::Descriptor {
+                    oid,
+                    slots: slots.as_slice().into(),
+                },
+            })
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Missing and changed descriptors both require looking at the actual
+    /// row. A NULL field may no longer have a corresponding catalog entry.
+    pub fn is_current(
+        &self,
+        mut slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
+    ) -> bool {
+        self.0.iter().all(|(&oid, prior)| {
+            slots(oid).is_ok_and(|current| current == *prior)
+        })
+    }
+
     pub fn remember(&mut self, oid: Oid, layout: &[Slot]) {
         self.0.entry(oid).or_insert_with(|| layout.to_vec());
     }

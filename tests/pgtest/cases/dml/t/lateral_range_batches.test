@@ -1,0 +1,31 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE range_driver(id int, k int);
+CREATE TABLE range_keys(v int, label text);
+INSERT INTO range_driver VALUES (10, 1), (20, 2), (30, NULL);
+INSERT INTO range_keys VALUES (1, 'same'), (NULL, 'skip'), (1, 'same');
+ANALYZE range_driver;
+ANALYZE range_keys;
+SELECT b.label, a.k, b.x, a.id, b.label FROM range_driver a
+  LEFT JOIN LATERAL (SELECT a.id AS x, * FROM range_keys ORDER BY 1) b ON true
+  WHERE b.v < a.k;
+SELECT b.v, a.id, b.label, b.v FROM range_driver a, range_keys b WHERE a.k > b.v;
+DELETE FROM range_keys;
+SELECT count(*) FROM range_driver a, range_keys b WHERE a.k > b.v;
+INSERT INTO range_keys SELECT i % 2, 'x' FROM generate_series(1, 2050) i;
+ANALYZE range_keys;
+SELECT count(*) FROM range_driver a, range_keys b WHERE a.k > b.v;
+SELECT count(*) FROM range_driver a
+  LEFT JOIN LATERAL (SELECT a.id AS x, * FROM range_keys ORDER BY 1) b ON true
+  WHERE b.v < a.k;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  SELECT b.label, b.x, b.label, a.k FROM range_driver a
+  LEFT JOIN LATERAL (SELECT a.id AS x, * FROM range_keys ORDER BY 1) b ON true
+  WHERE b.v < a.k;
+SAVEPOINT projection_error;
+--error 22012
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  SELECT 1 / (b.x - 20) FROM range_driver a
+  LEFT JOIN LATERAL (SELECT a.id AS x, * FROM range_keys ORDER BY 1) b ON true
+  WHERE b.v < a.k;
+ROLLBACK;

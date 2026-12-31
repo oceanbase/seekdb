@@ -84,12 +84,48 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
+// A version check belongs to the field that is actually compared.
+// Earlier unequal fields and NULL pairs can settle the result first.
+#[derive(Default)]
+struct ComparisonLayouts<'a> {
+    left: &'a [values::record::FieldDescriptor],
+    right: &'a [values::record::FieldDescriptor],
+    path: Vec<usize>,
+}
+
+impl ComparisonLayouts<'_> {
+    fn anonymous(
+        &mut self,
+        left: &[u8],
+        right: &[u8],
+        fields: &[(String, SqlType)],
+    ) -> Result<std::cmp::Ordering, Error> {
+        compare_fields(left, right, fields.iter().map(|(_, ty)| ty), self)
+    }
+
+    fn check(&self, ty: &SqlType) -> Result<(), Error> {
+        let ty = ty.base_type();
+        if !ty.is_composite() && ty.record_element().is_none() {
+            return Ok(());
+        }
+        if self.left.iter().chain(self.right).any(|field| {
+            field.version_mismatch && field.path.starts_with(&self.path)
+        }) {
+            return Err(values::Error::DatumVersionMismatch.into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn anonymous_order(
     left: &[u8],
     right: &[u8],
     fields: &[(String, SqlType)],
+    lhs: &[values::record::FieldDescriptor],
+    rhs: &[values::record::FieldDescriptor],
 ) -> Result<std::cmp::Ordering, Error> {
-    field_order(left, right, fields.iter().map(|(_, ty)| ty))
+    let mut layouts = ComparisonLayouts { left: lhs, right: rhs, path: Vec::new() };
+    layouts.anonymous(left, right, fields)
 }
 
 /// Record equality and ordering use each field's SQL semantics. Within
@@ -99,30 +135,80 @@ pub(super) fn field_order<'a>(
     right: &[u8],
     types: impl ExactSizeIterator<Item = &'a SqlType>,
 ) -> Result<std::cmp::Ordering, Error> {
+    compare_fields(left, right, types, &mut ComparisonLayouts::default())
+}
+
+fn compare_fields<'a>(
+    left: &[u8],
+    right: &[u8],
+    types: impl ExactSizeIterator<Item = &'a SqlType>,
+    layouts: &mut ComparisonLayouts<'_>,
+) -> Result<std::cmp::Ordering, Error> {
     let left = parse(left)?;
     let right = parse(right)?;
     if left.len() != types.len() || right.len() != types.len() {
         return Err(Error::InvalidText);
     }
-    for ((a, b), ty) in left.into_iter().zip(right).zip(types) {
+    let tracked = !layouts.left.is_empty() || !layouts.right.is_empty();
+    for (index, ((a, b), ty)) in left.into_iter().zip(right).zip(types).enumerate() {
+        if tracked {
+            layouts.path.push(index);
+        }
         // Nested anonymous records carry their field types in the
         // expression descriptor. Comparing their rendered text would
         // lose the type's equality rules and null semantics.
-        if let (Some(fields), Some(a), Some(b)) = (ty.record_fields(), &a, &b) {
-            let order = anonymous_order(a, b, fields)?;
-            if !order.is_eq() {
-                return Ok(order);
+        let order = if let (Some(fields), Some(a), Some(b)) = (ty.record_fields(), &a, &b) {
+            layouts.anonymous(a, b, fields)?
+        } else {
+            if tracked && a.is_some() && b.is_some() {
+                layouts.check(ty)?;
             }
-            continue;
+            let lhs = decode(a, ty.clone())?;
+            let rhs = decode(b, ty.clone())?;
+            super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?
+        };
+        if tracked {
+            layouts.path.pop();
         }
-        let lhs = decode(a, ty.clone())?;
-        let rhs = decode(b, ty.clone())?;
-        let order = super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?;
         if !order.is_eq() {
             return Ok(order);
         }
     }
     Ok(std::cmp::Ordering::Equal)
+}
+
+// Inverse of construct: only descriptors belonging to the selected
+// field follow it. A descriptor at the root applies to the whole subtree.
+fn decode_field(
+    parent: &ScalarValue,
+    slot: usize,
+    bytes: Option<Vec<u8>>,
+    ty: SqlType,
+) -> Result<ScalarValue, Error> {
+    let base = ty.base_type();
+    if bytes.is_none() || parent.nested_records().is_empty()
+        || !(base.oid() == Oid::RECORD || base.is_composite() || base.record_element().is_some())
+    {
+        return decode(bytes, ty);
+    }
+    let nested = parent.nested_records().iter().filter_map(|field| {
+        let path = match field.path.split_first() {
+            Some((&index, tail)) if index == slot => tail.to_vec(),
+            Some(_) => return None,
+            None => Vec::new(),
+        };
+        Some(values::record::FieldDescriptor {
+            path,
+            descriptor: field.descriptor.clone(),
+            version_mismatch: field.version_mismatch,
+        })
+    }).collect::<Vec<_>>();
+    let value = decode(bytes, ty)?;
+    if nested.is_empty() {
+        Ok(value)
+    } else {
+        Ok(value.with_nested_records(nested.into_boxed_slice())?)
+    }
 }
 
 pub fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
@@ -134,7 +220,9 @@ pub fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValu
     if fields.len() != types.len() {
         return Err(Error::InvalidText);
     }
-    fields.into_iter().zip(types).map(|(raw, ty)| decode(raw, ty)).collect()
+    fields.into_iter().zip(types).enumerate()
+        .map(|(slot, (raw, ty))| decode_field(value, slot, raw, ty))
+        .collect()
 }
 
 pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
@@ -142,8 +230,10 @@ pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue
         return Ok(ScalarValue::NULL);
     }
     let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    decode(
-        parse(&bytes)?
+    decode_field(
+        &value,
+        slot,
+        parse(bytes)?
             .into_iter()
             .nth(slot)
             .ok_or(Error::InvalidText)?,
@@ -281,6 +371,7 @@ pub fn normalize<E: From<Error>>(
 
 pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarValue, Error> {
     let mut result = vec![b'('];
+    let mut nested = Vec::new();
     for (i, (v, ty)) in values.iter().zip(types).enumerate() {
         if i != 0 {
             result.push(b',')
@@ -289,6 +380,17 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
             continue;
         }
         let ty = ty.base_type();
+        // Constructing an enclosing row only forwards its fields.
+        for field in v.nested_records() {
+            let mut path = Vec::with_capacity(field.path.len() + 1);
+            path.push(i);
+            path.extend_from_slice(&field.path);
+            nested.push(values::record::FieldDescriptor {
+                path,
+                descriptor: field.descriptor.clone(),
+                version_mismatch: field.version_mismatch,
+            });
+        }
         if ty.is_named_enum() {
             values::record::append(&mut result, v.view(ty)?.named_enum_label()?.as_bytes());
         } else if ty.enum_element().is_some() {
@@ -302,9 +404,12 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         }
     }
     result.push(b')');
-    Ok(postgres::text(
-        String::from_utf8(result).map_err(|_| Error::InvalidText)?,
-    ))
+    let row = postgres::text(String::from_utf8(result).map_err(|_| Error::InvalidText)?);
+    if nested.is_empty() {
+        Ok(row)
+    } else {
+        Ok(row.with_nested_records(nested.into_boxed_slice())?)
+    }
 }
 
 /// Row ordering stops at the first unequal pair, including an indeterminate
@@ -335,7 +440,22 @@ pub(super) fn compare<'a, T>(
             }
             continue;
         }
-        let order = super::evaluate::compare_choice(a, b, None)?;
+        let lhs = left.nested_records();
+        let rhs = right.nested_records();
+        let order = match (a, b) {
+            (values::ScalarValueView::Text { bytes: x, declaration, .. },
+             values::ScalarValueView::Text { bytes: y, .. })
+                if (!lhs.is_empty() || !rhs.is_empty()) && declaration.record_fields().is_some() =>
+            {
+                let fields = declaration.record_fields().ok_or(Error::InvalidProgram)?;
+                anonymous_order(x, y, fields, lhs, rhs)?
+            }
+            _ => {
+                left.check_record_output()?;
+                right.check_record_output()?;
+                super::evaluate::compare_choice(a, b, None)?
+            }
+        };
         if order != Ordering::Equal {
             return Ok(Truth::from(operator.test(order)).into());
         }

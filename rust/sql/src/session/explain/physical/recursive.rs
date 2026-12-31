@@ -440,6 +440,9 @@ impl Iterations {
         steps.push(Step {
             op,
             children,
+            estimate: None,
+            memory: Default::default(),
+            workers: Vec::new(),
             runtime,
             filter: vec![],
             output: if verbose { columns } else { vec![] },

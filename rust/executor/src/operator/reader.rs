@@ -16,7 +16,9 @@
 
 use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use values::{RowAccess, ScalarValue};
 
@@ -30,10 +32,48 @@ pub use sql_function::ExecutionInterruption as ReadInterruption;
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
     execution: physical_expr::ExecControl<'a>,
+    workers: WorkerLimit<'a>,
     pub(crate) sort_target: Option<usize>,
+    pub(crate) hash_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
     pub(crate) metrics: Option<&'a PlanMetrics>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum WorkerLimit<'a> {
+    #[default]
+    Unlimited,
+    Disabled,
+    Shared { limit: usize, active: &'a AtomicUsize },
+}
+
+/// Keep the slots until the scoped threads have joined, including on early
+/// exit and partial startup. A nested Gather must never wait for its parent.
+#[must_use]
+pub struct WorkerReservation<'a> {
+    count: usize,
+    active: Option<&'a AtomicUsize>,
+}
+
+impl WorkerReservation<'_> {
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Drop for WorkerReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.active {
+            active.fetch_sub(self.count, Ordering::Relaxed);
+        }
+    }
+}
+
+#[derive(Default)]
+struct NodeSamples {
+    total: NodeStats,
+    workers: BTreeMap<usize, NodeStats>,
 }
 
 /// Measurements are scoped to one physical plan, which stays borrowed from
@@ -41,13 +81,20 @@ pub struct ExecContext<'a> {
 #[derive(Default)]
 pub struct PlanMetrics {
     timing: bool,
-    nodes: std::sync::Mutex<std::collections::HashMap<usize, NodeStats>>,
+    collect_workers: bool,
+    worker: Option<usize>,
+    counters: Arc<Counters>,
+}
+
+#[derive(Default)]
+struct Counters {
+    nodes: Mutex<HashMap<usize, NodeSamples>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
     scan_inputs: ScanInputs,
     recursive: std::sync::Mutex<std::collections::HashMap<usize, RecursiveStats>>,
     // Only executions with implicit merge inputs allocate entries here.
-    merge: std::sync::Mutex<std::collections::HashMap<usize, [MergeInputStats; 2]>>,
+    merge: Mutex<HashMap<usize, [MergeInputStats; 2]>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,6 +140,7 @@ pub struct NodeStats {
     pub failed: u64,
     pub rows: u64,
     pub sort: Option<SortStats>,
+    pub window: Option<WindowStats>,
     pub rows_removed: Option<u64>,
     /// Subset of rows_removed first rejected by the bitmap recheck.
     pub recheck_removed: Option<u64>,
@@ -144,6 +192,21 @@ pub struct SortStats {
 }
 
 type ScanInputs = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>>;
+
+/// One store is reused across peer groups, partitions and rescans. A
+/// smaller disk-backed group still changes the reported storage medium.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct WindowStats {
+    pub bytes: u64,
+    pub spilled: bool,
+}
+
+impl WindowStats {
+    pub(super) fn observe(&mut self, bytes: u64, spilled: bool) {
+        self.bytes = self.bytes.max(bytes);
+        self.spilled |= spilled;
+    }
+}
 
 /// Identifies an explicit scan or the implicit table input of an operator.
 /// Each cursor accumulates locally until it closes, including early stops.
@@ -256,9 +319,20 @@ impl PlanMetrics {
         Self { timing, ..Self::default() }
     }
 
-    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
-        let mut nodes = self.nodes.lock().unwrap();
-        f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
+    pub fn with_workers(mut self, enabled: bool) -> Self {
+        self.collect_workers = enabled;
+        self
+    }
+
+    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, mut record: impl FnMut(&mut NodeStats)) {
+        let mut nodes = self.counters.nodes.lock().unwrap();
+        let samples = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
+        // A leader contributes to the total only. A worker can reopen a node
+        // or participate in separate build and probe thread scopes.
+        record(&mut samples.total);
+        if let Some(number) = self.worker {
+            record(samples.workers.entry(number).or_default());
+        }
     }
 
     pub(crate) fn record_batch<T, I>(&self, node: &physical_plan::Operator<T, I>,
@@ -288,9 +362,17 @@ impl PlanMetrics {
     }
 
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
+        self.record_build_part(node, rows, stored, true);
+    }
+
+    // A short-circuiting probe can extend the same hash build over several
+    // pulls. Count the build once, including when the first read sees EOF.
+    pub(crate) fn record_build_part<T, I>(
+        &self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>, start: bool,
+    ) {
         self.update(node, |stats| {
             let build = stats.build.get_or_insert_default();
-            build.attempts += 1;
+            build.attempts += u64::from(start);
             build.build_rows += rows;
             if let Some(count) = stored {
                 build.stored_rows += count as u64;
@@ -329,6 +411,14 @@ impl PlanMetrics {
         self.update(node, |stats| *stats.recheck_removed.get_or_insert(0) += removed);
     }
 
+    pub(crate) fn record_window<T, I>(&self, node: &physical_plan::Operator<T, I>, window: WindowStats) {
+        if window.bytes != 0 {
+            self.update(node, |stats| {
+                stats.window.get_or_insert_default().observe(window.bytes, window.spilled);
+            });
+        }
+    }
+
     pub(crate) fn record_sort<T, I>(&self, node: &physical_plan::Operator<T, I>, sort: SortStats) {
         self.update(node, |stats| {
             if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
@@ -365,18 +455,25 @@ impl PlanMetrics {
     }
 
     pub fn get<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<NodeStats> {
-        self.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        Some(self.counters.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.total)
+    }
+
+    pub fn workers<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Vec<(usize, NodeStats)> {
+        if !self.collect_workers { return Vec::new(); }
+        let nodes = self.counters.nodes.lock().unwrap();
+        let Some(samples) = nodes.get(&std::ptr::from_ref(node).addr()) else { return Vec::new() };
+        samples.workers.iter().map(|(&number, &stats)| (number, stats)).collect()
     }
     pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner {
-        ScanOwner { inputs: self.scan_inputs.clone(), key: std::ptr::from_ref(node).addr() }
+        ScanOwner { inputs: self.counters.scan_inputs.clone(), key: std::ptr::from_ref(node).addr() }
     }
 
     pub fn scan_input<T, I>(&self, node: &physical_plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
-        self.scan_inputs.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.get(index).copied()
+        self.counters.scan_inputs.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.get(index).copied()
     }
 
     pub(crate) fn record_recursive<T, I>(&self, node: &physical_plan::Operator<T, I>, sample: RecursiveStats) {
-        let mut map = self.recursive.lock().unwrap();
+        let mut map = self.counters.recursive.lock().unwrap();
         let total = map.entry(std::ptr::from_ref(node).addr()).or_default();
         total.work.loops += sample.work.loops;
         total.work.rows += sample.work.rows;
@@ -387,11 +484,11 @@ impl PlanMetrics {
     }
 
     pub fn recursive<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<RecursiveStats> {
-        self.recursive.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        self.counters.recursive.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
     pub(crate) fn record_merge<T, I>(&self, node: &physical_plan::Operator<T, I>, inputs: [MergeInputStats; 2]) {
-        let mut map = self.merge.lock().unwrap();
+        let mut map = self.counters.merge.lock().unwrap();
         let totals = map.entry(std::ptr::from_ref(node).addr()).or_default();
         for (sum, sample) in totals.iter_mut().zip(inputs) {
             sum.loops += sample.loops;
@@ -401,12 +498,50 @@ impl PlanMetrics {
     }
 
     pub fn merge_inputs<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<[MergeInputStats; 2]> {
-        self.merge.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
+        self.counters.merge.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
 }
 
 impl<'a> ExecContext<'a> {
+    /// Bind measurements to the Gather slot, independent of the OS thread.
+    /// The leader and non-verbose executions keep the original context.
+    pub fn worker_metrics(self, number: usize) -> Option<PlanMetrics> {
+        let metrics = self.metrics.filter(|m| m.collect_workers)?;
+        Some(PlanMetrics {
+            worker: Some(number),
+            collect_workers: true,
+            timing: metrics.timing,
+            counters: metrics.counters.clone(),
+        })
+    }
+
+    pub fn with_worker_limit(self, limit: usize, active: &'a AtomicUsize) -> Self {
+        Self { workers: WorkerLimit::Shared { limit, active }, ..self }
+    }
+
+    pub fn without_workers(self) -> Self {
+        Self { workers: WorkerLimit::Disabled, ..self }
+    }
+
+    /// Reserve up to the requested number of workers against the instance's
+    /// current usage. Only the count is shared, never data from a worker.
+    pub fn reserve_workers(self, requested: usize) -> WorkerReservation<'a> {
+        let count = match self.workers {
+            WorkerLimit::Unlimited => requested,
+            WorkerLimit::Disabled => 0,
+            WorkerLimit::Shared { limit, active } => {
+                if let Ok(used) = active.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                    (used < limit && requested != 0).then(|| used.saturating_add(requested).min(limit))
+                }) {
+                    return WorkerReservation { count: requested.min(limit - used), active: Some(active) };
+                }
+                0
+            }
+        };
+        WorkerReservation { count, active: None }
+    }
+
     pub(crate) fn with_sort_bound(self, sort_bound: Option<usize>) -> Self {
         Self { sort_bound, ..self }
     }
@@ -443,6 +578,12 @@ impl<'a> ExecContext<'a> {
     /// remains in force for in-memory keys and other operators.
     pub fn with_sort_target(self, bytes: usize) -> Self {
         Self { sort_target: Some(bytes), spill_limit: self.spill_limit.or(Some(u64::MAX)), ..self }
+    }
+
+    /// Per-operator target for hash structures. A participant retains its
+    /// own target but cannot exceed its share of the statement limit.
+    pub fn with_hash_target(self, bytes: usize) -> Self {
+        Self { hash_target: Some(bytes), ..self }
     }
 
     /// Give local operators and SQL functions the same share of statement
@@ -540,8 +681,8 @@ pub trait ScanReader: ReadTypes {
     fn scan<'a>(
         &'a self, table: &'a Self::Storage, bounds: ScanBounds,
     ) -> Result<Self::Cursor<'a>, Self::Error>;
-    /// Readers that concatenate storage cursors can expose their individual
-    /// reads. Only an instrumented scan requests this cursor.
+    /// Readers that concatenate storage cursors can report rows and loops
+    /// for each input of an instrumented scan.
     fn measured_scan<'a>(
         &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner,
     ) -> Result<Self::Cursor<'a>, Self::Error> {
@@ -582,6 +723,7 @@ pub trait FulltextReader: ReadTypes {
 
 pub trait PartitionedReader: IndexReader {
     fn worker_unavailable() -> Self::Error;
+
     /// Construct a worker-local reader on the calling statement's snapshot.
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
         None::<fn() -> Self>

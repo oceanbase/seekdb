@@ -71,6 +71,8 @@ pub enum Function {
     /// The row is followed by its optional formatting flag and field names.
     JsonRecord { pretty: bool },
     JsonArray { absent: bool, returning: Oid },
+    /// FROM unnest(a, b, ...) pairs independently typed arrays by position.
+    UnnestArrays,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -432,6 +434,7 @@ impl crate::Expr {
                 if matches!(
                     f,
                     sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+                        | sql_types::postgres::routines::SessionFunction::UnnestArrays
                         | sql_types::postgres::routines::SessionFunction::Unnest(_)
                         | sql_types::postgres::routines::SessionFunction::ExpandArray(_)
                 ) {
@@ -478,6 +481,7 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::UnnestArrays => Implementation::Session(SessionFunction::UnnestArrays),
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
             Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),
@@ -572,7 +576,7 @@ impl ProcedureRef {
 
 /// Binder has already rejected incompatible explicit collations. Prefer an
 /// explicit choice, then non-default column collation, then database default.
-pub fn input_collation(operands: &[Expr]) -> Option<Oid> {
+pub fn input_collation<'a>(operands: impl IntoIterator<Item = &'a Expr>) -> Option<Oid> {
     let mut selected = None;
     for operand in operands {
         let Some(input) = operand.sql_type() else { continue };
@@ -629,14 +633,30 @@ impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
     }
 }
 
+/// Only the procedure OID belongs in stored expressions. A fresh binding
+/// can also use the volatility declared in the current catalog snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ComparisonProcedure {
+    pub oid: Oid,
+    #[serde(skip)]
+    volatility: Option<Volatility>,
+}
+
+impl SqlFunction {
+    pub fn comparison_procedure(&self) -> ComparisonProcedure {
+        ComparisonProcedure { oid: self.oid, volatility: Some(self.volatility) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonOperator {
     /// Exact comparison for simple CASE, NULLIF and membership. Its semantics need
     /// not coincide with the base type's equality or index strategy.
-    UserComparison(Oid),
+    UserComparison(ComparisonProcedure),
     /// Preserve the exact operator as well as its executable function.
-    NamedComparison { operator: Oid, procedure: Oid },
-    HashedMembership { comparison: Oid, equality: Oid, hash: Oid },
+    NamedComparison { operator: Oid, procedure: ComparisonProcedure },
+    HashedMembership { comparison: ComparisonProcedure, equality: Oid, hash: Oid },
     Catalog(ProcedureRef),
     /// Row programs can contain null-safe tests and composite equality
     /// without a pg_operator entry. The codec restricts this representation.
@@ -661,6 +681,13 @@ impl From<ComparisonOperator> for SubjectComparison {
 }
 
 impl SubjectComparison {
+    pub(crate) fn volatility(self) -> Volatility {
+        let operator = self.operator.volatility();
+        self.cast.map_or(operator, |cast| {
+            operator.max(Function::CatalogCast { cast, context: Coercion::Implicit }.volatility())
+        })
+    }
+
     pub fn is_immutable(self) -> bool {
         self.operator.is_immutable()
             && self.cast.is_none_or(|cast| Function::CatalogCast { cast, context: Coercion::Implicit }.is_immutable())
@@ -680,7 +707,20 @@ impl ComparisonOperator {
         }
     }
 
+    pub(crate) fn volatility(self) -> Volatility {
+        match self {
+            Self::Catalog(function) => function.volatility,
+            Self::UserComparison(procedure)
+            | Self::NamedComparison { procedure, .. }
+            | Self::HashedMembership { comparison: procedure, .. } => {
+                procedure.volatility.unwrap_or(Volatility::Volatile)
+            }
+            Self::Native(_) | Self::BooleanTest => Volatility::Immutable,
+        }
+    }
+
     pub fn is_immutable(self) -> bool {
+        // The stronger rewrite checks also require a known implementation.
         match self {
             Self::Catalog(function) => function.volatility == Volatility::Immutable,
             Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,

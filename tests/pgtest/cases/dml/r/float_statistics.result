@@ -2,6 +2,16 @@ avg	var_pop	stddev_samp
 7000000000006	1	1.4142135623730951
 avg	stddev	var_samp	var_pop
 3	1.4142135623730951	2	1
+QUERY PLAN
+HashAggregate
+  Group Key: k
+  ->  Seq Scan on float_samples
+k	avg
+1	2
+k	avg	var_pop	regr_slope
+1	3	1	1
+2	NULL	NULL	NULL
+3	6	0	NULL
 var_pop	var_samp	stddev_pop
 NaN	NULL	NaN
 any_value	any_value	regr_count	regr_slope	regr_intercept	corr

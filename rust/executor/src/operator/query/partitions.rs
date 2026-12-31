@@ -145,7 +145,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
         }
         let context = |id, range| {
             let worker = match mode {
-                GatherMode::Partitions { owners, .. } => Some((id, owners.as_slice())),
+                GatherMode::Partitions { owners, workers } => Some(super::PartitionWorker { id, count: *workers, owners }),
                 _ => None,
             };
             Context {
@@ -202,16 +202,9 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
                 }
                 branch.offset = 0;
             }
-            let position = branch
-                .batch
-                .rows()
-                .position(branch.offset, branch.batch.physical_len())
-                .ok_or(Error::InvalidRow)?;
-            branch
-                .batch
-                .row(&input.output, position, &mut branch.head)
-                .map_err(Error::from)?;
-            branch.held.resize(row_bytes(&branch.head))?;
+            streams::decode_head::<E>(
+                &mut branch.batch, &mut branch.offset, &input.output, &mut branch.head, &mut branch.held,
+            )?;
             Ok(true)
         };
         let mut columns = Columns::new(&node.output, ctx.inputs.cache, limit.get());
@@ -245,10 +238,9 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
                 break;
             };
             let branch = &mut self.branches[winner];
-            let more = columns.append(&branch.head)?;
+            let bytes = branch.held.bytes();
+            let more = columns.transfer(&branch.head, &mut branch.held, bytes)?;
             branch.head.clear();
-            branch.held.resize(0)?;
-            branch.offset += 1;
             if !more {
                 break;
             }

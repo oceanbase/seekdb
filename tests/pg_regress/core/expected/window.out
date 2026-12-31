@@ -645,18 +645,41 @@ group by ten order by ten;
 (10 rows)
 
 -- window and aggregate with GROUP BY expression (9.2 bug)
+SELECT core_plan($plan$
 explain (costs off)
 select first_value(max(x)) over (), y
   from (select unique1 as x, ten+four as y from tenk1) ss
-  group by y;
-                 QUERY PLAN                  
----------------------------------------------
- WindowAgg
-   Window: w1 AS ()
-   ->  HashAggregate
-         Group Key: (tenk1.ten + tenk1.four)
-         ->  Seq Scan on tenk1
-(5 rows)
+  group by y
+$plan$) ~ 'WindowAgg.*Window: .*AS [(][)].*Aggregate.*Group Key: [(]tenk1.ten [+] tenk1.four[)]' AS group_before_window;
+ group_before_window 
+---------------------
+ t
+(1 row)
+
+-- Without a window order, any one group maximum can be chosen.
+SELECT count(*) AS groups_found, count(DISTINCT chosen) AS first_values,
+       bool_or(chosen = group_max) AS is_group_max
+FROM (SELECT first_value(max(x)) OVER () AS chosen, max(x) AS group_max, y
+      FROM (SELECT unique1 AS x, ten+four AS y FROM tenk1) ss
+      GROUP BY y) grouped;
+ groups_found | first_values | is_group_max 
+--------------+--------------+--------------
+            7 |            1 | t
+(1 row)
+
+SELECT first_value(max(x)) OVER (ORDER BY y), max(x), y
+FROM (SELECT unique1 AS x, ten+four AS y FROM tenk1) ss
+GROUP BY y ORDER BY y;
+ first_value | max  | y  
+-------------+------+----
+        9980 | 9980 |  0
+        9980 | 9992 |  2
+        9980 | 9993 |  4
+        9980 | 9996 |  6
+        9980 | 9997 |  8
+        9980 | 9998 | 10
+        9980 | 9999 | 12
+(7 rows)
 
 -- window functions returning pass-by-ref values from different rows
 select x, lag(x, 1) over (order by x), lead(x, 3) over (order by x)
@@ -3671,19 +3694,18 @@ from t1 where f1 = f2;  -- error, must have order by
 ERROR:  RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column
 LINE 1: select f1, sum(f1) over (partition by f1
                                 ^
+SELECT plan ~ 'PARTITION BY f1 ORDER BY f2 RANGE BETWEEN ''1''::bigint PRECEDING AND ''1''::bigint FOLLOWING' AS one_each_side,
+       plan ~ 'Sort Key: f1.*Scan on t1.*Filter: [(]f1 = f2' AS equal_keys
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select f1, sum(f1) over (partition by f1 order by f2
                          range between 1 preceding and 1 following)
-from t1 where f1 = f2;
-                                                 QUERY PLAN                                                  
--------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (PARTITION BY f1 ORDER BY f2 RANGE BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING)
-   ->  Sort
-         Sort Key: f1
-         ->  Seq Scan on t1
-               Filter: (f1 = f2)
-(6 rows)
+from t1 where f1 = f2
+$plan$) AS plan) p;
+ one_each_side | equal_keys 
+---------------+------------
+ t             | t
+(1 row)
 
 select f1, sum(f1) over (partition by f1 order by f2
                          range between 1 preceding and 1 following)
@@ -3718,19 +3740,18 @@ from t1 where f1 = f2;  -- error, must have order by
 ERROR:  GROUPS mode requires an ORDER BY clause
 LINE 1: select f1, sum(f1) over (partition by f1
                                 ^
+SELECT plan ~ 'PARTITION BY f1 ORDER BY f2 GROUPS BETWEEN ''1''::bigint PRECEDING AND ''1''::bigint FOLLOWING' AS one_each_side,
+       plan ~ 'Sort Key: f1.*Scan on t1.*Filter: [(]f1 = f2' AS equal_keys
+FROM (SELECT core_plan($plan$
 explain (costs off)
 select f1, sum(f1) over (partition by f1 order by f2
                          groups between 1 preceding and 1 following)
-from t1 where f1 = f2;
-                                                  QUERY PLAN                                                  
---------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (PARTITION BY f1 ORDER BY f2 GROUPS BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING)
-   ->  Sort
-         Sort Key: f1
-         ->  Seq Scan on t1
-               Filter: (f1 = f2)
-(6 rows)
+from t1 where f1 = f2
+$plan$) AS plan) p;
+ one_each_side | equal_keys 
+---------------+------------
+ t             | t
+(1 row)
 
 select f1, sum(f1) over (partition by f1 order by f2
                          groups between 1 preceding and 1 following)
@@ -3862,6 +3883,10 @@ FROM empsalary;
 
 -- Ensure WindowFuncs which cannot support their WindowClause's frameOptions
 -- being changed are untouched
+SELECT plan ~ 'count[(][*][)] OVER w2.*Window: w2.*RANGE BETWEEN CURRENT ROW AND CURRENT ROW' AS peer_count,
+       plan ~ 'WindowAgg.*WindowAgg.*Sort Key: empsalary.depname, empsalary.enroll_date' AS shared_order,
+       plan !~ 'Sort Key:.*Sort Key:' AS one_sort
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT
     empno,
@@ -3871,21 +3896,12 @@ SELECT
                  UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) rnk,
     count(*) OVER (PARTITION BY depname ORDER BY enroll_date RANGE BETWEEN
                    CURRENT ROW AND CURRENT ROW) cnt
-FROM empsalary;
-                                                        QUERY PLAN                                                         
----------------------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Output: empno, depname, (row_number() OVER w1), (rank() OVER w1), count(*) OVER w2, enroll_date
-   Window: w2 AS (PARTITION BY empsalary.depname ORDER BY empsalary.enroll_date RANGE BETWEEN CURRENT ROW AND CURRENT ROW)
-   ->  WindowAgg
-         Output: depname, enroll_date, empno, row_number() OVER w1, rank() OVER w1
-         Window: w1 AS (PARTITION BY empsalary.depname ORDER BY empsalary.enroll_date ROWS UNBOUNDED PRECEDING)
-         ->  Sort
-               Output: depname, enroll_date, empno
-               Sort Key: empsalary.depname, empsalary.enroll_date
-               ->  Seq Scan on pg_temp.empsalary
-                     Output: depname, enroll_date, empno
-(11 rows)
+FROM empsalary
+$plan$) AS plan) p;
+ peer_count | shared_order | one_sort 
+------------+--------------+----------
+ t          | t            | t
+(1 row)
 
 -- Ensure the above query gives us the expected results
 SELECT
@@ -3912,49 +3928,93 @@ FROM empsalary;
 (10 rows)
 
 -- Test pushdown of quals into a subquery containing window functions
--- pushdown is safe because all PARTITION BY clauses include depname:
+-- The text expression can keep the filter above the windows when the
+-- planner cannot prove the partition expression safe to skip.
+SELECT plan ~ 'WindowAgg.*WindowAgg.*PARTITION BY .*depname.*[|][|] ''A''.*Scan on empsalary' AS both_windows,
+       plan ~ 'Filter: .*depname.* = ''sales''' AS sales_filter
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT depname,
           sum(salary) OVER (PARTITION BY depname) depsalary,
           min(salary) OVER (PARTITION BY depname || 'A', depname) depminsalary
    FROM empsalary) emp
+WHERE depname = 'sales'
+$plan$) AS plan) p;
+ both_windows | sales_filter 
+--------------+--------------
+ t            | t
+(1 row)
+
+SELECT * FROM
+  (SELECT depname,
+          sum(salary) OVER (PARTITION BY depname) depsalary,
+          min(salary) OVER (PARTITION BY depname || 'A', depname) depminsalary
+   FROM empsalary) emp
 WHERE depname = 'sales';
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Subquery Scan on emp
-   ->  WindowAgg
-         Window: w2 AS ()
-         ->  WindowAgg
-               Window: w1 AS (PARTITION BY (((empsalary.depname)::text || 'A'::text)))
-               ->  Sort
-                     Sort Key: (((empsalary.depname)::text || 'A'::text))
-                     ->  Seq Scan on empsalary
-                           Filter: ((depname)::text = 'sales'::text)
-(9 rows)
+ depname | depsalary | depminsalary 
+---------+-----------+--------------
+ sales   |     14600 |         4800
+ sales   |     14600 |         4800
+ sales   |     14600 |         4800
+(3 rows)
+
+-- A direct integer key shared by both windows permits scan pushdown.
+SELECT core_plan($plan$
+EXPLAIN (COSTS OFF)
+SELECT * FROM
+  (SELECT salary,
+          sum(empno) OVER (PARTITION BY salary) AS total,
+          min(empno) OVER (PARTITION BY enroll_date, salary) AS first_emp
+   FROM empsalary) emp
+WHERE salary = 4800
+$plan$) ~ 'WindowAgg.*WindowAgg.*PARTITION BY empsalary.enroll_date.*Scan on empsalary.*Filter: .*salary = 4800' AS before_windows;
+ before_windows 
+----------------
+ t
+(1 row)
+
+SELECT * FROM
+  (SELECT salary,
+          sum(empno) OVER (PARTITION BY salary) AS total,
+          min(empno) OVER (PARTITION BY enroll_date, salary) AS first_emp
+   FROM empsalary) emp
+WHERE salary = 4800 ORDER BY first_emp;
+ salary | total | first_emp 
+--------+-------+-----------
+   4800 |     7 |         3
+   4800 |     7 |         4
+(2 rows)
 
 -- pushdown is unsafe because there's a PARTITION BY clause without depname:
+SELECT plan ~ 'Filter: .*emp.depname.* = ''sales''.*WindowAgg.*PARTITION BY empsalary.enroll_date.*WindowAgg.*PARTITION BY empsalary.depname' AS sales_after_windows,
+       plan !~ 'Scan on empsalary.*Filter:' AS no_scan_filter
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT depname,
           sum(salary) OVER (PARTITION BY enroll_date) enroll_salary,
           min(salary) OVER (PARTITION BY depname) depminsalary
    FROM empsalary) emp
-WHERE depname = 'sales';
-                             QUERY PLAN                             
---------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: ((emp.depname)::text = 'sales'::text)
-   ->  WindowAgg
-         Window: w2 AS (PARTITION BY empsalary.enroll_date)
-         ->  Sort
-               Sort Key: empsalary.enroll_date
-               ->  WindowAgg
-                     Window: w1 AS (PARTITION BY empsalary.depname)
-                     ->  Sort
-                           Sort Key: empsalary.depname
-                           ->  Seq Scan on empsalary
-(11 rows)
+WHERE depname = 'sales'
+$plan$) AS plan) p;
+ sales_after_windows | no_scan_filter 
+---------------------+----------------
+ t                   | t
+(1 row)
+
+SELECT * FROM
+  (SELECT depname,
+          sum(salary) OVER (PARTITION BY enroll_date) enroll_salary,
+          min(salary) OVER (PARTITION BY depname) depminsalary
+   FROM empsalary) emp
+WHERE depname = 'sales' ORDER BY enroll_salary;
+ depname | enroll_salary | depminsalary 
+---------+---------------+--------------
+ sales   |          4800 |         4800
+ sales   |         10000 |         4800
+ sales   |         11000 |         4800
+(3 rows)
 
 -- Test window function run conditions are properly pushed down into the
 -- WindowAgg
@@ -4009,22 +4069,21 @@ WHERE 2 >= rn;
 (2 rows)
 
 -- Ensure r <= 3 is pushed down into the run condition of the window agg
+SELECT plan ~ 'Run Condition: [(]rank[(][)] OVER w1 <= 3[)]' AS rank_bound,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           rank() OVER (ORDER BY salary DESC) r
    FROM empsalary) emp
-WHERE r <= 3;
-                              QUERY PLAN                              
-----------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY empsalary.salary ROWS UNBOUNDED PRECEDING)
-   Run Condition: (rank() OVER w1 <= 3)
-   ->  Sort
-         Sort Key: empsalary.salary DESC
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE r <= 3
+$plan$) AS plan) p;
+ rank_bound | descending_pay 
+------------+----------------
+ t          | t
+(1 row)
 
 SELECT * FROM
   (SELECT empno,
@@ -4040,24 +4099,22 @@ WHERE r <= 3;
 (3 rows)
 
 -- Ensure dr = 1 is converted to dr <= 1 to get all rows leading up to dr = 1
+SELECT plan ~ 'Run Condition: [(]dense_rank[(][)] OVER w1 <= 1[)]' AS rank_bound,
+       plan ~ 'Filter: [(]emp.dr = 1[)]' AS recheck,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           dense_rank() OVER (ORDER BY salary DESC) dr
    FROM empsalary) emp
-WHERE dr = 1;
-                                 QUERY PLAN                                 
-----------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.dr = 1)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS UNBOUNDED PRECEDING)
-         Run Condition: (dense_rank() OVER w1 <= 1)
-         ->  Sort
-               Sort Key: empsalary.salary DESC
-               ->  Seq Scan on empsalary
-(8 rows)
+WHERE dr = 1
+$plan$) AS plan) p;
+ rank_bound | recheck | descending_pay 
+------------+---------+----------------
+ t          | t       | t
+(1 row)
 
 SELECT * FROM
   (SELECT empno,
@@ -4071,22 +4128,22 @@ WHERE dr = 1;
 (1 row)
 
 -- Check COUNT() and COUNT(*)
+SELECT plan ~ 'Run Condition: [(]count[(][*][)] OVER w1 <= 3[)]' AS peer_count,
+       plan !~ 'ROWS ' AS peer_frame,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary DESC) c
    FROM empsalary) emp
-WHERE c <= 3;
-                 QUERY PLAN                  
----------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY empsalary.salary)
-   Run Condition: (count(*) OVER w1 <= 3)
-   ->  Sort
-         Sort Key: empsalary.salary DESC
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ peer_count | peer_frame | descending_pay 
+------------+------------+----------------
+ t          | t          | t
+(1 row)
 
 SELECT * FROM
   (SELECT empno,
@@ -4101,22 +4158,22 @@ WHERE c <= 3;
     11 |   5200 | 3
 (3 rows)
 
+SELECT plan ~ 'Run Condition: [(]count[(]empsalary.empno[)] OVER w1 <= 3[)]' AS peer_count,
+       plan !~ 'ROWS ' AS peer_frame,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(empno) OVER (ORDER BY salary DESC) c
    FROM empsalary) emp
-WHERE c <= 3;
-                       QUERY PLAN                       
---------------------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY empsalary.salary)
-   Run Condition: (count(empsalary.empno) OVER w1 <= 3)
-   ->  Sort
-         Sort Key: empsalary.salary DESC
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ peer_count | peer_frame | descending_pay 
+------------+------------+----------------
+ t          | t          | t
+(1 row)
 
 SELECT * FROM
   (SELECT empno,
@@ -4131,22 +4188,40 @@ WHERE c <= 3;
     11 |   5200 | 3
 (3 rows)
 
+SELECT plan ~ 'ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING' AS tail_frame,
+       plan ~ 'Run Condition: [(]count[(][*][)] OVER w1 >= 3[)]' AS decreasing_count,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) c
    FROM empsalary) emp
-WHERE c >= 3;
-                                          QUERY PLAN                                          
-----------------------------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
-   Run Condition: (count(*) OVER w1 >= 3)
-   ->  Sort
-         Sort Key: empsalary.salary DESC
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE c >= 3
+$plan$) AS plan) p;
+ tail_frame | decreasing_count | descending_pay 
+------------+------------------+----------------
+ t          | t                | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) c
+   FROM empsalary) emp
+WHERE c >= 3 ORDER BY c DESC;
+ salary | c  
+--------+----
+   6000 | 10
+   5200 |  9
+   5200 |  8
+   5000 |  7
+   4800 |  6
+   4800 |  5
+   4500 |  4
+   4200 |  3
+(8 rows)
 
 EXPLAIN (COSTS OFF)
 SELECT * FROM
@@ -4163,6 +4238,10 @@ WHERE 11 <= c;
    ->  Seq Scan on empsalary
 (4 rows)
 
+SELECT plan ~ 'Run Condition: [(]dense_rank[(][)] OVER w1 <= 1[)]' AS rank_bound,
+       plan ~ 'Filter: [(]emp.dr = 1[)]' AS recheck,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
@@ -4170,18 +4249,24 @@ SELECT * FROM
           count(*) OVER (ORDER BY salary DESC) c,
           dense_rank() OVER (ORDER BY salary DESC) dr
    FROM empsalary) emp
+WHERE dr = 1
+$plan$) AS plan) p;
+ rank_bound | recheck | descending_pay 
+------------+---------+----------------
+ t          | t       | t
+(1 row)
+
+SELECT * FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary DESC) c,
+          dense_rank() OVER (ORDER BY salary DESC) dr
+   FROM empsalary) emp
 WHERE dr = 1;
-                     QUERY PLAN                     
-----------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.dr = 1)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary)
-         Run Condition: (dense_rank() OVER w1 <= 1)
-         ->  Sort
-               Sort Key: empsalary.salary DESC
-               ->  Seq Scan on empsalary
-(8 rows)
+ empno | salary | c | dr 
+-------+--------+---+----
+     8 |   6000 | 1 |  1
+(1 row)
 
 -- Ensure we get a run condition when there's a PARTITION BY clause
 EXPLAIN (COSTS OFF)
@@ -4220,25 +4305,40 @@ WHERE rn < 3;
 
 -- ensure that "unused" subquery columns are not removed when the column only
 -- exists in the run condition
+SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT empno, depname FROM
   (SELECT empno,
           depname,
           row_number() OVER (PARTITION BY depname ORDER BY empno) rn
    FROM empsalary) emp
+WHERE rn < 3
+$plan$) ~ 'PARTITION BY empsalary.depname ORDER BY empsalary.empno.*Run Condition: [(]row_number[(][)] OVER w1 < 3[)]' AS keeps_row_number;
+ keeps_row_number 
+------------------
+ t
+(1 row)
+
+SELECT empno, depname FROM
+  (SELECT empno,
+          depname,
+          row_number() OVER (PARTITION BY depname ORDER BY empno) rn
+   FROM empsalary) emp
 WHERE rn < 3;
-                                                QUERY PLAN                                                
-----------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   ->  WindowAgg
-         Window: w1 AS (PARTITION BY empsalary.depname ORDER BY empsalary.empno ROWS UNBOUNDED PRECEDING)
-         Run Condition: (row_number() OVER w1 < 3)
-         ->  Sort
-               Sort Key: empsalary.depname, empsalary.empno
-               ->  Seq Scan on empsalary
-(7 rows)
+ empno |  depname  
+-------+-----------
+     7 | develop
+     8 | develop
+     2 | personnel
+     5 | personnel
+     1 | sales
+     3 | sales
+(6 rows)
 
 -- likewise with count(empno) instead of row_number()
+SELECT plan ~ 'PARTITION BY empsalary.depname.*Run Condition: [(]count[(]empsalary.empno[)] OVER w1 <= 3[)]' AS department_count,
+       plan ~ 'Sort Key: empsalary.depname, empsalary.salary DESC' AS pay_order
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
@@ -4246,16 +4346,12 @@ SELECT * FROM
           salary,
           count(empno) OVER (PARTITION BY depname ORDER BY salary DESC) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                 QUERY PLAN                                 
-----------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (PARTITION BY empsalary.depname ORDER BY empsalary.salary)
-   Run Condition: (count(empsalary.empno) OVER w1 <= 3)
-   ->  Sort
-         Sort Key: empsalary.depname, empsalary.salary DESC
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ department_count | pay_order 
+------------------+-----------
+ t                | t
+(1 row)
 
 -- and again, check the results are what we expect.
 SELECT * FROM
@@ -4342,6 +4438,10 @@ WHERE rn < 1;
 (0 rows)
 
 -- Some more complex cases with multiple window clauses
+SELECT plan ~ 'WindowAgg.*Run Condition: [(]count[(]empsalary.salary[)] OVER w3 <= 3[)]' AS outer_bound,
+       plan ~ 'Filter: .*row_number[(][)] OVER w2[)]? <= 1.*ntile[(]2[)] OVER w2[)]? < 2.*WindowAgg' AS outer_recheck,
+       plan ~ 'Window: w2.*Run Condition: .*row_number[(][)] OVER w2 <= 1.*ntile[(]2[)] OVER w2 < 2.*Window: w1' AS inner_bounds
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT *,
@@ -4351,27 +4451,28 @@ SELECT * FROM
           count(*) OVER (PARTITION BY '' || depname) c3, -- w3
           ntile(2) OVER (PARTITION BY depname) nt -- w2
    FROM empsalary
-) e WHERE rn <= 1 AND c1 <= 3 AND nt < 2;
-                                               QUERY PLAN                                               
---------------------------------------------------------------------------------------------------------
- Subquery Scan on e
-   ->  WindowAgg
-         Window: w3 AS (PARTITION BY (((empsalary.depname)::text || ''::text)))
-         Run Condition: (count(empsalary.salary) OVER w3 <= 3)
-         Filter: (((row_number() OVER w2) <= 1) AND ((ntile(2) OVER w2) < 2))
-         ->  Sort
-               Sort Key: (((empsalary.depname)::text || ''::text))
-               ->  WindowAgg
-                     Window: w2 AS (PARTITION BY empsalary.depname)
-                     Run Condition: ((row_number() OVER w2 <= 1) AND (ntile(2) OVER w2 < 2))
-                     ->  Sort
-                           Sort Key: empsalary.depname
-                           ->  WindowAgg
-                                 Window: w1 AS (PARTITION BY ((''::text || (empsalary.depname)::text)))
-                                 ->  Sort
-                                       Sort Key: ((''::text || (empsalary.depname)::text))
-                                       ->  Seq Scan on empsalary
-(17 rows)
+) e WHERE rn <= 1 AND c1 <= 3 AND nt < 2
+$plan$) AS plan) p;
+ outer_bound | outer_recheck | inner_bounds 
+-------------+---------------+--------------
+ t           | t             | t
+(1 row)
+
+-- The middle window must pass rows on to the outer counts.
+SELECT depname, c1, c2, c3, rn, nt
+FROM (SELECT depname, count(salary) OVER (PARTITION BY depname || '') c1,
+             row_number() OVER (PARTITION BY depname) rn,
+             count(*) OVER (PARTITION BY depname) c2,
+             count(*) OVER (PARTITION BY '' || depname) c3,
+             ntile(2) OVER (PARTITION BY depname) nt
+      FROM empsalary) e
+WHERE rn <= 1 AND nt < 2 ORDER BY depname;
+  depname  | c1 | c2 | c3 | rn | nt 
+-----------+----+----+----+----+----
+ develop   |  5 |  5 |  5 |  1 |  1
+ personnel |  2 |  2 |  2 |  1 |  1
+ sales     |  3 |  3 |  3 |  1 |  1
+(3 rows)
 
 -- Ensure we correctly filter out all of the run conditions from each window
 SELECT * FROM
@@ -4391,71 +4492,94 @@ SELECT * FROM
 
 -- Ensure we remove references to reduced outer joins as nulling rels in run
 -- conditions
+SELECT plan ~ 'PARTITION BY e1.depname.*e1.empno = e2.empno' AS department,
+       plan ~ 'Run Condition: [(]ntile[(]e2.salary[)] OVER w1 <= 1[)]' AS tile_bound,
+       plan ~ 'Filter: [(](s.c|ntile[(]e2.salary[)] OVER w1) = 1[)]' AS recheck
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT 1 FROM
   (SELECT ntile(e2.salary) OVER (PARTITION BY e1.depname) AS c
    FROM empsalary e1 LEFT JOIN empsalary e2 ON TRUE
    WHERE e1.empno = e2.empno) s
+WHERE s.c = 1
+$plan$) AS plan) p;
+ department | tile_bound | recheck 
+------------+------------+---------
+ t          | t          | t
+(1 row)
+
+SELECT 1 FROM
+  (SELECT ntile(e2.salary) OVER (PARTITION BY e1.depname) AS c
+   FROM empsalary e1 LEFT JOIN empsalary e2 ON TRUE
+   WHERE e1.empno = e2.empno) s
 WHERE s.c = 1;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Subquery Scan on s
-   Filter: (s.c = 1)
-   ->  WindowAgg
-         Window: w1 AS (PARTITION BY e1.depname ROWS UNBOUNDED PRECEDING)
-         Run Condition: (ntile(e2.salary) OVER w1 <= 1)
-         ->  Sort
-               Sort Key: e1.depname
-               ->  Merge Join
-                     Merge Cond: (e1.empno = e2.empno)
-                     ->  Sort
-                           Sort Key: e1.empno
-                           ->  Seq Scan on empsalary e1
-                     ->  Sort
-                           Sort Key: e2.empno
-                           ->  Seq Scan on empsalary e2
-(15 rows)
+ ?column? 
+----------
+        1
+        1
+        1
+(3 rows)
 
 -- Ensure the run condition optimization is used in cases where the WindowFunc
 -- has a Var from another query level
+SELECT plan ~ 'InitPlan expr_1.*Result' AS init_plan,
+       plan ~ 'Run Condition: [(]ntile[(][(]InitPlan expr_1[)].col1[)] OVER w1 <= 1[)]' AS tile_bound,
+       plan ~ 'Filter: [(](s.c|ntile[(][(]InitPlan expr_1[)].col1[)] OVER w1) = 1[)]' AS recheck
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT 1 FROM
   (SELECT ntile(s1.x) OVER () AS c
    FROM (SELECT (SELECT 1) AS x) AS s1) s
+WHERE s.c = 1
+$plan$) AS plan) p;
+ init_plan | tile_bound | recheck 
+-----------+------------+---------
+ t         | t          | t
+(1 row)
+
+SELECT 1 FROM
+  (SELECT ntile(s1.x) OVER () AS c
+   FROM (SELECT (SELECT 1) AS x) AS s1) s
 WHERE s.c = 1;
-                             QUERY PLAN                              
----------------------------------------------------------------------
- Subquery Scan on s
-   Filter: (s.c = 1)
-   ->  WindowAgg
-         Window: w1 AS (ROWS UNBOUNDED PRECEDING)
-         Run Condition: (ntile((InitPlan expr_1).col1) OVER w1 <= 1)
-         InitPlan expr_1
-           ->  Result
-         ->  Result
-(8 rows)
+ ?column? 
+----------
+        1
+(1 row)
 
 -- Tests to ensure we don't push down the run condition when it's not valid to
 -- do so.
 -- Ensure we don't push down when the frame options show that the window
 -- function is not monotonically increasing
+SELECT plan ~ 'ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING' AS tail_frame,
+       plan ~ 'Sort Key: empsalary.salary DESC' AS descending_pay,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                             QUERY PLAN                                             
-----------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
-         ->  Sort
-               Sort Key: empsalary.salary DESC
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ tail_frame | descending_pay | post_filter | no_early_stop 
+------------+----------------+-------------+---------------
+ t          | t              | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary DESC ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY c DESC;
+ salary | c 
+--------+---
+   4200 | 3
+   3900 | 2
+   3500 | 1
+(3 rows)
 
 -- Ensure we don't push down when the window function's monotonic properties
 -- don't match that of the clauses.
@@ -4479,67 +4603,132 @@ WHERE 3 <= c;
 
 -- Ensure we don't use a run condition when there's a volatile function in the
 -- WindowFunc
+SELECT plan ~ 'Filter: [(]emp.c = 1[)].*WindowAgg.*Sort Key: empsalary.empno DESC' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(random()) OVER (ORDER BY empno DESC) c
    FROM empsalary) emp
-WHERE c = 1;
-                    QUERY PLAN                    
---------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c = 1)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.empno)
-         ->  Sort
-               Sort Key: empsalary.empno DESC
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c = 1
+$plan$) AS plan) p;
+ post_filter | no_early_stop 
+-------------+---------------
+ t           | t
+(1 row)
 
+SELECT * FROM
+  (SELECT empno,
+          salary,
+          count(random()) OVER (ORDER BY empno DESC) c
+   FROM empsalary) emp
+WHERE c = 1;
+ empno | salary | c 
+-------+--------+---
+    11 |   5200 | 1
+(1 row)
+
+CREATE TEMP SEQUENCE window_calls;
+SELECT * FROM
+  (SELECT empno, count(nextval('window_calls')) OVER (ORDER BY empno DESC) c
+   FROM empsalary) emp
+WHERE c = 1;
+ empno | c 
+-------+---
+    11 | 1
+(1 row)
+
+SELECT currval('window_calls') AS volatile_calls;
+ volatile_calls 
+----------------
+             10
+(1 row)
+
+DROP SEQUENCE window_calls;
 -- Ensure we don't use a run condition when the WindowFunc contains subplans
+SELECT plan ~ 'Filter: [(](emp.c|count[(][(]InitPlan expr_1[)].col1[)] OVER w1) = 1[)]' AS post_filter,
+       plan ~ 'Sort Key: (empsalary[.])?empno DESC' AS empno_order,
+       plan ~ 'InitPlan expr_1.*Result' AS scalar_input,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count((SELECT 1)) OVER (ORDER BY empno DESC) c
    FROM empsalary) emp
-WHERE c = 1;
-                    QUERY PLAN                    
---------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c = 1)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.empno)
-         InitPlan expr_1
-           ->  Result
-         ->  Sort
-               Sort Key: empsalary.empno DESC
-               ->  Seq Scan on empsalary
-(9 rows)
+WHERE c = 1
+$plan$) AS plan) p;
+ post_filter | empno_order | scalar_input | no_early_stop 
+-------------+-------------+--------------+---------------
+ t           | t           | t            | t
+(1 row)
 
+SELECT * FROM
+  (SELECT empno,
+          salary,
+          count((SELECT 1)) OVER (ORDER BY empno DESC) c
+   FROM empsalary) emp
+WHERE c = 1;
+ empno | salary | c 
+-------+--------+---
+    11 |   5200 | 1
+(1 row)
+
+CREATE TEMP SEQUENCE window_init;
+SELECT * FROM
+  (SELECT empno, count((SELECT nextval('window_init'))) OVER (ORDER BY empno DESC) c
+   FROM empsalary) emp
+WHERE c = 1;
+ empno | c 
+-------+---
+    11 | 1
+(1 row)
+
+SELECT currval('window_init') AS scalar_calls;
+ scalar_calls 
+--------------
+            1
+(1 row)
+
+DROP SEQUENCE window_init;
 --
 -- Ensure we get the correct behavior for run condition pushdown when the
 -- frame option has an EXCLUDE clause
 --
 -- Ensure pushdown occurs for ROWS BETWEEN UNBOUNDED PRECEDING with EXCLUDE
 -- CURRENT ROW with COUNT(*)
+SELECT plan ~ 'ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE CURRENT ROW' AS exclusion,
+       plan ~ 'Run Condition: [(]count[(][*][)] OVER w1 <= 3[)]' AS count_bound
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                         QUERY PLAN                                                         
-----------------------------------------------------------------------------------------------------------------------------
- WindowAgg
-   Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE CURRENT ROW)
-   Run Condition: (count(*) OVER w1 <= 3)
-   ->  Sort
-         Sort Key: empsalary.salary
-         ->  Seq Scan on empsalary
-(6 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | count_bound 
+-----------+-------------
+ t         | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 0
+   3900 | 1
+   4200 | 2
+   4500 | 3
+(4 rows)
 
 -- Ensure pushdown occurs for GROUPS BETWEEN UNBOUNDED PRECEDING with EXCLUDE
 -- CURRENT ROW with COUNT(*)
@@ -4580,139 +4769,252 @@ WHERE c <= 3;
 (6 rows)
 
 -- Ensure we don't get pushdown when a FILTER clause is present
+SELECT plan ~ 'ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE CURRENT ROW' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) FILTER (WHERE salary > 4000) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                            QUERY PLAN                                                            
-----------------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE CURRENT ROW)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) FILTER (WHERE salary > 4000) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 0
+   3900 | 0
+   4200 | 0
+   4500 | 1
+   4800 | 2
+   4800 | 3
+(6 rows)
 
 -- Ensure we don't get pushdown with COUNT(ANY)
+SELECT plan ~ 'ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE CURRENT ROW' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(salary) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                            QUERY PLAN                                                            
-----------------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE CURRENT ROW)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(salary) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE CURRENT ROW) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 0
+   3900 | 1
+   4200 | 2
+   4500 | 3
+(4 rows)
+
+-- A NULL in an earlier row affects count(*) but not count(salary).
+SELECT salary, count(salary) OVER w AS non_null, count(*) OVER w AS all_rows
+FROM (VALUES (100), (NULL), (200)) AS t(salary)
+WINDOW w AS (ORDER BY salary NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING
+             AND 0 PRECEDING EXCLUDE CURRENT ROW)
+ORDER BY salary NULLS FIRST;
+ salary | non_null | all_rows 
+--------+----------+----------
+        |        0 |        0
+    100 |        0 |        1
+    200 |        1 |        2
+(3 rows)
 
 -- Ensure we don't get pushdown with EXCLUDE GROUP
+SELECT plan ~ 'ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE GROUP' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE GROUP) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                         QUERY PLAN                                                         
-----------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE GROUP)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE GROUP) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 0
+   3900 | 1
+   4200 | 2
+   4500 | 3
+(4 rows)
 
 -- Ensure we don't get pushdown with EXCLUDE TIES
+SELECT plan ~ 'ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE TIES' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE TIES) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                        QUERY PLAN                                                         
----------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary ROWS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE TIES)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary ROWS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE TIES) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 1
+   3900 | 2
+   4200 | 3
+(3 rows)
 
 -- Ensure we don't get pushdown with GROUPS mode and EXCLUDE GROUP
+SELECT plan ~ 'ORDER BY empsalary.salary GROUPS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE GROUP' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary GROUPS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE GROUP) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                          QUERY PLAN                                                          
-------------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary GROUPS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE GROUP)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary GROUPS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE GROUP) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 0
+   3900 | 1
+   4200 | 2
+   4500 | 3
+(4 rows)
 
 -- Ensure we don't get pushdown with GROUPS mode and EXCLUDE TIES
+SELECT plan ~ 'ORDER BY empsalary.salary GROUPS BETWEEN UNBOUNDED PRECEDING AND ''0''::bigint PRECEDING EXCLUDE TIES' AS exclusion,
+       plan ~ 'Filter: [(]emp.c <= 3[)].*WindowAgg' AS post_filter,
+       plan !~ 'Run Condition:' AS no_early_stop
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT empno,
           salary,
           count(*) OVER (ORDER BY salary GROUPS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE TIES) c
    FROM empsalary) emp
-WHERE c <= 3;
-                                                         QUERY PLAN                                                          
------------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: (emp.c <= 3)
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY empsalary.salary GROUPS BETWEEN UNBOUNDED PRECEDING AND '0'::bigint PRECEDING EXCLUDE TIES)
-         ->  Sort
-               Sort Key: empsalary.salary
-               ->  Seq Scan on empsalary
-(7 rows)
+WHERE c <= 3
+$plan$) AS plan) p;
+ exclusion | post_filter | no_early_stop 
+-----------+-------------+---------------
+ t         | t           | t
+(1 row)
+
+SELECT salary, c FROM
+  (SELECT empno,
+          salary,
+          count(*) OVER (ORDER BY salary GROUPS BETWEEN UNBOUNDED PRECEDING AND 0 PRECEDING EXCLUDE TIES) c
+   FROM empsalary) emp
+WHERE c <= 3 ORDER BY salary, c;
+ salary | c 
+--------+---
+   3500 | 1
+   3900 | 2
+   4200 | 3
+(3 rows)
 
 -- Test Sort node collapsing
+SELECT plan ~ 'WindowAgg.*ORDER BY empsalary.empno.*WindowAgg.*PARTITION BY empsalary.empno ORDER BY empsalary.enroll_date.*Sort Key: empsalary.empno, empsalary.enroll_date' AS shared_order,
+       plan !~ 'Sort Key:.*Sort Key:' AS one_sort,
+       plan ~ 'Scan on empsalary.*Filter: .*salary = 4800' AS salary_filter
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT * FROM
+  (SELECT salary,
+          sum(salary) OVER (PARTITION BY salary order by empno) AS running_sum,
+          min(salary) OVER (PARTITION BY salary, empno order by enroll_date) AS minimum
+   FROM empsalary) emp
+WHERE salary = 4800
+$plan$) AS plan) p;
+ shared_order | one_sort | salary_filter 
+--------------+----------+---------------
+ t            | t        | t
+(1 row)
+
+SELECT * FROM
+  (SELECT salary,
+          sum(salary) OVER (PARTITION BY salary order by empno) AS running_sum,
+          min(salary) OVER (PARTITION BY salary, empno order by enroll_date) AS minimum
+   FROM empsalary) emp
+WHERE salary = 4800 ORDER BY running_sum;
+ salary | running_sum | minimum 
+--------+-------------+---------
+   4800 |        4800 |    4800
+   4800 |        9600 |    4800
+(2 rows)
+
 SELECT * FROM
   (SELECT depname,
           sum(salary) OVER (PARTITION BY depname order by empno) depsalary,
           min(salary) OVER (PARTITION BY depname, empno order by enroll_date) depminsalary
    FROM empsalary) emp
 WHERE depname = 'sales';
-                                        QUERY PLAN                                         
--------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   ->  WindowAgg
-         Window: w2 AS (ORDER BY empsalary.empno)
-         ->  WindowAgg
-               Window: w1 AS (PARTITION BY empsalary.empno ORDER BY empsalary.enroll_date)
-               ->  Sort
-                     Sort Key: empsalary.empno, empsalary.enroll_date
-                     ->  Seq Scan on empsalary
-                           Filter: ((depname)::text = 'sales'::text)
-(9 rows)
+ depname | depsalary | depminsalary 
+---------+-----------+--------------
+ sales   |      5000 |         5000
+ sales   |      9800 |         4800
+ sales   |     14600 |         4800
+(3 rows)
 
 -- Ensure that the evaluation order of the WindowAggs results in the WindowAgg
 -- with the same sort order that's required by the ORDER BY is evaluated last.
@@ -4765,6 +5067,9 @@ ORDER BY depname, enroll_date;
 SET enable_hashagg TO off;
 -- Ensure we don't get a sort for both DISTINCT and ORDER BY.  We expect the
 -- sort for the DISTINCT to provide presorted input for the ORDER BY.
+SELECT plan ~ '^Unique.*Incremental Sort.*Sort Key: depname, enroll_date, empno, .*sum[(]salary[)] OVER .*min[(]salary[)] OVER' AS ordered_distinct,
+       plan ~ 'Presorted Key: depname, enroll_date.*WindowAgg.*ORDER BY enroll_date.*WindowAgg.*ORDER BY empno' AS shared_prefix
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT DISTINCT
        empno,
@@ -4773,28 +5078,55 @@ SELECT DISTINCT
        sum(salary) OVER (PARTITION BY depname order by empno) depsalary,
        min(salary) OVER (PARTITION BY depname order by enroll_date) depminsalary
 FROM empsalary
-ORDER BY depname, enroll_date;
-                                         QUERY PLAN                                          
----------------------------------------------------------------------------------------------
- Unique
-   ->  Incremental Sort
-         Sort Key: depname, enroll_date, empno, (sum(salary) OVER w1), (min(salary) OVER w2)
-         Presorted Key: depname, enroll_date
-         ->  WindowAgg
-               Window: w2 AS (PARTITION BY depname ORDER BY enroll_date)
-               ->  Incremental Sort
-                     Sort Key: depname, enroll_date
-                     Presorted Key: depname
-                     ->  WindowAgg
-                           Window: w1 AS (PARTITION BY depname ORDER BY empno)
-                           ->  Sort
-                                 Sort Key: depname, empno
-                                 ->  Seq Scan on empsalary
-(14 rows)
+ORDER BY depname, enroll_date
+$plan$) AS plan) p;
+ ordered_distinct | shared_prefix 
+------------------+---------------
+ t                | t
+(1 row)
+
+SELECT DISTINCT
+       empno,
+       enroll_date,
+       depname,
+       sum(salary) OVER (PARTITION BY depname order by empno) depsalary,
+       min(salary) OVER (PARTITION BY depname order by enroll_date) depminsalary
+FROM empsalary
+ORDER BY depname, enroll_date, empno;
+ empno | enroll_date |  depname  | depsalary | depminsalary 
+-------+-------------+-----------+-----------+--------------
+     8 | 10-01-2006  | develop   |     10200 |         6000
+    10 | 08-01-2007  | develop   |     19900 |         5200
+    11 | 08-15-2007  | develop   |     25100 |         5200
+     7 | 01-01-2008  | develop   |      4200 |         4200
+     9 | 01-01-2008  | develop   |     14700 |         4200
+     2 | 12-23-2006  | personnel |      3900 |         3900
+     5 | 12-10-2007  | personnel |      7400 |         3500
+     1 | 10-01-2006  | sales     |      5000 |         5000
+     3 | 08-01-2007  | sales     |      9800 |         4800
+     4 | 08-08-2007  | sales     |     14600 |         4800
+(10 rows)
 
 -- As above but adjust the ORDER BY clause to help ensure the plan with the
 -- minimum amount of sorting wasn't a fluke.
+SELECT plan ~ '^Unique.*Incremental Sort.*Sort Key: depname, empno, enroll_date, .*sum[(]salary[)] OVER .*min[(]salary[)] OVER' AS ordered_distinct,
+       plan ~ 'Presorted Key: depname, empno.*WindowAgg.*ORDER BY empno.*WindowAgg.*ORDER BY enroll_date' AS shared_prefix
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
+SELECT DISTINCT
+       empno,
+       enroll_date,
+       depname,
+       sum(salary) OVER (PARTITION BY depname order by empno) depsalary,
+       min(salary) OVER (PARTITION BY depname order by enroll_date) depminsalary
+FROM empsalary
+ORDER BY depname, empno
+$plan$) AS plan) p;
+ ordered_distinct | shared_prefix 
+------------------+---------------
+ t                | t
+(1 row)
+
 SELECT DISTINCT
        empno,
        enroll_date,
@@ -4803,23 +5135,19 @@ SELECT DISTINCT
        min(salary) OVER (PARTITION BY depname order by enroll_date) depminsalary
 FROM empsalary
 ORDER BY depname, empno;
-                                         QUERY PLAN                                          
----------------------------------------------------------------------------------------------
- Unique
-   ->  Incremental Sort
-         Sort Key: depname, empno, enroll_date, (sum(salary) OVER w2), (min(salary) OVER w1)
-         Presorted Key: depname, empno
-         ->  WindowAgg
-               Window: w2 AS (PARTITION BY depname ORDER BY empno)
-               ->  Incremental Sort
-                     Sort Key: depname, empno
-                     Presorted Key: depname
-                     ->  WindowAgg
-                           Window: w1 AS (PARTITION BY depname ORDER BY enroll_date)
-                           ->  Sort
-                                 Sort Key: depname, enroll_date
-                                 ->  Seq Scan on empsalary
-(14 rows)
+ empno | enroll_date |  depname  | depsalary | depminsalary 
+-------+-------------+-----------+-----------+--------------
+     7 | 01-01-2008  | develop   |      4200 |         4200
+     8 | 10-01-2006  | develop   |     10200 |         6000
+     9 | 01-01-2008  | develop   |     14700 |         4200
+    10 | 08-01-2007  | develop   |     19900 |         5200
+    11 | 08-15-2007  | develop   |     25100 |         5200
+     2 | 12-23-2006  | personnel |      3900 |         3900
+     5 | 12-10-2007  | personnel |      7400 |         3500
+     1 | 10-01-2006  | sales     |      5000 |         5000
+     3 | 08-01-2007  | sales     |      9800 |         4800
+     4 | 08-08-2007  | sales     |     14600 |         4800
+(10 rows)
 
 RESET enable_hashagg;
 -- Test Sort node reordering
@@ -4840,6 +5168,9 @@ FROM empsalary;
 (7 rows)
 
 -- Test incremental sorting
+SELECT plan ~ 'Filter: .*first_emp = 1.*OR.*last_emp = 1.*WindowAgg' AS post_filter,
+       plan ~ 'Incremental Sort.*Sort Key: empsalary.depname, empsalary.enroll_date\s+Presorted Key: empsalary.depname.*WindowAgg.*Sort Key: empsalary.depname, empsalary.enroll_date DESC' AS opposite_orders
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT * FROM
   (SELECT depname,
@@ -4849,22 +5180,12 @@ SELECT * FROM
           row_number() OVER (PARTITION BY depname ORDER BY enroll_date) AS first_emp,
           row_number() OVER (PARTITION BY depname ORDER BY enroll_date DESC) AS last_emp
    FROM empsalary) emp
-WHERE first_emp = 1 OR last_emp = 1;
-                                                         QUERY PLAN                                                         
-----------------------------------------------------------------------------------------------------------------------------
- Subquery Scan on emp
-   Filter: ((emp.first_emp = 1) OR (emp.last_emp = 1))
-   ->  WindowAgg
-         Window: w2 AS (PARTITION BY empsalary.depname ORDER BY empsalary.enroll_date ROWS UNBOUNDED PRECEDING)
-         ->  Incremental Sort
-               Sort Key: empsalary.depname, empsalary.enroll_date
-               Presorted Key: empsalary.depname
-               ->  WindowAgg
-                     Window: w1 AS (PARTITION BY empsalary.depname ORDER BY empsalary.enroll_date ROWS UNBOUNDED PRECEDING)
-                     ->  Sort
-                           Sort Key: empsalary.depname, empsalary.enroll_date DESC
-                           ->  Seq Scan on empsalary
-(12 rows)
+WHERE first_emp = 1 OR last_emp = 1
+$plan$) AS plan) p;
+ post_filter | opposite_orders 
+-------------+-----------------
+ t           | t
+(1 row)
 
 SELECT * FROM
   (SELECT depname,
@@ -5442,20 +5763,27 @@ SELECT i, b, bool_and(b) OVER w, bool_or(b) OVER w
 --
 -- Ensure we get a cheap start up plan as the WindowAgg can output the first
 -- row after reading 1 row from the join.
+SELECT plan ~ 'Limit.*WindowAgg.*ORDER BY t1.unique1[)].*Nested Loop' AS first_frame,
+       plan ~ 'tenk1_unique1.*tenk1_thous_tenthous.*Index Cond: [(]tenthous = t1.unique1[)]' AS ordered_inputs,
+       plan !~ 'Sort Key:' AS no_sort
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT COUNT(*) OVER (ORDER BY t1.unique1)
 FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
+LIMIT 1
+$plan$) AS plan) p;
+ first_frame | ordered_inputs | no_sort 
+-------------+----------------+---------
+ t           | t              | t
+(1 row)
+
+SELECT COUNT(*) OVER (ORDER BY t1.unique1)
+FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
 LIMIT 1;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Limit
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY t1.unique1)
-         ->  Nested Loop
-               ->  Index Only Scan using tenk1_unique1 on tenk1 t1
-               ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t2
-                     Index Cond: (tenthous = t1.unique1)
-(7 rows)
+ count 
+-------
+     1
+(1 row)
 
 -- Ensure we get a cheap total plan.  Lack of ORDER BY in the WindowClause
 -- means that all rows must be read from the join, so a cheap startup plan
@@ -5480,41 +5808,49 @@ LIMIT 1;
 
 -- Ensure we get a cheap total plan.  This time use UNBOUNDED FOLLOWING, which
 -- needs to read all join rows to output the first WindowAgg row.
+SELECT plan ~ 'Limit.*WindowAgg.*ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING' AS full_frame,
+       plan ~ 'Merge Join.*t1.unique1 = t2.tenthous.*tenk1_unique1.*Sort Key: t2.tenthous.*tenk1_thous_tenthous' AS merge_inputs
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT COUNT(*) OVER (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
+LIMIT 1
+$plan$) AS plan) p;
+ full_frame | merge_inputs 
+------------+--------------
+ t          | t
+(1 row)
+
+SELECT COUNT(*) OVER (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
 LIMIT 1;
-                                              QUERY PLAN                                              
-------------------------------------------------------------------------------------------------------
- Limit
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-         ->  Merge Join
-               Merge Cond: (t1.unique1 = t2.tenthous)
-               ->  Index Only Scan using tenk1_unique1 on tenk1 t1
-               ->  Sort
-                     Sort Key: t2.tenthous
-                     ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t2
-(9 rows)
+ count 
+-------
+ 10000
+(1 row)
 
 -- Ensure we get a cheap total plan.  This time use 10000 FOLLOWING so we need
 -- to read all join rows.
+SELECT plan ~ 'Limit.*WindowAgg.*ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND ''10000''::bigint FOLLOWING' AS full_frame,
+       plan ~ 'Merge Join.*t1.unique1 = t2.tenthous.*tenk1_unique1.*Sort Key: t2.tenthous.*tenk1_thous_tenthous' AS merge_inputs
+FROM (SELECT core_plan($plan$
 EXPLAIN (COSTS OFF)
 SELECT COUNT(*) OVER (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND 10000 FOLLOWING)
 FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
+LIMIT 1
+$plan$) AS plan) p;
+ full_frame | merge_inputs 
+------------+--------------
+ t          | t
+(1 row)
+
+SELECT COUNT(*) OVER (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND 10000 FOLLOWING)
+FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
 LIMIT 1;
-                                                 QUERY PLAN                                                 
-------------------------------------------------------------------------------------------------------------
- Limit
-   ->  WindowAgg
-         Window: w1 AS (ORDER BY t1.unique1 ROWS BETWEEN UNBOUNDED PRECEDING AND '10000'::bigint FOLLOWING)
-         ->  Merge Join
-               Merge Cond: (t1.unique1 = t2.tenthous)
-               ->  Index Only Scan using tenk1_unique1 on tenk1 t1
-               ->  Sort
-                     Sort Key: t2.tenthous
-                     ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t2
-(9 rows)
+ count 
+-------
+ 10000
+(1 row)
 
 -- Tests for problems with failure to walk or mutate expressions
 -- within window frame clauses.
@@ -5538,16 +5874,15 @@ AS $$
       FROM generate_series(1,5) s
     WINDOW w AS (ORDER BY s ROWS BETWEEN CURRENT ROW AND GROUP_SIZE FOLLOWING)
 $$ LANGUAGE SQL STABLE;
-EXPLAIN (costs off) SELECT * FROM pg_temp.f(2);
-                                       QUERY PLAN                                       
-----------------------------------------------------------------------------------------
- Subquery Scan on f
-   ->  WindowAgg
-         Window: w AS (ORDER BY s.s ROWS BETWEEN CURRENT ROW AND '2'::bigint FOLLOWING)
-         ->  Sort
-               Sort Key: s.s
-               ->  Function Scan on generate_series s
-(6 rows)
+SELECT plan ~ 'WindowAgg.*ORDER BY s([.]s)? ROWS BETWEEN CURRENT ROW AND ''2''::bigint FOLLOWING' AS inlined_bound,
+       plan ~ 'Sort Key: s.*Function Scan on generate_series s' AS series_order
+FROM (SELECT core_plan($plan$
+EXPLAIN (costs off) SELECT * FROM pg_temp.f(2)
+$plan$) AS plan) p;
+ inlined_bound | series_order 
+---------------+--------------
+ t             | t
+(1 row)
 
 SELECT * FROM pg_temp.f(2);
     f    

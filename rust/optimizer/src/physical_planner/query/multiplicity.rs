@@ -72,6 +72,31 @@ pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalPla
     equality
 }
 
+// A USING or ON equality is already bound to the concatenated row. Only
+// remove the exact hash condition, with no residual test or payload.
+fn counted_equality(
+    predicate: &physical_expr::PhysicalExpr, probe: usize, key: usize,
+) -> Option<sql_types::ColumnDesc> {
+    use physical_expr::PhysicalExprKind as Kind;
+    let (left, right) = match predicate.kind() {
+        Kind::Call { function, arguments, volatility, .. }
+            if *volatility == sql_types::postgres::routines::Volatility::Immutable
+                && function.oid().0 < sql_types::Oid::FIRST_USER.0
+                && function.is_strict() && function.comparison() == Some(query::Comparison::Eq) => {
+            let [left, right] = arguments.as_ref() else { return None };
+            (left, right)
+        }
+        Kind::NativeCompare(query::Comparison::Eq, _, left, right) => (left, right),
+        _ => return None,
+    };
+    let (left, right) = if left.input_slot()?.0 == probe { (left, right) } else { (right, left) };
+    if left.input_slot()?.0 != probe || right.input_slot()?.0 != key
+        || !left.result_type().is_signed_integer() || !right.result_type().is_signed_integer() {
+        return None;
+    }
+    Some(sql_types::ColumnDesc::new(right.result_type().clone(), true))
+}
+
 pub(super) fn compact<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
@@ -95,7 +120,7 @@ pub(super) fn compact<C: PlanCatalog>(
         || condition.left_nulls.is_some()
         || condition.lateral
         || !condition.on_probes.is_empty()
-        || !condition.predicates.is_empty()
+        || condition.parent_width != 0
     {
         return Ok(());
     }
@@ -116,17 +141,26 @@ pub(super) fn compact<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    if !matches!(inner, Inner::Table(_)) {
-        return Ok(());
-    }
-    let mut equality = None;
+    let Inner::Table(build_table) = inner else { return Ok(()) };
+    let mut equality = match condition.predicates.as_slice() {
+        [] => None,
+        [test] if spec.filter.is_empty() => {
+            let Some(column) = counted_equality(test, probe.0, lhs.len() + build.0) else { return Ok(()) };
+            if catalog.parallel_scan(table, false, true, 1)?.is_none()
+                || catalog.parallel_scan(build_table, false, true, 1)?.is_none() {
+                return Ok(());
+            }
+            Some((None, column))
+        }
+        _ => return Ok(()),
+    };
     for (i, p) in spec.filter.iter().enumerate() {
         if let Some((v, id)) = access::join_equality(p, RelationIndex(1)) {
             if v.relation.0 != 0
                 || v.catalog_id().map(|k| k.0) != lhs.get(probe.0).copied()
                 || rhs.get(build.0) != Some(&id)
                 || !v.column_type.sql_type.is_signed_integer()
-                || equality.replace((i, v.column_type)).is_some()
+                || equality.replace((Some(i), v.column_type)).is_some()
             {
                 return Ok(());
             }
@@ -138,7 +172,7 @@ pub(super) fn compact<C: PlanCatalog>(
         return Ok(());
     };
     let key = *lhs.get(probe.0).ok_or(Unsupported)?;
-    if catalog.index_scans_enabled() {
+    if index.is_some() && catalog.index_scans_enabled() {
         if let Some(cover) = catalog
             .covering_index(table, &[key], &[key])?
             .filter(|c| !c.fetch_heap && c.positions == [0])
@@ -147,7 +181,11 @@ pub(super) fn compact<C: PlanCatalog>(
         }
     }
     let mut bindings = PhysicalExprBuilder::join(vec![&[], rhs]);
-    spec.filter.remove(index);
+    if let Some(index) = index {
+        spec.filter.remove(index);
+    } else {
+        condition.predicates = physical_expr::ExpressionGroup::predicates(Vec::new());
+    }
     let predicates = spec
         .filter
         .drain(..)
@@ -180,7 +218,7 @@ pub(super) fn compact<C: PlanCatalog>(
     Ok(())
 }
 
-fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
+pub(super) fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
     spec.group_keys.is_empty()
         && spec.group_sets.is_empty()
         && spec.having.is_empty()

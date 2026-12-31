@@ -192,6 +192,87 @@ pub(super) fn apply<C: PlanCatalog>(
     Ok(())
 }
 
+/// A leaf index uses the parent column identifiers, while the consumer
+/// compares projected slots. Sort the missing suffix in the projected
+/// layout and merge the streams without assuming disjoint range bounds.
+pub(super) fn partitions<C: PlanCatalog>(
+    root: &mut Node<C::Table, C::Index>,
+    catalog: &C,
+) -> Result<(), C::Error> {
+    use physical_plan::{Projection, ProjectionItem};
+    let root = match root {
+        Node { kind: OperatorKind::Limit { input, .. }, .. } => input.as_mut(),
+        node => node,
+    };
+    let Node { kind: OperatorKind::Sort { input, keys, input_layout, presorted: 0, window_order: false }, .. } = root
+        else { return Ok(()) };
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = input.as_ref() else { return Ok(()) };
+    let Node { kind: OperatorKind::Scan {
+        table,
+        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+    }, .. } = input.as_ref() else { return Ok(()) };
+    let mut required = Vec::new();
+    for slot in 0..input_layout.len() {
+        let source = match expressions {
+            Projection::Prefix(_) => slot,
+            Projection::Expressions { items, .. } => {
+                let Some(ProjectionItem::Forward(source)) = items.get(slot) else { return Ok(()) };
+                source.0
+            }
+        };
+        let Some(id) = catalog.stored_column(table, source)? else { return Ok(()) };
+        required.push(id);
+    }
+    let order = keys.iter().take_while(|key| {
+        !key.descending && !key.nulls_first && key.comparison == Default::default()
+    }).map(|key| required[key.slot.0]).collect::<Vec<_>>();
+    if order.is_empty() || keys.iter().any(|key| key.comparison != Default::default()) {
+        return Ok(());
+    }
+    let paths = catalog.ordered_partitions(table, &order, &required)?;
+    if paths.is_empty() { return Ok(()) }
+    let mut streams = Vec::new();
+    for (table, index) in paths {
+        let prefix = index.positions.iter().zip(0..order.len()).take_while(|(a,b)| **a == *b).count();
+        let mut stream = Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::Scan { table, access: super::merge_group::scan(index) })),
+            expressions: expressions.clone(),
+        });
+        if prefix < keys.len() {
+            stream = Node::draft(OperatorKind::Sort {
+                input: Box::new(stream),
+                input_layout: input_layout.clone(),
+                keys: keys.clone(),
+                presorted: if catalog.incremental_sort_enabled() { prefix } else { 0 },
+                window_order: false,
+            });
+        }
+        streams.push(stream);
+    }
+    *root = merge_keys(streams, keys, input_layout);
+    Ok(())
+}
+
+/// Each arm is a plain scan with an order requested by the parent. If none
+/// can provide even a prefix, keep the single sort above Append so a LIMIT
+/// can still use a bounded heap.
+pub(super) fn combine<T, I>(
+    children: Vec<Node<T, I>>,
+    keys: &[SortKey],
+    output: &[sql_types::ColumnDesc],
+) -> Node<T, I> {
+    if children.iter().all(|child| matches!(child, Node { kind: OperatorKind::Sort { presorted: 0, .. }, .. })) {
+        let children = children.into_iter().map(|child| {
+            let Node { kind: OperatorKind::Sort { input, .. }, .. } = child else { unreachable!() };
+            *input
+        }).collect();
+        Node::draft(OperatorKind::Append { children })
+    } else {
+        let layout = Arc::new(sql_types::RowLayout::new(output.to_vec()));
+        merge_keys(children, keys, &layout)
+    }
+}
+
 // Balance the binary pull operators to keep their stack depth logarithmic.
 pub(super) fn merge<T, I>(
     nodes: Vec<Node<T, I>>,

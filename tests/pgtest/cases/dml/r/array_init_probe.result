@@ -1,0 +1,50 @@
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=700.00 loops=1)
+        ->  Unique (actual rows=7.00 loops=1)
+              ->  Sort (actual rows=7.00 loops=1)
+                    Sort Key: (unnest((InitPlan expr_1).col1))
+                    Sort Method: heapsort  Memory: 1kB
+                    ->  ProjectSet (actual rows=7.00 loops=1)
+                          ->  Result (actual rows=1.00 loops=1)
+                                InitPlan expr_1
+                                  ->  Aggregate (actual rows=1.00 loops=1)
+                                        ->  Function Scan on generate_series i (actual rows=7.00 loops=1)
+        ->  Index Scan using any_hundred on any_keys (actual rows=100.00 loops=7)
+              Index Cond: (hundred = unnest((InitPlan expr_1).col1))
+count
+700
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=200.00 loops=1)
+        ->  Unique (actual rows=3.00 loops=1)
+              ->  Sort (actual rows=4.00 loops=1)
+                    Sort Key: (unnest((InitPlan expr_1).col1))
+                    Sort Method: heapsort  Memory: 1kB
+                    ->  ProjectSet (actual rows=4.00 loops=1)
+                          ->  Result (actual rows=1.00 loops=1)
+                                InitPlan expr_1
+                                  ->  Aggregate (actual rows=1.00 loops=1)
+                                        ->  Seq Scan on wanted (actual rows=4.00 loops=1)
+                                              Disabled: true
+        ->  Index Scan using any_hundred on any_keys (actual rows=100.00 loops=2)
+              Index Cond: (hundred = unnest((InitPlan expr_1).col1))
+count	sum
+100	400
+count	sum
+200	1300
+count	sum
+100	900
+count	sum
+0	NULL
+count
+0
+count
+0
+count
+0
+count
+0
+unique1
+2
+3

@@ -347,6 +347,7 @@ use physical_plan::{AggregateExpr, OperatorKind};
 use std::num::NonZeroUsize;
 
 pub(in crate::operator) struct WindowStream {
+    pub(in crate::operator) stats: crate::operator::WindowStats,
     comparison: Option<RowLayout>,
     state: WindowState,
     conditions: super::run_condition::Conditions,
@@ -416,6 +417,7 @@ impl WindowStream {
             std::borrow::Cow::Borrowed(_) => None,
         };
         Ok(Self {
+            stats: Default::default(),
             state,
             conditions,
             comparison,
@@ -440,6 +442,7 @@ impl WindowStream {
             state,
             comparison,
             conditions: filter,
+            stats,
         } = self;
         match kind {
             OperatorKind::WindowAggregates {
@@ -456,6 +459,7 @@ impl WindowStream {
                 };
                 let layout = comparison.as_ref().unwrap_or(input_layout);
                 rows.write(
+                    stats,
                     child,
                     input_layout,
                     partition,
@@ -510,6 +514,7 @@ impl WindowStream {
                             }
                             WindowState::Partition(rows) => {
                                 let Some(next) = rows.next(
+                                    stats,
                                     child,
                                     input_layout,
                                     partition,
@@ -595,6 +600,7 @@ struct Aggregates {
     state_memory: Reservation,
     pending: Lookahead,
     ready: std::vec::IntoIter<Row>,
+    disk: Option<crate::operator::spill::SignedSpool>,
     slots: Reservation,
     memory: Reservation,
 }
@@ -614,12 +620,14 @@ impl Aggregates {
             state_memory: budget.reserve(),
             pending: Default::default(),
             ready: Default::default(),
+            disk: None,
             slots: budget.reserve(),
             memory: budget.reserve(),
         })
     }
     fn write<E: From<Error> + From<MemoryLimit>>(
         &mut self,
+        stats: &mut crate::operator::WindowStats,
         child: &mut ColumnPull<'_, E>,
         input_layout: &RowLayout,
         keys: &[SortKey],
@@ -640,8 +648,11 @@ impl Aggregates {
         }
         let bound_keys = SortKey::bind_all(keys, layout)?;
         let bound_peers = SortKey::bind_all(peers, layout)?;
+        let spill = budget.spill.as_ref().zip(budget.sort_target).filter(|_| {
+            !layout.is_empty() && layout.columns().iter().all(|column| column.sql_type.accepts_signed(0))
+        });
         while !filter.finished(keys) {
-            if self.ready.len() == 0 {
+            if self.ready.len() == 0 && self.disk.is_none() {
                 // The peer container owns its slot allocation until the
                 // iterator is dropped. Payloads are released as rows leave.
                 self.ready = Default::default();
@@ -649,6 +660,7 @@ impl Aggregates {
                 self.totals = Vec::new();
                 self.result_memory.resize(0)?;
                 let mut rows = Vec::new();
+                let mut payload = 0;
                 let mut key: Option<Vec<ScalarValue>> = None;
                 let mut key_memory = budget.reserve();
                 // A session-dependent transition must finish before the
@@ -695,16 +707,49 @@ impl Aggregates {
                         &mut self.state_memory,
                     )?;
                     self.slots.reserve_slot(&mut rows)?;
+                    payload += row_bytes(&row);
                     rows.push(row);
+                    let buffered = payload + size_of_val(rows.as_slice());
+                    if let Some((spill, _)) = spill.filter(|(_, target)| buffered > *target) {
+                        if self.disk.is_none() {
+                            self.disk = Some(crate::operator::spill::SignedSpool::new(spill, layout.len())?);
+                        }
+                        stats.observe(buffered as u64, false);
+                        self.disk.as_mut().unwrap().write(std::mem::take(&mut rows), check)?;
+                        self.memory.release(payload);
+                        self.slots.resize(0)?;
+                        payload = 0;
+                    }
                 }
-                if rows.is_empty() {
+                if let Some(disk) = &mut self.disk {
+                    if !rows.is_empty() {
+                        disk.write(std::mem::take(&mut rows), check)?;
+                        self.memory.release(payload);
+                        self.slots.resize(0)?;
+                    }
+                    stats.observe(disk.bytes(), true);
+                } else if rows.is_empty() {
                     return Ok(());
+                } else {
+                    stats.observe((payload + size_of_val(rows.as_slice())) as u64, false);
                 }
                 self.totals = self.group.window_result(expressions, eval)?;
                 self.result_memory.resize(row_bytes(&self.totals))?;
                 self.ready = rows.into_iter();
             }
             check()?;
+            // A writer may fill before the request is met. Keep unread
+            // rows charged across pulls even when the file is exhausted.
+            if self.ready.len() == 0 {
+                if let Some(disk) = &mut self.disk {
+                    self.ready = Default::default();
+                    let rows = disk.read(max.get())?;
+                    self.slots.resize(rows.capacity() * size_of::<Row>())?;
+                    self.memory.grow(rows.iter().map(row_bytes).sum())?;
+                    self.ready = rows.into_iter();
+                    if disk.exhausted() { self.disk = None; }
+                }
+            }
             // Do not expand the unread peers into a second batch. Each shared
             // total stays in this group until the last dependent row is written.
             let mut group = self.ready.by_ref().take(max.get());
@@ -774,6 +819,7 @@ impl Partition {
     }
     fn next<E: From<Error> + From<MemoryLimit>>(
         &mut self,
+        stats: &mut crate::operator::WindowStats,
         child: &mut ColumnPull<'_, E>,
         input_layout: &RowLayout,
         keys: &[SortKey],
@@ -817,6 +863,7 @@ impl Partition {
                 self.rows.push(row);
             }
             self.key_memory.resize(0)?;
+            stats.observe(self.rows.iter().map(|row| row_bytes(row) + size_of::<Row>()).sum::<usize>() as u64, false);
             self.non_nulls
                 .rebuild(&self.rows, eval, &mut self.index_memory)
                 .map_err(GroupError::into_operator::<E>)?;

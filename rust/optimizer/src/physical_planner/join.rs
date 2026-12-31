@@ -399,7 +399,7 @@ fn scan_parts<'a, 'sql>(
 
 // Use a measured distinct count for equality. Inequalities without a
 // compatible histogram use the same fallback as the two-input planner.
-fn selectivity<C: PlanCatalog>(
+pub(super) fn selectivity<C: PlanCatalog>(
     catalog: &C,
     table: &query::RelationRef<'_>,
     test: &Predicate,

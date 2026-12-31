@@ -120,6 +120,24 @@ pub(crate) fn project_set_output<T, I>(
     Ok(Operator::draft(OperatorKind::Projection { input: Box::new(input), expressions }))
 }
 
+/// Keep one complete comparison sequence for branch scans, merging and
+/// adjacent duplicate removal. SQL ordering takes precedence over tie keys.
+pub(crate) fn set_order(query: &ProjectionSpec<'_>, width: usize) -> Result<Vec<SortKey>, PlanBuildError> {
+    let mut keys = Vec::new();
+    for order in &query.order {
+        let Expr::OutputRef { index, .. } = order.expression else { return Err(PlanBuildError::Unsupported) };
+        keys.push(SortKey { comparison: order.comparison, slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
+    }
+    if query.distinct {
+        for slot in 0..width {
+            if !keys.iter().any(|key| key.slot.0 == slot) {
+                keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(slot), descending: false, nulls_first: false });
+            }
+        }
+    }
+    Ok(keys)
+}
+
 pub(crate) fn finish_set<T, I>(
     query: ProjectionSpec<'_>,
     mut root: Operator<T, I>,
@@ -128,21 +146,10 @@ pub(crate) fn finish_set<T, I>(
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<PlannedBlock<'_, T, I>, PlanBuildError> {
     let distinct = query.distinct;
-    let mut keys = Vec::new();
-    for order in &query.order {
-        let Expr::OutputRef { index, .. } = order.expression else { return Err(PlanBuildError::Unsupported) };
-        keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
-    }
+    let keys = set_order(&query, output.len())?;
     let hash = distinct && query.hash_distinct && !output.is_empty()
         && output.iter().all(|c| physical_plan::hashable_group_column(&c.sql_type)
             || query.hash_record && c.sql_type.is_composite());
-    if distinct {
-        for slot in 0..output.len() {
-            if !keys.iter().any(|key| key.slot.0 == slot) {
-                keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(slot), descending: false, nulls_first: false });
-            }
-        }
-    }
     let output = RowLayout::new(output);
     if hash {
         let order = keys[..query.order.len()].to_vec();
@@ -164,7 +171,7 @@ pub(crate) fn finish_set<T, I>(
     } else if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        if !matches!(root, Operator { kind: OperatorKind::MergeAppend { .. }, .. }) {
+        if !matches!(&root, Operator { kind: OperatorKind::MergeAppend { keys: order, .. }, .. } if super::matching_order(order, &keys) == keys.len()) {
             root = Operator::draft(OperatorKind::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys });
         }
         if let Some(keys) = distinct_keys {

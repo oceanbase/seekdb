@@ -20,11 +20,72 @@ use super::*;
 use crate::operator::memory::Reservation;
 use physical_plan::{Inner, RecordKey};
 
+/// Locate the disjoint inner ranges that can contain a match. A NULL
+/// outer value cannot satisfy these strict comparisons, even in a left join.
+pub(super) fn partition_bounds(
+    method: &physical_plan::JoinMethod, row: &[ScalarValue],
+) -> Result<ScanBounds<'static>, Error> {
+    use sql_types::postgres::Comparison::*;
+    let physical_plan::JoinMethod::PartitionLoop { outer, comparison, ranges } = method
+        else { return Ok(ScanBounds::Full) };
+    let Some(value) = row.get(outer.0).ok_or(Error::MissingInput)?.as_i64()? else {
+        return Ok(ScanBounds::Leaves { start: 0, end: 0 });
+    };
+    let start = match comparison {
+        Eq | Ge => ranges.partition_point(|&(_, last)| last < value),
+        Gt => ranges.partition_point(|&(_, last)| last <= value),
+        Lt | Le => 0,
+        _ => return Err(Error::InvalidProgram),
+    };
+    let end = match comparison {
+        Eq | Le => ranges.partition_point(|&(first, _)| first <= value),
+        Lt => ranges.partition_point(|&(first, _)| first < value),
+        _ => ranges.len(),
+    };
+    Ok(ScanBounds::Leaves { start, end })
+}
+
 fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physical_expr::Error> {
     physical_expr::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
 }
 
+pub(super) enum LookupKey<'a> {
+    Column(physical_expr::InputSlot),
+    Expression(&'a physical_expr::PhysicalExpr, EvalContext<'a>),
+}
+
 type Entry = (i64, usize, Vec<ScalarValue>);
+type Buckets = std::collections::HashMap<i64, std::ops::Range<usize>>;
+
+// Equal keys are contiguous in scan order. When the optional hash index
+// would exceed the target, probe the same ranges by binary search.
+fn index_ranges(entries: &[Entry], memory: &mut Reservation) -> Option<Buckets> {
+    let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
+    let bytes = distinct.saturating_mul(64);
+    if memory.exceeds_hash_target(bytes) || memory.grow(bytes).is_err() {
+        return None;
+    }
+    let mut buckets = Buckets::new();
+    if buckets.try_reserve(distinct).is_err() {
+        memory.release(bytes);
+        return None;
+    }
+    let mut start = 0;
+    for group in entries.chunk_by(|a, b| a.0 == b.0) {
+        buckets.insert(group[0].0, start..start + group.len());
+        start += group.len();
+    }
+    Some(buckets)
+}
+
+fn lookup_range(entries: &[Entry], buckets: Option<&Buckets>, key: i64) -> Option<std::ops::Range<usize>> {
+    if let Some(index) = buckets {
+        return index.get(&key).cloned();
+    }
+    let start = entries.partition_point(|entry| entry.0 < key);
+    let len = entries[start..].partition_point(|entry| entry.0 == key);
+    (len > 0).then_some(start..start + len)
+}
 
 // A blocking parent may request a full batch even if its own consumer needs
 // one row. Check the child independently before increasing its demand.
@@ -168,13 +229,14 @@ impl<E> JoinInput<E> {
 /// A portal outlives the storage reader used for the build phase. Retain
 /// only owned build rows or reopen the same table after a budget fallback.
 pub(super) enum Suspended {
+    Eager,
     Function(Vec<Option<SavedFunction>>),
     Rescan,
     Buffer(std::sync::Arc<Vec<Row>>, Reservation),
     Lookup {
         entries: std::sync::Arc<Vec<Entry>>,
         field: Option<RecordKey>,
-        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        buckets: Option<Buckets>,
         _memory: Reservation,
     },
 }
@@ -186,7 +248,7 @@ impl Suspended {
         owner: Option<crate::operator::ScanOwner>,
     ) -> Result<OwnedScan<R::Error>, R::Error> {
         match self {
-            Self::Function(_) => Err(R::invalid_row()),
+            Self::Function(_) | Self::Eager => Err(R::invalid_row()),
             Self::Rescan => reader.resume_scan(memory, table.ok_or_else(R::invalid_row)?, None, None, bounds, owner),
             Self::Buffer(rows, _held) => {
                 let rows = rows.clone();
@@ -200,8 +262,8 @@ impl Suspended {
                         Some(field) => record_key(value, *field)?,
                         None => value.as_i64().map_err(physical_expr::Error::from)?,
                     };
-                    if let Some(range) = key.and_then(|key| buckets.get(&key)) {
-                        if !matches.contains(range) { matches.push(range.clone()); }
+                    if let Some(range) = key.and_then(|key| lookup_range(entries, buckets.as_ref(), key)) {
+                        if !matches.contains(&range) { matches.push(range); }
                     }
                 }
                 let rows = entries.clone();
@@ -269,7 +331,7 @@ pub(super) enum Prepared<'a, S> {
     Lookup {
         field: Option<RecordKey>,
         entries: Vec<Entry>,
-        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        buckets: Option<Buckets>,
         _memory: Reservation,
     },
     Function(Vec<Option<SavedFunction>>),
@@ -588,12 +650,23 @@ pub(super) struct TextKeys {
     _memory: Reservation,
 }
 
-pub(super) use values::float_key;
+pub(super) fn numeric_key(value: values::ScalarValueView<'_>) -> Result<Option<i64>, Error> {
+    use values::ScalarValueView;
+    match value {
+        ScalarValueView::Null(_) => Ok(None),
+        ScalarValueView::Float32 { value, .. } => Ok(Some(values::float_key(f64::from(value)))),
+        ScalarValueView::Float64 { value, .. } => Ok(Some(values::float_key(value))),
+        value => Ok(value.as_i64()?),
+    }
+}
 
-fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
+pub(super) fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
     if keys.len() == keys.capacity() {
+        if keys.contains(&value) { return true; }
         let target = keys.len().saturating_mul(2).max(16);
-        if reservation.resize(target.saturating_mul(24)).is_err()
+        let bytes = target.saturating_mul(24);
+        if reservation.exceeds_hash_target(bytes.saturating_sub(reservation.bytes()))
+            || reservation.resize(bytes).is_err()
             || keys.try_reserve(target - keys.len()).is_err()
         {
             return false;
@@ -610,6 +683,10 @@ pub(super) struct NumericKeys {
 }
 
 impl NumericKeys {
+    pub(super) fn non_null(keys: std::collections::HashSet<i64>, memory: Reservation) -> Self {
+        Self { keys, has_null: false, _memory: memory }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.keys.len()
     }
@@ -698,7 +775,7 @@ impl<S> Prepared<'_, S> {
             buckets.insert(group[0].0, start..start + group.len());
             start += group.len();
         }
-        Ok(Self::Lookup { field: Some(outer), entries, buckets, _memory })
+        Ok(Self::Lookup { field: Some(outer), entries, buckets: Some(buckets), _memory })
     }
 
     /// Secondary ordering by original position preserves duplicate order.
@@ -706,7 +783,7 @@ impl<S> Prepared<'_, S> {
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
         self,
         reader: &R,
-        inner: physical_expr::InputSlot,
+        inner: LookupKey<'_>,
         control: ExecContext<'_>,
         memory: &MemoryBudget,
         owner: &Operator<R::Table, R::Index>,
@@ -730,10 +807,24 @@ impl<S> Prepared<'_, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if control.metrics.is_some() { scanned += 1; }
-            let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
-                Some(n) => n,
-                None => continue,
+            let key = match inner {
+                LookupKey::Column(slot) => row.value(slot.0, &sql_types::Oid::INT8.sql_type())
+                    .and_then(|value| value.as_i64()).map_err(physical_expr::Error::from)?,
+                LookupKey::Expression(expression, eval) => {
+                    // A checked arithmetic error may never be reached (empty
+                    // probe or early stop). Replay the original ON predicate
+                    // in scan order so only a demanded pair raises the error.
+                    let Ok(value) = physical_expr::ColumnEvaluation::borrowed(
+                        &|slot, ty| Ok(row.owned_value(slot.0, ty)?), &[], eval,
+                    ).value(expression) else {
+                        control.check()?;
+                        complete = false;
+                        break;
+                    };
+                    value.as_i64().map_err(physical_expr::Error::from)?
+                }
             };
+            let Some(key) = key else { continue };
             let values = row.into_row_values(layout).map_err(physical_expr::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));
             if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
@@ -753,16 +844,7 @@ impl<S> Prepared<'_, S> {
             return finish(self, scanned, None);
         }
         entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
-        let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
-        let mut buckets = std::collections::HashMap::new();
-        if reservation.grow(distinct.saturating_mul(64)).is_err() || buckets.try_reserve(distinct).is_err() {
-            return finish(self, scanned, None);
-        }
-        let mut start = 0;
-        for group in entries.chunk_by(|a, b| a.0 == b.0) {
-            buckets.insert(group[0].0, start..start + group.len());
-            start += group.len();
-        }
+        let buckets = index_ranges(&entries, &mut reservation);
         let stored = entries.len();
         finish(Self::Lookup {
             buckets, field: None,
@@ -820,12 +902,9 @@ impl<S> Prepared<'_, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
-            use values::ScalarValueView;
-            let value = match row.value(slot.0, ty).map_err(physical_expr::Error::from)? {
-                ScalarValueView::Null(_) => { has_null = true; continue; }
-                ScalarValueView::Float32 { value, .. } => float_key(f64::from(value)),
-                ScalarValueView::Float64 { value, .. } => float_key(value),
-                v => v.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(R::invalid_row)?,
+            let Some(value) = numeric_key(row.value(slot.0, ty).map_err(Error::from)?)? else {
+                has_null = true;
+                continue;
             };
             if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
         }

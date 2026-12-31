@@ -100,6 +100,14 @@ impl Path {
                 LogicalPlan::Scan { .. } => (node, None),
                 _ => return Ok(None),
             };
+            // PredicatePushDown keeps the original range identities. Cost
+            // and bind those terms together with any remaining WHERE tests.
+            let scan = if let LogicalPlan::Filter { input, predicates } = scan {
+                tests.extend(predicates);
+                &**input
+            } else {
+                scan
+            };
             let LogicalPlan::Scan {
                 table,
                 relation,
@@ -158,26 +166,45 @@ impl Path {
             }
             1
         } else {
-            if join_key(y, 2).is_none() || filters.len() != 2 {
+            if join_key(y, 2).is_none() || filters.len() != 2 || !catalog.index_scans_enabled()
+                || catalog.locks_rows() || !scans.iter().all(|(_, table)| catalog.can_reorder_scan(table))
+            {
                 return Ok(None);
             }
+            use crate::physical_planner::{cost, join};
             let mut estimates = [0.; 2];
             for i in 1..=2 {
-                let restricted = filters.iter().any(|(side,p)| {
-                    *side==i && matches!(p,Predicate::Compare{operator,..} if operator.operation()==Some(Comparison::Eq))
-                });
-                if !restricted {
-                    return Ok(None);
-                }
-                let Some(rows) = catalog.product_rows(scans[i].1)? else {
+                let Some((_, predicate)) = filters.iter().find(|(side, _)| *side == i) else {
                     return Ok(None);
                 };
-                // Default equality selectivity without a histogram.
-                estimates[i - 1] = rows / 200.;
+                if !matches!(predicate, Predicate::Compare { operator, .. }
+                    if access::key_comparison(*operator) == Some(Comparison::Eq)) {
+                    return Ok(None);
+                }
+                let Some(rows) = catalog.product_rows(scans[i].1)?.map(f64::from) else {
+                    return Ok(None);
+                };
+                let fraction = join::selectivity(catalog, scans[i].1, predicate, rows)?
+                    .unwrap_or(1. / 200.);
+                estimates[i - 1] = (rows * fraction).max(1.);
             }
-            if estimates[0].max(estimates[1]).round() > 1.
-                || catalog.product_rows(scans[0].1)?.is_none_or(|n| n <= 1.)
-            {
+            let fact = scans[0].1;
+            let Some(rows) = catalog.product_rows(fact)?.map(f64::from) else {
+                return Ok(None);
+            };
+            // Each pair pays for an index descent and the matching heap
+            // rows. Reject a large product before binding either scan.
+            let mut distinct = 1.;
+            for (test, side) in [(x, 1), (y, 2)] {
+                let (key, _) = join_key(test, side).ok_or(Unsupported)?;
+                distinct *= catalog.estimated_join_keys(fact, key)?.map(f64::from)
+                    .unwrap_or(200.).max(1.);
+            }
+            let pairs = estimates[0] * estimates[1];
+            let lookup = pairs * (1. + (rows / distinct).max(1.)) * catalog.random_page_cost();
+            let scan = cost::heap_pages(rows, catalog.estimated_payload(fact)?)
+                + rows * (cost::CPU_TUPLE_COST + 2. * cost::CPU_OPERATOR_COST);
+            if lookup >= scan {
                 return Ok(None);
             }
             if estimates[1] <= estimates[0] {
@@ -213,6 +240,10 @@ impl Path {
         let mut sources = Vec::new();
         let mut layouts = Vec::new();
         for leaf in leaves.into_iter().rev() {
+            let leaf = match leaf {
+                LogicalPlan::Filter { input, .. } => *input,
+                leaf => leaf,
+            };
             let scan = input(leaf, &[], &[], &[], catalog, parameters)?;
             let mut columns = Vec::new();
             scan.append_columns(&mut columns)?;
@@ -783,12 +814,72 @@ impl LoopQuals {
     }
 }
 
+// Without a replay buffer the inner scan restarts for each qualifying
+// driver row. Prefer a selective point test over a range as the driver
+// of an uncorrelated product count. Keep all other join orders intact.
+fn point_driver<C: PlanCatalog>(
+    node: &LogicalPlan<'_>,
+    spec: &ProjectionSpec<'_>,
+    catalog: &C,
+) -> Result<Option<LoopQuals>, C::Error> {
+    let LogicalPlan::Join {
+        left, right, kind: JoinKind::Inner, conditions, on_probes, lock: None,
+    } = node else { return Ok(None) };
+    let (LogicalPlan::Scan {table: a, lock: None, ..}, LogicalPlan::Scan {table: b, lock: None, ..}) =
+        (&**left, &**right) else { return Ok(None) };
+    if !conditions.is_empty() || !on_probes.is_empty() || catalog.locks_rows()
+        || !super::multiplicity::cardinality_only(spec) || spec.filter.len() != 2
+        || [a,b].iter().any(|t| t.id == catalog_types::Oid::INVALID || t.sampling.is_some()
+            || t.snapshot.is_some() || t.partitions.is_some() || t.index_hints.is_some())
+    {
+        return Ok(None);
+    }
+    let Some(range) = spec.filter.iter().find(|p| access::can_prefilter(p, RelationIndex(0)))
+    else { return Ok(None) };
+    let Some(point) = spec.filter.iter().find(|p| access::can_prefilter(p, RelationIndex(1)))
+    else { return Ok(None) };
+    let Predicate::Compare { operator, .. } = range else { return Ok(None) };
+    if !matches!(access::key_comparison(*operator),
+        Some(Comparison::Lt | Comparison::Gt | Comparison::Le | Comparison::Ge))
+    {
+        return Ok(None);
+    }
+    let Predicate::Compare { operator, left, right, .. } = point else { return Ok(None) };
+    if access::key_comparison(*operator) != Some(Comparison::Eq) { return Ok(None); }
+    let column = match (left, right) {
+        (Expr::Column(ColumnRef::Column(key)), _) | (_, Expr::Column(ColumnRef::Column(key))) =>
+            key.catalog_id(),
+        _ => None,
+    };
+    let Some(column) = column else { return Ok(None) };
+    let (Some(left_rows), Some(right_rows), Some(keys)) = (
+        catalog.analyzed_rows(a)?, catalog.analyzed_rows(b)?, catalog.estimated_join_keys(b, column.0)?,
+    ) else { return Ok(None) };
+    // Include the driver scan itself. Estimate the range as in ProbeEstimate.
+    let forward = left_rows + (left_rows / 3.).max(1.) * right_rows;
+    let reversed = right_rows + (right_rows / keys.max(1.)).max(1.) * left_rows;
+    if reversed >= forward || !catalog.can_reorder_scan(a) || !catalog.can_reorder_scan(b) {
+        return Ok(None);
+    }
+    Ok(Some(LoopQuals {
+        local: vec![vec![], vec![point.clone()]],
+        joins: vec![range.clone()],
+        reverse: true,
+        materialize: false,
+    }))
+}
+
 pub(super) fn small_loops<C: PlanCatalog>(
     mut node: &LogicalPlan<'_>,
     spec: &ProjectionSpec<'_>,
     catalog: &C,
 ) -> Result<Option<LoopQuals>, C::Error> {
     let methods = catalog.join_methods();
+    if !methods.materialize && methods.nested_loop {
+        if let Some(quals) = point_driver(node, spec, catalog)? {
+            return Ok(Some(quals));
+        }
+    }
     if spec.filter.len() < 2
         || methods.hash
         || methods.merge

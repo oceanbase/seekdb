@@ -101,6 +101,10 @@ pub struct ResolvedRelation<'s, 'n> {
 }
 
 impl<'s, 'p> Resolver<'s, 'p> {
+    pub fn search_path(self) -> SearchPath<'p> {
+        self.path
+    }
+
     pub fn with_search_path<'a>(self, path: SearchPath<'a>) -> Resolver<'s, 'a> {
         Resolver {
             reader: self.reader,

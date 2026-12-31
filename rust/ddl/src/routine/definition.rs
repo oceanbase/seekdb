@@ -36,7 +36,7 @@ pub struct Body<'a, H> {
     pub polymorphic_block: bool,
     pub volatility: Volatility,
     pub has_defaults: bool,
-    pub has_settings: bool,
+    pub settings: &'a [String],
     pub module: Option<&'a str>,
     pub handler: Option<H>,
 }
@@ -200,7 +200,7 @@ impl Definition<'_> {
             polymorphic_block,
             volatility,
             has_defaults: !defaults.is_empty(),
-            has_settings: !config.is_empty(),
+            settings: &config,
             module,
             handler,
         };

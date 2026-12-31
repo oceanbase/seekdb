@@ -23,12 +23,28 @@ use physical_plan::{
     SortKey,
 };
 use sql_types::RowLayout;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
 };
 use values::ScalarValue;
+
+use std::ops::RangeInclusive;
+
+/// Combine adjacent planned ranges when fewer workers are available.
+/// Keep both unbounded tails and use exactly the same split for every scan.
+pub(super) fn worker_ranges(
+    planned: &[RangeInclusive<i64>],
+    workers: usize,
+) -> impl Iterator<Item = RangeInclusive<i64>> + '_ {
+    let workers = workers.min(planned.len());
+    (0..workers).map(move |id| {
+        let first = id * planned.len() / workers;
+        let last = (id + 1) * planned.len() / workers - 1;
+        *planned[first].start()..=*planned[last].end()
+    })
+}
 
 // Range plans only admit ascending signed keys with NULLS LAST.
 pub(super) fn compare_ranges(
@@ -68,7 +84,7 @@ fn validate_source<T, I>(mut input: &Node<T, I>, ordered: bool, split: bool) -> 
             OperatorKind::Scan {
                 access:
                     ScanAccess::Secondary {
-                        key: IndexSearch::Tuple(_),
+                        key: IndexSearch::Tuple(_) | IndexSearch::SignedRange { .. },
                         ..
                     },
                 ..
@@ -97,22 +113,28 @@ pub(super) fn gather<R: StatementReader>(
     control: ExecContext<'_>,
     memory: &MemoryBudget,
     run: &mut ColumnRun<'_, R::Error>,
-) -> Result<(), R::Error> {
-    let mut first = match leader_end {
+) -> Result<bool, R::Error> {
+    let mut start = match leader_end {
         None => i64::MIN,
-        Some(last) if keys.is_empty() => last.checked_add(1).ok_or(Error::InvalidProgram)?,
+        Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
         _ => return Err(Error::InvalidProgram.into()),
     };
-    let mut ranges = Vec::with_capacity(splits.len() + 1);
-    for &last in splits {
-        if last < first {
-            return Err(Error::InvalidProgram.into());
-        }
-        ranges.push((first, last));
-        first = last.checked_add(1).ok_or(Error::InvalidProgram)?;
+    let mut planned = Vec::with_capacity(splits.len() + 1);
+    for &end in splits {
+        if end < start || end == i64::MAX { return Err(Error::InvalidProgram.into()); }
+        planned.push(start..=end);
+        start = end + 1;
     }
-    ranges.push((first, i64::MAX));
-    let (input, semi) = match &input.kind {
+    planned.push(start..=i64::MAX);
+    // Build and probe use the same slots in consecutive thread scopes.
+    // Even a non-participating leader must cover the full scan at zero.
+    let workers = control.reserve_workers(planned.len());
+    let count = workers.count();
+    let ranges: Vec<_> = worker_ranges(&planned, count).map(|r| (*r.start(), *r.end())).collect();
+    let leader_end = if count == 0 { Some(i64::MAX) } else { leader_end };
+    let mut leaf = input;
+    while let Some(child) = leaf.unary_input() { leaf = child; }
+    let (input, shared) = match &input.kind {
         OperatorKind::Join {
             outer,
             inner: physical_plan::Inner::Table(table),
@@ -131,33 +153,47 @@ pub(super) fn gather<R: StatementReader>(
             let [slot] = probe.as_slice() else {
                 return Err(Error::InvalidProgram.into());
             };
-            let shards = build_keys(reader, table, key.0, &ranges, leader_end, control, memory)?;
+            let shards = build_keys(reader, table, key.0, &ranges, leader_end, control, memory, input)?;
             (
                 outer.as_ref(),
                 Some(KeySet {
-                    slot: slot.0,
+                    semi: Some(slot.0),
                     shards,
                 }),
             )
         }
+        _ if keys.is_empty() && leaf.counted_scans().is_some() => {
+            let (_, _, table, key) = leaf.counted_scans().ok_or(Error::InvalidProgram)?;
+            let (build, exhausted) = memory.for_inner_build();
+            let shards = match build_keys(reader, table, key.0, &ranges, leader_end, control, &build, leaf) {
+                Ok(shards) => shards,
+                Err(_) if exhausted.load(Ordering::Relaxed) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            (input, Some(KeySet { semi: None, shards }))
+        }
         _ => (input, None),
     };
-    validate_source(input, !keys.is_empty(), !splits.is_empty())?;
+    if !shared.as_ref().is_some_and(|keys| keys.semi.is_none()) {
+        validate_source(input, !keys.is_empty(), !splits.is_empty())?;
+    }
     let stop = AtomicBool::new(false);
     let interrupted =
         |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let participant = control
-        .participant(ranges.len() + 1)
+        .participant(ranges.len() + 1).without_workers()
         .with_cancellation_probe(&interrupted);
     let cache = column_cache(memory);
-    let execute = |range, reader, run: &mut ColumnRun<'_, R::Error>| {
+    let measurements: Vec<_> = (0..count).map(|number| participant.worker_metrics(number)).collect();
+    let execute = |range, reader, participant, run: &mut ColumnRun<'_, R::Error>| {
         run_worker(
             input,
             params,
             Worker::Range {
                 range,
-                semi: semi.as_ref(),
+                shared: shared.as_ref(),
             },
+            None,
             reader,
             participant,
             &cache,
@@ -168,15 +204,16 @@ pub(super) fn gather<R: StatementReader>(
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(ranges.len());
         let failure = Default::default();
-        for range in ranges {
+        for (number, range) in ranges.into_iter().enumerate() {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
             let (worker, channel) = streams::channel(memory, &failure);
             let execute = &execute;
+            let worker_control = measurements[number].as_ref().map_or(participant, |m| participant.with_metrics(m));
             std::thread::Builder::new()
                 .name("sql-gather".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    worker.serve(|run| execute(range, open(), run));
+                    worker.serve(|run| execute(range, open(), worker_control, run));
                 })
                 .map_err(|_| R::worker_unavailable())?;
             streams.push(channel);
@@ -186,7 +223,7 @@ pub(super) fn gather<R: StatementReader>(
         }
         if let Some(end) = leader_end {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
-            return execute((i64::MIN, end), open(), &mut |local| {
+            return execute((i64::MIN, end), open(), participant, &mut |local| {
                 streams::unordered(
                     std::mem::take(&mut streams),
                     Some(local),
@@ -213,7 +250,8 @@ pub(super) fn gather<R: StatementReader>(
             control,
             run,
         )
-    })
+    })?;
+    Ok(true)
 }
 
 const SHARDS: usize = 32;
@@ -224,16 +262,20 @@ fn shard(key: i64) -> usize {
 }
 
 struct KeyShard {
-    keys: HashSet<i64>,
+    keys: HashMap<i64, usize>,
     held: Reservation,
 }
 
 pub(super) struct KeySet {
-    slot: usize,
+    pub(super) semi: Option<usize>,
     shards: Vec<KeyShard>,
 }
 
 impl KeySet {
+    pub(super) fn count(&self, key: i64) -> usize {
+        self.shards[shard(key)].keys.get(&key).copied().unwrap_or(0)
+    }
+
     // Probe only rows that survived the worker's scan qualifications.
     // The receiving account copies the selected rows once, after this step.
     pub(super) fn select(
@@ -242,16 +284,17 @@ impl KeySet {
         layout: &RowLayout,
         cache: &VectorCache,
     ) -> Result<(), Error> {
-        let column = batch.columns().get(self.slot).ok_or(Error::MissingInput)?;
+        let slot = self.semi.ok_or(Error::InvalidProgram)?;
+        let column = batch.columns().get(slot).ok_or(Error::MissingInput)?;
         let declaration = &layout
-            .column(self.slot)
+            .column(slot)
             .ok_or(Error::MissingInput)?
             .sql_type;
         let rows = batch
             .rows()
             .filter(batch.physical_len(), cache, |position| {
                 let value = column.read(declaration, position)?.as_i64()?;
-                Ok::<_, Error>(value.is_some_and(|key| self.shards[shard(key)].keys.contains(&key)))
+                Ok::<_, Error>(value.is_some_and(|key| self.count(key) != 0))
             })?;
         batch.select(rows).map_err(Error::from)
     }
@@ -267,17 +310,26 @@ fn build_keys<R: StatementReader>(
     leader_end: Option<i64>,
     control: ExecContext<'_>,
     memory: &MemoryBudget,
+    owner: &Node<R::Table, R::Index>,
 ) -> Result<Vec<KeyShard>, R::Error> {
     let shards = (0..SHARDS)
         .map(|_| {
             Mutex::new(KeyShard {
-                keys: HashSet::new(),
+                keys: HashMap::new(),
                 held: memory.reserve(),
             })
         })
         .collect::<Vec<_>>();
-    let build = |reader: R, (first, last)| -> Result<(), R::Error> {
-        let rows = reader.resume_scan(
+    let measurements: Vec<_> = (0..ranges.len()).map(|number| control.worker_metrics(number)).collect();
+    let build = |reader: R, (first, last), control: ExecContext<'_>| -> Result<(), R::Error> {
+        use super::reader::Invocation;
+        let source = match &owner.kind {
+            OperatorKind::Join { inner: physical_plan::Inner::Query(plan), .. } => plan.root.unary_input(),
+            _ => None,
+        };
+        let mut sample = control.metrics.and_then(|metrics| Some(Invocation::new(metrics, source?)));
+        let (mut read, mut stored) = (0, 0);
+        let mut rows = reader.resume_scan(
             memory,
             table,
             Some(&[slot]),
@@ -285,9 +337,10 @@ fn build_keys<R: StatementReader>(
             ScanBounds::PrimaryRange { first, last },
             None,
         )?;
-        for row in rows {
+        while let Some(row) = Invocation::row(&mut sample, || rows.next().transpose())? {
             control.check()?;
-            let Some(key) = row?
+            read += 1;
+            let Some(key) = row
                 .get(slot)
                 .ok_or(Error::MissingInput)?
                 .as_i64()
@@ -298,32 +351,38 @@ fn build_keys<R: StatementReader>(
             let mut part = shards[shard(key)]
                 .lock()
                 .map_err(|_| Error::InvalidProgram)?;
-            if part.keys.contains(&key) {
+            if let Some(count) = part.keys.get_mut(&key) {
+                *count += 1;
                 continue;
             }
             part.keys.try_reserve(1).map_err(|_| MemoryLimit)?;
-            let bytes = part.keys.capacity().saturating_mul(16);
+            let bytes = part.keys.capacity().saturating_mul(24);
             part.held.resize(bytes)?;
-            part.keys.insert(key);
+            part.keys.insert(key, 1);
+            stored += 1;
         }
+        if let Some(metrics) = control.metrics { metrics.record_build(owner, read, Some(stored)); }
         Ok(())
     };
     std::thread::scope(|scope| -> Result<(), R::Error> {
         let mut workers = Vec::with_capacity(ranges.len());
         let build = &build;
-        for &range in ranges {
+        for (number, &range) in ranges.iter().enumerate() {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
+            let worker_control = measurements[number].as_ref().map_or(control, |m| control.with_metrics(m));
             workers.push(
                 std::thread::Builder::new()
                     .name("sql-parallel-hash".into())
                     .stack_size(4 << 20)
-                    .spawn_scoped(scope, move || build(open(), range))
+                    .spawn_scoped(scope, move || {
+                        build(open(), range, worker_control)
+                    })
                     .map_err(|_| R::worker_unavailable())?,
             );
         }
         if let Some(end) = leader_end {
             let open = reader.worker_reader().ok_or_else(R::worker_unavailable)?;
-            build(open(), (i64::MIN, end))?;
+            build(open(), (i64::MIN, end), control)?;
         }
         for worker in workers {
             worker.join().map_err(|_| R::worker_unavailable())??;

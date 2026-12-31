@@ -7,15 +7,23 @@ CREATE POLICY pairs ON policy_items FOR SELECT USING (k % 2 = 0);
 CREATE POLICY broken ON policy_items FOR SELECT WITH CHECK (k > 0);
 ALTER TABLE policy_items ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, DELETE, UPDATE ON policy_items TO filtered_reader;
+CREATE VIEW owner_two AS SELECT k FROM policy_items WHERE k = 2;
+GRANT SELECT ON owner_two TO filtered_reader;
 --kill
 --start
 SET ROLE filtered_reader;
 SELECT k FROM policy_items;
+-- The view and the caller read the same table under different roles.
+-- Planning the view first must not consume the caller's filtered range.
+SELECT (SELECT k FROM policy_items) AS visible FROM owner_two v;
+SELECT (SELECT k FROM policy_items) IN (v.k, v.k+1) AS present FROM owner_two v;
+SELECT (SELECT k FROM owner_two) IN (d.k+1,d.k) AS present FROM policy_items d;
 UPDATE policy_items SET k=9;
 DELETE FROM policy_items;
 --error 42501
 INSERT INTO policy_items VALUES (4);
 RESET ROLE;
+DROP VIEW owner_two;
 SELECT k FROM policy_items ORDER BY k;
 SELECT polcmd FROM pg_policy WHERE polname='pairs';
 ALTER TABLE policy_items OWNER TO filtered_reader;

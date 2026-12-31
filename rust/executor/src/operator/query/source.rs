@@ -187,8 +187,11 @@ impl<E> Source<E> {
                         )?)
                     }
                     ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)) => {
-                        let index = ctx.inputs.worker.map_or(self.range, |(id, _)| id);
-                        let Some(range) = ranges.get(index) else {
+                        let range = match ctx.inputs.worker {
+                            Some(worker) => crate::operator::parallel::worker_ranges(ranges, worker.count).nth(worker.id),
+                            None => ranges.get(self.range).cloned(),
+                        };
+                        let Some(range) = range else {
                             return Ok(0);
                         };
                         ScanRows::Visible(reader.resume_scan(
@@ -209,6 +212,19 @@ impl<E> Source<E> {
                             None => reader.prepare(table)?,
                         };
                         let probe = reader.prepare_index(&base, index)?;
+                        let bound;
+                        let key = if let IndexSearch::ParameterPrefix { parameter, bitmap, .. } = key {
+                            let Some(search) = ctx.inputs.parameter_prefix(*parameter, *bitmap)? else {
+                                if let Some(metrics) = ctx.control.metrics {
+                                    metrics.record_probes(node, crate::operator::ProbeStats::default());
+                                }
+                                return Ok(0);
+                            };
+                            bound = search;
+                            &bound
+                        } else {
+                            key
+                        };
                         let outer = ctx.eval.outer;
                         let mut resolved = None;
                         let key = match key {

@@ -25,6 +25,7 @@ use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 type Row = Vec<ScalarValue>;
+type BuildRow = (Option<i32>, Row, bool);
 
 /// Integer bucket chains shared by SELECT and MERGE. NULL keys cannot be
 /// probed and are visited in input order after draining non-NULL buckets.
@@ -43,13 +44,32 @@ impl IntChains {
         (Self::buckets(rows) + rows) * size_of::<Option<usize>>()
     }
 
+    /// Estimate a full join retaining one integer per row, including hash chains.
+    /// The vector grows geometrically as ProbeState receives input.
+    pub fn single_key_build_bytes(rows: usize) -> f64 {
+        let Some(capacity) = rows.max(4).checked_next_power_of_two() else {
+            return f64::INFINITY;
+        };
+        if capacity > usize::MAX / size_of::<BuildRow>() {
+            return f64::INFINITY;
+        }
+        let fixed = capacity * size_of::<BuildRow>();
+        let row = size_of::<ScalarValue>() as f64;
+        fixed as f64 + Self::bytes(rows) as f64 + rows as f64 * row
+    }
+
     fn bucket(&self, key: i32) -> usize {
         sql_types::postgres::hash_int4(key) as usize & (self.heads.len() - 1)
     }
 
     pub fn build(keys: impl ExactSizeIterator<Item = Option<i32>>) -> Self {
+        let buckets = Self::buckets(keys.len());
+        Self::with_buckets(keys, buckets)
+    }
+
+    fn with_buckets(keys: impl ExactSizeIterator<Item = Option<i32>>, buckets: usize) -> Self {
         let mut index = Self {
-            heads: vec![None; Self::buckets(keys.len())],
+            heads: vec![None; buckets],
             links: Vec::with_capacity(keys.len()),
             first_null: None,
         };
@@ -130,7 +150,7 @@ fn key(
     Ok(Some(hash))
 }
 
-fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
+pub(super) fn equal_keys(left: &[ScalarValue], right: &[ScalarValue], slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
     for &(l, r) in slots {
         let a = left.get(l.0).ok_or(Error::MissingInput)?;
         let b = right.get(r.0).ok_or(Error::MissingInput)?;
@@ -153,7 +173,7 @@ fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Resu
 /// A suspended hash join retains the build table and one probe. The link
 /// resumes inside a duplicate-key chain, then walks unmatched buckets.
 pub(super) struct ProbeState {
-    rows: Vec<(Option<i32>, Row, bool)>,
+    rows: Vec<BuildRow>,
     chains: IntChains,
     saved: crate::operator::memory::Reservation,
     held: crate::operator::memory::Reservation,
@@ -165,6 +185,12 @@ pub(super) struct ProbeState {
 }
 
 impl ProbeState {
+    // The build limit does not apply to the active probe tuple.
+    pub(super) fn start_probing(&mut self, budget: &MemoryBudget) -> usize {
+        self.held = budget.reserve();
+        self.rows.len()
+    }
+
     pub(super) fn build<E>(
         mut build: impl FnMut() -> Result<Option<Row>, E>,
         slots: &[(InputSlot, InputSlot)],
@@ -181,12 +207,21 @@ impl ProbeState {
             control.check()?;
             let old = rows.capacity();
             rows.try_reserve(1).map_err(|_| MemoryLimit)?;
-            saved.grow((rows.capacity() - old) * size_of::<(Option<i32>, Row, bool)>())?;
+            saved.grow((rows.capacity() - old) * size_of::<BuildRow>())?;
             saved.grow(row_bytes(&row))?;
             rows.push((key(&row, slots, build_left)?, row, false));
         }
-        saved.grow(IntChains::bytes(rows.len()))?;
-        let chains = IntChains::build(rows.iter().map(|r| r.0));
+        // The bucket directory is optional space. Rows, match bits and
+        // links must survive until the probe and unmatched drain finish.
+        // Use the largest power of two that fits the hash target, with
+        // one bucket for progress even when a single tuple exceeds it.
+        let mut buckets = IntChains::buckets(rows.len());
+        if let Some(target) = budget.hash_target {
+            let heads = (target / size_of::<Option<usize>>()).max(1);
+            buckets = buckets.min(1 << heads.ilog2());
+        }
+        saved.grow((buckets + rows.len()) * size_of::<Option<usize>>())?;
+        let chains = IntChains::with_buckets(rows.iter().map(|r| r.0), buckets);
         Ok(Self {
             rows,
             chains,
@@ -356,24 +391,79 @@ impl ProbeState {
 pub(super) struct Counts {
     probe: ChunkCursor,
     remaining: usize,
-    entries: std::collections::HashMap<i64, usize>,
+    entries: CountIndex,
     _held: crate::operator::memory::Reservation,
 }
+
+type CountIndex = ProbeIndex<std::collections::HashMap<i64, usize>>;
+
+/// A complete build can trade hash lookup for binary search without
+/// changing duplicate counts or rescanning the input for each probe.
+pub(super) enum ProbeIndex<Table: IntoIterator> {
+    Hashed(Table),
+    Sorted(Vec<Table::Item>),
+}
+
+impl<Table: IntoIterator> ProbeIndex<Table>
+where Table::Item: Ord {
+    pub(super) fn new(
+        count: usize, table: Table, table_bytes: usize, memory: &mut crate::operator::Reservation,
+    ) -> Self {
+        // Both allocations must fit during conversion. Moving keys into
+        // the array retains their payloads, so only release the hash slots.
+        let bytes = count.saturating_mul(size_of::<Table::Item>());
+        if !memory.exceeds_hash_target(0) || bytes >= table_bytes || memory.grow(bytes).is_err() {
+            return Self::Hashed(table);
+        }
+        let mut sorted = Vec::new();
+        if sorted.try_reserve_exact(count).is_err() {
+            memory.release(bytes);
+            return Self::Hashed(table);
+        }
+        sorted.extend(table);
+        memory.release(table_bytes);
+        sorted.sort_unstable();
+        Self::Sorted(sorted)
+    }
+}
+
+impl CountIndex {
+    fn count(&self, key: i64) -> usize {
+        match self {
+            Self::Hashed(map) => map.get(&key).copied().unwrap_or(0),
+            Self::Sorted(rows) => rows.binary_search_by_key(&key, |row| row.0)
+                .map_or(0, |i| rows[i].1),
+        }
+    }
+}
+
 impl Counts {
-    pub(super) fn build<E>(
+    pub(super) fn shared(budget: &MemoryBudget) -> Self {
+        Self {
+            probe: ChunkCursor::default(),
+            remaining: 0,
+            entries: CountIndex::Sorted(Vec::new()),
+            _held: budget.reserve(),
+        }
+    }
+
+    pub(super) fn build<E, T, I>(
         keys: &mut ColumnPull<'_, E>,
         layout: &RowLayout,
         control: ExecContext<'_>,
         budget: &MemoryBudget,
+        node: &physical_plan::Operator<T, I>,
     ) -> Result<Self, E>
     where
         E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
     {
         let mut entries = std::collections::HashMap::new();
         let mut held = budget.reserve();
+        let mut read = 0;
         let mut chunk = DataChunk::default();
         while keys(NonZeroUsize::new(64).unwrap(), &mut chunk)? == PullResult::Data {
             control.check()?;
+            read += chunk.logical_len() as u64;
             let ([keys], [column]) = (chunk.columns(), layout.columns()) else {
                 return Err(Error::InvalidProgram.into());
             };
@@ -389,10 +479,14 @@ impl Counts {
                 *entries.entry(n).or_insert(0usize) += 1;
             }
         }
+        if let Some(metrics) = control.metrics {
+            metrics.record_build(node, read, Some(entries.len()));
+        }
+        let index = CountIndex::new(entries.len(), entries, held.bytes(), &mut held);
         Ok(Self {
             probe: ChunkCursor::default(),
             remaining: 0,
-            entries,
+            entries: index,
             _held: held,
         })
     }
@@ -402,6 +496,7 @@ impl Counts {
         input: &mut ColumnPull<'_, E>,
         layout: &RowLayout,
         slot: InputSlot,
+        shared: Option<&super::parallel::KeySet>,
         control: ExecContext<'_>,
         max: NonZeroUsize,
         columns: &mut Columns<'_>,
@@ -416,7 +511,10 @@ impl Counts {
                     break;
                 };
                 let key = value.as_i64().map_err(Error::from)?;
-                self.remaining = key.and_then(|n| self.entries.get(&n)).copied().unwrap_or(0);
+                self.remaining = key.map_or(0, |n| match shared {
+                    Some(table) => table.count(n),
+                    None => self.entries.count(n),
+                });
             }
             while self.remaining > 0 {
                 self.remaining -= 1;

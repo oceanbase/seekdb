@@ -35,10 +35,10 @@ pub(super) type Compare<'a> =
 
 pub(super) fn with_context<T>(
     control: ExecContext<'_>,
+    budget: Option<MemoryBudget>,
     run: impl FnOnce(physical_expr::EvalContext<'_>, &MemoryBudget) -> T,
 ) -> T {
-    let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-    memory.sort_target = control.sort_target;
+    let memory = budget.unwrap_or_else(|| MemoryBudget::from_context(control));
     physical_expr::with_standalone_context(|eval| {
         let execution = control.execution();
         run(eval.with_control(&execution), &memory)
@@ -173,22 +173,29 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Stream<E> {
     }
 
     fn decode(&mut self, layout: &RowLayout) -> Result<(), E> {
-        self.batch
-            .row(layout, self.position, &mut self.head)
-            .map_err(Error::from)?;
-        self.retained.resize(row_bytes(&self.head))?;
-        Ok(())
+        decode_head(&mut self.batch, &mut self.position, layout, &mut self.head, &mut self.retained)
     }
+}
 
-    fn consume(&mut self) {
-        self.head.clear();
-        self.retained.release(self.retained.bytes());
-        self.position += 1;
-        if self.position == self.batch.logical_len() {
-            self.batch.clear();
-            self.position = 0;
-        }
+// Both live workers and suspended cursors merge one head per input. A
+// decoded head owns its values, so release the source batch immediately
+// after its last row rather than pinning both copies until it wins.
+pub(super) fn decode_head<E: From<Error> + From<MemoryLimit>>(
+    batch: &mut DataChunk,
+    offset: &mut usize,
+    layout: &RowLayout,
+    head: &mut Row,
+    retained: &mut Reservation,
+) -> Result<(), E> {
+    let position = batch.rows().position(*offset, batch.physical_len()).ok_or(Error::InvalidRow)?;
+    batch.row(layout, position, head).map_err(Error::from)?;
+    *offset += 1;
+    if *offset == batch.logical_len() {
+        batch.clear();
+        *offset = 0;
     }
+    retained.resize(row_bytes(head))?;
+    Ok(())
 }
 
 struct Merge<'a, E> {
@@ -379,8 +386,9 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
                 break;
             };
             let stream = &mut merge.streams[winner];
-            let more = columns.append(&stream.head)?;
-            stream.consume();
+            let bytes = stream.retained.bytes();
+            let more = columns.transfer(&stream.head, &mut stream.retained, bytes)?;
+            stream.head.clear();
             if !more {
                 break;
             }

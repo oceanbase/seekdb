@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE TYPE hue AS ENUM ('violet','amber','red','blue');
+CREATE TABLE shades (i int, color hue) PARTITION BY LIST (color);
+CREATE TABLE warm PARTITION OF shades FOR VALUES IN ('red', 'amber');
+CREATE TABLE cold PARTITION OF shades FOR VALUES IN ('blue'::hue);
+CREATE TABLE missing PARTITION OF shades FOR VALUES IN (NULL);
+--error 42P17
+CREATE TABLE duplicate_hue PARTITION OF shades FOR VALUES IN ('blue');
+--error 22P02
+CREATE TABLE wrong_hue PARTITION OF shades FOR VALUES IN ('lime');
+--error 42804
+CREATE TABLE wrong_type PARTITION OF shades FOR VALUES IN (1);
+--error 23514
+INSERT INTO shades VALUES (77,'violet');
+--error 23514
+INSERT INTO warm VALUES (78,'blue');
+--error 42804
+CREATE TABLE typed_label PARTITION OF shades FOR VALUES IN ('violet'::text);
+CREATE TYPE flower AS ENUM ('violet');
+--error 42804
+CREATE TABLE mismatched PARTITION OF shades FOR VALUES IN ('violet'::flower);
+DROP TYPE flower;
+CREATE TABLE other PARTITION OF shades DEFAULT;
+INSERT INTO shades VALUES (1,'blue'),(2,'amber'),(3,'red'),(4,'violet'),(5,NULL);
+SELECT i,tableoid::regclass AS part,color FROM shades ORDER BY i;
+PREPARE find_color(hue) AS SELECT i FROM shades WHERE color=$1 ORDER BY i;
+EXECUTE find_color('amber');
+EXECUTE find_color('blue');
+EXECUTE find_color(NULL);
+DEALLOCATE find_color;
+UPDATE shades SET color='blue' WHERE color='red';
+SELECT i,tableoid::regclass AS part,color FROM shades ORDER BY i;
+ALTER TYPE hue RENAME VALUE 'blue' TO 'navy';
+--kill
+--start
+SELECT i,tableoid::regclass AS part,color FROM shades WHERE color='navy' ORDER BY i;
+ALTER TYPE hue ADD VALUE 'yellow' BEFORE 'red';
+INSERT INTO shades VALUES (6,'yellow');
+SELECT i,tableoid::regclass AS part,color FROM shades WHERE i=6;
+SELECT pg_get_expr(relpartbound,oid) AS bound FROM pg_class WHERE relname='cold';
+ALTER TYPE hue ADD VALUE 'blue';
+INSERT INTO shades VALUES (7,'blue');
+SELECT i,tableoid::regclass AS part,color FROM shades WHERE i=7;
+--error 2BP01
+DROP TYPE hue;
+DROP TABLE shades;
+DROP TYPE hue;
+CREATE TYPE "Paint Color" AS ENUM ('p''ink','green');
+CREATE TABLE quoted_colors(k "Paint Color") PARTITION BY LIST(k);
+CREATE TABLE pinks PARTITION OF quoted_colors FOR VALUES IN ('p''ink');
+INSERT INTO quoted_colors VALUES('p''ink');
+EXPLAIN (COSTS OFF) SELECT * FROM quoted_colors WHERE k='p''ink';
+DROP TABLE quoted_colors;
+DROP TYPE "Paint Color";

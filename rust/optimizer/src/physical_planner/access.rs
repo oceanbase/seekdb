@@ -16,7 +16,7 @@
 
 mod fulltext;
 mod intervals;
-pub use intervals::integer_intervals;
+pub use intervals::{implies_index_predicate, integer_bound, integer_intervals};
 pub(super) use fulltext::{fulltext_search, match_predicate};
 
 use catalog_types::FulltextIndex;
@@ -28,8 +28,8 @@ use values::ScalarValue;
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
     Point(Vec<physical_plan::KeyArgument>),
-    BitmapOr(Vec<(I, physical_plan::TupleSearch)>),
     Index { storage: I, value: IndexSearch },
+    BitmapOr(Vec<(I, physical_plan::TupleSearch)>),
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: query::FulltextMatch, output: u64 },
 }
@@ -64,6 +64,27 @@ pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<
 
 pub use crate::access::key_comparison;
 pub(super) use crate::access::signed_key_pair;
+
+/// Building a reusable inner input can visit rows a short-circuiting
+/// probe would skip. Only move direct tests that cannot throw or call
+/// user code, even when there are no matching outer rows.
+pub(super) fn can_prefilter(predicate: &Predicate, relation: RelationIndex) -> bool {
+    let column = match predicate {
+        Predicate::Compare { left, operator, right, .. }
+            if operator.is_immutable() && key_comparison(*operator).is_some() =>
+        {
+            match (left, right) {
+                (Expr::Column(ColumnRef::Column(column)), Expr::SignedInteger { .. })
+                | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(column))) => column,
+                _ => return false,
+            }
+        }
+        Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(column)), row_width: None, .. } => column,
+        _ => return false,
+    };
+    column.relation == relation && !column.generated && column.catalog_id().is_some()
+        && column.column_type.sql_type.is_signed_integer()
+}
 
 /// Bind a complete equality key once per execution. The original clauses
 /// still run against the fetched row. Never evaluate volatile or row-dependent
@@ -101,11 +122,20 @@ pub(super) fn index_search_key(
     if !use_range {
         return None;
     }
+    if let Some(value) = matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expr)| {
+        match expr {
+            Expr::Boolean(value) if column.column_type.sql_type.builtin() == Some(sql_types::Oid::BOOL) =>
+                Some(ScalarValue::boolean(*value)),
+            _ => None,
+        }
+    }) {
+        return Some(IndexSearch::Point(value));
+    }
     let (lower, upper) = crate::access::signed_range(filter, column_id)?;
     Some(IndexSearch::SignedRange { lower, upper })
 }
 
-fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
+pub fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue> {
     matching_keys(filter, column_id, Comparison::Eq).find_map(|(column, expression)| match expression {
         Expr::SignedInteger { value, .. }
             if column.column_type.sql_type.is_signed_integer() => {

@@ -51,12 +51,7 @@ impl<T, I> Membership<T, I> {
     pub(super) fn apply(self, outer: Node<T, I>) -> Node<T, I> {
         let outer = Box::new(outer);
         match self {
-            Self::Values(inner, test) => Node::draft(OperatorKind::SubqueryFilter {
-                outer,
-                inner,
-                test,
-                predicates: Default::default(),
-            }),
+            Self::Values(inner, test) => Node::subquery_filter(outer, inner, Vec::new(), test),
             Self::Indexed(inner, condition) => Node::draft(OperatorKind::Join {
                 outer,
                 inner,
@@ -136,7 +131,7 @@ pub(super) fn take<T, I>(
         comparison: comparison.clone(),
         any: true,
         text: None,
-        floating: None,
+        numeric_probe: None,
         pair: None,
         membership: Some((slot, InputSlot(0))),
     };
@@ -249,6 +244,7 @@ pub(super) fn right_keys<C: super::PlanCatalog>(
         predicates,
         test,
         negated: false,
+        stream_keys: false,
     } = plan
     else {
         return None;

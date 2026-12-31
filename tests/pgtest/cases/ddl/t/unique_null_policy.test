@@ -18,6 +18,18 @@ REINDEX INDEX u;
 --error 23505
 UPDATE z SET a=1 WHERE a=2;
 SELECT indnullsnotdistinct,pg_get_indexdef(indexrelid) FROM pg_index WHERE indexrelid='u'::regclass;
+-- The same index must be rejected with NULLs present and on an empty table.
+--error 42P16
+ALTER TABLE z ADD PRIMARY KEY USING INDEX u;
+TRUNCATE z;
+--error 42P16
+ALTER TABLE z ADD PRIMARY KEY USING INDEX u;
+-- A failed adoption must leave both columns nullable and the index reusable.
+INSERT INTO z VALUES(NULL,NULL);
+ALTER TABLE z ADD UNIQUE USING INDEX u;
+--error 23505
+INSERT INTO z VALUES(NULL,NULL);
+ALTER TABLE z DROP CONSTRAINT u;
 CREATE TABLE w(a int, b int, CONSTRAINT ab UNIQUE NULLS NOT DISTINCT(a,b));
 INSERT INTO w VALUES(NULL,NULL);
 --error 23505

@@ -1,0 +1,43 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE any_keys (unique1 int, hundred int);
+INSERT INTO any_keys SELECT i, i % 100 FROM generate_series(1,10000) i;
+INSERT INTO any_keys VALUES (10001, NULL);
+CREATE INDEX any_hundred ON any_keys USING btree(hundred int4_ops);
+ANALYZE any_keys;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT count(unique1) FROM any_keys
+WHERE hundred = ANY ((SELECT array_agg(i) FROM generate_series(1, 100, 15) i)::int[]);
+SELECT count(unique1) FROM any_keys
+WHERE hundred = ANY ((SELECT array_agg(i) FROM generate_series(1, 100, 15) i)::int[]);
+CREATE TABLE wanted (n int);
+INSERT INTO wanted VALUES (9), (4), (4), (NULL);
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT array_agg(n) FROM wanted)::int[]);
+SET LOCAL plan_cache_mode = force_generic_plan;
+PREPARE by_keys(int) AS
+SELECT count(*), sum(hundred) FROM any_keys
+WHERE hundred = ANY ((SELECT array_agg(n) FROM wanted WHERE n <= $1)::int[]);
+EXECUTE by_keys(4);
+EXECUTE by_keys(9);
+DELETE FROM wanted WHERE n = 4;
+EXECUTE by_keys(9);
+EXECUTE by_keys(2);
+DEALLOCATE by_keys;
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT '{}'::int[])::int[]);
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT NULL::int[])::int[]);
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT ARRAY[NULL::int])::int[]);
+-- The subquery must remain lazy if the original scan has no rows.
+TRUNCATE any_keys;
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT ARRAY[n] FROM wanted)::int[]);
+INSERT INTO any_keys VALUES (1,2), (2,9), (3,9), (4,NULL);
+-- Row-dependent arrays must be recomputed for each outer binding.
+SELECT unique1 FROM any_keys k
+WHERE hundred = ANY ((SELECT array_agg(n) FROM wanted WHERE n=k.hundred)::int[])
+ORDER BY unique1;
+-- A scalar subquery still rejects a second row.
+--error 21000
+SELECT count(*) FROM any_keys WHERE hundred = ANY ((SELECT ARRAY[n] FROM wanted)::int[]);
+ROLLBACK;

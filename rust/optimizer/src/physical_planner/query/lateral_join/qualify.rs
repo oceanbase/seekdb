@@ -37,6 +37,68 @@ pub(super) fn unconditional<T, I>(c: &JoinCondition<T, I>) -> bool {
     })
 }
 
+/// ON sees [ancestors, probe, build]. The build scan sees just its own
+/// columns, with the enclosing tuple available separately as OuterInput.
+pub(in super::super) fn parameterized_hash<T, I>(
+    condition: &JoinCondition<T, I>,
+    width: usize,
+) -> Option<JoinMethod> {
+    if condition.parent_width == 0
+        || condition.lateral
+        || condition.output != JoinOutput::Matches
+        || condition.left_nulls.is_some()
+        || !condition.on_probes.is_empty()
+        || condition.reuse != InnerReuse::Scan
+    {
+        return None;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return None;
+    };
+    let (query::Comparison::Eq, left, right) = product::operands(test)? else {
+        return None;
+    };
+    let (probe, build) = if left.input_slot().is_some() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let prefix = condition.parent_width;
+    let outer = probe.input_slot()?.0.checked_sub(prefix)?;
+    if outer >= width {
+        return None;
+    }
+    fn bind(
+        expression: &PhysicalExpr,
+        probe: std::ops::Range<usize>,
+        parent: &mut bool,
+        local: &mut bool,
+    ) -> Result<Arc<PhysicalExpr>, ()> {
+        let result_type = expression.result_type();
+        if !matches!(result_type.builtin(), Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
+            return Err(());
+        }
+        let kind = match expression.kind() {
+            Kind::Input(slot) if slot.0 < probe.start => {
+                *parent = true;
+                Kind::OuterInput(*slot)
+            }
+            Kind::Input(slot) if slot.0 >= probe.end => {
+                *local = true;
+                Kind::Input(InputSlot(slot.0 - probe.end))
+            }
+            Kind::Constant(_) | Kind::Call { volatility: Volatility::Immutable, .. } => {
+                expression.try_map_children(|child| bind(&child, probe.clone(), parent, local))?
+            }
+            _ => return Err(()),
+        };
+        PhysicalExpr::try_new(kind, result_type.clone()).map_err(|_| ())
+    }
+    let (mut parent, mut local) = (false, false);
+    let inner = bind(build, prefix..prefix + width, &mut parent, &mut local).ok()?;
+    (parent && local).then_some(JoinMethod::ParameterizedHash { outer: InputSlot(outer), inner })
+}
+
 fn pair(test: &PhysicalExpr, width: usize) -> Option<Keys> {
     let (query::Comparison::Eq, a, b) = product::operands(test)? else {
         return None;

@@ -1,3 +1,27 @@
+a	b	higher
+0	6	f
+1	0	f
+1	5	f
+1	6	t
+2	0	t
+a	b
+0	6
+1	6
+2	0
+a	b
+1	6
+2	0
+a	b	higher
+0	6	f
+1	0	f
+1	5	f
+1	6	f
+2	0	t
+a	b
+1	0
+1	5
+1	6
+2	0
 QUERY PLAN
 Nested Loop Anti Join
   Join Filter: CASE WHEN (lhs.a = rhs.x) THEN (lhs.b > rhs.y) ELSE (lhs.a > rhs.x) END
@@ -24,3 +48,6 @@ a	b
 1	5
 1	6
 2	0
+a	b
+last_value
+1

@@ -146,6 +146,7 @@ impl<
                 emitting: self.emitting,
                 worker: None,
                 range: None,
+                counts: None,
                 parameters: &self.parameters,
                 scan_slots: self.slots.as_deref(),
                 constants: &self.constants,

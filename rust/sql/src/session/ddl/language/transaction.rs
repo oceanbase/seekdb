@@ -117,7 +117,7 @@ impl Invocation<'_, '_> {
                     .as_deref()
                     .unwrap_or(&session.on_commit),
             )?;
-            session.commit_transaction(old, env.settings())?;
+            engine.commit(old)?;
             if let Some(settings) = self.run.settings.borrow_mut().as_mut() {
                 settings.finish(true);
             }

@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE TEMP TABLE products (id int, val int);
+INSERT INTO products VALUES (1, 10), (1, 20), (2, 20), (NULL, 30);
+CREATE TEMP TABLE copies (n int);
+INSERT INTO copies VALUES (5), (5), (NULL);
+-- Check that id = 1 is evaluated at the scan, before the product.
+EXPLAIN (COSTS OFF) SELECT x, y, grouping(x,y) AS mask, count(*) AS n
+FROM (SELECT p.id AS x, p.val AS y FROM products p, copies c) s
+WHERE x = 1 GROUP BY GROUPING SETS (x,y) ORDER BY 1,2;
+SELECT x, y, grouping(x,y) AS mask, count(*) AS n
+FROM (SELECT p.id AS x, p.val AS y FROM products p, copies c) s
+WHERE x = 1 GROUP BY GROUPING SETS (x,y) ORDER BY 1,2;
+SELECT x, y, count(*) AS n
+FROM (SELECT p.val AS y, p.id AS x FROM copies c CROSS JOIN products p) s
+WHERE x = 1 GROUP BY GROUPING SETS (x,y) ORDER BY 1,2;
+SELECT x, count(*) AS n, count(z) AS nz
+FROM (SELECT p.id AS x, c.n AS z FROM products p, copies c) s
+WHERE x IS NULL GROUP BY x;
+SELECT count(*) AS n FROM (SELECT p.id AS x FROM products p, copies c) s WHERE x = 99;
+SELECT count(*) AS n FROM (SELECT p.id AS x FROM products p, copies c
+                          ORDER BY p.id DESC NULLS LAST LIMIT 1) s WHERE x = 1;
+SELECT DISTINCT total FROM (SELECT p.id AS x, count(*) OVER () AS total
+                            FROM products p, copies c) s WHERE x = 1;
+SELECT count(*) AS n FROM (SELECT p.id AS x FROM products p LEFT JOIN copies c ON false) s
+WHERE x = 1;
+-- A fixed DISTINCT key can still stop after the first match.
+EXPLAIN (COSTS OFF) SELECT DISTINCT x FROM (SELECT p.id AS x FROM products p, copies c) s WHERE x = 1;
+SELECT DISTINCT ON (x) x, y FROM (SELECT p.id AS x, p.val AS y FROM products p, copies c) s
+WHERE x = 1 ORDER BY x, y DESC;
+DELETE FROM copies;
+SELECT count(*) AS n FROM (SELECT p.id AS x FROM products p, copies c) s WHERE x = 1;

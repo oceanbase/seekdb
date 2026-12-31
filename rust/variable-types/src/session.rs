@@ -199,9 +199,34 @@ impl SessionSettings {
         })
     }
 
+    /// No extension requests query identifiers in auto mode.
+    pub fn compute_query_id(&self) -> bool {
+        matches!(self.get(Key::ComputeQueryId), Some(Value::Text(mode)) if mode == "on")
+    }
+
+    pub fn max_parallel_workers(&self) -> usize {
+        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelWorkers) else {
+            unreachable!()
+        };
+        usize::try_from(*workers).expect("validated max_parallel_workers")
+    }
+
     pub fn work_mem_bytes(&self) -> usize {
         let Some(Value::Integer(kb)) = self.get(Key::WorkMem) else { unreachable!() };
         usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
+    pub fn hash_mem_bytes(&self) -> usize {
+        let multiplier = self.get(Key::HashMemMultiplier).unwrap().real();
+        (self.work_mem_bytes() as f64 * multiplier) as usize
+    }
+
+    pub fn default_random_page_cost() -> f64 {
+        Key::RandomPageCost.default_value().real()
+    }
+
+    pub fn random_page_cost(&self) -> f64 {
+        self.get(Key::RandomPageCost).unwrap().real()
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -333,6 +358,17 @@ impl SessionSettings {
         }
     }
 
+    /// A nested statement inherits the caller's effective settings. Its
+    /// identity was resolved separately and must stay local to the call.
+    pub fn with_execution_identity(&self, active: &Self) -> Self {
+        let mut frame = self.clone();
+        frame.login.clone_from(&active.login);
+        let values = Arc::make_mut(&mut frame.values);
+        values.authorization.clone_from(&active.values.authorization);
+        values.role.clone_from(&active.values.role);
+        frame
+    }
+
     /// Identity changes follow the GUC transaction and savepoint stack,
     /// but only the SQL role resolver can set them.
     pub fn set_identity(&mut self, authorization: bool, role: Option<(u32, String, bool)>, local: bool, transaction: bool) {
@@ -421,6 +457,7 @@ impl SessionSettings {
             self.savepoints.truncate(i);
         }
     }
+
 
     pub fn finish(&mut self, commit: bool) {
         self.savepoints.clear();

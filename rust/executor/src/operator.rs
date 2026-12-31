@@ -31,9 +31,9 @@ pub use access::ScanBounds;
 
 mod reader;
 pub use reader::{
-    BatchStats, BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats,
+    BatchStats, BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats, WindowStats,
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionedReader,
-    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
+    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader, WorkerReservation,
 };
 
 mod parallel;

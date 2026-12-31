@@ -54,7 +54,11 @@ pub(in super::super::super) fn empty_keys(node: &LogicalPlan<'_>) -> Option<Vec<
     Some(fixed)
 }
 
-pub(in super::super::super) fn empty<T, I>(root: &mut Node<T, I>, fixed: &[usize]) {
+pub(in super::super::super) fn empty<C: PlanCatalog>(
+    catalog: &mut C,
+    root: &mut Node<C::Table, C::Index>,
+    fixed: &[usize],
+) {
     let Node { kind: OperatorKind::Sort { input, .. }, .. } = root else {
         return;
     };
@@ -101,6 +105,7 @@ pub(in super::super::super) fn empty<T, I>(root: &mut Node<T, I>, fixed: &[usize
         }
     }
     *hashed = false;
+    catalog.observe_empty_group(input_layout, source);
     **source = Node::draft(OperatorKind::Sort {
         input: Box::new(Node::draft(OperatorKind::Values { rows: vec![] })),
         keys: keys.clone(),

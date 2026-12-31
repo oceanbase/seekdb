@@ -1,0 +1,31 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE product_left (id int, label text);
+CREATE TEMP TABLE candidates (k int, g int, label text);
+CREATE TEMP TABLE lookup (k int, g int);
+CREATE INDEX lookup_key ON lookup(k);
+INSERT INTO product_left VALUES (1, 'a'), (2, 'b');
+INSERT INTO candidates VALUES (3,1,'first'), (4,1,'skip'), (3,1,'second'), (3,2,'other'), (NULL,1,'null'), (3,NULL,'null group');
+INSERT INTO lookup VALUES (3,1), (4,1), (3,2), (NULL,2);
+SELECT * FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+SELECT b.g, a.id, b.k, b.g FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+SELECT * FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g) LIMIT 3 OFFSET 2;
+SELECT b.label, a.id, b.k, b.label FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g) ORDER BY 2,1;
+SELECT count(*) FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g) LIMIT 4;
+PREPARE product_count(int) AS SELECT count(*) FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g) WHERE a.id <= $1;
+EXECUTE product_count(1);
+EXECUTE product_count(0);
+DELETE FROM lookup;
+EXECUTE product_count(2);
+DEALLOCATE product_count;
+SELECT * FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+SELECT count(b.k), count(*) FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+INSERT INTO lookup VALUES (3,1);
+INSERT INTO candidates SELECT 3,1,'again' FROM generate_series(1,1100);
+SELECT count(*) FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+SELECT * FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g) LIMIT 3 OFFSET 1101;
+SAVEPOINT check_error;
+--error 22012
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT 5/(a.id - 2) FROM product_left a LEFT JOIN candidates b ON b.k IN (SELECT min(c.k) FROM lookup c WHERE c.g=b.g);
+ROLLBACK;

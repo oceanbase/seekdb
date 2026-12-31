@@ -294,14 +294,14 @@ impl<'sql> TailInput<'sql> {
         let limit = if let Some(LimitInput { count, offset, with_ties }) = &self.limit {
             let count = match count {
                 Some(count) => {
-                    let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else { return Ok(None) };
+                    let Some(count) = bind_page_value(count, ColumnScope::Limit, scope, context, parameters)? else { return Ok(None) };
                     Some(count)
                 }
                 None => None,
             };
             let offset = match offset {
                 Some(offset) => {
-                    let Some(offset) = bind_page_value(offset, "OFFSET", scope, context, parameters)? else {
+                    let Some(offset) = bind_page_value(offset, ColumnScope::Offset, scope, context, parameters)? else {
                         return Ok(None);
                     };
                     Some(offset)
@@ -322,17 +322,22 @@ impl<'sql> TailInput<'sql> {
 
 fn bind_page_value<'sql>(
     input: &OperandInput<'sql>,
-    clause: &str,
+    location: ColumnScope,
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     parameters: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<LimitValue>> {
-    let Some(mut expression) = input.bind(scope, context, ColumnScope::Order, parameters)? else {
+    let Some(mut expression) = input.bind(scope, context, location, parameters)? else {
         return Ok(None);
     };
     if context.catalog_types {
         use sql_error::{Diagnostic, SqlState};
         use sql_types::{Oid, postgres::routines::Coercion};
+        let clause = match location {
+            ColumnScope::Limit => "LIMIT",
+            ColumnScope::Offset => "OFFSET",
+            _ => unreachable!("only page bounds are bound here"),
+        };
         crate::srf::Placement::Clause(clause).check(&expression, input.call_offset())?;
         if expression.has_window(scope) {
             return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,

@@ -1,0 +1,105 @@
+QUERY PLAN
+Sort
+  Sort Key: (GROUPING("*VALUES*".column1, "*VALUES*".column2)), "*VALUES*".column1, "*VALUES*".column2
+  ->  MixedAggregate
+        Hash Key: "*VALUES*".column1, "*VALUES*".column2
+        Hash Key: "*VALUES*".column1
+        Hash Key: "*VALUES*".column2
+        Group Key: ()
+        ->  Values Scan on "*VALUES*"
+a	b	grouping	sum	count	max
+1	1	0	21	2	11
+1	2	0	12	1	12
+2	1	0	NULL	1	NULL
+NULL	1	0	5	1	5
+1	NULL	1	33	3	12
+2	NULL	1	NULL	1	NULL
+NULL	NULL	1	5	1	5
+NULL	1	2	26	4	11
+NULL	2	2	12	1	12
+NULL	NULL	3	38	5	12
+QUERY PLAN
+Sort
+  Sort Key: (GROUPING("*VALUES*".column1, "*VALUES*".column2)), "*VALUES*".column1, "*VALUES*".column2
+  ->  HashAggregate
+        Hash Key: "*VALUES*".column1
+        Hash Key: "*VALUES*".column2
+        ->  Values Scan on "*VALUES*"
+a	b	grouping	sum	count	max
+1	NULL	1	33	3	12
+1	NULL	1	33	3	12
+2	NULL	1	NULL	1	NULL
+2	NULL	1	NULL	1	NULL
+NULL	NULL	1	5	1	5
+NULL	NULL	1	5	1	5
+NULL	1	2	26	4	11
+NULL	2	2	12	1	12
+NULL	NULL	3	38	5	12
+NULL	NULL	3	38	5	12
+a	b	grouping	sum	count	max
+NULL	NULL	3	NULL	0	NULL
+NULL	NULL	3	NULL	0	NULL
+QUERY PLAN
+Sort
+  Sort Key: (GROUPING("*VALUES*".column1, "*VALUES*".column2)), "*VALUES*".column1, "*VALUES*".column2
+  ->  GroupAggregate
+        Sort Key: "*VALUES*".column1, "*VALUES*".column2
+        Group Key: "*VALUES*".column1, "*VALUES*".column2
+        Sort Key: "*VALUES*".column2
+        Group Key: "*VALUES*".column2
+        Sort Key: "*VALUES*".column1
+        Group Key: "*VALUES*".column1
+        Group Key: ()
+        ->  Values Scan on "*VALUES*"
+QUERY PLAN
+Sort
+  Sort Key: "*VALUES*".column1, "*VALUES*".column2
+  ->  GroupAggregate
+        Sort Key: "*VALUES*".column1, "*VALUES*".column2, "*VALUES*".column3
+        Group Key: "*VALUES*".column1, "*VALUES*".column2
+        Sort Key: "*VALUES*".column2, "*VALUES*".column3
+        Group Key: "*VALUES*".column2
+        Sort Key: "*VALUES*".column1, "*VALUES*".column3
+        Group Key: "*VALUES*".column1
+        Sort Key: "*VALUES*".column3
+        Group Key: ()
+        ->  Values Scan on "*VALUES*"
+QUERY PLAN
+Sort
+  Sort Key: "*VALUES*".column1, "*VALUES*".column2
+  ->  GroupAggregate
+        Sort Key: "*VALUES*".column1, "*VALUES*".column2
+        Group Key: "*VALUES*".column1, "*VALUES*".column2
+        Sort Key: "*VALUES*".column2
+        Group Key: "*VALUES*".column2
+        Sort Key: "*VALUES*".column1
+        Group Key: "*VALUES*".column1
+        Group Key: ()
+        ->  Values Scan on "*VALUES*"
+QUERY PLAN
+Sort
+  Sort Key: (GROUPING("*VALUES*".column1, "*VALUES*".column2)), "*VALUES*".column1, "*VALUES*".column2
+  ->  GroupAggregate
+        Sort Key: "*VALUES*".column1, "*VALUES*".column2
+        Group Key: "*VALUES*".column1, "*VALUES*".column2
+        Sort Key: "*VALUES*".column2
+        Group Key: "*VALUES*".column2
+        Sort Key: "*VALUES*".column1
+        Group Key: "*VALUES*".column1
+        Group Key: ()
+        ->  Values Scan on "*VALUES*"
+a	b	grouping	sum	count	max
+1	1	0	21	2	11
+1	2	0	12	1	12
+2	1	0	NULL	1	NULL
+NULL	1	0	5	1	5
+1	NULL	1	33	3	12
+2	NULL	1	NULL	1	NULL
+NULL	NULL	1	5	1	5
+NULL	1	2	26	4	11
+NULL	2	2	12	1	12
+NULL	NULL	3	38	5	12
+length
+1048576
+length
+1048576

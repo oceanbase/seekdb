@@ -23,4 +23,23 @@ SELECT id FROM events WHERE v=44;
 SELECT v FROM events WHERE id=3;
 --error 23505
 INSERT INTO events VALUES(4,33);
+
+-- A rebuilt unique index must be visible at a serializable snapshot
+-- both to reads and to a later writer in the same transaction.
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT id FROM events WHERE v=22;
+SET LOCAL enable_seqscan=off;
+SET LOCAL max_parallel_maintenance_workers=2;
+REINDEX INDEX by_value;
+SELECT id FROM events WHERE v=22;
+SAVEPOINT rebuilt;
+--error 23505
+INSERT INTO events VALUES(4,22);
+ROLLBACK TO rebuilt;
+COMMIT;
+--kill
+--start
+SELECT id FROM events WHERE v=22;
+--error 23505
+INSERT INTO events VALUES(4,22);
 DROP TABLE events;
