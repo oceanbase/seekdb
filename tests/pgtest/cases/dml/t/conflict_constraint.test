@@ -25,3 +25,164 @@ SELECT count(*) AS nullable_rows FROM cc_null;
 DROP TABLE cc_null;
 DROP TABLE cc_groups;
 DROP TABLE cc_items;
+
+-- Order synchronization across partitions. The upsert touches one partition only.
+CREATE TABLE cc_orders(region int, id int, amount int, note text DEFAULT 'new', CONSTRAINT cc_order_key UNIQUE(region,id)) PARTITION BY RANGE(region);
+CREATE TABLE cc_west PARTITION OF cc_orders FOR VALUES FROM (0) TO (10);
+CREATE TABLE cc_east PARTITION OF cc_orders FOR VALUES FROM (10) TO (20);
+INSERT INTO cc_orders VALUES(1,42,100),(11,42,200),(1,43,300) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount;
+INSERT INTO cc_orders VALUES(11,42,250) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount RETURNING region,id,amount;
+SELECT tableoid::regclass,region,id,amount FROM cc_orders ORDER BY region,id;
+WITH feed(region,id,amount) AS (VALUES(1,42,1),(1,43,1),(11,42,1),(12,1,1))
+INSERT INTO cc_orders SELECT * FROM feed ON CONFLICT ON CONSTRAINT cc_order_key
+DO UPDATE SET amount=cc_orders.amount+excluded.amount, note='seen' WHERE cc_orders.amount<300 RETURNING region,id,amount,note;
+INSERT INTO cc_orders VALUES(1,42,0),(2,1,5) ON CONFLICT ON CONSTRAINT cc_order_key DO NOTHING RETURNING region,id,amount;
+--error 21000
+INSERT INTO cc_orders VALUES(12,7,1),(1,42,1),(12,7,2) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=0;
+--error 42704
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_missing DO UPDATE SET amount=0;
+--error 42704
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_west_region_id_key DO UPDATE SET amount=0;
+--error 42704
+INSERT INTO cc_west VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=0;
+INSERT INTO cc_west VALUES(1,42,102) ON CONFLICT ON CONSTRAINT cc_west_region_id_key DO UPDATE SET amount=excluded.amount RETURNING region,id,amount;
+ALTER TABLE cc_orders ADD CONSTRAINT cc_amount CHECK(amount>=0);
+--error 42809
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_amount DO UPDATE SET amount=0;
+--error 23514
+INSERT INTO cc_orders VALUES(30,1,0) ON CONFLICT ON CONSTRAINT cc_order_key DO NOTHING;
+-- A conflict action keeps the row in its partition. An ordinary UPDATE can move it.
+--error 0A000
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET region=12;
+--error 0A000
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET region=(SELECT 12);
+--error 0A000
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET region=30;
+--error 0A000
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT(region,id) DO UPDATE SET region=12;
+--error 0A000
+INSERT INTO cc_west VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_west_region_id_key DO UPDATE SET region=12;
+INSERT INTO cc_orders VALUES(1,42,0) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET region=3 RETURNING region,id,amount;
+UPDATE cc_orders SET region=13 WHERE region=3;
+SELECT tableoid::regclass,region,id,amount,note FROM cc_orders ORDER BY region,id;
+BEGIN;
+SAVEPOINT before_sync;
+INSERT INTO cc_orders VALUES(11,42,9),(2,2,9) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount;
+ROLLBACK TO before_sync;
+INSERT INTO cc_orders VALUES(11,42,8) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount;
+COMMIT;
+SELECT region,id,amount FROM cc_orders WHERE id IN (2,42) ORDER BY region;
+-- Two constraints cover the same columns. Only the named one arbitrates.
+ALTER TABLE cc_orders ADD CONSTRAINT cc_strict UNIQUE NULLS NOT DISTINCT(region,id);
+INSERT INTO cc_orders VALUES(1,NULL,10);
+--error 23505
+INSERT INTO cc_orders VALUES(1,NULL,99) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount;
+INSERT INTO cc_orders VALUES(1,NULL,11) ON CONFLICT ON CONSTRAINT cc_strict DO UPDATE SET amount=excluded.amount RETURNING region,id,amount;
+-- The name follows the catalog, including in a prepared statement.
+PREPARE cc_sync(int,int,int) AS INSERT INTO cc_orders VALUES($1,$2,$3) ON CONFLICT ON CONSTRAINT cc_order_key DO UPDATE SET amount=excluded.amount;
+EXECUTE cc_sync(11,42,7);
+TRUNCATE cc_east;
+EXECUTE cc_sync(11,42,6);
+EXECUTE cc_sync(11,42,5);
+ALTER TABLE cc_orders RENAME CONSTRAINT cc_order_key TO cc_renamed;
+--error 42704
+EXECUTE cc_sync(11,42,4);
+INSERT INTO cc_orders VALUES(11,42,3) ON CONFLICT ON CONSTRAINT cc_renamed DO UPDATE SET amount=excluded.amount;
+ALTER TABLE cc_orders DROP CONSTRAINT cc_renamed;
+--error 42704
+INSERT INTO cc_orders VALUES(11,42,2) ON CONFLICT ON CONSTRAINT cc_renamed DO UPDATE SET amount=excluded.amount;
+SELECT region,id,amount FROM cc_orders WHERE region=11;
+DROP TABLE cc_orders;
+
+-- Leaves reorder columns. One brings constraints whose names are swapped, and
+-- ATTACH pairs them with the parent by definition.
+CREATE TABLE cc_tree(gone int, a int, b text, c int, v int, CONSTRAINT cc_loose UNIQUE(a,b,c), CONSTRAINT cc_tight UNIQUE NULLS NOT DISTINCT(a,b,c) INCLUDE(v)) PARTITION BY LIST(a);
+ALTER TABLE cc_tree DROP COLUMN gone;
+CREATE TABLE cc_sub(v int, c int, b text, a int) PARTITION BY HASH(c);
+CREATE TABLE cc_sub0 PARTITION OF cc_sub FOR VALUES WITH (MODULUS 2, REMAINDER 0);
+CREATE SCHEMA cc_other;
+CREATE TABLE cc_other.cc_sub1(b text, junk int, v int, a int, c int, CONSTRAINT cc_loose UNIQUE NULLS NOT DISTINCT(a,b,c) INCLUDE(v), CONSTRAINT cc_tight UNIQUE(a,b,c));
+ALTER TABLE cc_other.cc_sub1 DROP COLUMN junk;
+ALTER TABLE cc_sub ATTACH PARTITION cc_other.cc_sub1 FOR VALUES WITH (MODULUS 2, REMAINDER 1);
+ALTER TABLE cc_tree ATTACH PARTITION cc_sub FOR VALUES IN (1);
+CREATE TABLE cc_rest PARTITION OF cc_tree DEFAULT;
+INSERT INTO cc_tree SELECT a,'x',c,0 FROM generate_series(1,3) a, generate_series(1,8) c;
+INSERT INTO cc_tree SELECT a,'x',c,a*100+c FROM generate_series(1,2) a, generate_series(1,10) c ON CONFLICT ON CONSTRAINT cc_loose DO UPDATE SET v=excluded.v;
+SELECT a,count(*) AS n,count(DISTINCT c) AS keys,count(*) FILTER (WHERE v=a*100+c) AS updated FROM cc_tree GROUP BY a ORDER BY a;
+SELECT (SELECT count(*)>0 FROM cc_sub0) AS even, (SELECT count(*)>0 FROM cc_other.cc_sub1) AS odd;
+INSERT INTO cc_tree SELECT 1,NULL,c,0 FROM generate_series(1,8) c;
+INSERT INTO cc_tree SELECT 1,NULL,c,c FROM generate_series(1,8) c ON CONFLICT ON CONSTRAINT cc_tight DO UPDATE SET v=excluded.v;
+SELECT count(*) AS n,sum(v) AS total FROM cc_tree WHERE b IS NULL;
+--error 23505
+INSERT INTO cc_tree SELECT 1,NULL,c,9 FROM generate_series(1,8) c ON CONFLICT ON CONSTRAINT cc_loose DO NOTHING;
+ALTER TABLE cc_tree DETACH PARTITION cc_rest;
+INSERT INTO cc_tree VALUES(1,'x',1,-1) ON CONFLICT ON CONSTRAINT cc_loose DO UPDATE SET v=excluded.v RETURNING a,b,c,v;
+--error 23514
+INSERT INTO cc_tree VALUES(2,'x',1,-1) ON CONFLICT ON CONSTRAINT cc_loose DO UPDATE SET v=excluded.v;
+DROP TABLE cc_rest;
+DROP TABLE cc_tree;
+DROP SCHEMA cc_other;
+
+-- Primary keys, BEFORE triggers and stored generated columns.
+CREATE TABLE cc_stock(site int, sku int, qty int, twice int GENERATED ALWAYS AS (qty*2) STORED, CONSTRAINT cc_stock_pk PRIMARY KEY(sku,site)) PARTITION BY LIST(site);
+CREATE TABLE cc_stock1 PARTITION OF cc_stock FOR VALUES IN (1);
+CREATE TABLE cc_stock2 PARTITION OF cc_stock FOR VALUES IN (2);
+CREATE FUNCTION cc_move() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF new.qty<0 THEN new.site:=3-new.site; END IF; RETURN new; END';
+CREATE TRIGGER cc_move BEFORE UPDATE ON cc_stock FOR EACH ROW EXECUTE FUNCTION cc_move();
+INSERT INTO cc_stock VALUES(1,5,1),(2,5,2);
+INSERT INTO cc_stock VALUES(2,5,4),(1,6,6) ON CONFLICT ON CONSTRAINT cc_stock_pk DO UPDATE SET qty=excluded.qty+excluded.twice RETURNING *;
+--error 0A000
+INSERT INTO cc_stock VALUES(1,6,4) ON CONFLICT ON CONSTRAINT cc_stock_pk DO UPDATE SET qty=-1;
+SELECT * FROM cc_stock ORDER BY sku,site;
+DROP TABLE cc_stock;
+DROP FUNCTION cc_move();
+
+-- A deferrable constraint and an index missing from a partition cannot arbitrate.
+CREATE TABLE cc_later(k int, v int, CONSTRAINT cc_deferrable UNIQUE(k) DEFERRABLE) PARTITION BY LIST(k);
+INSERT INTO cc_later SELECT 1,1 WHERE false ON CONFLICT ON CONSTRAINT cc_deferrable DO NOTHING;
+CREATE TABLE cc_later1 PARTITION OF cc_later FOR VALUES IN (1);
+CREATE TABLE cc_later2 PARTITION OF cc_later DEFAULT;
+INSERT INTO cc_later VALUES(1,10),(2,20);
+--error 55000
+INSERT INTO cc_later VALUES(1,11) ON CONFLICT ON CONSTRAINT cc_deferrable DO UPDATE SET v=excluded.v;
+--error 55000
+INSERT INTO cc_later VALUES(1,11) ON CONFLICT ON CONSTRAINT cc_deferrable DO NOTHING;
+--error 55000
+INSERT INTO cc_later VALUES(1,11) ON CONFLICT(k) DO UPDATE SET v=excluded.v;
+ALTER TABLE ONLY cc_later ADD CONSTRAINT cc_partial UNIQUE(k);
+ALTER TABLE cc_later1 ADD CONSTRAINT cc_partial1 UNIQUE(k);
+ALTER INDEX cc_partial ATTACH PARTITION cc_partial1;
+--error 42P10
+INSERT INTO cc_later VALUES(1,11) ON CONFLICT ON CONSTRAINT cc_partial DO UPDATE SET v=excluded.v;
+ALTER TABLE cc_later2 ADD CONSTRAINT cc_partial2 UNIQUE(k);
+ALTER INDEX cc_partial ATTACH PARTITION cc_partial2;
+INSERT INTO cc_later VALUES(1,11),(2,21) ON CONFLICT ON CONSTRAINT cc_partial DO UPDATE SET v=excluded.v;
+SELECT * FROM cc_later ORDER BY k;
+DROP TABLE cc_later;
+
+-- A prepared upsert follows partitions added and detached below the root.
+CREATE TABLE cc_grow(a int, b int, v int, CONSTRAINT cc_grow_key UNIQUE(a,b)) PARTITION BY LIST(a);
+CREATE TABLE cc_grow1 PARTITION OF cc_grow FOR VALUES IN (1) PARTITION BY LIST(b);
+CREATE TABLE cc_grow11 PARTITION OF cc_grow1 FOR VALUES IN (1);
+PREPARE cc_put(int,int,int) AS INSERT INTO cc_grow VALUES($1,$2,$3) ON CONFLICT ON CONSTRAINT cc_grow_key DO UPDATE SET v=excluded.v;
+EXECUTE cc_put(1,1,1);
+CREATE TABLE cc_grow12 PARTITION OF cc_grow1 FOR VALUES IN (2);
+EXECUTE cc_put(1,2,2);
+EXECUTE cc_put(1,2,3);
+ALTER TABLE cc_grow1 DETACH PARTITION cc_grow12;
+--error 23514
+EXECUTE cc_put(1,2,4);
+EXECUTE cc_put(1,1,5);
+SELECT * FROM cc_grow UNION ALL SELECT * FROM cc_grow12 ORDER BY b;
+DEALLOCATE cc_put;
+DROP TABLE cc_grow, cc_grow12;
+
+-- An exclusion constraint arbitrates DO NOTHING only.
+CREATE TABLE cc_rooms(during int4range, v int, CONSTRAINT cc_room EXCLUDE USING gist(during WITH =)) PARTITION BY LIST(during);
+CREATE TABLE cc_rooms1 PARTITION OF cc_rooms FOR VALUES IN ('[1,2)');
+CREATE TABLE cc_rooms2 PARTITION OF cc_rooms DEFAULT;
+INSERT INTO cc_rooms VALUES('[1,2)',1),('[3,4)',1);
+INSERT INTO cc_rooms VALUES('[1,2)',2),('[3,4)',2),('[4,5)',2) ON CONFLICT ON CONSTRAINT cc_room DO NOTHING RETURNING *;
+--error 42809
+INSERT INTO cc_rooms VALUES('[1,2)',2) ON CONFLICT ON CONSTRAINT cc_room DO UPDATE SET v=excluded.v;
+DROP TABLE cc_rooms;

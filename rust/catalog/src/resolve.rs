@@ -56,6 +56,7 @@ mod partition_def;
 mod procedure;
 mod routine;
 mod selectivity;
+pub use describe::{PartitionArbiters, PartitionConstraint};
 pub use routine::{BlockFunction, ProcedureCandidate};
 
 pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};

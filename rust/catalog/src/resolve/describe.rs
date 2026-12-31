@@ -25,6 +25,21 @@ fn mapped_node(class: &Class) -> Option<Oid> {
     (class.relfilenode.0 == 0 && matches!(class.relkind.as_str(), "i" | "t")).then_some(class.oid)
 }
 
+/// Conflict targets of a partitioned table, one per leaf and matching index.
+#[derive(Default)]
+pub struct PartitionArbiters {
+    pub tablets: Vec<storage_row::TabletId>,
+    pub nulls_not_distinct: bool,
+}
+
+/// The arbiter that ON CONSTRAINT names on a partitioned table.
+pub struct PartitionConstraint {
+    /// Key columns of the parent. Leaves may store them in a different order.
+    pub keys: Vec<u64>,
+    pub exclusion: bool,
+    pub arbiters: PartitionArbiters,
+}
+
 impl Trigger {
     pub(super) fn timing_label(&self) -> &'static str {
         if self.tgtype & 64 != 0 { "INSTEAD OF" } else if self.tgtype & 2 != 0 { "BEFORE" } else { "AFTER" }
@@ -917,32 +932,63 @@ impl Resolver<'_, '_> {
 
     /// Infer uniqueness on the named relation, then map only attached
     /// descendants of the matching indexes to storage-level arbiters.
+    /// The routed leaf reports a deferrable match when a row reaches it.
     pub fn partition_arbiters(
         self, table: &crate::Relation, fields: &[u64], options: &[(crate::InferenceKey, crate::ColumnKey)],
-    ) -> Result<(Vec<storage_row::TabletId>, bool)> {
-        let mut targets = Vec::new();
-        let mut nulls_not_distinct = false;
+    ) -> Result<Option<PartitionArbiters>> {
+        let mut matched = None::<PartitionArbiters>;
         for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
-            if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+            if index.indisunique == 0 || index.indisvalid == 0
                 || index.indpred.is_some() || !self.infer_index(table, index.indexrelid, fields, &[], options)? {
                 continue;
             }
-            nulls_not_distinct |= index.indnullsnotdistinct != 0;
-            let children = self.partition_tree(index.indexrelid)?.into_iter()
-                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
-            for leaf in table.leaves() {
-                // The leaf reports duplicate primary keys on its base tablet.
-                // The parent index tree carries catalog OIDs for both kinds.
-                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
-                    targets.push(leaf.leaf()?.base.tablet);
-                    continue;
-                }
-                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
-                    .ok_or(Error::InvalidCatalog)?;
-                targets.push(leaf.index_target(child.oid)?.tablet);
-            }
+            let arbiters = matched.get_or_insert_default();
+            arbiters.nulls_not_distinct |= index.indnullsnotdistinct != 0;
+            arbiters.tablets.extend(self.attached_targets(table, index.indexrelid)?);
         }
-        Ok((targets, nulls_not_distinct))
+        Ok(matched)
+    }
+
+    /// Bind ON CONSTRAINT to the one index the named constraint owns. Another
+    /// index can cover the same columns with different NULL semantics, so
+    /// neither the columns nor the names of the leaf indexes identify it. An
+    /// index that some partition still lacks is invalid and cannot arbitrate.
+    pub fn constraint_arbiters(self, table: &crate::Relation, name: &[u8]) -> Result<Option<PartitionConstraint>> {
+        let index = self.reader.require::<IndexEntry>(self.unique_constraint_index(table.oid(), name)?)?;
+        if index.indisvalid == 0 { return Ok(None); }
+        Ok(Some(PartitionConstraint {
+            keys: self.key_attributes(&index)?,
+            exclusion: index.indisexclusion != 0,
+            arbiters: PartitionArbiters {
+                tablets: self.attached_targets(table, index.indexrelid)?,
+                nulls_not_distinct: index.indnullsnotdistinct != 0,
+            },
+        }))
+    }
+
+    /// The storage target of a partitioned index in every leaf of its table.
+    fn attached_targets(self, table: &crate::Relation, index: Oid) -> Result<Vec<storage_row::TabletId>> {
+        let attached = self.partition_tree(index)?.into_iter()
+            .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+        table.leaves().iter().map(|leaf| {
+            // The leaf reports duplicate primary keys on its base tablet.
+            // The parent index tree carries catalog OIDs for both kinds.
+            if leaf.primary_index_oid().is_some_and(|id| attached.contains(&id)) {
+                return Ok(leaf.leaf()?.base.tablet);
+            }
+            let child = leaf.indexes().iter().find(|i| attached.contains(&i.oid)).ok_or(Error::InvalidCatalog)?;
+            Ok(leaf.index_target(child.oid)?.tablet)
+        }).collect()
+    }
+
+    /// Stable column IDs of the key, without expressions or INCLUDE columns.
+    fn key_attributes(self, index: &IndexEntry) -> Result<Vec<u64>> {
+        index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?)
+            .filter_map(|s| s.parse::<u16>().ok().filter(|n| *n > 0))
+            .map(|n| {
+                let field = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
+                Ok(u64::try_from(field._id)?)
+            }).collect()
     }
 
     /// Base columns of candidate join indexes in planner traversal order.
@@ -954,13 +1000,7 @@ impl Resolver<'_, '_> {
         let mut columns = Vec::new();
         for index in indexes.iter().filter(|i| i.indisvalid != 0) {
             partial |= index.indpred.is_some();
-            let keys = index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?)
-                .filter_map(|s| s.parse::<u16>().ok().filter(|n| *n > 0))
-                .map(|n| -> Result<u64> {
-                    let field = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(n))?;
-                    Ok(u64::try_from(field._id)?)
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let keys = self.key_attributes(index)?;
             if !keys.is_empty() { columns.push(keys); }
         }
         Ok((partial, columns))

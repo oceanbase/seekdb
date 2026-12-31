@@ -476,10 +476,10 @@ impl StatementRows<'_, '_> {
         );
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
-            if targets.is_empty() {
-                if let Some(key) = storage.indexes().iter().find(|i| i.timing != catalog::ConstraintTiming::Immediate) {
-                    return Err(crate::diagnostic::deferred_arbiter(storage, key));
-                }
+            if let Some(key) = storage.logical_indexes().find(|i| i.timing != catalog::ConstraintTiming::Immediate
+                && (targets.is_empty() || targets.contains(&i.tablet)))
+            {
+                return Err(crate::diagnostic::deferred_arbiter(storage, key.name));
             }
             // No concurrent writer can race a precheck of our temporary
             // heap. Avoid allocating a tuple position for a known conflict.
