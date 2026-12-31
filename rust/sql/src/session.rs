@@ -203,7 +203,7 @@ fn emit_materialized(
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
-    // Even a zero-column SELECT can produce rows.
+    // SELECT, FETCH and EXECUTE can produce rows with no columns.
     returns_rows: bool,
     // Rebinding under fresh relation locks must not reinterpret constants.
     input: Option<Arc<crate::temporal::Input>>,
@@ -870,11 +870,12 @@ impl Session {
         }
         let mut write_targets = Vec::new();
         let mut records = record::RecordCasts::default();
-        let select = matches!(statement, Statement::Select { .. });
+        let mut returns_rows = matches!(statement, Statement::Select { .. });
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
                     Some(parser::CursorCommand::Fetch { name, is_move: false, .. }) => {
+                        returns_rows = true;
                         if self.portals.contains(name) {
                             self.portals.columns(name)?
                         } else {
@@ -893,6 +894,7 @@ impl Session {
             }
             Statement::Session(SessionCommand::Execute { name, args, explain: None }) if count == 0 => {
                 let statement = self.require_statement(name, args.len())?;
+                returns_rows = statement.metadata.returns_rows();
                 (Vec::new(), statement.metadata.columns.clone())
             }
             Statement::Session(SessionCommand::Execute { explain: Some(options), .. }) if count == 0 => {
@@ -950,7 +952,7 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
-        metadata.returns_rows |= select;
+        metadata.returns_rows |= returns_rows;
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;

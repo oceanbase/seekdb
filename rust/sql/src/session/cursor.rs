@@ -313,16 +313,19 @@ struct BufferedResult {
 impl BufferedResult {
     fn fetch(
         &mut self, columns: &[crate::SelectColumn], max_rows: i32,
+        control: executor::ExecContext<'_>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Option<Reply>> {
         let names = ObjectNames::new(self.labels.as_ref().map(super::Labels::Saved));
         let mut count = 0;
+        control.check()?;
         while max_rows == 0 || count < max_rows {
             let Some(row) = self.rows.next() else {
                 if count == 0 { emit(columns, None, names)?; }
                 return Ok(self.command.take());
             };
             emit(columns, Some(&row), names)?;
+            control.check()?;
             self.held.release_row(&row);
             count += 1;
         }
@@ -600,6 +603,9 @@ impl Session {
         &mut self, name: &str, statement: &super::PreparedStatement, max_rows: i32,
         mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Option<Reply>> {
+        let probe = self.cancellation_probe();
+        let active_workers = self.instance.active_workers.clone();
+        let control = self.read_control(&probe, &active_workers);
         if !self.bound_cursor_active(name) {
             if self.active.is_none() {
                 self.begin()?;
@@ -611,12 +617,19 @@ impl Session {
                 let mut rows = Vec::new();
                 let mut labels = None;
                 let reply = session.query_to(statement.sql.as_bytes(), Some((&statement.metadata, values)), false,
-                    Some(&mut output), |_, row, names| {
-                        // Utility commands can produce rows directly.
-                        if let (None, Some(super::Labels::Saved(saved))) = (&labels, names.labels) {
-                            labels = Some(saved.clone());
-                        }
+                    Some(&mut output), |columns, row, names| {
+                        // FETCH can refer to a cursor redeclared since Parse.
+                        statement.metadata.validate_result(columns)?;
                         if let Some(row) = row {
+                            control.check()?;
+                            match names.labels {
+                                Some(super::Labels::Live(_)) => super::write::capture_labels(
+                                    labels.get_or_insert_with(super::SavedLabels::default),
+                                    columns, std::iter::once(row), names,
+                                )?,
+                                Some(super::Labels::Saved(saved)) if labels.is_none() => labels = Some(saved.clone()),
+                                _ => {}
+                            }
                             held.reserve_slot(&mut rows)?;
                             let row = row.to_vec();
                             held.retain_row(&row)?;
@@ -651,7 +664,7 @@ impl Session {
         }
         let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
         if let State::Buffered(result) = &mut portal.state {
-            let reply = result.fetch(&statement.metadata.columns, max_rows, &mut emit);
+            let reply = result.fetch(&statement.metadata.columns, max_rows, control, &mut emit);
             if !matches!(reply, Ok(None)) {
                 // The wire store tracks completion. Release even the row
                 // directory and saved labels now, without waiting for Close.
@@ -860,10 +873,11 @@ impl Session {
             .get(name)
             .and_then(Portal::cursor)
             .ok_or_else(|| missing(name))?;
+        let access = self.read_access()?;
         if !span.is_empty() {
-            cursor.validate_records(&self.read_access()?, false)?;
+            cursor.validate_records(&access, false)?;
         }
-        let names = ObjectNames { binary_cursor: cursor.binary, ..ObjectNames::new(None) };
+        let names = ObjectNames { binary_cursor: cursor.binary, ..self.object_names(&access) };
         let count = span.len() as u64;
         if span.is_empty() {
             emit(&cursor.columns, None, names)?;

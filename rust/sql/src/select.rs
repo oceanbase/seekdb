@@ -257,8 +257,11 @@ pub struct SelectColumn {
 }
 
 impl SelectColumn {
-    pub fn procedure_label(&self, oid: sql_types::Oid) -> error::Result<std::borrow::Cow<'_, str>> {
-        Ok(self.procedure_labels.as_ref().ok_or_else(sql_error::invalid_row)?.label(oid))
+    pub fn procedure_label(&self, oid: sql_types::Oid, names: crate::ObjectNames<'_>) -> error::Result<String> {
+        match &self.procedure_labels {
+            Some(labels) => Ok(labels.label(oid).into_owned()),
+            None => names.label(sql_types::Oid::REGPROC, oid.0),
+        }
     }
 }
 

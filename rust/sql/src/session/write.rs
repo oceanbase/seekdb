@@ -140,12 +140,26 @@ pub(super) fn returning_labels(
     access: &Access<'_>,
     returned: Option<&super::QueryRows>,
 ) -> error::Result<super::SavedLabels> {
-    use sql_types::Oid;
     let mut labels = super::SavedLabels::default();
-    let Some((columns, rows)) = returned else { return Ok(labels) };
+    if let Some((columns, rows)) = returned {
+        capture_labels(&mut labels, columns, rows.iter().map(Vec::as_slice),
+            super::ObjectNames::new(Some(super::Labels::Live(access))))?;
+    }
+    Ok(labels)
+}
+
+/// A paused result can outlive the snapshot used to resolve its output.
+pub(super) fn capture_labels<'row>(
+    labels: &mut super::SavedLabels,
+    columns: &[crate::SelectColumn],
+    rows: impl Iterator<Item = &'row [ScalarValue]> + Clone,
+    names: super::ObjectNames<'_>,
+) -> error::Result<()> {
+    use sql_types::Oid;
+    let Some(super::Labels::Live(access)) = names.labels else { return Err(sql_error::invalid_row()) };
     let mut save = |kind, id| -> error::Result<()> {
         if let std::collections::btree_map::Entry::Vacant(entry) = labels.objects.entry((kind, id)) {
-            entry.insert(access.resolver()?.object_name(kind, catalog::Oid(id))?);
+            entry.insert(names.label(kind, id)?);
         }
         Ok(())
     };
@@ -159,14 +173,14 @@ pub(super) fn returning_labels(
         let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
         match kind {
             oid if oid.is_reg_type() && oid != Oid::REGCONFIG => {
-                for row in rows {
+                for row in rows.clone() {
                     if let Some(id) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
             oid if oid.array_element().is_some_and(|ty| ty.is_reg_type() && ty != Oid::REGCONFIG) => {
-                for row in rows {
+                for row in rows.clone() {
                     if let Some(bytes) = row[slot].as_bytes().map_err(physical_expr::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
@@ -179,7 +193,7 @@ pub(super) fn returning_labels(
             _ => {}
         }
     }
-    Ok(labels)
+    Ok(())
 }
 
 fn image_flag(slot: usize) -> query::Expr {

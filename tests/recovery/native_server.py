@@ -1377,6 +1377,33 @@ def check_portal_lifetime(sock, reader):
     expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"SELECT 1\0"), idle],
            empty, bind_frame(b"zero_cols"), execute_frame(max_rows=1), execute_frame(), sync)
 
+    # A bounded FETCH binds its own wire portal. Keep its snapshot labels
+    # after suspending, and count rows even with an empty target list.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"),
+            (b"C", b"DECLARE CURSOR\0"), active], frame(b"Q",
+           b"BEGIN; CREATE TEMP TABLE portal_item(i int); DECLARE names_cursor NO SCROLL CURSOR FOR "
+           b"SELECT 'portal_item'::regclass, 'int4pl'::regproc FROM generate_series(1,2)\0"))
+    item = (b"D", wire_values([b"portal_item", b"int4pl"]))
+    expect([parsed, bound, item, suspended, active], parse_frame(b"", b"FETCH 2 FROM names_cursor"),
+           bind_frame(b"", b"names_page"), execute_frame(b"names_page", 1), sync)
+    expect([item, (b"C", b"FETCH 2\0"), active], execute_frame(b"names_page"), sync)
+    expect([(b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"DECLARE blanks CURSOR FOR SELECT FROM generate_series(1,2)\0"))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"FETCH 2\0"), active],
+           parse_frame(b"", b"FETCH 2 FROM blanks"), bind_frame(b""),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([(b"C", b"PREPARE\0"), active],
+           frame(b"Q", b"PREPARE empty_select AS SELECT FROM generate_series(1,2)\0"))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"SELECT 1\0"), active],
+           parse_frame(b"", b"EXECUTE empty_select"), bind_frame(b""),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([parsed, bound, active], parse_frame(b"", b"FETCH 1 FROM names_cursor"),
+           bind_frame(b"", b"changed_cursor"), sync)
+    expect([(b"C", b"CLOSE CURSOR\0"), (b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"CLOSE names_cursor; DECLARE names_cursor CURSOR FOR SELECT 7, 8\0"))
+    expect([(b"E", b"0A000"), failed], execute_frame(b"changed_cursor", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
     # Each paused result owns a 13 MiB value. A fifth cannot fit in the
     # shared 64 MiB allowance. Closing a portal must return its capacity.
     expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), active],

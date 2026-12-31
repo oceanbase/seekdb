@@ -410,7 +410,7 @@ impl Scalar {
                     (FieldFormat::Binary, _, _) => String::new(),
                     (_, Oid::REGCONFIG, _) => sql_types::postgres::SearchConfig::label(id),
                     (_, Oid::REGPROC, Some(column)) => {
-                        column.procedure_label(Oid(id))?.into_owned()
+                        column.procedure_label(Oid(id), cx.names)?
                     }
                     _ => cx.names.label(oid, id)?,
                 };
