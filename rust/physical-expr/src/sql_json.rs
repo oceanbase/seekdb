@@ -295,29 +295,9 @@ pub(super) fn scalar<'a>(
 }
 
 mod table;
-pub(super) struct JsonRows(Source);
-
-enum Source {
+pub(super) enum JsonRows {
     Table(table::JsonTableRows),
     Query(sql_function::JsonPathRows),
-}
-
-impl JsonRows {
-    pub(super) fn needs_outer(&self) -> bool {
-        // Column paths and defaults can still refer to outer bindings.
-        matches!(self.0, Source::Table(_))
-    }
-
-    pub fn next_row(
-        &mut self,
-        params: &[ScalarValue],
-        ctx: EvalContext<'_>,
-    ) -> Result<Option<Row>, Error> {
-        match &mut self.0 {
-            Source::Table(rows) => rows.next_row(params, ctx),
-            Source::Query(rows) => Ok(rows.next_row(ctx.functions)?),
-        }
-    }
 }
 
 impl PhysicalExpr {
@@ -348,11 +328,11 @@ impl PhysicalExpr {
                     .map(|arg| arg.evaluate_with_values(inputs, params, ctx))
                     .collect::<Result<Vec<_>, _>>()?;
                 let rows = sql_function::JsonPathRows::open(&args, tz, ctx.functions, reserve)?;
-                Ok(Some(JsonRows(Source::Query(rows))))
+                Ok(Some(JsonRows::Query(rows)))
             }
             Some(SessionFunction::SqlJson(_)) => Ok(self
                 .stream_json_table(params, ctx)?
-                .map(|table| JsonRows(Source::Table(table)))),
+                .map(JsonRows::Table)),
             _ => Ok(None),
         }
     }

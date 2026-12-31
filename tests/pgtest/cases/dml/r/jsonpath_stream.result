@@ -60,3 +60,6 @@ v	g	n
 v	g	n
 3	NULL	4
 4	NULL	5
+v	key	value	n
+NULL	x	1	1
+NULL	y	2	2

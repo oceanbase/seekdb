@@ -83,29 +83,25 @@ impl FunctionRows {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Option<Row>, Error> {
-        let mut row = if let [(cursor, _)] = self.members.as_mut_slice() {
-            let Some(row) = cursor.next_row(params, eval)? else {
-                return Ok(None);
-            };
-            row
-        } else {
-            let mut row = Vec::with_capacity(self.width);
-            let mut emitted = false;
-            for (cursor, count) in &mut self.members {
-                match cursor.next_row(params, eval)? {
-                    Some(values) if values.len() == *count => {
-                        row.extend(values);
-                        emitted = true;
-                    }
-                    Some(_) => return Err(Error::InvalidRow),
-                    None => row.resize(row.len() + *count, ScalarValue::NULL),
+        if let ([(cursor, _)], None) = (self.members.as_mut_slice(), self.ordinal) {
+            return cursor.next_row(params, eval);
+        }
+        let mut row = Vec::with_capacity(self.width);
+        let mut emitted = false;
+        for (cursor, count) in &mut self.members {
+            let end = row.len() + *count;
+            if cursor.append_next(&mut row, params, eval)? {
+                if row.len() != end {
+                    return Err(Error::InvalidRow);
                 }
+                emitted = true;
+            } else {
+                row.resize(end, ScalarValue::NULL);
             }
-            if !emitted {
-                return Ok(None);
-            }
-            row
-        };
+        }
+        if !emitted {
+            return Ok(None);
+        }
         if let Some(number) = &mut self.ordinal {
             *number += 1;
             row.push(ScalarValue::bigint(*number));

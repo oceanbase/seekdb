@@ -493,7 +493,7 @@ pub struct JsonPathRows(PathRows);
 
 enum PathRows {
     Scan(scan::Scan, JsonVariables),
-    Buffered(SetRows),
+    Buffered(std::vec::IntoIter<ScalarValue>),
 }
 
 impl JsonPathRows {
@@ -504,7 +504,7 @@ impl JsonPathRows {
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<Self> {
         if args.iter().any(ScalarValue::is_null) {
-            return Ok(Self(PathRows::Buffered(Box::new(std::iter::empty()))));
+            return Ok(Self(PathRows::Buffered(Vec::new().into_iter())));
         }
         let (doc, path, vars, silent) = match args {
             [doc, path] => (doc, path, JsonVariables::default(), true),
@@ -520,12 +520,12 @@ impl JsonPathRows {
             Some(scan) => PathRows::Scan(scan, vars),
             // Preserve the SRF's partial results for silent strict paths.
             // JSON_TABLE has a different EMPTY ON ERROR contract.
-            None => PathRows::Buffered(jsonb_path_rows(args, tz, ctx, reserve)?),
+            None => PathRows::Buffered(jsonb_path_values(args, tz, ctx, reserve)?.into_iter()),
         };
         Ok(Self(rows))
     }
 
-    pub fn next_row(&mut self, ctx: FunctionContext<'_>) -> Result<Option<Vec<ScalarValue>>> {
+    pub fn next_value(&mut self, ctx: FunctionContext<'_>) -> Result<Option<ScalarValue>> {
         match &mut self.0 {
             PathRows::Scan(scan, vars) => scan
                 .next(vars, ctx)?
@@ -533,14 +533,13 @@ impl JsonPathRows {
                     // Escaping SQL values must not pin the entire input document.
                     // Scalars already carry their canonical bytes. Short
                     // values fit inline without a Vec or a shared owner.
-                    let value = match node.scalar().map_err(invalid)? {
-                        Some(raw) => output(raw)?,
-                        None => ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?,
-                    };
-                    Ok(vec![value])
+                    match node.scalar().map_err(invalid)? {
+                        Some(raw) => output(raw),
+                        None => Ok(ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?),
+                    }
                 })
                 .transpose(),
-            PathRows::Buffered(rows) => rows.next().transpose(),
+            PathRows::Buffered(rows) => Ok(rows.next()),
         }
     }
 }

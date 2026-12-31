@@ -21,6 +21,7 @@ use super::{
     PreparedSubjectComparison, Warning,
 };
 use charset::{EncodingError, TextCollation};
+use crate::sql_json::JsonRows;
 use sql_function::{conversion, FunctionContext};
 use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, IntegerWidth, Oid, SqlType};
 use std::{cmp::Ordering, sync::Arc};
@@ -1302,7 +1303,7 @@ pub struct SetCursor(Option<CursorRows>);
 
 enum CursorRows {
     Rows(SetRows),
-    Json(Box<crate::sql_json::JsonRows>),
+    Json(Box<JsonRows>),
 }
 
 impl SetCursor {
@@ -1311,7 +1312,8 @@ impl SetCursor {
     }
 
     pub fn needs_outer(&self) -> bool {
-        matches!(&self.0, Some(CursorRows::Json(rows)) if rows.needs_outer())
+        // JSON_TABLE column paths can still refer to outer bindings.
+        matches!(&self.0, Some(CursorRows::Json(rows)) if matches!(rows.as_ref(), JsonRows::Table(_)))
     }
 
     pub fn next_row(
@@ -1319,14 +1321,45 @@ impl SetCursor {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<Option<Vec<ScalarValue>>, Error> {
+        let mut row = Vec::new();
+        Ok(self.append_next(&mut row, parameters, context)?.then_some(row))
+    }
+
+    /// Append exactly one member row. An exhausted set appends nothing,
+    /// which is distinct from a row containing a single NULL.
+    pub fn append_next(
+        &mut self,
+        output: &mut Vec<ScalarValue>,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<bool, Error> {
         let row = match &mut self.0 {
             Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
-            Some(CursorRows::Json(rows)) => rows.next_row(parameters, context)?,
-            None => return Ok(None),
+            Some(CursorRows::Json(rows)) => match rows.as_mut() {
+                JsonRows::Table(rows) => rows.next_row(parameters, context)?,
+                JsonRows::Query(rows) => {
+                    if let Some(value) = rows.next_value(context.functions)? {
+                        if output.capacity() == 0 {
+                            *output = vec![value];
+                        } else {
+                            output.push(value);
+                        }
+                        return Ok(true);
+                    }
+                    None
+                }
+            },
+            None => return Ok(false),
         };
-        if row.is_none() {
+        let Some(row) = row else {
             self.0 = None;
+            return Ok(false);
+        };
+        if output.capacity() == 0 {
+            *output = row;
+        } else {
+            output.extend(row);
         }
-        Ok(row)
+        Ok(true)
     }
 }

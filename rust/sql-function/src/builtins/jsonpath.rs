@@ -517,6 +517,16 @@ pub fn jsonb_path_rows(
     context: FunctionContext<'_>,
     reserve: &mut dyn FnMut(usize) -> bool,
 ) -> Result<SetRows> {
+    let values = jsonb_path_values(args, tz, context, reserve)?;
+    Ok(Box::new(values.into_iter().map(|value| Ok(vec![value]))))
+}
+
+fn jsonb_path_values(
+    args: &[ScalarValue],
+    tz: bool,
+    context: FunctionContext<'_>,
+    reserve: &mut dyn FnMut(usize) -> bool,
+) -> Result<Vec<ScalarValue>> {
     let mut rows = Vec::new();
     let mut push = |raw: &str, _| {
         if !reserve(size_of::<ScalarValue>() + raw.len()) {
@@ -526,5 +536,5 @@ pub fn jsonb_path_rows(
         Ok(())
     };
     run(args, context, Mode::Rows(&mut push), tz)?;
-    Ok(Box::new(rows.into_iter().map(|v| Ok(vec![v]))))
+    Ok(rows)
 }

@@ -43,3 +43,6 @@ FETCH 2 FROM path_rows;
 FETCH ALL FROM path_rows;
 CLOSE path_rows;
 COMMIT;
+SELECT v, key, value, n FROM ROWS FROM (
+ jsonb_path_query('[]', '$[*]'),jsonb_each('{"x":1,"y":2}')
+) WITH ORDINALITY t(v,key,value,n) ORDER BY n;

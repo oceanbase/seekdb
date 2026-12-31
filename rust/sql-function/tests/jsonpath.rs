@@ -124,11 +124,11 @@ fn filtered_path_resumes_with_a_budget_smaller_than_the_result_set() {
         .unwrap();
         for _ in 0..4096 {
             for expected in [b"1", b"2"] {
-                let row = rows.next_row(ctx).unwrap().unwrap();
-                assert_eq!(row[0].as_bytes().unwrap().unwrap(), expected);
+                let row = rows.next_value(ctx).unwrap().unwrap();
+                assert_eq!(row.as_bytes().unwrap().unwrap(), expected);
             }
         }
-        assert!(rows.next_row(ctx).unwrap().is_none());
+        assert!(rows.next_value(ctx).unwrap().is_none());
     });
 }
 
@@ -147,11 +147,11 @@ fn silent_path_propagates_cancellation_between_pulls() {
             limit.0.set(false);
             let mut rows =
                 JsonPathRows::open(&query_arguments(path), tz, ctx, &mut |_| false).unwrap();
-            let first = rows.next_row(ctx).unwrap().unwrap();
-            assert_eq!(first[0].as_bytes().unwrap().unwrap(), b"1");
+            let first = rows.next_value(ctx).unwrap().unwrap();
+            assert_eq!(first.as_bytes().unwrap().unwrap(), b"1");
             limit.0.set(true);
             assert!(matches!(
-                rows.next_row(ctx),
+                rows.next_value(ctx),
                 Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
             ));
         }
@@ -218,9 +218,9 @@ fn ranges_resume_in_source_order_including_overlaps_and_duplicates() {
             .chain((0..3).cycle().take(12288))
             .chain([0, 0, 1])
         {
-            let row = rows.next_row(ctx).unwrap().unwrap();
-            assert_eq!(row[0].as_bytes().unwrap().unwrap(), &[b'0' + expected]);
+            let row = rows.next_value(ctx).unwrap().unwrap();
+            assert_eq!(row.as_bytes().unwrap().unwrap(), &[b'0' + expected]);
         }
-        assert!(rows.next_row(ctx).unwrap().is_none());
+        assert!(rows.next_value(ctx).unwrap().is_none());
     });
 }
