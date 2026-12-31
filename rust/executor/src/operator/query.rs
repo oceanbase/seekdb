@@ -560,45 +560,26 @@ fn instantiate_node<R: StatementReader>(
         }
         Operator::FunctionScan { input, functions, ordinality, .. } => {
             let mut reserved = memory.reserve();
-            if let (None, [member], false) = (input, functions.as_slice(), *ordinality) {
-                if let Some(mut rows) = member.expression.stream_json_rows(
-                    eval.outer.unwrap_or_default(), params, eval, &mut |bytes| reserved.grow(bytes).is_ok(),
-                )? {
-                    return send_rows(Scan(|| {
-                        check()?;
-                        Ok(rows.next_row(params, eval)?)
-                    }), run);
-                }
-            }
-            let mut rows = if let Some(input) = input {
+            let (mut rows, bindings) = if let Some(input) = input {
                 let mut result = None;
                 instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                     let args = child(NonZeroUsize::MIN)?.and_then(|mut rows| rows.pop())
                         .ok_or(Error::MissingInput)?;
-                    let context = EvalContext {
-                        outer: Some(&args),
-                        ..eval
-                    };
-                    result = Some(function_rows(
-                        functions,
-                        *ordinality,
-                        params,
-                        context,
-                        &mut reserved,
-                    )?);
+                    let context = EvalContext { outer: Some(&args), ..eval };
+                    let rows = FunctionRows::open(functions, *ordinality, params, context, &mut reserved)?;
+                    let bindings = rows.retain_inputs(std::borrow::Cow::Owned(args), &mut reserved)?;
+                    result = Some((rows, bindings));
                     Ok(())
                 })?;
                 result.ok_or(Error::MissingInput)?
             } else {
-                function_rows(functions, *ordinality, params, eval, &mut reserved)?
+                (FunctionRows::open(functions, *ordinality, params, eval, &mut reserved)?, None)
             };
-            send_rows(
-                Scan(|| {
-                    check()?;
-                    Ok(rows.next().transpose()?)
-                }),
-                run,
-            )
+            let context = EvalContext { outer: bindings.as_deref().or(eval.outer), ..eval };
+            send_rows(Scan(|| {
+                check()?;
+                Ok(rows.next_row(params, context)?)
+            }), run)
         }
         Operator::Append { .. } | Operator::ValueRows { .. } => unreachable!(),
         Operator::MergeAppend { children, keys, input_layout } => {
@@ -1904,60 +1885,8 @@ fn execute_probe<R: StatementReader>(
     })
 }
 
-fn function_rows(
-    functions: &[physical_plan::RangeFunction],
-    ordinality: bool,
-    parameters: &[ScalarValue],
-    eval: EvalContext<'_>,
-    reserved: &mut crate::operator::Reservation,
-) -> Result<physical_expr::SetRows, physical_expr::Error> {
-    open_function_rows(functions, ordinality, |_, function| {
-        function
-            .expression
-            .evaluate_set_reserved(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())
-    })
-}
-
-fn open_function_rows(
-    functions: &[physical_plan::RangeFunction],
-    ordinality: bool,
-    mut open: impl FnMut(usize, &physical_plan::RangeFunction) -> Result<physical_expr::SetRows, physical_expr::Error>,
-) -> Result<physical_expr::SetRows, physical_expr::Error> {
-    let rows: physical_expr::SetRows = if let [function] = functions {
-        open(0, function)?
-    } else {
-        let mut streams = functions
-            .iter()
-            .enumerate()
-            .map(|(i, function)| Ok((open(i, function)?.fuse(), function.width)))
-            .collect::<Result<Vec<_>, physical_expr::Error>>()?;
-        let width = functions.iter().map(|function| function.width).sum();
-        Box::new(std::iter::from_fn(move || {
-            let mut row = Vec::with_capacity(width);
-            let mut emitted = false;
-            for (stream, count) in &mut streams {
-                match stream.next() {
-                    Some(Ok(values)) if values.len() == *count => {
-                        row.extend(values);
-                        emitted = true;
-                    }
-                    Some(Ok(_)) => return Some(Err(physical_expr::Error::InvalidRow)),
-                    Some(Err(error)) => return Some(Err(error)),
-                    None => row.resize(row.len() + *count, ScalarValue::NULL),
-                }
-            }
-            emitted.then_some(Ok(row))
-        }))
-    };
-    if !ordinality {
-        return Ok(rows);
-    }
-    Ok(Box::new((1_i64..).zip(rows).map(|(number, row)| {
-        let mut row = row?;
-        row.push(ScalarValue::bigint(number));
-        Ok(row)
-    })))
-}
+mod function_scan;
+use function_scan::FunctionRows;
 
 mod apply;
 mod state;

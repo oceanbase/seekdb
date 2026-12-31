@@ -207,11 +207,6 @@ impl FilterState {
     }
 }
 
-pub(super) enum FunctionRows {
-    Set(physical_expr::SetRows, Reservation),
-    Json(Box<physical_expr::JsonRows>, Reservation),
-}
-
 pub(super) enum OperatorState<E> {
     Hash(Box<Self>, Box<HashProbe<E>>),
     Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
@@ -219,7 +214,7 @@ pub(super) enum OperatorState<E> {
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
     Values(usize, physical_expr::ExpressionWorkspace),
-    Function(Option<FunctionRows>),
+    Function(Option<(FunctionRows, Reservation)>),
     Scan(source::Source<E>),
     Append {
         branches: Vec<Box<Self>>,
@@ -990,26 +985,13 @@ impl<
             ) => {
                 if source.is_none() {
                     let mut charge = memory.reserve();
-                    let cursor = match functions.as_slice() {
-                        [member] if !*ordinality => member.expression.stream_json_rows(
-                            eval.outer.unwrap_or_default(), params, eval, &mut |bytes| charge.grow(bytes).is_ok(),
-                        )?,
-                        _ => None,
-                    };
-                    if let Some(cursor) = cursor {
-                        *source = Some(FunctionRows::Json(Box::new(cursor), charge));
-                    } else {
-                        let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
-                        *source = Some(FunctionRows::Set(rows, charge));
-                    }
+                    let rows = FunctionRows::open(functions, *ordinality, params, eval, &mut charge)?;
+                    *source = Some((rows, charge));
                 }
-                let rows = source.as_mut().unwrap();
+                let (rows, _charge) = source.as_mut().unwrap();
                 Scan(|| {
                     check()?;
-                    Ok(match rows {
-                        FunctionRows::Set(rows, _charge) => rows.next().transpose()?,
-                        FunctionRows::Json(cursor, _charge) => cursor.next_row(params, eval)?,
-                    })
+                    Ok(rows.next_row(params, eval)?)
                 })
                 .next_batch(max)
             }

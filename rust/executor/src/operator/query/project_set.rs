@@ -16,7 +16,7 @@ use physical_expr::{Error, EvalContext, PhysicalExpr};
 use std::sync::Arc;
 use values::ScalarValue;
 
-use physical_expr::SetRows;
+use physical_expr::SetCursor;
 
 /// Each input row owns one cursor per set-valued target. A short set supplies
 /// NULL until the longest one ends. An empty group produces no output rows.
@@ -25,14 +25,9 @@ pub(super) struct Expansion {
     sets: Vec<SetTarget>,
 }
 
-enum Rows {
-    Set(SetRows),
-    Json(Box<physical_expr::JsonRows>),
-}
-
 struct SetTarget {
     slot: usize,
-    rows: Rows,
+    rows: SetCursor,
     fields: Option<Vec<sql_types::SqlType>>,
 }
 
@@ -46,10 +41,7 @@ impl Expansion {
         let mut sets = Vec::new();
         for (slot, expr) in targets.iter().enumerate() {
             if expr.returns_set() {
-                let rows = match expr.stream_json_rows(&input, params, eval, &mut |_| true)? {
-                    Some(stream) => Rows::Json(Box::new(stream)),
-                    None => Rows::Set(expr.evaluate_set_with_values(&input, params, eval)?),
-                };
+                let rows = expr.open_set(&input, params, eval, &mut |_| true)?;
                 // A function scan exposes each column separately. In a
                 // target list each row occupies a single composite slot.
                 let ty = expr.result_type().base_type();
@@ -80,11 +72,7 @@ impl Expansion {
         let mut row = vec![ScalarValue::NULL; targets.len()];
         let mut produced = false;
         for SetTarget { slot, rows, fields } in &mut self.sets {
-            let next = match rows {
-                Rows::Set(rows) => rows.next().transpose()?,
-                Rows::Json(rows) => rows.next_row(params, eval)?,
-            };
-            if let Some(mut item) = next {
+            if let Some(mut item) = rows.next_row(params, eval)? {
                 row[*slot] = if let Some(fields) = fields {
                     if fields.len() != item.len() { return Err(Error::InvalidRow); }
                     physical_expr::record::construct(item, fields)?

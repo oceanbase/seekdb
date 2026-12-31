@@ -519,25 +519,20 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<SetRows, Error> {
-        self.evaluate_set_reserved(parameters, context, &mut |_| true)
+        self.set_rows(context.outer.unwrap_or_default(), parameters, context, &mut |_| true)
     }
 
-    pub fn evaluate_set_reserved(
-        &self,
-        parameters: &[ScalarValue],
-        context: EvalContext<'_>,
-        reserve: &mut dyn FnMut(usize) -> bool,
-    ) -> Result<SetRows, Error> {
-        self.set_rows(context.outer.unwrap_or_default(), parameters, context, reserve)
-    }
-
-    pub fn evaluate_set_with_values(
+    pub fn open_set(
         &self,
         inputs: &[ScalarValue],
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<SetRows, Error> {
-        self.set_rows(inputs, parameters, context, &mut |_| true)
+        reserve: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<SetCursor, Error> {
+        if let Some(rows) = self.stream_json_rows(inputs, parameters, context, reserve)? {
+            return Ok(SetCursor(Some(CursorRows::Json(Box::new(rows)))));
+        }
+        Ok(SetCursor::from_rows(self.set_rows(inputs, parameters, context, reserve)?))
     }
 
     fn set_rows(
@@ -547,8 +542,8 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
-        // Lateral scans share the existing owned iterator interface. Finish
-        // this outer row while its statement context is still available.
+        // Some column policies require checking all rows before exposing
+        // any result. Owned iterator callers also finish within this context.
         if let Some(mut cursor) = self.open_json_table(parameters, context)? {
             let mut rows = Vec::new();
             while let Some(row) = cursor.next_row(parameters, context)? {
@@ -1300,3 +1295,38 @@ pub fn matches_filter(
 
 /// Rows are evaluated on demand; the next value can fail after startup.
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>> + Send>;
+
+/// A set-valued expression can borrow statement services again on each
+/// pull. Exhaustion is permanent, including when a sibling keeps producing.
+pub struct SetCursor(Option<CursorRows>);
+
+enum CursorRows {
+    Rows(SetRows),
+    Json(Box<crate::sql_json::JsonRows>),
+}
+
+impl SetCursor {
+    pub fn from_rows(rows: SetRows) -> Self {
+        Self(Some(CursorRows::Rows(rows)))
+    }
+
+    pub fn needs_outer(&self) -> bool {
+        matches!(&self.0, Some(CursorRows::Json(rows)) if rows.needs_outer())
+    }
+
+    pub fn next_row(
+        &mut self,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+    ) -> Result<Option<Vec<ScalarValue>>, Error> {
+        let row = match &mut self.0 {
+            Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
+            Some(CursorRows::Json(rows)) => rows.next_row(parameters, context)?,
+            None => return Ok(None),
+        };
+        if row.is_none() {
+            self.0 = None;
+        }
+        Ok(row)
+    }
+}

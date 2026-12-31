@@ -295,7 +295,7 @@ pub(super) fn scalar<'a>(
 }
 
 mod table;
-pub struct JsonRows(Source);
+pub(super) struct JsonRows(Source);
 
 enum Source {
     Table(table::JsonTableRows),
@@ -303,6 +303,11 @@ enum Source {
 }
 
 impl JsonRows {
+    pub(super) fn needs_outer(&self) -> bool {
+        // Column paths and defaults can still refer to outer bindings.
+        matches!(self.0, Source::Table(_))
+    }
+
     pub fn next_row(
         &mut self,
         params: &[ScalarValue],
@@ -316,7 +321,7 @@ impl JsonRows {
 }
 
 impl PhysicalExpr {
-    pub fn stream_json_rows(
+    pub(super) fn stream_json_rows(
         &self,
         inputs: &[ScalarValue],
         params: &[ScalarValue],

@@ -902,39 +902,17 @@ impl<'m, S> Prepared<'m, S> {
                 // Bound slots start with the enclosing query, then preceding
                 // local FROM entries. Only correlated scans need both.
                 let left = if let Some(parent) = eval.outer {
-                    std::borrow::Cow::Owned([parent, left].concat())
+                    Cow::Owned([parent, left].concat())
                 } else {
-                    std::borrow::Cow::Borrowed(left)
+                    Cow::Borrowed(left)
                 };
                 let mut reserved = memory.reserve();
-                // A correlated scan belongs to this probe. Keep its input
-                // slots alive across pulls, without caching the expanded rows.
-                if let ([member], false, [None]) = (functions, *ordinality, saved.as_slice()) {
-                    let context = EvalContext { outer: Some(&left), ..eval };
-                    if let Some(mut stream) = member.expression.stream_json_rows(
-                        &left, parameters, context, &mut |bytes| reserved.grow(bytes).is_ok(),
-                    )? {
-                        let slots = left.into_owned();
-                        reserved.grow(size_of_val(slots.as_slice()))
-                            .map_err(|_| physical_expr::Error::SpillMemory)?;
-                        let rows = std::iter::from_fn(move || {
-                            let context = EvalContext { outer: Some(&slots), ..eval };
-                            stream.next_row(parameters, context).transpose()
-                        });
-                        return Ok(Rows::Generated(layout, Box::new(rows), reserved));
-                    }
-                }
-                let eval = EvalContext {
-                    outer: Some(&left),
-                    ..eval
-                };
-                let rows = super::open_function_rows(functions, *ordinality, |i, function| {
+                let context = EvalContext { outer: Some(&left), ..eval };
+                let mut rows = FunctionRows::with_members(functions, *ordinality, |i, function| {
                     let open = |charge: &mut Reservation| {
-                        function
-                            .expression
-                            .evaluate_set_reserved(parameters, eval, &mut |bytes| {
-                                charge.grow(bytes).is_ok()
-                            })
+                        function.expression.open_set(&left, parameters, context, &mut |bytes| {
+                            charge.grow(bytes).is_ok()
+                        })
                     };
                     let Some(cache) = &saved[i] else {
                         return open(&mut reserved);
@@ -943,8 +921,8 @@ impl<'m, S> Prepared<'m, S> {
                         let mut retained = memory.reserve();
                         let mut values = Vec::new();
                         let mut working = memory.reserve();
-                        for row in open(&mut working)? {
-                            let row = row?;
+                        let mut cursor = open(&mut working)?;
+                        while let Some(row) = cursor.next_row(parameters, context)? {
                             retained
                                 .reserve_slot(&mut values)
                                 .map_err(|_| physical_expr::Error::SpillMemory)?;
@@ -958,9 +936,15 @@ impl<'m, S> Prepared<'m, S> {
                             .map_err(|_| physical_expr::Error::InvalidRow)?;
                     }
                     let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
-                    Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+                    let cached = (0..rows.len()).map(move |i| Ok(rows[i].clone()));
+                    Ok(physical_expr::SetCursor::from_rows(Box::new(cached)))
                 })?;
-                Ok(Rows::Generated(layout, rows, reserved))
+                let slots = rows.retain_inputs(left, &mut reserved)?;
+                let generated = std::iter::from_fn(move || {
+                    let context = EvalContext { outer: slots.as_deref(), ..eval };
+                    rows.next_row(parameters, context).transpose()
+                });
+                Ok(Rows::Generated(layout, Box::new(generated), reserved))
             }
             Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {
                 Ok(Rows::Saved(layout, values.iter()))
