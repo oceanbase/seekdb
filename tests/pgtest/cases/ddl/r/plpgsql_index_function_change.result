@@ -1,0 +1,77 @@
+QUERY PLAN
+Index Scan using ledger_bucket on ledger
+  Index Cond: (bucket(n) = 3)
+n
+3
+13
+n
+3
+8
+13
+18
+n
+3
+8
+13
+18
+23
+n
+3
+13
+23
+n
+3
+8
+13
+18
+23
+n
+3
+13
+23
+n
+3
+8
+13
+18
+23
+28
+n
+3
+13
+23
+provolatile	prosecdef	proconfig
+i	f	NULL
+n
+3
+13
+23
+minus_one
+1
+minus_one
+0
+no_key
+1
+minus_one
+1
+pg_get_indexdef
+CREATE INDEX ledger_bucket ON public.ledger USING btree (slot(n))
+n
+3
+13
+23
+33
+Warnings:
+NOTICE	00000	drop cascades to index ledger_bucket
+indexes
+0
+ident
+5
+n
+6
+n
+4
+n
+4
+n
+1

@@ -1,0 +1,10 @@
+digits	digits
+-007.	101.
+pg_get_indexdef
+CREATE INDEX argument_key ON public.ledger USING btree (digits((length(s) + n), 2))
+created
+argument_key
+digits_key
+epoch_key
+n
+2

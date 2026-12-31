@@ -1,0 +1,44 @@
+--disable_query_log
+-- Recovered index entries still match the keys that the function computes.
+CREATE TABLE ledger(id int PRIMARY KEY, n int);
+INSERT INTO ledger SELECT g, g FROM generate_series(1, 2000) g;
+--delimiter //
+CREATE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 100; END $$//
+--delimiter ;
+CREATE INDEX ledger_bucket ON ledger (bucket(n));
+INSERT INTO ledger VALUES (2001, 7), (2002, NULL);
+UPDATE ledger SET n = 7 WHERE id = 8;
+DELETE FROM ledger WHERE id = 107;
+BEGIN;
+INSERT INTO ledger VALUES (3000, 7);
+--kill
+--start
+SET enable_seqscan = off;
+EXPLAIN SELECT id FROM ledger WHERE bucket(n) = 7;
+SELECT count(*), sum(id) FROM ledger WHERE bucket(n) = 7;
+SELECT id FROM ledger WHERE bucket(n) = -1;
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SELECT count(*), sum(id) FROM ledger WHERE bucket(n) = 7;
+SELECT id FROM ledger WHERE bucket(n) = -1;
+RESET enable_indexscan;
+
+-- Writes after recovery find the entries of the previous process.
+UPDATE ledger SET n = 1 WHERE id = 7;
+DELETE FROM ledger WHERE id = 2002;
+INSERT INTO ledger VALUES (4000, 207);
+--delimiter //
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 50; END $$//
+--delimiter ;
+--kill
+--start
+SET enable_seqscan = off;
+SELECT count(*), sum(id) FROM ledger WHERE bucket(n) = 7;
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SELECT count(*), sum(id) FROM ledger WHERE bucket(n) = 7;
+RESET enable_indexscan;
+DROP TABLE ledger;
+DROP FUNCTION bucket(int);

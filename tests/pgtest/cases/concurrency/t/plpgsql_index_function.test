@@ -1,0 +1,93 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE ledger(n int);
+INSERT INTO ledger SELECT g FROM generate_series(1, 20) g;
+--delimiter //
+CREATE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n % 10; END $$//
+
+-- A replacement that waits for an index build must also rebuild that index.
+BEGIN//
+CREATE INDEX ledger_bucket ON ledger (bucket(n))//
+--switch waiter
+--send
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n % 5; END $$//
+--delimiter ;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SET enable_seqscan = off;
+EXPLAIN SELECT n FROM ledger WHERE bucket(n) = 3;
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+
+-- A replacement waits for a writer and includes the rows of that writer.
+--switch default
+BEGIN;
+INSERT INTO ledger VALUES (23);
+--switch waiter
+--delimiter //
+--send
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n % 10; END $$//
+--delimiter ;
+--source include/wait_for_ddl_lock.inc
+INSERT INTO ledger VALUES (33);
+COMMIT;
+--switch waiter
+--reap
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+
+-- A writer that waits for a replacement computes the key with the new body.
+--switch default
+BEGIN;
+--delimiter //
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n % 5; END $$//
+--delimiter ;
+--switch waiter
+PREPARE add_row(int) AS INSERT INTO ledger VALUES ($1);
+--send
+EXECUTE add_row(48);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+
+-- Two writers of the same key meet in the unique index.
+--switch default
+CREATE UNIQUE INDEX ledger_unique ON ledger (bucket(n), n);
+BEGIN;
+INSERT INTO ledger VALUES (100);
+--switch waiter
+--send
+INSERT INTO ledger VALUES (100);
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+DROP INDEX ledger_unique, ledger_bucket;
+
+-- A concurrent build does not miss a row that is written during its wait.
+BEGIN;
+UPDATE ledger SET n = 53 WHERE n = 1;
+--switch waiter
+--send
+CREATE INDEX CONCURRENTLY ledger_bucket ON ledger (bucket(n));
+--source include/wait_for_ddl_lock.inc
+--switch observer
+INSERT INTO ledger VALUES (63);
+--switch default
+COMMIT;
+--switch waiter
+--reap
+EXPLAIN SELECT n FROM ledger WHERE bucket(n) = 3;
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+--switch default
+--disconnect waiter
+--disconnect observer
+DROP TABLE ledger;
+DROP FUNCTION bucket(int);
