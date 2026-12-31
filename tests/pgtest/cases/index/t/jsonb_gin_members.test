@@ -1,0 +1,26 @@
+--disable_query_log
+-- Equal scalar values in different members, wildcard paths and a change of member within a transaction.
+CREATE TABLE field_docs(id int PRIMARY KEY, doc jsonb);
+INSERT INTO field_docs VALUES
+ (1,'{"x":7,"y":0}'),(2,'{"x":0,"y":7}'),(3,'{"x":[[7,7]],"y":7}'),
+ (4,'{"a":{"x":7}}'),(5,'{"x":[{"b":7}]}'),(6,'[{"x":7}]'),(7,'[7]'),
+ (8,'7'),(9,'{"x":null,"y":true}'),(10,'{"y":null,"x":true}'),(11,'{"x":"7","y":7}'),
+ (12,'{"x":7.000,"y":[0,7]}'),(13,'{"x":70}'),(14,'{"x":7,"x":8}');
+CREATE INDEX ix_field ON field_docs USING gin(doc jsonb_ops);
+SET enable_seqscan=off;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.* == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.** == 7' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.**.x ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.x.** ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @? '$.x[*][*] ? (@ == 7)' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @@ '$.x == null || $.y == true' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '{"x":[[7]]}' ORDER BY id;
+SELECT id FROM field_docs WHERE doc @> '7' ORDER BY id;
+BEGIN;
+UPDATE field_docs SET doc='{"x":7,"y":0}' WHERE id=2;
+UPDATE field_docs SET doc='{"x":0,"y":7}' WHERE id=1;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+ROLLBACK;
+SELECT id FROM field_docs WHERE doc @@ '$.x == 7' ORDER BY id;
+DROP TABLE field_docs;

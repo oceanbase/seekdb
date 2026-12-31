@@ -52,16 +52,34 @@ fn field(path: u32, name: &str) -> u32 {
     hash(hash(path, name.as_bytes()), &[0])
 }
 
-fn token(tag: u8, text: &str) -> Key {
+fn token_bytes(tag: u8, text: &str, suffix: &[u8]) -> Vec<u8> {
+    let len = if text.len() > 125 { 4 } else { text.len() };
+    let mut bytes = Vec::with_capacity(1 + len + suffix.len());
     if text.len() > 125 {
-        let mut bytes = vec![tag | HASHED];
+        bytes.push(tag | HASHED);
         bytes.extend_from_slice(&hash(ROOT, text.as_bytes()).to_be_bytes());
-        return Key::Token(bytes);
+    } else {
+        bytes.push(tag);
+        bytes.extend_from_slice(text.as_bytes());
     }
-    let mut bytes = Vec::with_capacity(1 + text.len());
-    bytes.push(tag);
-    bytes.extend_from_slice(text.as_bytes());
-    Key::Token(bytes)
+    bytes.extend_from_slice(suffix);
+    bytes
+}
+
+fn token(tag: u8, text: &str) -> Key {
+    Key::Token(token_bytes(tag, text, &[]))
+}
+
+// The low 16 bits are only a hint. A collision always goes through heap
+// recheck. The delimiter keeps the range for 7 separate from 70.
+fn member_token(value: &str, member: u16) -> Vec<u8> {
+    let (tag, text) = match value.as_bytes().first() {
+        Some(b'n') => (NULL, ""),
+        Some(b't' | b'f') => (BOOL, value),
+        _ => (NUMBER, value),
+    };
+    let [hi, lo] = member.to_be_bytes();
+    token_bytes(tag, text, &[0, hi, lo])
 }
 
 impl Class {
@@ -70,12 +88,11 @@ impl Class {
         if self == Self::Path {
             return Ok(Key::Hash(hash(path, value.as_bytes()) as i32));
         }
-        Ok(match value.as_bytes().first() {
-            Some(b'"') => token(if element { KEY } else { STRING }, &unquote(value)?),
-            Some(b'n') => token(NULL, ""),
-            Some(b't' | b'f') => token(BOOL, value),
-            _ => token(NUMBER, value),
-        })
+        // Array strings share the key namespace for existence queries.
+        if value.starts_with('"') {
+            return Ok(token(if element { KEY } else { STRING }, &unquote(value)?));
+        }
+        Ok(Key::Token(member_token(value, path as u16)))
     }
 
     pub fn entries(self, data: &[u8]) -> Result<Vec<Key>, Error> {
@@ -98,7 +115,10 @@ impl Class {
             if !array {
                 let name = container.key(index)?;
                 match self {
-                    Self::Ops => keys.push(token(KEY, name)),
+                    Self::Ops => {
+                        keys.push(token(KEY, name));
+                        prefix = field(ROOT, name);
+                    }
                     Self::Path => prefix = field(prefix, name),
                 }
             }
@@ -118,6 +138,8 @@ impl Class {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Query {
     Term(Key),
+    // A wildcard can bind any member, including the root array.
+    Range(Vec<u8>, Vec<u8>),
     All(Vec<Self>),
     Any(Vec<Self>),
 }
@@ -172,7 +194,12 @@ impl Class {
 
     // An unknown conjunct can be left for recheck. An unknown disjunct could
     // match a row with no posting at all, so the whole disjunction is unsafe.
-    fn predicate<'a>(self, expr: Expr<'a>, prefix: &[&'a str], depth: usize) -> Option<Query> {
+    fn predicate<'a>(
+        self,
+        expr: Expr<'a>,
+        prefix: &[Option<&'a str>],
+        depth: usize,
+    ) -> Option<Query> {
         if depth >= 96 {
             return None;
         }
@@ -197,7 +224,7 @@ impl Class {
     fn chain<'a>(
         self,
         expr: Expr<'a>,
-        prefix: &[&'a str],
+        prefix: &[Option<&'a str>],
         literal: Option<&str>,
         depth: usize,
     ) -> Option<Query> {
@@ -216,9 +243,9 @@ impl Class {
                 break;
             };
             match step {
-                Access::Field(name) => names.push(name),
+                Access::Field(name) => names.push(Some(name)),
                 Access::Elements | Access::Index(_) => {}
-                Access::Fields | Access::Descend(..) if self == Self::Ops => {}
+                Access::Fields | Access::Descend(..) if self == Self::Ops => names.push(None),
                 Access::Filter(test) => terms.extend(self.predicate(test, &names, depth + 1)),
                 // A method can synthesize a new value. Only earlier filters
                 // still constrain the original document.
@@ -227,23 +254,42 @@ impl Class {
             steps = Some(tail);
         }
         if let Some(raw) = literal {
-            let mut path = ROOT;
-            for name in names {
-                match self {
-                    Self::Ops => terms.push(Query::Term(token(KEY, name))),
-                    Self::Path => path = field(path, name),
+            if self == Self::Path {
+                let mut path = ROOT;
+                for name in names {
+                    path = field(path, name?);
                 }
+                terms.push(Query::Term(self.scalar(path, raw, false).ok()?));
+                return Query::group(terms, true);
             }
-            let value = Query::Term(self.scalar(path, raw, false).ok()?);
-            if self == Self::Ops && raw.starts_with('"') {
+            if raw.starts_with('"') {
                 // Lax unwrapping can reach either a field or an array element.
                 terms.push(Query::Any(vec![
-                    value,
-                    Query::Term(self.scalar(path, raw, true).ok()?),
+                    Query::Term(self.scalar(ROOT, raw, false).ok()?),
+                    Query::Term(self.scalar(ROOT, raw, true).ok()?),
                 ]));
             } else {
-                terms.push(value);
+                // Only the nearest enclosing field participates. Array steps
+                // preserve that field. A wildcard loses it until the next
+                // explicit field, including inside a nested filter on @.
+                let value = normalized(raw);
+                let term = match names.pop() {
+                    Some(None) => {
+                        Query::Range(member_token(value, 0), member_token(value, u16::MAX))
+                    }
+                    name => {
+                        let member = name.flatten().map_or(ROOT, |name| field(ROOT, name));
+                        Query::Term(Key::Token(member_token(value, member as u16)))
+                    }
+                };
+                terms.push(term);
             }
+            terms.extend(
+                names
+                    .into_iter()
+                    .flatten()
+                    .map(|name| Query::Term(token(KEY, name))),
+            );
         }
         Query::group(terms, true)
     }

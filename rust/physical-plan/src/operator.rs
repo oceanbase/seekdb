@@ -53,10 +53,11 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
-/// Boolean combinations of exact point probes on one inverted index.
+/// Boolean combinations of terms and inclusive term ranges on one inverted index.
 #[derive(Clone)]
 pub enum PostingQuery {
     Term(values::ScalarValue),
+    Range(values::ScalarValue, values::ScalarValue),
     All(Vec<Self>),
     Any(Vec<Self>),
 }

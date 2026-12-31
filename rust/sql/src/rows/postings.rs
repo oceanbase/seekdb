@@ -107,6 +107,16 @@ impl<R: storage_row::RowRead> Scan<'_, R> {
                 let mut rows = self.entries(value)?;
                 self.collect(&mut rows, output, u64::MAX)?;
             }
+            PostingQuery::Range(lo, hi) => {
+                (self.check)()?;
+                let mut rows = row_store::tuple_range(
+                    self.read,
+                    self.target,
+                    Some(std::slice::from_ref(lo)),
+                    Some(std::slice::from_ref(hi)),
+                )?;
+                self.collect(&mut rows, output, u64::MAX)?;
+            }
             PostingQuery::Any(items) => {
                 for item in items {
                     self.add(item, output)?;

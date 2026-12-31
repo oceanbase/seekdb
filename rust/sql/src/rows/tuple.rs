@@ -1291,6 +1291,9 @@ impl PathProbe<'_> {
             match query {
                 Query::Term(Key::Token(bytes)) => PostingQuery::Term(ScalarValue::binary(bytes.into())),
                 Query::Term(Key::Hash(hash)) => PostingQuery::Term(ScalarValue::integer(hash)),
+                Query::Range(lo, hi) => PostingQuery::Range(
+                    ScalarValue::binary(lo.into()), ScalarValue::binary(hi.into()),
+                ),
                 Query::All(items) => PostingQuery::All(items.into_iter().map(lower).collect()),
                 Query::Any(items) => PostingQuery::Any(items.into_iter().map(lower).collect()),
             }
