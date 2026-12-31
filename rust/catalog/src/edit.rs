@@ -72,7 +72,7 @@ mod base_type;
 mod operator;
 pub use operator::OperatorOptions;
 pub use opclass::{FamilyChange, OperatorClassDefinition};
-pub use routine::{FunctionChange, FunctionDefinition};
+pub use routine::{FunctionChange, FunctionDefinition, RoutineIndexes};
 pub use composite::{RecordChange, RecordIndexes};
 mod create;
 mod options;

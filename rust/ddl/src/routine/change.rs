@@ -112,7 +112,7 @@ pub(super) fn existing_oid(
 }
 
 pub(super) fn apply(
-    compiler: &impl Compiler,
+    compiler: &(impl Compiler + crate::host::Execution),
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     oid: Oid,
@@ -135,32 +135,32 @@ pub(super) fn apply(
                     let (name, value) = compiler.setting(action)?;
                     FunctionChange::Setting { name, value }
                 };
-                ddl.alter_function(oid, change)?;
+                ddl.alter_function(compiler, oid, change)?;
             }
             FunctionAlter::Rename(name) => {
-                ddl.alter_function(oid, FunctionChange::RenameFunction(std::str::from_utf8(name)?))?
+                ddl.alter_function(compiler, oid, FunctionChange::RenameFunction(std::str::from_utf8(name)?))?
             }
             FunctionAlter::SetSchema(schema) => ddl.transfer(
                 catalog::SchemaObject::Procedure(oid),
                 std::str::from_utf8(schema)?,
             )?,
             FunctionAlter::Cost(value) => {
-                ddl.alter_function(oid, FunctionChange::Cost(function_cost(value)?))?
+                ddl.alter_function(compiler, oid, FunctionChange::Cost(function_cost(value)?))?
             }
             FunctionAlter::Leakproof(leakproof) => {
-                ddl.alter_function(oid, FunctionChange::Leakproof(leakproof))?
+                ddl.alter_function(compiler, oid, FunctionChange::Leakproof(leakproof))?
             }
             FunctionAlter::Volatility(value) => {
-                ddl.alter_function(oid, FunctionChange::Volatility(function_volatility(&value)))?
+                ddl.alter_function(compiler, oid, FunctionChange::Volatility(function_volatility(&value)))?
             }
             FunctionAlter::Strict(strict) => {
-                ddl.alter_function(oid, FunctionChange::Strict(strict))?
+                ddl.alter_function(compiler, oid, FunctionChange::Strict(strict))?
             }
             FunctionAlter::Owner(name) => {
-                ddl.alter_function(oid, FunctionChange::Owner(std::str::from_utf8(name)?))?
+                ddl.alter_function(compiler, oid, FunctionChange::Owner(std::str::from_utf8(name)?))?
             }
             FunctionAlter::Security(definer) => {
-                ddl.alter_function(oid, FunctionChange::Security(definer))?
+                ddl.alter_function(compiler, oid, FunctionChange::Security(definer))?
             }
         }
         return Ok(match syntax.target {

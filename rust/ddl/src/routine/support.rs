@@ -46,7 +46,7 @@ pub fn execute(
             ),
             _ => unreachable!(),
         };
-        ddl.alter_function(oid, change)?;
+        ddl.describe_function(oid, change)?;
         return Ok(tag);
     }
     if let SupportCommand::Aggregate(options, names) = &syntax.command {

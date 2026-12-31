@@ -59,6 +59,15 @@ pub struct FunctionDefinition {
     pub body: query::FunctionBody,
 }
 
+/// Indexes whose keys come from a routine that was replaced or altered.
+#[derive(Default)]
+pub struct RoutineIndexes {
+    /// Set when these indexes call the routine through a session. The caller
+    /// must check that the new definition can still compute a stored key.
+    pub check: Option<Oid>,
+    pub rebuild: RecordIndexes,
+}
+
 impl CatalogEdit<'_> {
     pub(super) fn require_language(&self, oid: Oid) -> Result<(), Error> {
         use sql_types::postgres::acl::Privileges;
@@ -72,7 +81,7 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition, extension: Option<Oid>) -> Result<RecordIndexes, Error> {
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition, extension: Option<Oid>) -> Result<RoutineIndexes, Error> {
         let (oid, indexes) = self.insert_function(name, def)?;
         if let Some(extension) = extension {
             self.writer().record_dependency(
@@ -84,7 +93,7 @@ impl CatalogEdit<'_> {
         Ok(indexes)
     }
 
-    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RecordIndexes), Error> {
+    pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RoutineIndexes), Error> {
         if def.leakproof && !self.superuser()? {
             return Err(Error::LeakproofRequiresSuperuser);
         }
@@ -193,8 +202,8 @@ impl CatalogEdit<'_> {
             query::codec::RoutineBody { assertions: def.assertions, cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
-        let immutable_defaults = def.defaults.iter()
-            .all(|value| !value.exceeds_volatility(Volatility::Immutable));
+        let indexable_defaults = def.defaults.iter()
+            .all(|value| !value.exceeds_volatility(Volatility::Immutable) && !value.requires_session_routine());
         let pronargdefaults = def.defaults.len().try_into()?;
         let proargdefaults = if def.defaults.is_empty() {
             None
@@ -254,6 +263,7 @@ impl CatalogEdit<'_> {
             _body: body,
         };
         let mut indexes = RecordIndexes::default();
+        let mut check = None;
         if let Some(old) = previous {
             if old.proargnames.is_some() && old.proargnames != row.proargnames {
                 let names = row.argument_names()?;
@@ -264,10 +274,19 @@ impl CatalogEdit<'_> {
                     }
                 }
             }
-            // A stored expression must still be evaluable without a session
-            // after replacing its function under the same OID.
+            // Keys computed by the old body would make new rows unreachable.
+            // Rebuild them with the definition that writes will use.
+            if (old.prolang == Proc::PLPGSQL || row.prolang == Proc::PLPGSQL)
+                && (&old.prosrc, &old._body, old.proisstrict, old.provolatile, old.prosecdef, &old.proconfig)
+                    != (&row.prosrc, &row._body, row.proisstrict, row.provolatile, row.prosecdef, &row.proconfig)
+            {
+                indexes = self.routine_indexes(oid)?;
+            }
+            // Other stored expressions must still be evaluable without a
+            // session after replacing their function under the same OID.
             if needs_session {
                 self.check_session_dependencies(oid, row.prolang)?;
+                check = (!indexes.is_empty()).then_some(oid);
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views
@@ -288,11 +307,11 @@ impl CatalogEdit<'_> {
                         return Err(Error::DependentObjects);
                     }
                 }
-                if !indexes.is_empty() && (!immutable_defaults || def.volatility != Volatility::Immutable) {
+                if !indexes.is_empty() && (!indexable_defaults || def.volatility != Volatility::Immutable) {
                     return Err(Error::DependentObjects);
                 }
-                indexes.lock_owners(self)?;
             }
+            indexes.lock_owners(self)?;
             row.proowner = old.proowner;
             row.proacl.clone_from(&old.proacl);
             w.change(Some(&old), Some(&row))?;
@@ -316,7 +335,29 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
-        Ok((oid, indexes))
+        Ok((oid, RoutineIndexes { check, rebuild: indexes }))
+    }
+
+    // A parameter default or a SQL function body can call the routine for an
+    // index that does not depend on it directly.
+    fn routine_indexes(&self, oid: Oid) -> Result<RecordIndexes, Error> {
+        let read = self.writer().read;
+        let mut indexes = RecordIndexes::default();
+        let mut pending = vec![oid];
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(routine) = pending.pop() {
+            if !visited.insert(routine) {
+                continue;
+            }
+            for dep in read.incoming(ObjectAddress::procedure(routine))? {
+                if dep.classid == Proc::DEF.oid {
+                    pending.push(dep.objid);
+                } else {
+                    indexes.include_index(read, &dep, None)?;
+                }
+            }
+        }
+        Ok(indexes)
     }
 
     fn check_default_dependencies(
@@ -380,6 +421,10 @@ impl CatalogEdit<'_> {
             {
                 continue;
             }
+            // Index maintenance supplies a session to procedural functions.
+            if language == Proc::PLPGSQL && RecordIndexes::default().include_index(w.read, &dep, None)? {
+                continue;
+            }
             if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
                 .contains(&dep.classid)
             {
@@ -389,7 +434,7 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
+    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<RoutineIndexes, Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
@@ -399,13 +444,15 @@ impl CatalogEdit<'_> {
         let mut next = old.clone();
         match change {
             FunctionChange::CommentFunction(text) => {
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(RoutineIndexes::default());
             }
             FunctionChange::CommentAggregate(text) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
                     return Err(Error::WrongObjectType);
                 }
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(RoutineIndexes::default());
             }
             FunctionChange::RenameFunction(name) => {
                 check_name(name)?;
@@ -433,7 +480,7 @@ impl CatalogEdit<'_> {
             }
             FunctionChange::Owner(name) => {
                 let owner = w.read.role_id(name)?;
-                if owner == old.proowner { return Ok(()); }
+                if owner == old.proowner { return Ok(RoutineIndexes::default()); }
                 if !w.read.role_privilege(self.actor, owner, "SET")? {
                     return Err(Error::CannotSetRole(name.into()));
                 }
@@ -477,13 +524,13 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
-                if old.provolatile == volatility { return Ok(()); }
+                if old.provolatile == volatility { return Ok(RoutineIndexes::default()); }
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
-                if old.proisstrict == i64::from(strict) { return Ok(()); }
+                if old.proisstrict == i64::from(strict) { return Ok(RoutineIndexes::default()); }
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -520,12 +567,32 @@ impl CatalogEdit<'_> {
                 {
                     return Err(Error::WrongObjectType);
                 }
-                if old.prosecdef == i64::from(definer) { return Ok(()); }
+                if old.prosecdef == i64::from(definer) { return Ok(RoutineIndexes::default()); }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }
         }
-        self.invalidate_function_users(oid)
+        self.invalidate_function_users(oid)?;
+        let mut result = RoutineIndexes::default();
+        if old.prolang == Proc::PLPGSQL && old.prokind == sql_types::postgres::routines::ProcedureKind::Function
+            && old.prorettype != Oid::TRIGGER
+        {
+            let indexes = self.routine_indexes(oid)?;
+            // These attributes decide whether an index can use the function.
+            if (old.provolatile, old.proisstrict, old.prosecdef, &old.proconfig)
+                != (next.provolatile, next.proisstrict, next.prosecdef, &next.proconfig)
+                && !indexes.is_empty()
+                && matches!(self.resolver().load_function(old.clone())?.body, query::FunctionBody::Block { .. })
+            {
+                result.check = Some(oid);
+            }
+            // A strict function returns NULL without running its body.
+            if old.proisstrict != next.proisstrict {
+                indexes.lock_owners(self)?;
+                result.rebuild = indexes;
+            }
+        }
+        Ok(result)
     }
 
     fn invalidate_function_users(&self, oid: Oid) -> Result<(), Error> {

@@ -264,6 +264,19 @@ pub(crate) struct StoredKeys {
     pub refs: codec::References,
 }
 
+impl StoredKeys {
+    /// Index maintenance can only run a procedural function that is a whole key.
+    pub(crate) fn maintainable(&self) -> bool {
+        self.predicate.as_ref().is_none_or(|value| !value.requires_session_routine())
+            && self.parts.iter().all(|part| match part {
+                IndexPart::Expression(key, _) => {
+                    !key.value.requires_session_routine() || key.value.procedural_call().is_some()
+                }
+                IndexPart::Column(..) | IndexPart::Included(_) => true,
+            })
+    }
+}
+
 impl IndexEntry {
     /// Only search keys select an operator class. For types without a
     /// registered PG class keep an invalid OID, never another type's class.

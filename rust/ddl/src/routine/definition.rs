@@ -233,7 +233,7 @@ impl Definition<'_> {
             source,
             body: compiled,
         };
-        ddl.create_function(name, definition, extension)?;
+        ddl.create_function(compiler, name, definition, extension)?;
         if let Some(oid) = previous {
             compiler.invalidate(oid);
         }

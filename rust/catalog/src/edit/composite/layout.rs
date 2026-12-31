@@ -73,6 +73,11 @@ impl RecordIndexes {
         let mut leaves = Vec::new();
         for (oid, indexes) in self.0 {
             let owner = read.require::<Class>(oid)?;
+            for &id in &indexes {
+                if !read.index_parts(&read.require::<IndexEntry>(id)?)?.maintainable() {
+                    return Err(Error::UnsupportedConstraint);
+                }
+            }
             if owner.relkind == "p" {
                 // A partitioned index has no physical root. Keep its key
                 // types and operator classes in step with the leaf indexes.

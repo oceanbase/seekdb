@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Ddl, DropBehavior};
+use crate::{host::Execution, Ddl, DropBehavior};
 use catalog::{FunctionDefinition, Oid, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
@@ -64,15 +64,50 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub(crate) fn create_function(
         &self,
+        host: &impl Execution,
         name: TableName<'_>,
         def: FunctionDefinition,
         extension: Option<Oid>,
     ) -> error::Result<()> {
-        self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def, extension)?))
+        self.execute(|catalog| {
+            self.refresh_indexes(host, catalog.stage_function(name, def, extension)?, "CREATE OR REPLACE FUNCTION")
+        })
     }
 
-    pub(crate) fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.alter_function(oid, change)?))
+    /// Change attributes that no stored key depends on.
+    pub(crate) fn describe_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_function(oid, change).map(drop)?))
+    }
+
+    pub(crate) fn alter_function(
+        &self,
+        host: &impl Execution,
+        oid: Oid,
+        change: catalog::FunctionChange<'_>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| self.refresh_indexes(host, catalog.alter_function(oid, change)?, "ALTER FUNCTION"))
+    }
+
+    fn refresh_indexes(
+        &self,
+        host: &impl Execution,
+        indexes: catalog::RoutineIndexes,
+        operation: &'static str,
+    ) -> error::Result<()> {
+        if let Some(oid) = indexes.check {
+            host.check_index_routine(oid)?;
+        }
+        if indexes.rebuild.is_empty() {
+            return Ok(());
+        }
+        self.with_catalog(|catalog| {
+            for (edit, ids) in indexes.rebuild.stage(&catalog)? {
+                // A running statement still writes to the current index root.
+                self.check_inactive(edit.table().oid, edit.columns().name(), operation)?;
+                self.rebuild_secondary_indexes(&catalog, edit, &ids)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn drop_function(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
