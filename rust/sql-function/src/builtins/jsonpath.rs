@@ -238,7 +238,7 @@ struct Scope<'a, 'd> {
 
 struct Execution<'a> {
     context: FunctionContext<'a>,
-    root: Item<'a>,
+    root: Document<'a>,
     vars: Option<Document<'a>>,
     passing: &'a [(String, sql_json::Argument)],
     lax: bool,
@@ -302,7 +302,7 @@ impl<'a> Execution<'a> {
         }
         Ok(Self {
             context,
-            root: Item::from_node(Document::root(document).map_err(invalid)?)?,
+            root: Document::root(document).map_err(invalid)?,
             vars,
             passing,
             lax: path.lax,

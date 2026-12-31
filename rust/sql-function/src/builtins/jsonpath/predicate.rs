@@ -70,8 +70,9 @@ pub(super) fn validate(e: Node<'_>) -> Result<()> {
 }
 
 fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
+    let (left, right) = (a.kind(), b.kind());
     if op == "starts with" {
-        return if a.kind() == "string" && b.kind() == "string" {
+        return if left == "string" && right == "string" {
             Ok(Some(
                 decode(a.scalar()?)?.starts_with(&decode(b.scalar()?)?),
             ))
@@ -79,12 +80,12 @@ fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<O
             Ok(None)
         };
     }
-    let order = if a.kind() == "null" || b.kind() == "null" {
-        if a.kind() != b.kind() && !matches!(op, "==" | "!=") {
+    let order = if left == "null" || right == "null" {
+        if left != right && !matches!(op, "==" | "!=") {
             return Ok(Some(false));
         }
-        Some(a.kind().cmp(b.kind()))
-    } else if a.kind() != b.kind() || matches!(a.kind(), "object" | "array") {
+        Some(left.cmp(right))
+    } else if left != right || matches!(left, "object" | "array") {
         None
     } else {
         match (a.date, b.date) {
@@ -156,6 +157,18 @@ impl<'d> Execution<'d> {
                 })
             }
             Op::Binary(op, left, right) => {
+                // A literal is exactly one scalar. Keep it borrowed from
+                // the program instead of buffering a one-element sequence.
+                if let Op::Literal(raw) = right.read().map_err(invalid)? {
+                    let rhs = Item::new(raw);
+                    if let Op::Current = left.read().map_err(invalid)? {
+                        let current = scope.current.ok_or(Error::InvalidProgram)?;
+                        if !self.lax || current.kind() != "array" {
+                            return compare(self, op, current, &rhs);
+                        }
+                    }
+                    return self.any(left, scope, &mut |item| compare(self, op, item, &rhs));
+                }
                 let mut held = self.reserve(0)?;
                 let mut rhs = Vec::new();
                 let mut save = |v: Item<'d>| {

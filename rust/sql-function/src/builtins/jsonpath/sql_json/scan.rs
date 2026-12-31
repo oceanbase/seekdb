@@ -180,7 +180,7 @@ impl Scan {
             let Op::Chain(_, steps) = path.expr.read().map_err(invalid)? else {
                 return Err(Error::InvalidProgram);
             };
-            Some((Document::root(data).map_err(invalid)?, steps, true))
+            Some((exec.root, steps, true))
         };
         loop {
             exec.check()?;

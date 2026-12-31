@@ -85,7 +85,7 @@ impl<'d> Execution<'d> {
     ) -> Result<bool> {
         let _frame = self.enter()?;
         match expr.read().map_err(invalid)? {
-            Op::Root => emit(self.root.clone()),
+            Op::Root => emit(Item::from_node(self.root)?),
             Op::Current => emit(scope.current.ok_or(Error::InvalidProgram)?.clone()),
             Op::Literal(v) => emit(Item::new(v)),
             Op::Last => emit(Item::new(
