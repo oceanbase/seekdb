@@ -229,6 +229,7 @@ pub(super) struct Calls<'a> {
     pending: AttemptSettings,
     shared: Option<&'a AttemptSettings>,
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
+    output: Option<&'a sql_spi::RecordLayouts>,
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[catalog::Check]>>>,
@@ -257,6 +258,7 @@ impl<'a> Calls<'a> {
             pending: RefCell::default(),
             shared: None,
             checks: None,
+            output: None,
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
             view_filters: RefCell::default(),
@@ -291,6 +293,39 @@ impl<'a> Calls<'a> {
     pub(super) fn with_checks(mut self, checks: &'a RefCell<crate::rows::DeferredChecks>) -> Self {
         self.checks = Some(checks);
         self
+    }
+
+    /// The caller reads rows with these layouts even if a type changes
+    /// before the query has finished.
+    pub(super) fn with_output(mut self, layouts: &'a sql_spi::RecordLayouts) -> Self {
+        self.output = Some(layouts).filter(|layouts| !layouts.is_empty());
+        self
+    }
+
+    // The rest of the query builds rows with the layouts it started with,
+    // but a routine returns what its result type looks like now. The values
+    // do not tell the two apart, so reject the row instead of guessing.
+    fn check_result_layout(&self, result: &sql_types::SqlType) -> error::Result<()> {
+        let Some(output) = self.output.filter(|_| result.base_type().builtin().is_none()) else {
+            return Ok(());
+        };
+        let Some(tx) = self.access.owner else { return Ok(()) };
+        let snapshot = self.access.instance.engine().catalog_snapshot(tx)?;
+        let resolver = self.access.instance.catalog()?.resolver(&snapshot);
+        let returned = sql_spi::RecordLayouts::capture_with_domains(
+            [result],
+            |oid| Ok(resolver.composite_slots(oid)?),
+            |oid| Ok(resolver.domain_type(oid)?),
+        )?;
+        if !returned.conflicts(output) {
+            return Ok(());
+        }
+        let mut error = Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot fetch more function results after their row type was altered",
+        );
+        error.hint = Some("Close the cursor or leave the loop before altering the type.".into());
+        Err(error.into())
     }
 
     /// Deliver batches through the same execution path for SELECT and ANALYZE.
@@ -1626,10 +1661,11 @@ impl ExecutionServices for Calls<'_> {
             return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
         }
         let value = self.call(function, args)?;
-        if !value.is_null()
-            && result.is_composite()
-            && matches!(function, SessionFunction::Stored(_))
-        {
+        if value.is_null() || !matches!(function, SessionFunction::Stored(_)) {
+            return Ok(value);
+        }
+        self.check_result_layout(result).map_err(|e| self.service_failure(e))?;
+        if result.is_composite() {
             let resolver = self
                 .access
                 .resolver()
@@ -1648,6 +1684,9 @@ impl ExecutionServices for Calls<'_> {
             let rows = self
                 .invoke_routine_set(call, arguments, set, result)
                 .map_err(|e| self.service_failure(e))?;
+            if !rows.is_empty() {
+                self.check_result_layout(result).map_err(|e| self.service_failure(e))?;
+            }
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         if function == SessionFunction::UnnestArrays {

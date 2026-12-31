@@ -17,24 +17,31 @@ use super::{
     annotate, Datum, Diagnostic, Execution, Expression, IntoTarget, Oid, Resolver, Scope, SqlState,
     SqlType, Statement,
 };
+use crate::datum::layouts_of;
+use sql_spi::RecordLayouts;
 use sql_types::postgres::Array;
 use std::ops::ControlFlow;
 use values::ScalarValue;
 
 enum ArrayItems {
-    Slices(Oid, Box<dyn Iterator<Item = Array>>),
-    Elements(SqlType, std::vec::IntoIter<Option<String>>),
+    Slices(Oid, Box<dyn Iterator<Item = Array>>, RecordLayouts),
+    Elements(SqlType, std::vec::IntoIter<Option<String>>, RecordLayouts),
 }
 
 impl ArrayItems {
     fn next(&mut self, resolver: Resolver<'_>) -> Option<error::Result<Datum>> {
         match self {
-            Self::Slices(oid, slices) => slices
-                .next()
-                .map(|slice| Ok(Datum::Scalar(*oid, crate::text(slice.to_string())))),
-            Self::Elements(ty, values) => values.next().map(|text| match text {
+            Self::Slices(oid, slices, layouts) => slices.next().map(|slice| {
+                let slice = crate::text(slice.to_string());
+                Ok(if layouts.is_empty() {
+                    Datum::Scalar(*oid, slice)
+                } else {
+                    Datum::Container(*oid, slice, layouts.clone())
+                })
+            }),
+            Self::Elements(ty, values, layouts) => values.next().map(|text| match text {
                 None => Ok(Datum::Null),
-                Some(text) => Datum::decode(resolver, ty.clone(), text, 0),
+                Some(text) => Datum::decode_with(resolver, ty.clone(), text, 0, layouts),
             }),
         }
     }
@@ -82,7 +89,10 @@ impl Execution<'_> {
         } else {
             ty
         };
-        let value = array.scalar()?;
+        // The loop body can change the element type again. Bring the rows up
+        // to date once and remember the layout they have from here on.
+        let layouts = layouts_of(resolver, [&element], |oid| resolver.composite_slots(oid))?;
+        let value = array.return_value(resolver, ty)?;
         let bytes = value
             .as_bytes()
             .map_err(|_| sql_error::invalid_row())?
@@ -113,7 +123,7 @@ impl Execution<'_> {
             let slices = values
                 .into_slices(slice)
                 .ok_or_else(sql_error::invalid_row)?;
-            Ok(ArrayItems::Slices(ty, Box::new(slices)))
+            Ok(ArrayItems::Slices(ty, Box::new(slices), layouts))
         } else if array_target {
             Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
@@ -121,7 +131,7 @@ impl Execution<'_> {
             )
             .into())
         } else {
-            Ok(ArrayItems::Elements(element, values.elements.into_iter()))
+            Ok(ArrayItems::Elements(element, values.elements.into_iter(), layouts))
         }
     }
 

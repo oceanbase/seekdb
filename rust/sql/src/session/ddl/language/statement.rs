@@ -135,12 +135,14 @@ impl Plan for Prepared<'_, '_, '_> {
         self.with_access(|access| {
             let reentrant = matches!(mode, sql_spi::StreamMode::Reentrant);
             let host = self.host;
+            let output = crate::session::cursor::column_layouts(access.resolver()?, self.plan.columns())?;
             let spi = spi::Spi::new(
                 host.session,
                 access,
                 host.run,
                 host.pending.borrow().is_some(),
-            );
+            )
+            .with_output(&output);
             let limit = output_batch_size(&self.plan, access)?;
             spi.query(&self.plan, &self.args.values, |mut batches| {
                 let mut request = if reentrant {

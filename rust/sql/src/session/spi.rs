@@ -36,6 +36,7 @@ pub(super) struct Spi<'a> {
     access: &'a Access<'a>,
     run: Run<'a>,
     checks: Option<RefCell<DeferredChecks>>,
+    output: Option<&'a sql_spi::RecordLayouts>,
 }
 
 impl<'a> Spi<'a> {
@@ -45,7 +46,13 @@ impl<'a> Spi<'a> {
             access,
             run,
             checks: writable.then(Default::default),
+            output: None,
         }
+    }
+
+    pub fn with_output(mut self, layouts: &'a sql_spi::RecordLayouts) -> Self {
+        self.output = Some(layouts);
+        self
     }
 
     pub fn evaluate<T>(
@@ -55,6 +62,9 @@ impl<'a> Spi<'a> {
         let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
         if let Some(checks) = &self.checks {
             calls = calls.with_checks(checks);
+        }
+        if let Some(layouts) = self.output {
+            calls = calls.with_output(layouts);
         }
         calls.evaluate(consume)
     }

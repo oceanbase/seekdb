@@ -35,6 +35,7 @@ pub(super) struct Query {
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
     casts: crate::session::record::RecordCasts,
+    layouts: sql_spi::RecordLayouts,
 }
 
 impl Portals {
@@ -99,10 +100,11 @@ impl Portals {
             locator,
         } = query;
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
+        let layouts = crate::session::cursor::column_layouts(access.resolver()?, plan.columns())?;
         let bindings = access.bindings.into_inner();
         let bytes =
             size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
-        let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
+        let id = self.open(name, source, plan.columns(), layouts.clone(), locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
             self.charge(bytes, control)?;
@@ -112,6 +114,7 @@ impl Portals {
                 bindings,
                 snapshot: access.snapshot,
                 casts,
+                layouts,
             }));
             Ok(id)
         });
@@ -161,7 +164,7 @@ impl Rows {
             snapshot: query.snapshot.clone(),
         };
         query.casts.validate_live(&access)?;
-        let spi = Spi::new(session, &access, run, pending.is_some());
+        let spi = Spi::new(session, &access, run, pending.is_some()).with_output(&query.layouts);
         let n = spi.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {
                 query.execution.next(&access, control, eval)

@@ -22,13 +22,28 @@ pub struct RecordLayouts(BTreeMap<Oid, Vec<Slot>>);
 impl RecordLayouts {
     pub fn capture<'a>(
         columns: impl IntoIterator<Item = &'a SqlType>,
+        slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
+    ) -> error::Result<Self> {
+        Self::capture_with_domains(columns, slots, |_| Ok(None))
+    }
+
+    /// An array type only names its element domain, so finding the rows
+    /// stored in an array of a domain needs a separate catalog lookup.
+    pub fn capture_with_domains<'a>(
+        columns: impl IntoIterator<Item = &'a SqlType>,
         mut slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
+        mut domain: impl FnMut(Oid) -> error::Result<Option<SqlType>>,
     ) -> error::Result<Self> {
         let mut layouts = Self::default();
         let mut pending: Vec<SqlType> = columns.into_iter().cloned().collect();
         while let Some(ty) = pending.pop() {
             let ty = ty.base_type();
-            if ty.domain_array_storage().is_some() {
+            if let Some(storage) = ty.domain_array_storage() {
+                // Rows, and arrays of them, are the domain bases that
+                // have no built-in array type of their own.
+                if let Some(oid) = ty.record_element().filter(|_| storage == Oid::TEXT_ARRAY) {
+                    pending.extend(domain(oid)?);
+                }
                 continue;
             }
             if let Some(fields) = ty.record_fields() {
@@ -92,6 +107,10 @@ impl RecordLayouts {
         for (&oid, fields) in &other.0 {
             self.remember(oid, fields);
         }
+    }
+
+    pub fn conflicts(&self, other: &Self) -> bool {
+        self.0.iter().any(|(&oid, layout)| other.slots(oid).is_some_and(|slots| slots != layout.as_slice()))
     }
 
     pub fn slots(&self, oid: Oid) -> Option<&[Slot]> {
