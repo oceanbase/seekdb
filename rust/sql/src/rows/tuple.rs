@@ -240,9 +240,16 @@ fn text_key(expr: &Expr) -> Option<&Expr> {
     Some(expr)
 }
 
-pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue)> {
+fn tuple_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue)> {
     let Predicate::Compare { left, right, operator, .. } = predicate else { return None };
     if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq) { return None; }
+    if left.try_return_type()?.oid() == Oid::JSONB && right.try_return_type()?.oid() == Oid::JSONB {
+        // The tuple codec uses JSONB comparison order, including numeric
+        // equality across scales. Preserve the expression for catalog matching.
+        let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
+        let value = crate::select::constant_value(constant)?;
+        return (!value.is_null()).then_some((key, value));
+    }
     let key = text_key(left)?;
     let bound = crate::select::constant_value(right)?;
     bound.as_bytes().ok()??;
@@ -901,10 +908,10 @@ pub(super) fn choose(
                 }
             }
             let resolver = access.resolver()?;
-            // Tuple indexes store the full C-collated text, including the
-            // empty string. Expression indexes still need the original row.
+            // Tuple indexes store complete C-collated text and JSONB keys.
+            // Expression indexes still need the original row.
             for (slot, predicate) in filter.iter().enumerate() {
-                let Some((expr, bound)) = text_equality(predicate) else { continue };
+                let Some((expr, bound)) = tuple_equality(predicate) else { continue };
                 if let (Some(oid), Expr::Column(ColumnRef::Column(var))) =
                     (relation.primary_index_oid(), expr)
                 {
