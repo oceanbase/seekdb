@@ -547,9 +547,17 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
-        if let PhysicalExprKind::SessionCall {function:SessionFunction::SqlJson(opt), arguments,..}=self.kind() {
-            return crate::sql_json::table(*opt,arguments,self.result_type(),context,reserve,
-                &|a|a.evaluate_with_values(inputs,parameters,context));
+        // Lateral scans share the existing owned iterator interface. Finish
+        // this outer row while its statement context is still available.
+        if let Some(mut cursor) = self.open_json_table(parameters, context)? {
+            let mut rows = Vec::new();
+            while let Some(row) = cursor.next_row(parameters, context)? {
+                let bytes = row.len() * size_of::<ScalarValue>()
+                    + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
+                if !reserve(bytes) { return Err(Error::SpillMemory); }
+                rows.push(row);
+            }
+            return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,

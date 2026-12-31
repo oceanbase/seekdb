@@ -1,0 +1,212 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{
+    result, Behavior, Error, EvalContext, Expr, Operation, PhysicalExpr, PhysicalExprKind, Row,
+    ScalarValue, SessionFunction,
+};
+use sql_function::JsonDocuments;
+use sql_types::postgres::sql_json::Options;
+
+struct Frame {
+    items: JsonDocuments,
+    columns: Vec<Expr>,
+    start: usize,
+    width: usize,
+    ordinal: usize,
+    current: Option<ScalarValue>,
+    branches: Vec<(usize, Expr)>,
+    matched: bool,
+}
+
+impl Frame {
+    fn new(items: JsonDocuments, columns: &[Expr], start: usize, width: usize) -> Self {
+        Self {
+            items,
+            columns: columns.to_vec(),
+            start,
+            width,
+            ordinal: 0,
+            current: None,
+            branches: Vec::new(),
+            matched: false,
+        }
+    }
+}
+
+fn operation(column: &PhysicalExpr) -> Result<(Options, &[Expr]), Error> {
+    match column.kind() {
+        PhysicalExprKind::SessionCall {
+            function: SessionFunction::SqlJson(opt),
+            arguments,
+            ..
+        } => Ok((*opt, arguments)),
+        _ => Err(Error::InvalidProgram),
+    }
+}
+
+/// An open scan retains only its path cursors and the current ancestor
+/// values. Statement services are borrowed anew for every pull.
+pub struct JsonTableRows {
+    vars: ScalarValue,
+    frames: Vec<Frame>,
+    row: Row,
+}
+
+// Explicit error policies and defaults may fail even in rows beyond a
+// LIMIT. PostgreSQL finishes those checks before returning the first row.
+fn requires_completion(expr: &PhysicalExpr) -> bool {
+    let Ok((opt, args)) = operation(expr) else {
+        return true;
+    };
+    if expr.result_type().is_domain()
+        || matches!(opt.error, Behavior::Error | Behavior::Default)
+        || matches!(opt.empty, Behavior::Error | Behavior::Default)
+    {
+        return true;
+    }
+    match opt.op {
+        Operation::Table => args.iter().skip(3).any(|e| requires_completion(e)),
+        Operation::Nested => args.iter().skip(1).any(|e| requires_completion(e)),
+        _ => false,
+    }
+}
+
+impl PhysicalExpr {
+    pub fn stream_json_table(
+        &self,
+        params: &[ScalarValue],
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<JsonTableRows>, Error> {
+        if requires_completion(self) {
+            return Ok(None);
+        }
+        self.open_json_table(params, ctx)
+    }
+
+    pub(crate) fn open_json_table(
+        &self,
+        params: &[ScalarValue],
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<JsonTableRows>, Error> {
+        let Ok((opt, args)) = operation(self) else {
+            return Ok(None);
+        };
+        if opt.op != Operation::Table {
+            return Ok(None);
+        }
+        let [doc, path, vars, columns @ ..] = args else {
+            return Err(Error::InvalidProgram);
+        };
+        let width = self
+            .result_type()
+            .record_fields()
+            .ok_or(Error::InvalidProgram)?
+            .len();
+        let eval =
+            |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
+        let vars = eval(vars)?;
+        let items = JsonDocuments::open(
+            &eval(doc)?,
+            eval(path)?,
+            &vars,
+            opt.error == Behavior::Error,
+            ctx.functions,
+        )?;
+        Ok(Some(JsonTableRows {
+            vars,
+            frames: vec![Frame::new(items, columns, 0, width)],
+            row: vec![ScalarValue::NULL; width],
+        }))
+    }
+}
+
+impl JsonTableRows {
+    pub fn next_row(
+        &mut self,
+        params: &[ScalarValue],
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<Row>, Error> {
+        let eval =
+            |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
+        while let Some(frame) = self.frames.last_mut() {
+            ctx.functions
+                .control
+                .check()
+                .map_err(sql_function::FunctionError::from)?;
+            if let Some(doc) = &frame.current {
+                // Each branch starts from the same parent. Pop clears the
+                // complete descendant range before the next sibling runs.
+                if let Some((start, branch)) = frame.branches.pop() {
+                    let (_, args) = operation(&branch)?;
+                    let (path, columns) = args.split_first().ok_or(Error::InvalidProgram)?;
+                    let width = branch
+                        .result_type()
+                        .record_fields()
+                        .ok_or(Error::InvalidProgram)?
+                        .len();
+                    let items =
+                        JsonDocuments::open(doc, eval(path)?, &self.vars, false, ctx.functions)?;
+                    if !items.is_empty() {
+                        frame.matched = true;
+                        self.frames.push(Frame::new(items, columns, start, width));
+                    }
+                    continue;
+                }
+                frame.current = None;
+                if !frame.matched {
+                    return Ok(Some(self.row.clone()));
+                }
+                continue;
+            }
+            let Some(doc) = frame.items.next().transpose()? else {
+                self.row[frame.start..frame.start + frame.width].fill(ScalarValue::NULL);
+                self.frames.pop();
+                continue;
+            };
+            frame.ordinal += 1;
+            frame.matched = false;
+            let mut index = frame.start;
+            for column in &frame.columns {
+                let (opt, args) = operation(column)?;
+                let ty = column.result_type();
+                match opt.op {
+                    Operation::Ordinality => {
+                        self.row[index] = ScalarValue::bigint(frame.ordinal as i64)
+                    }
+                    Operation::Nested => {
+                        frame.branches.push((index, column.clone()));
+                        index += ty.record_fields().ok_or(Error::InvalidProgram)?.len();
+                        continue;
+                    }
+                    _ => {
+                        let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
+                        self.row[index] = result(
+                            opt,
+                            &[doc.clone(), eval(path)?, self.vars.clone()],
+                            defaults,
+                            ty,
+                            ctx,
+                            &eval,
+                        )?;
+                    }
+                }
+                index += 1;
+            }
+            frame.branches.reverse();
+            frame.current = Some(doc);
+        }
+        Ok(None)
+    }
+}

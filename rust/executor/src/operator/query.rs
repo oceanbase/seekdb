@@ -559,6 +559,14 @@ fn instantiate_node<R: StatementReader>(
             })
         }
         Operator::FunctionScan { input, functions, ordinality, .. } => {
+            if let (None, [member], false) = (input, functions.as_slice(), *ordinality) {
+                if let Some(mut rows) = member.expression.stream_json_table(params, eval)? {
+                    return send_rows(Scan(|| {
+                        check()?;
+                        Ok(rows.next_row(params, eval)?)
+                    }), run);
+                }
+            }
             let mut reserved = memory.reserve();
             let mut rows = if let Some(input) = input {
                 let mut result = None;

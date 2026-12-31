@@ -207,6 +207,11 @@ impl FilterState {
     }
 }
 
+pub(super) enum FunctionRows {
+    Set(physical_expr::SetRows, Reservation),
+    Json(Box<physical_expr::JsonTableRows>),
+}
+
 pub(super) enum OperatorState<E> {
     Hash(Box<Self>, Box<HashProbe<E>>),
     Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
@@ -214,7 +219,7 @@ pub(super) enum OperatorState<E> {
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
     Values(usize, physical_expr::ExpressionWorkspace),
-    Function(Option<(physical_expr::SetRows, Reservation)>),
+    Function(Option<FunctionRows>),
     Scan(source::Source<E>),
     Append {
         branches: Vec<Box<Self>>,
@@ -984,14 +989,25 @@ impl<
                 },
             ) => {
                 if source.is_none() {
-                    let mut charge = memory.reserve();
-                    let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
-                    *source = Some((rows, charge));
+                    let cursor = match functions.as_slice() {
+                        [member] if !*ordinality => member.expression.stream_json_table(params, eval)?,
+                        _ => None,
+                    };
+                    if let Some(cursor) = cursor {
+                        *source = Some(FunctionRows::Json(Box::new(cursor)));
+                    } else {
+                        let mut charge = memory.reserve();
+                        let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
+                        *source = Some(FunctionRows::Set(rows, charge));
+                    }
                 }
-                let (rows, _) = source.as_mut().unwrap();
+                let rows = source.as_mut().unwrap();
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(match rows {
+                        FunctionRows::Set(rows, _charge) => rows.next().transpose()?,
+                        FunctionRows::Json(cursor) => cursor.next_row(params, eval)?,
+                    })
                 })
                 .next_batch(max)
             }

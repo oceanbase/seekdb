@@ -23,6 +23,7 @@ mod diagnostic;
 mod error;
 mod evaluate;
 mod sql_json;
+pub use sql_json::JsonTableRows;
 mod expression;
 mod filter_constants;
 mod json_subscript;
