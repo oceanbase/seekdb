@@ -1,0 +1,24 @@
+--disable_query_log
+--error 42846
+SELECT JSON_ARRAY(SELECT i FROM generate_series(1,3) g(i) RETURNING integer);
+--error 22023
+SELECT JSON_ARRAY(SELECT i FROM generate_series(1,3) g(i) RETURNING bytea FORMAT JSON ENCODING badencoding);
+--error 0A000
+SELECT JSON_ARRAY(SELECT i FROM generate_series(1,3) g(i) RETURNING bytea FORMAT JSON ENCODING UTF32);
+--error 0A000
+SELECT JSON_ARRAY((SELECT count(*)) RETURNING text FORMAT JSON ENCODING UTF8);
+--error 0A000
+SELECT JSON_OBJECT('a':(SELECT sum(i) FROM generate_series(1,3) g(i)) RETURNING text FORMAT JSON ENCODING UTF8);
+--error 42601
+SELECT JSON_ARRAY(SELECT 1, 2);
+--error 42703
+SELECT JSON_ARRAY((SELECT row_number() OVER ()), no_such_column);
+--error 42703
+SELECT (SELECT count(*)),no_such_column;
+--error 42846
+SELECT JSON_QUERY(2, '$');
+--error 42846
+SELECT JSON_QUERY(1::int, '$');
+--error 42846
+SELECT * FROM JSON_TABLE(1, '$' COLUMNS (x int));
+SELECT JSON_ARRAY(SELECT i FROM generate_series(1,3) g(i) ORDER BY i) AS a;

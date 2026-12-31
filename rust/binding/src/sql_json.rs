@@ -49,15 +49,17 @@ fn input(catalog: &dyn Builtins, value: &mut Expr, target: Oid) -> error::Result
 fn context(
     catalog: &dyn Builtins,
     values: &mut [Expr],
-    path_node: Option<&Node>,
+    document_node: &Node,
+    path_node: &Node,
 ) -> error::Result<()> {
     let [doc, path, vars, ..] = values else {
         return Err(sql_error::syntax());
     };
-    input(catalog, doc, Oid::JSONB)?;
+    input(catalog, doc, Oid::JSONB)
+        .map_err(|error| crate::diagnostic::locate(error, Some(document_node.span().start)))?;
     let source = path.sql_type();
     if let Err(error) = input(catalog, path, Oid::JSONPATH) {
-        if let (Some(source), Some(path_node)) = (source, path_node) {
+        if let Some(source) = source {
             if Diagnostic::from_error(&error).is_some_and(|d| d.state == SqlState::CANNOT_COERCE) {
                 let label = catalog.type_label(source.oid())?;
                 // A type-prefixed literal points at its string token.
@@ -147,7 +149,8 @@ pub(crate) fn table(
     behavior: Behavior,
     syntax: &Node,
 ) -> error::Result<(Expr, Fields)> {
-    context(catalog, &mut values, None)?;
+    let table = syntax.as_json_table().ok_or_else(sql_error::syntax)?;
+    context(catalog, &mut values, table.document, table.path)?;
     check_names(
         layout,
         &mut std::collections::HashSet::from([syntax.as_text()]),
@@ -348,7 +351,10 @@ pub(crate) fn bind(
                 input(catalog, &mut values[0], Oid::JSONPATH)?;
                 1
             } else {
-                context(catalog, &mut values, syntax.get(1))?;
+                let [document, path, ..] = syntax else {
+                    return Err(sql_error::syntax());
+                };
+                context(catalog, &mut values, document, path)?;
                 3
             };
             let result = ty.unwrap_or_else(|| {

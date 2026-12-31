@@ -350,13 +350,10 @@ fn bind_query<'sql>(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
         ViewScope::root(context.view_definitions), QueryUse::Select,
     );
-    // Once both aggregates have resolved to the same query level, the
-    // grouping error belongs to the binder even across a scalar subquery.
-    let grouping_error = context.catalog_types && result.as_ref().err()
-        .and_then(sql_error::Diagnostic::from_error)
-        .is_some_and(|d| d.state == sql_error::SqlState::GROUPING_ERROR);
-    if result.is_err() && deferred_child_checks.get() && !grouping_error {
-        // Preserve diagnostics that the host can raise before the bound error.
+    // Native PostgreSQL binding has already checked each child query.
+    // Deferring its parent's diagnostic to a host that never runs would
+    // turn a specific SQLSTATE into a generic unsupported query.
+    if !context.catalog_types && result.is_err() && deferred_child_checks.get() {
         Ok(None)
     } else {
         result
