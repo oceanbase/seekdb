@@ -26,7 +26,7 @@ pub fn field_text<'a>(value: &'a ScalarValue, ty: &'a SqlType) -> Result<Cow<'a,
     }
     if ty.enum_element().is_some() {
         let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let raw = std::str::from_utf8(bytes).map_err(|_| OutputError::InvalidText)?;
+        let raw = charset::decode_utf8(bytes).map_err(|_| OutputError::InvalidText)?;
         return ty.enum_array_text(raw).map(Cow::Owned).ok_or(OutputError::InvalidText);
     }
     crate::text_output::type_output(value, ty.builtin().unwrap_or(Oid::TEXT)).map(Cow::Owned)

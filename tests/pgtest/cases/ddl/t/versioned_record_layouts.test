@@ -647,6 +647,7 @@ DECLARE
   b vr_json_box[] := ARRAY[ROW(1, ROW('abc')::vr_json_cell)::vr_json_box];
   old_record record;
   fresh_record record;
+  ctx text;
 BEGIN
   SELECT 1 AS k, ROW('abc')::vr_json_cell AS item INTO old_record;
   ALTER TYPE vr_json_cell ALTER ATTRIBUTE n TYPE int;
@@ -706,7 +707,15 @@ BEGIN
     PERFORM row_to_json(u) FROM unnest(a) AS u;
     RAISE EXCEPTION 'expected stale unnest row';
   EXCEPTION WHEN SQLSTATE '22P07' THEN
-    NULL;
+    GET STACKED DIAGNOSTICS ctx = PG_EXCEPTION_CONTEXT;
+    ASSERT ctx LIKE 'SQL statement %';
+  END;
+  BEGIN
+    FOR fresh_record IN SELECT * FROM unnest(a) LOOP NULL; END LOOP;
+    RAISE EXCEPTION 'expected stale row during cursor fetch';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    GET STACKED DIAGNOSTICS ctx = PG_EXCEPTION_CONTEXT;
+    ASSERT ctx LIKE 'PL/pgSQL function % at FOR over SELECT rows';
   END;
 END $$//
 --delimiter ;

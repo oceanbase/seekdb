@@ -208,8 +208,11 @@ pub(super) fn annotate(
     }
 }
 
-pub(super) fn sql_context(host: &dyn Host, error: error::Error, source: &[u8]) -> error::Error {
+fn sql_context(host: &dyn Host, error: error::Error, source: &[u8], cursor: bool) -> error::Error {
     annotate(host, error, |report| {
+        if cursor && sql_spi::cursor_datum_error(report) {
+            return;
+        }
         let sql = String::from_utf8_lossy(source);
         if let Some(position) = report.position.take() {
             report.internal_query = Some(Box::new(sql_error::InternalQuery { sql: sql.into_owned(), position }));
@@ -757,7 +760,7 @@ impl Execution<'_> {
             })
             .map_err(|error| {
                 if into.is_none() {
-                    sql_context(self.host, error, source)
+                    sql_context(self.host, error, source, false)
                 } else {
                     error
                 }

@@ -52,7 +52,7 @@ impl Execution<'_> {
                 .and_then(|()| self.iteration(spec));
             Ok(matches!(outcome, Ok(ControlFlow::Continue(()))))
         })
-        .map_err(|e| self.context(sql_context(self.host, e, &source), stmt, label))?;
+        .map_err(|e| self.context(sql_context(self.host, e, &source, true), stmt, label))?;
         let flow = outcome?.break_value().unwrap_or(Flow::Next);
         if !found {
             read_row(None)

@@ -198,7 +198,7 @@ fn json_record(
                 None => "null".to_owned(),
                 Some(bytes) => json_field(access, clock,
                     ty,
-                    std::str::from_utf8(&bytes)
+                    charset::decode_utf8(&bytes)
                         .map_err(|_| sql_error::invalid_row())?,
                     &FieldDescriptor::select(nested, &[index]),
                 )?,

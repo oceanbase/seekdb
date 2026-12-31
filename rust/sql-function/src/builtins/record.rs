@@ -150,8 +150,8 @@ impl ComparisonLayouts<'_> {
                 {
                     return Err(values::Error::DatumVersionMismatch.into());
                 }
-                let decode = |raw| record_field_input(String::from_utf8(raw).map_err(|_| FunctionError::InvalidText)?, ty);
-                decode(a)?.view(ty)?.compare(decode(b)?.view(ty)?)?
+                let decode = |raw: &[u8]| record_field_input(field_text(raw)?, ty);
+                decode(&a)?.view(ty)?.compare(decode(&b)?.view(ty)?)?
             };
             if tracked {
                 self.path.pop();
@@ -203,7 +203,7 @@ pub fn record_array_order(
 ) -> Result<Ordering, FunctionError> {
     let array = |(value, types): (&ScalarValue, &[SqlType])| {
         let bytes = value.as_bytes()?.ok_or(FunctionError::InvalidText)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+        let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
         sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
             .filter(|a| a.elements.len() == types.len()).ok_or(FunctionError::InvalidText)
     };
