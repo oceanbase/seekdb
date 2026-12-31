@@ -269,7 +269,7 @@ impl Scan {
         if !matches!(base.read().map_err(invalid)?, Op::Root) {
             return Ok(None);
         }
-        let state = match input.project(steps)? {
+        let state = match input.project(Some(steps))? {
             // A terminal wildcard over an actual array requires no stack.
             Some(Projection::Elements(pos, count)) => State::Elements(pos, 0..count),
             _ if Self::streamable(steps, path.lax, input, ctx)? => State::New,

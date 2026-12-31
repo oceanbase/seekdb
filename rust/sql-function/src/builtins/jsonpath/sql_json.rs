@@ -180,11 +180,25 @@ impl<'a> JsonPathInput<'a> {
     // A successful object lookup has identical strict and lax semantics.
     // Leave missing members, implicit array unwrapping and other steps to
     // the interpreter. Its depth limit must still apply to long chains.
-    fn project(self, mut steps: Steps<'_>) -> Result<Option<Projection<'a>>> {
-        let (Some(data), None) = (self.doc.packed_json(Oid::JSONB), self.vars) else {
+    fn project(self, steps: Option<Steps<'_>>) -> Result<Option<Projection<'a>>> {
+        let Some(data) = self.doc.packed_json(Oid::JSONB) else {
             return Ok(None);
         };
+        // SQL/JSON supplies an empty object when PASSING is omitted.
+        // These steps never read variables, but the object requirement
+        // applies even then. Leave invalid or textual inputs to execute.
+        if let Some(vars) = self.vars {
+            let Some(bytes) = vars.packed_json(Oid::JSONB) else {
+                return Ok(None);
+            };
+            if Document::root(bytes).map_err(invalid)?.kind() != "object" {
+                return Ok(None);
+            }
+        }
         let mut node = document_root(data, self.position)?;
+        let Some(mut steps) = steps else {
+            return Ok(Some(Projection::Single(node)));
+        };
         let mut depth = 0;
         while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
             depth += 1;
@@ -216,11 +230,7 @@ impl<'a> JsonPathInput<'a> {
     // Keep the original owner alive through conversion and charge the same
     // path and result bytes as Mode::Rows. Explicit vars require validation.
     fn projected_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
-        let (Some(code), Some(data), None) = (
-            self.path.packed_json(Oid::JSONPATH),
-            self.doc.packed_json(Oid::JSONB),
-            self.vars,
-        ) else {
+        let Some(code) = self.path.packed_json(Oid::JSONPATH) else {
             return Ok(None);
         };
         ctx.control.check()?;
@@ -230,15 +240,15 @@ impl<'a> JsonPathInput<'a> {
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
         let path = Program::read(code).map_err(invalid)?;
-        let node = match path.expr.read().map_err(invalid)? {
-            Op::Root => document_root(data, self.position)?,
+        let steps = match path.expr.read().map_err(invalid)? {
+            Op::Root => None,
             Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Root) => {
-                let Some(Projection::Single(node)) = self.project(steps)? else {
-                    return Ok(None);
-                };
-                node
+                Some(steps)
             }
             _ => return Ok(None),
+        };
+        let Some(Projection::Single(node)) = self.project(steps)? else {
+            return Ok(None);
         };
         let raw = node.scalar().map_err(invalid)?;
         if raw.is_some_and(|s| s.len() + size_of::<ScalarValue>() > remaining) {

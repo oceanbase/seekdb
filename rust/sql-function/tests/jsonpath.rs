@@ -403,3 +403,23 @@ fn nested_member_projection_preserves_ownership_budget_and_cancellation() {
         ));
     });
 }
+
+#[test]
+fn terminal_wildcard_requires_an_object_even_without_variable_references() {
+    with_standalone_context(|ctx| {
+        for raw in ["[]", "42", "null"] {
+            let mut args = arguments(r#"{"items":[7]}"#, "$.items[*]");
+            args[2] = ScalarValue::from_json_storage(
+                Oid::JSONB,
+                json::postgres::jsonb::encode(raw).unwrap(),
+            )
+            .unwrap();
+            let result = JsonPathRows::open(&args, false, ctx, &mut |_| false)
+                .and_then(|mut rows| rows.next_value(ctx));
+            assert!(matches!(
+                result,
+                Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::INVALID_PARAMETER_VALUE
+            ));
+        }
+    });
+}
