@@ -99,8 +99,8 @@ impl ProjectionExt for Projection {
         workspace: &ExpressionWorkspace,
     ) -> Result<Vec<Vec<ScalarValue>>, Error> {
         if rows.len() > 1 {
-            if let (Projection::Expressions { items, .. }, Some(slot)) = (self, self.native_batch_slot()) {
-                project_native(items, slot, &mut rows, eval)?;
+            if let (Projection::Expressions { items, .. }, Some(slot)) = (self, self.extension_batch_slot()) {
+                project_extension(items, slot, &mut rows, eval)?;
                 return Ok(rows);
             }
         }
@@ -187,7 +187,7 @@ pub(super) fn filter(
     Ok(rows)
 }
 
-fn project_native(
+fn project_extension(
     items: &[ProjectionItem],
     slot: usize,
     rows: &mut [Vec<ScalarValue>],
@@ -198,7 +198,7 @@ fn project_native(
         return Err(Error::InvalidProgram);
     };
     let PhysicalExprKind::SessionCall {
-        function: SessionFunction::Native(oid), arguments, ..
+        function: SessionFunction::Extension(oid), arguments, ..
     } = expr.kind() else { return Err(Error::InvalidProgram) };
 
     const BATCH: usize = 256;
@@ -233,7 +233,7 @@ fn project_native(
         values.resize(chunk.len(), ScalarValue::NULL);
         if !positions.is_empty() {
             let inputs = columns.iter().map(Vec::as_slice).collect::<Vec<_>>();
-            eval.functions.services.native_batch(*oid, &inputs, &positions, &mut values)?;
+            eval.functions.services.extension_batch(*oid, &inputs, &positions, &mut values)?;
             eval.check_iteration(0)?;
         }
         for (row, value) in chunk.iter_mut().zip(values.drain(..)) {

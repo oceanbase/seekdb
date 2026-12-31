@@ -584,8 +584,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
                 use sql_types::postgres::routines::SessionFunction;
-                let call = if matches!(def.body, query::FunctionBody::Native { .. }) {
-                    Some(SessionFunction::Native(def.oid))
+                let call = if matches!(def.body, query::FunctionBody::Extension { .. }) {
+                    Some(SessionFunction::Extension(def.oid))
                 } else {
                     // CHECK expressions can call SQL bodies through RowCall.
                     // Procedural expression bodies still need their standalone form.

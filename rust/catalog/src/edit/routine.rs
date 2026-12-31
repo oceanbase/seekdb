@@ -91,9 +91,9 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        let language = if matches!(&def.body, query::FunctionBody::Native { .. }) {
+        let language = if matches!(&def.body, query::FunctionBody::Extension { .. }) {
             if !def.strict || def.volatility != Volatility::Immutable || !self.superuser()? { return Err(Error::UnsupportedConstraint); }
-            Proc::NATIVE
+            Proc::EXTENSION
         } else if def.internal { Oid(12) } else {
             match def.language {
                 sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
@@ -158,7 +158,7 @@ impl CatalogEdit<'_> {
         let needs_session = matches!(&def.body,
             query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
         let probin = match &def.body {
-            query::FunctionBody::Native { library, .. } => {
+            query::FunctionBody::Extension { library, .. } => {
                 if def.language.is_procedural() || def.internal || def.standard || def.returns_set
                     || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
                     return Err(Error::UnsupportedConstraint);
@@ -477,13 +477,13 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
-                if old.prolang == Proc::NATIVE && volatility != Volatility::Immutable { return Err(Error::UnsupportedConstraint); }
+                if old.prolang == Proc::EXTENSION && volatility != Volatility::Immutable { return Err(Error::UnsupportedConstraint); }
                 if old.provolatile == volatility { return Ok(()); }
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
-                if old.prolang == Proc::NATIVE && !strict { return Err(Error::UnsupportedConstraint); }
+                if old.prolang == Proc::EXTENSION && !strict { return Err(Error::UnsupportedConstraint); }
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;

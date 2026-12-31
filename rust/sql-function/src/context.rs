@@ -53,7 +53,7 @@ pub trait ExecutionServices {
     }
     /// Evaluate compact non-NULL columns and scatter results to the indicated
     /// offsets in the current projection chunk. Other rows remain NULL.
-    fn native_batch(
+    fn extension_batch(
         &self,
         _oid: Oid,
         _columns: &[&[f64]],

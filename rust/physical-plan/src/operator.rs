@@ -544,9 +544,9 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
-    /// Only a single strict native call over already materialized arguments
+    /// Only a single strict extension call over already materialized arguments
     /// can be evaluated in batches without reordering other computations.
-    pub fn native_batch_slot(&self) -> Option<usize> {
+    pub fn extension_batch_slot(&self) -> Option<usize> {
         use sql_types::postgres::routines::SessionFunction;
         let Self::Expressions { items, .. } = self else { return None };
         let mut calls = items.iter().enumerate().filter_map(|(i, item)| match item {
@@ -555,7 +555,7 @@ impl Projection {
         });
         let (slot, expr) = calls.next()?;
         let PhysicalExprKind::SessionCall {
-            function: SessionFunction::Native(_), arguments, ..
+            function: SessionFunction::Extension(_), arguments, ..
         } = expr.kind() else { return None };
         (calls.next().is_none() && arguments.iter().all(|arg| {
             matches!(arg.kind(), PhysicalExprKind::Input(_) | PhysicalExprKind::Constant(_))
@@ -685,7 +685,7 @@ impl<T, I> PhysicalPlan<T, I> {
                         if items
                             .iter()
                             .any(|item| matches!(item, ProjectionItem::Compute { .. }))
-                            && expressions.native_batch_slot().is_none()
+                            && expressions.extension_batch_slot().is_none()
                         {
                             return None;
                         }

@@ -17,7 +17,7 @@ use super::{Calls, Oid, ScalarValue, Session};
 fn failure(reason: impl std::fmt::Display) -> error::Error {
     sql_error::Diagnostic::error(
         sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
-        format!("NATIVE: {reason}"),
+        format!("EXTENSION: {reason}"),
     )
     .into()
 }
@@ -34,7 +34,7 @@ fn read_module(path: &str) -> error::Result<native_runtime::Image> {
 }
 
 impl Session {
-    pub(in crate::session) fn bind_native(
+    pub(in crate::session) fn bind_extension(
         &self,
         module: &str,
         export: &str,
@@ -49,7 +49,7 @@ impl Session {
         }
         let image = read_module(module)?;
         bind(&image, export, args.len(), result)?;
-        Ok(query::FunctionBody::Native {
+        Ok(query::FunctionBody::Extension {
             library: module.to_owned(),
             abi: native_runtime::ABI_MAJOR,
             digest: image.digest(),
@@ -70,14 +70,14 @@ fn bind(
 }
 
 impl Calls<'_> {
-    fn native_function(&self, oid: Oid) -> error::Result<native_runtime::Function> {
-        if let Some(f) = self.native.borrow().get(&oid) {
+    fn extension_function(&self, oid: Oid) -> error::Result<native_runtime::Function> {
+        if let Some(f) = self.extension.borrow().get(&oid) {
             return Ok(*f);
         }
         let catalog::BlockFunction {
             source, definition, ..
         } = self.access.resolver()?.block_function(oid)?;
-        let query::FunctionBody::Native {
+        let query::FunctionBody::Extension {
             library,
             digest,
             abi,
@@ -94,11 +94,11 @@ impl Calls<'_> {
             return Err(failure("library changed since registration"));
         }
         let f = bind(&image, &source, definition.args.len(), *result)?;
-        self.native.borrow_mut().insert(oid, f);
+        self.extension.borrow_mut().insert(oid, f);
         Ok(f)
     }
 
-    pub(super) fn invoke_native(
+    pub(super) fn invoke_extension(
         &self,
         oid: Oid,
         args: &[ScalarValue],
@@ -131,7 +131,7 @@ impl Calls<'_> {
         out: &mut [ScalarValue],
     ) -> error::Result<()> {
         use native_runtime::Output;
-        let f = self.native_function(oid)?;
+        let f = self.extension_function(oid)?;
         let report = |e: native_runtime::Failure| match e.row.and_then(|i| positions.get(i)) {
             Some(row) => failure(format!("batch row {}: {}", row + 1, e.message)),
             None => failure(e.message),

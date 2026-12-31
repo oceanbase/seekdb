@@ -2683,7 +2683,7 @@ impl Node {
                     v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),
                     v if v & 128 != 0 => Some(b"internal"),
                     v if v & 256 != 0 => Some(b"c"),
-                    v if v & (1 << 15) != 0 => Some(b"native"),
+                    v if v & (1 << 15) != 0 => Some(b"extension"),
                     _ => Some(b"sql"),
                 },
                 output_bindings: self.children[1].children.iter().enumerate()

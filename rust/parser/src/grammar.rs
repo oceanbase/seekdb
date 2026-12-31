@@ -2746,7 +2746,7 @@ peg::parser! {
             / kw("language") language_name("sql") { (0,None) }
             / kw("language") language_name("internal") { (9,None) }
             / kw("language") language_name("c") { (10,None) }
-            / kw("language") language_name("native") { (20,None) }
+            / kw("language") language_name("extension") { (20,None) }
             / name:language_clause() { (5,Some(name)) }
             / kw("language") name:string() { (5,Some(name)) }
             / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {

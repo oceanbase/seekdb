@@ -1162,7 +1162,7 @@ pub(super) fn term(
         | Expr::SessionCall {
             function:
                 SessionFunction::Stored(sql_types::postgres::routines::RoutineCall { oid, .. })
-                | SessionFunction::Native(oid)
+                | SessionFunction::Extension(oid)
                 | SessionFunction::UserComparison {
                     procedure: oid,
                     operator: None,

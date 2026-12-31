@@ -31,7 +31,7 @@ See [math](math/src/lib.rs) and its [installation script](math/math--1.0.sql).
 Use `plugin_sdk::export!` to publish a name, arity, output type and kernel.
 The SDK emits `plugin_query_v1` and the [C ABI descriptors](abi/src/lib.rs).
 V1 supports one to three float8 inputs and a float8 or boolean result.
-Declare functions `LANGUAGE native IMMUTABLE STRICT`. Use pure synchronous
+Declare functions `LANGUAGE extension IMMUTABLE STRICT`. Use pure synchronous
 kernels that can run concurrently. Never retain borrowed data or start background
 work. Write every output on success, encoding booleans as 0 or 1. On error
 report the first failing zero-based index in the supplied batch when known.
