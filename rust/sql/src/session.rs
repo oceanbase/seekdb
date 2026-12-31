@@ -1601,8 +1601,8 @@ impl Session {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
             execution.record();
             let records =
-                if execution.parts().0.requires_transaction {
-                    record::RecordCasts::capture(access.resolver()?, execution.parts().0, false)?
+                if execution.plan().requires_transaction {
+                    record::RecordCasts::capture(access.resolver()?, execution.plan(), false)?
                 } else {
                     Default::default()
                 };
@@ -1640,11 +1640,11 @@ impl Session {
                 snapshot: self.instance.engine().snapshot(None)?,
             };
             let execution = compile(&access, &mut self.plan_cache);
-            if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
+            if execution.as_ref().is_ok_and(|execution| execution.plan().locks_rows) {
                 drop(access);
                 return self.locking_read(emit, compile);
             }
-            let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
+            let requires_owner = execution.as_ref().is_ok_and(|execution| execution.plan().requires_transaction);
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
@@ -1658,7 +1658,7 @@ impl Session {
         // The transaction-bound expansion can see a newly replaced view.
         // Switch before the first batch and rebind in a statement context.
         let output = self.read_with_checks(&compile, |session, access, execution| {
-            if execution.parts().0.locks_rows { return Ok(None); }
+            if execution.plan().locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
         }, Some((&checks, &settings)))?;
         let Some((columns, changes)) = output else {

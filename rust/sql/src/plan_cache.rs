@@ -20,16 +20,18 @@ mod eligibility;
 mod literal;
 mod planner;
 mod prepared;
+mod scope;
 
 pub(crate) use literal::Literal;
 pub(crate) use planner::plan;
 pub(crate) use ::plan_cache::{Mode, PlanDecision, PlanStatistics};
 pub(crate) use prepared::Source;
+pub(crate) use scope::PlanCache;
 
-use crate::{rows::Access, select::{self, CachedRead, ReadDependency, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
+use crate::{rows::Access, select::{self, ReadPlan}, PreparedMetadata, QuerySource};
 use eligibility::{candidate, Candidate};
 use std::sync::Arc;
-use ::plan_cache::{Key, PlanStore};
+use scope::ReadPlans;
 use values::ScalarValue;
 
 pub(crate) fn mode(settings: &variables::SessionSettings) -> Mode {
@@ -69,6 +71,10 @@ impl ReadExecution {
         }
     }
 
+    pub(crate) fn plan(&self) -> &ReadPlan {
+        self.parts().0
+    }
+
     pub(crate) fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
             Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
@@ -88,61 +94,7 @@ pub(crate) fn record_dispatch(
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
 }
 
-type ReadPlans = PlanStore<ReadDependency, CachedRead, ReadPlan>;
-
-#[derive(Default)]
-pub(crate) struct PlanCache {
-    scope: Option<Box<Scope>>,
-}
-
-// All entries use the same settings. Keep one lazy copy per session.
-struct Scope {
-    plans: ReadPlans,
-    generation: u64,
-    role: u32,
-    random_page_cost: f64,
-    path: Vec<String>,
-    settings: CompileSettings,
-}
-
 impl PlanCache {
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    fn keys(&self, settings: CompileSettings) -> Option<impl Iterator<Item = &Key>> {
-        let scope = self.scope.as_ref()?;
-        (scope.settings == settings).then(|| scope.plans.keys())
-    }
-
-    pub(crate) fn forget(&mut self, metadata: &PreparedMetadata) {
-        let Some(scope) = self.scope.as_mut() else { return };
-        scope.plans.forget(&metadata.usage);
-        if scope.plans.is_empty() { self.clear(); }
-    }
-
-    fn open(&mut self, access: &Access<'_>, settings: CompileSettings) -> Option<&mut ReadPlans> {
-        // Changes to functions and operators need not change the table version.
-        // Never publish or import bindings from private or old snapshots.
-        let generation = access.snapshot.catalog_generation()?;
-        let (_, session) = access.settings?;
-        if !access.bindings.borrow().is_empty() || !access.common.is_empty() || !access.transition_tables.is_empty() {
-            return None;
-        }
-        let role = session.current_role();
-        let path = session.search_path();
-        let random_page_cost = session.random_page_cost();
-        if !self.scope.as_ref().is_some_and(|scope| scope.generation == generation
-            && scope.role == role && scope.path == path && scope.settings == settings
-            && scope.random_page_cost == random_page_cost)
-        {
-            self.scope = Some(Box::new(Scope {
-                generation, role, random_page_cost, path: path.to_vec(), settings, plans: ReadPlans::default(),
-            }));
-        }
-        Some(&mut self.scope.as_mut()?.plans)
-    }
-
     pub(crate) fn read(
         &mut self, access: &Access<'_>, query: QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
