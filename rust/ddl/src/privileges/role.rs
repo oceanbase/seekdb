@@ -18,7 +18,7 @@ use crate::notices::{report_dropped, Notices};
 use crate::{Ddl, DropBehavior};
 use catalog_storage::SchemaChange;
 use parser::{Node, NodeKind, RoleSpec};
-use sql_error::SqlState;
+use sql_error::{Diagnostic, SqlState};
 
 pub(crate) enum Role<'sql> {
     Define {
@@ -43,7 +43,7 @@ impl<'sql> Role<'sql> {
     pub(crate) fn definition(node: &'sql Node) -> error::Result<Self> {
         let name = std::str::from_utf8(node.as_text())?;
         let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
-        if syntax.replication.is_some() || syntax.connection_limit.is_some() {
+        if syntax.replication.is_some() {
             return Err(sql_error::unsupported());
         }
         Ok(Self::Define {
@@ -66,6 +66,13 @@ impl<'sql> Role<'sql> {
                 syntax,
                 alter,
             } => {
+                if let Some(limit) = syntax.connection_limit.filter(|&limit| limit < -1) {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        format!("invalid connection limit: {limit}"),
+                    )
+                    .into());
+                }
                 let options = catalog::RoleOptions {
                     login: syntax.login,
                     inherit: syntax.inherit,
@@ -73,6 +80,7 @@ impl<'sql> Role<'sql> {
                     createrole: syntax.createrole,
                     createdb: syntax.createdb,
                     bypassrls: syntax.bypassrls,
+                    connection_limit: syntax.connection_limit,
                     password: runtime.role_password(syntax.password, notices)?,
                 };
                 if alter {

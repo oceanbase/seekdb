@@ -56,12 +56,24 @@ impl Reader<'_> {
 }
 
 /// Identity and verifier from one committed catalog snapshot. Never log key material.
-#[derive(PartialEq, Eq)]
 pub struct LoginRole {
     pub id: u32,
     pub name: String,
     pub superuser: bool,
+    /// None is unlimited, stored as -1.
+    pub connection_limit: Option<usize>,
     pub verifier: Option<String>,
+}
+
+impl LoginRole {
+    /// Whether an exchange authenticated against `self` still holds for `current`.
+    /// The connection limit takes no part in authentication.
+    pub fn same_account(&self, current: &Self) -> bool {
+        self.id == current.id
+            && self.name == current.name
+            && self.superuser == current.superuser
+            && self.verifier == current.verifier
+    }
 }
 
 impl ClusterCatalog {
@@ -72,6 +84,7 @@ impl ClusterCatalog {
                 id: r.oid.0,
                 name: r.rolname,
                 superuser: r.rolsuper != 0,
+                connection_limit: usize::try_from(r.rolconnlimit).ok(),
                 verifier: r.rolpassword,
             }))
     }
