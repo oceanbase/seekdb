@@ -15,6 +15,7 @@
 //! Describe a complete supported tree before execution. Slots are consumed
 //! bottom-up, while the physical plan remains borrowed for measurement.
 use crate::select::PlanningMemory;
+use parser::query::PgExplainOptions;
 use super::mutation::{extend_fields, row_identity};
 mod aggregate;
 mod details;
@@ -1913,9 +1914,10 @@ impl<'a> Description<'a> {
         base: &super::Access<'_>,
         plan: &'a ReadPlan,
         origins: &'a Origins,
-        verbose: bool,
+        options: PgExplainOptions,
         parameters: Parameters<'_>,
     ) -> Option<Self> {
+        let verbose = options.verbose;
         let access = &Access { base, parameters };
         // View expansion and its privilege checks have already run in
         // plan_with_origins. Describe the resulting nodes directly. Each
@@ -2485,12 +2487,13 @@ impl<'a> Description<'a> {
                     })
                     .collect::<Option<_>>()?;
             }
-            return Some(result);
-        }
-        if root.slots.len() != plan.columns().len()
+        } else if root.slots.len() != plan.columns().len()
             || (verbose && root.slots.iter().any(Option::is_none))
         {
             return None;
+        }
+        if options.costs {
+            result.estimate(base, plan);
         }
         Some(result)
     }

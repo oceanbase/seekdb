@@ -18,6 +18,15 @@ EXPLAIN (FORMAT JSON, COSTS ON) SELECT * FROM int8_tbl ORDER BY q1;
 EXPLAIN (FORMAT JSON, COSTS OFF) SELECT * FROM int8_tbl ORDER BY q1;
 EXPLAIN (FORMAT JSON) SELECT * FROM int8_tbl ORDER BY q1;
 EXPLAIN (FORMAT JSON, COSTS true) SELECT * FROM int8_tbl LIMIT 1;
+CREATE TEMP TABLE int8_dst(q1 bigint, q2 bigint);
+EXPLAIN (FORMAT JSON, COSTS ON) INSERT INTO int8_dst SELECT * FROM int8_tbl ORDER BY q1;
+EXPLAIN (FORMAT JSON, COSTS OFF) INSERT INTO int8_dst SELECT * FROM int8_tbl ORDER BY q1;
+EXPLAIN (FORMAT JSON) INSERT INTO int8_dst SELECT * FROM int8_tbl ORDER BY q1;
+EXPLAIN (FORMAT JSON, COSTS ON, ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  INSERT INTO int8_dst SELECT * FROM int8_tbl;
+EXPLAIN (FORMAT JSON, COSTS ON)
+  WITH ins AS (INSERT INTO int8_dst SELECT * FROM int8_tbl RETURNING *) SELECT * FROM int8_tbl;
+DROP TABLE int8_dst;
 SELECT explain_filter('explain select * from int8_tbl i8');
 SELECT explain_filter('explain analyze verbose select * from int8_tbl i8');
 SELECT explain_filter('explain (analyze, timing off, summary off) select * from int8_tbl i8');

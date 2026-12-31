@@ -167,7 +167,7 @@ impl ViewFilters {
     pub(in crate::session::explain) fn describe(
         &self,
         base: &super::super::Access<'_>,
-        verbose: bool,
+        options: PgExplainOptions,
         measured: bool,
     ) -> error::Result<Vec<(SubplanName, Plan)>> {
         let mut probes = Vec::new();
@@ -180,7 +180,7 @@ impl ViewFilters {
                     base,
                     &entry.plan,
                     &entry.origins,
-                    verbose,
+                    options,
                     Parameters::Fields(&call.args),
                 )
                 .ok_or_else(sql_error::unsupported)?;

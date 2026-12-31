@@ -134,7 +134,7 @@ impl Plan {
     pub(in crate::session::explain) fn conflict_projection(
         base: &super::super::Access<'_>,
         projection: &crate::session::write::ConflictProjection,
-        verbose: bool,
+        options: PgExplainOptions,
         table: &catalog::Relation,
         alias: &str,
         params: ConflictParameters<'_>,
@@ -158,7 +158,7 @@ impl Plan {
             base,
             &projection.read,
             &observation.origins,
-            verbose,
+            options,
             parameters,
         )
         .ok_or_else(sql_error::unsupported)?;
@@ -171,10 +171,11 @@ impl Plan {
     pub(in crate::session::explain) fn conflict_guard(
         base: &super::super::Access<'_>,
         probe: &crate::session::write::exists::Exists,
-        verbose: bool,
+        options: PgExplainOptions,
         params: ConflictParameters<'_>,
     ) -> error::Result<Self> {
         use crate::session::write::exists::Path;
+        let verbose = options.verbose;
         match &probe.path {
             Path::Query {
                 read,
@@ -183,7 +184,7 @@ impl Plan {
             } => {
                 let origins = origins.as_ref().ok_or_else(sql_error::invalid_row)?;
                 let mut description =
-                    Description::build(base, read, origins, verbose, Parameters::Conflict(params))
+                    Description::build(base, read, origins, options, Parameters::Conflict(params))
                         .ok_or_else(sql_error::unsupported)?;
                 if let Some(metrics) = metrics {
                     description.attach(metrics);
@@ -356,9 +357,10 @@ impl Plan {
         base: &super::super::Access<'_>,
         plan: &WritePlan,
         terms: &crate::write::WriteTerms,
-        verbose: bool,
+        options: PgExplainOptions,
         values: &[values::ScalarValue],
     ) -> error::Result<Self> {
+        let verbose = options.verbose;
         let crate::write::ModifyTarget::View(view) = &plan.target.table else {
             return Err(sql_error::invalid_row());
         };
@@ -368,7 +370,7 @@ impl Plan {
             .ok_or_else(sql_error::unsupported)?;
         let mut source = input
             .origins
-            .describe(base, &input.plan, verbose)
+            .describe(base, &input.plan, options)
             .ok_or_else(sql_error::unsupported)?;
         let (rows, assignments) = match &plan.target.operation {
             WriteOperation::Update { rows, assignments, .. } => (rows, assignments.as_slice()),

@@ -350,7 +350,7 @@ impl WriteSourcePlan {
         }
         let mut description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
+            .bound(access, source, self.options, values)
             .ok_or_else(sql_error::unsupported)?;
         description.track_memory(source, self.options.memory);
         Ok(Some(
@@ -379,7 +379,7 @@ impl WriteSourcePlan {
         let values = if self.custom.get() { values } else { &[] };
         let mut description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
+            .bound(access, source, self.options, values)
             .ok_or_else(sql_error::unsupported)?;
         description.track_memory(source, self.options.memory);
         description.attach(&PlanMetrics::default());
@@ -402,7 +402,7 @@ impl WriteSourcePlan {
         let values = if self.custom.get() { values } else { &[] };
         let mut description = self
             .origins
-            .bound(access, source, self.options.verbose, values)
+            .bound(access, source, self.options, values)
             .ok_or_else(sql_error::unsupported)?;
         description.track_memory(source, self.options.memory);
         // A command chain may reopen this input once per producer row.
@@ -486,23 +486,23 @@ impl physical::Origins {
         &'a self,
         access: &Access<'_>,
         plan: &'a crate::session::ReadPlan,
-        verbose: bool,
+        options: PgExplainOptions,
     ) -> Option<physical::Description<'a>> {
-        self.bound(access, plan, verbose, &[])
+        self.bound(access, plan, options, &[])
     }
 
     pub(in crate::session) fn bound<'a>(
         &'a self,
         access: &Access<'_>,
         plan: &'a crate::session::ReadPlan,
-        verbose: bool,
+        options: PgExplainOptions,
         values: &[values::ScalarValue],
     ) -> Option<physical::Description<'a>> {
         physical::Description::build(
             access,
             plan,
             self,
-            verbose,
+            options,
             physical::Parameters::Values(values),
         )
     }
@@ -518,11 +518,8 @@ impl physical::Origins {
     ) -> error::Result<Plan> {
         let parameters = if choice.generic { &[][..] } else { values };
         let mut description = self
-            .bound(access, plan, options.verbose, parameters)
+            .bound(access, plan, options, parameters)
             .ok_or_else(sql_error::unsupported)?;
-        if options.costs {
-            description.estimate(access, plan);
-        }
         description.track_memory(plan, options.memory);
         choice.record();
         let mode = Mode::for_plan(access, plan);
@@ -582,11 +579,8 @@ impl Reader<'_, '_, '_, '_> {
             .and_then(|run| Summary::start_planning(&run.summary));
         let (plan, origins) = plan_input(scope, query, self.types, values)?;
         let mut description = origins
-            .bound(scope, &plan, self.options.verbose, self.display)
+            .bound(scope, &plan, self.options, self.display)
             .ok_or_else(sql_error::unsupported)?;
-        if self.options.costs {
-            description.estimate(scope, &plan);
-        }
         description.track_memory(&plan, self.options.memory);
         if let Some(run) = self.analysis.as_deref_mut() {
             Summary::planned(&mut run.summary, start);
