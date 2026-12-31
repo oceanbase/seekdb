@@ -102,6 +102,16 @@ pub(super) fn build_request<T, I>(input: &Operator<T, I>, max: NonZeroUsize) -> 
     }
 }
 
+/// A join can stop on the first matching candidate. Do not advance
+/// fallible or observable expressions past the current probe.
+pub(super) fn probe_request<T, I>(input: &Operator<T, I>, max: NonZeroUsize) -> NonZeroUsize {
+    if max.get() > 1 && !crate::operator::order::ordered_callback(input) {
+        max
+    } else {
+        NonZeroUsize::MIN
+    }
+}
+
 /// Stored tuples arrive from the heap reader already decoded. A query
 /// contributes only a shared batch and a physical position, even when a
 /// sort permutation or bucket chain outlives the cursor that produced it.
@@ -160,7 +170,7 @@ impl PayloadCursor {
             if !(1..=request.get()).contains(&chunk.logical_len()) {
                 return Err(Error::InvalidRow.into());
             }
-            if sparse_for_retention(&chunk) {
+            if chunk.sparse_for_retention() {
                 let (compact, bytes) = chunk.copy_to(&node.output, ctx.inputs.cache).map_err(Error::from)?;
                 if let Some(metrics) = ctx.control.metrics {
                     metrics.record_copy(node, bytes);
@@ -262,7 +272,7 @@ pub(super) fn join_input<'a, R: StatementReader>(
                     method: JoinMethod::MergeRightAnti { .. }
                         | JoinMethod::HashPairs { build_left: true, .. },
                     ..
-                } => NonZeroUsize::MIN,
+                } => probe_request(&plan.root, NonZeroUsize::new(64).unwrap()),
                 _ => build_request(&plan.root, NonZeroUsize::new(64).unwrap()),
             };
             let mut root = OperatorState::start(&plan.root, ctx.memory);
@@ -324,6 +334,7 @@ pub(super) enum Suspended {
         entries: std::sync::Arc<Vec<Entry>>,
         field: Option<RecordKey>,
         buckets: Option<Buckets>,
+        narrow: bool,
         _memory: Reservation,
     },
 }
@@ -529,7 +540,7 @@ fn materialize<R: StatementReader>(
             let mut chunk = DataChunk::default();
             if input(request, &mut chunk)? == PullResult::End { return Ok(()); }
             control.check()?;
-            if sparse_for_retention(&chunk) {
+            if chunk.sparse_for_retention() {
                 let (dense, copied) = chunk.copy_to(&plan.output, inputs.cache).map_err(Error::from)?;
                 if let Some(metrics) = control.metrics {
                     metrics.record_copy(&plan.root, copied);
@@ -609,7 +620,7 @@ impl SemiReplay {
                 rows => rows?,
             };
             chunk.select(rows)?;
-            if sparse_for_retention(chunk) {
+            if chunk.sparse_for_retention() {
                 let (dense, copied) = match chunk.copy_to(&child.output, cache) {
                     Err(BatchError::MemoryLimit) => continue,
                     result => result?,
@@ -745,7 +756,8 @@ pub(super) fn exists<'a, R: StatementReader>(
             let mut complete = false;
             instantiate(node, inputs.subquery(), reader, control, eval, memory, &mut |pull| {
                 let mut cursor = columnar::ChunkCursor::default();
-                while let Some(value) = cursor.next_value(pull, &node.output, NonZeroUsize::MIN, slot.0)? {
+                let request = NonZeroUsize::new(256).unwrap();
+                while let Some(value) = cursor.next_value(pull, &node.output, request, slot.0)? {
                     control.check()?;
                     if let Some(rows) = &mut read { *rows += 1; }
                     let Some(value) = value.as_i64().map_err(Error::from)? else { continue };
@@ -1122,8 +1134,14 @@ impl<S> Prepared<S> {
         };
         entries.sort_unstable();
         let buckets = index_ranges(&entries, &mut reservation);
+        // A wide match needs an empty output in order to forward its arrays.
+        let narrow = rows.chunks.iter().all(|(_, chunk)| {
+            chunk.buffer_bytes() < columnar::SCAN_BYTES
+                || chunk.rows().iter(chunk.physical_len())
+                    .all(|pos| !columnar::Columns::wide_position(chunk, pos))
+        });
         Ok(Suspended::Lookup {
-            rows: std::sync::Arc::new(rows), entries: std::sync::Arc::new(entries),
+            narrow, rows: std::sync::Arc::new(rows), entries: std::sync::Arc::new(entries),
             field, buckets, _memory: reservation,
         })
     }

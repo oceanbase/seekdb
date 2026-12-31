@@ -21,20 +21,6 @@ pub(super) fn column_cache(memory: &MemoryBudget) -> VectorCache {
     VectorCache::with_account(column_batch::DEFAULT_IDLE_BYTES, std::sync::Arc::new(memory.clone()))
 }
 
-// A small selection can otherwise pin every input buffer until the
-// last scroll or inner-table probe. Contiguous Arrow slices also pin it.
-fn sparse_for_retention(chunk: &DataChunk) -> bool {
-    if chunk.logical_len() == chunk.physical_len() {
-        return false;
-    }
-    let (selected, total) = chunk.variable_bytes();
-    if total == 0 {
-        chunk.logical_len() * 4 < chunk.physical_len()
-    } else {
-        selected.saturating_mul(4) < total
-    }
-}
-
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -157,6 +143,9 @@ fn qualify<'a, R: StatementReader>(
     let parent = eval.outer.unwrap_or_default();
     if parent.len() < condition.parent_width {
         return Err(Error::MissingInput.into());
+    }
+    if condition.predicates.is_empty() {
+        return Ok(true);
     }
     // ON and any lazily opened subquery share the same logical bindings.
     // An unused probe never reads either side of the pair.
@@ -575,7 +564,14 @@ fn execute_probe<R: StatementReader>(
             return Ok(());
         }
         let layout = &probe.input.output;
-        while inner(NonZeroUsize::MIN, &mut batch)? == PullResult::Data {
+        // Only ARRAY consumes every row. EXISTS, row tests and scalar
+        // cardinality checks can stop before evaluating another candidate.
+        let request = if matches!(probe.kind, ProbeKind::Array { .. }) {
+            inner::probe_request(&probe.input, NonZeroUsize::new(column_batch::MAX_ROWS).unwrap())
+        } else {
+            NonZeroUsize::MIN
+        };
+        while inner(request, &mut batch)? == PullResult::Data {
             for position in batch.rows().iter(batch.physical_len()) {
                 control.check()?;
                 if matches!(probe.kind, ProbeKind::RowTest { .. }) {

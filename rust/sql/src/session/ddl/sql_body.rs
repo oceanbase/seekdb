@@ -279,7 +279,8 @@ impl Session {
                         |mut batches| {
                             let mut chunk = column_batch::DataChunk::default();
                             if result == Oid::VOID {
-                                while batches.next(NonZeroUsize::MIN, &mut chunk)? {}
+                                let request = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
+                                while batches.next(request, &mut chunk)? {}
                             } else if first.is_none() && batches.next(NonZeroUsize::MIN, &mut chunk)? {
                                 first = Some(super::routine::first_value(&chunk, batches.layout())?);
                             }

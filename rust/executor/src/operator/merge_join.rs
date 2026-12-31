@@ -225,7 +225,7 @@ impl ConstantFull {
                 break;
             }
             if self.left.is_none() {
-                let Some(position) = self.outer.advance(outer)? else {
+                let Some(position) = self.outer.advance(outer, NonZeroUsize::MIN)? else {
                     self.done = true;
                     self.drain = matches && !self.seen_left;
                     continue;

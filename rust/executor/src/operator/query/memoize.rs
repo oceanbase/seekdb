@@ -212,7 +212,7 @@ impl Rows {
             let Pending { key, chunks, reservation, buffers } = *entry;
             cache.publish(key, CachedResult::Batches(chunks), reservation, buffers);
         } else {
-            if sparse_for_retention(&chunk) {
+            if chunk.sparse_for_retention() {
                 match chunk.copy_to(&plan.output, vectors) {
                     Ok((compact, bytes)) => {
                         if let Some(metrics) = control.metrics {
@@ -255,7 +255,9 @@ pub(super) struct Lateral<E> {
     active: crate::operator::nested_loop::JoinState<Probe<E>>,
     cache: Cache,
     rescans: apply::Constants,
-    tests: JoinState,
+    pub(super) tests: JoinState,
+    pub(super) replay: Option<state::Replay<E>>,
+    pub(super) first: Option<DataChunk>,
 }
 
 impl<
@@ -278,6 +280,9 @@ impl<
             cache,
             rescans: apply::Constants::rescans(),
             tests: JoinState::new(condition, control),
+            replay: (condition.reuse == InnerReuse::Rescan && !condition.lateral)
+                .then(|| state::Replay::new(condition, memory)).flatten(),
+            first: None,
         }
     }
 
@@ -314,14 +319,18 @@ impl<
             active,
             cache,
             rescans,
-            tests,
+            tests, first, ..
         } = self;
         let mut samples = control
             .metrics
             .map(|_| crate::operator::ProbeStats::default());
         let result = active.pull_with(
-            child,
+            &mut |max, batch| match first.take() {
+                Some(binding) => { *batch = binding; Ok(PullResult::Data) }
+                None => child(max, batch),
+            },
             child_layout,
+            NonZeroUsize::MIN,
             None,
             samples.as_mut(),
             |left, _| {
@@ -361,7 +370,8 @@ impl<
                         control,
                         memory,
                     };
-                    // Stop at the first match. The following row may raise an error.
+                    // Independent rescans use Replay. This dependent probe
+                    // can stop after one match or observe the next call.
                     inner.next(&plan.root, &context, measurements, &mut None, NonZeroUsize::MIN, output)
                 }, visit)
             },

@@ -162,9 +162,11 @@ impl Binding {
     pub(super) fn advance<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         outer: &mut ColumnPull<'_, E>,
+        request: NonZeroUsize,
     ) -> Result<Option<usize>, E> {
-        let position = self.cursor.advance(outer, NonZeroUsize::MIN)?;
-        if position.is_some() {
+        let refill = self.cursor.remaining() == 0;
+        let position = self.cursor.advance(outer, request)?;
+        if refill && position.is_some() {
             self.held
                 .resize(self.cursor.chunk().retained_metadata_bytes(None))?;
         }
@@ -198,6 +200,7 @@ impl<S> JoinState<S> {
         &mut self,
         outer: &mut ColumnPull<'_, E>,
         layout: &RowLayout,
+        outer_request: NonZeroUsize,
         slot: Option<InputSlot>,
         mut stats: Option<&mut ProbeStats>,
         mut bind: impl FnMut(Side<'_>, Option<ScalarValue>) -> Result<S, E>,
@@ -209,8 +212,7 @@ impl<S> JoinState<S> {
     ) -> Result<(), E> {
         loop {
             if self.active.is_none() {
-                // A lateral probe can run effects between successive bindings.
-                let Some(position) = self.outer.advance(outer)? else {
+                let Some(position) = self.outer.advance(outer, outer_request)? else {
                     return Ok(());
                 };
                 let left = self.outer.side(position, layout);
@@ -227,6 +229,9 @@ impl<S> JoinState<S> {
             }
             let (position, probe) = self.active.as_mut().ok_or(Error::InvalidRow)?;
             let left = self.outer.side(*position, layout);
+            if !columns.is_empty() && left.wide() {
+                return Ok(());
+            }
             if !probe.pull(
                 left,
                 stats.as_deref_mut(),
@@ -239,9 +244,13 @@ impl<S> JoinState<S> {
                 return Ok(());
             }
             self.active = None;
-            self.outer.clear();
-            if !columns.is_empty() {
-                return Ok(());
+            // Keep unread positions across probes and FETCH. Return a short
+            // batch at the end of the input chunk before pulling more rows.
+            if self.outer.cursor.remaining() == 0 {
+                self.outer.clear();
+                if !columns.is_empty() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -406,7 +415,7 @@ impl Preserved {
                 continue;
             }
             if self.held.is_none() {
-                let Some(position) = self.outer.advance(outer)? else {
+                let Some(position) = self.outer.advance(outer, NonZeroUsize::MIN)? else {
                     self.draining = true;
                     self.cursor = 0;
                     continue;

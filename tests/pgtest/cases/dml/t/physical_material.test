@@ -56,3 +56,28 @@ INSERT INTO l VALUES (1,2);
 --error 22012
 SELECT count(*) FROM l WHERE (a,b) NOT IN (SELECT u.x,1/v.y FROM r u,r v);
 ROLLBACK;
+BEGIN;
+CREATE TEMP TABLE outer_rows(a int);
+CREATE TEMP TABLE inner_rows(x int);
+INSERT INTO outer_rows VALUES (4);
+INSERT INTO inner_rows VALUES (1),(-1),(2),(0);
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_mergejoin=off;
+SET LOCAL enable_material=off;
+-- Only one more row is needed after the first batch. Do not divide by the trailing zero.
+SELECT a,s.x FROM outer_rows LEFT JOIN (SELECT x FROM inner_rows LIMIT 4) s ON a/s.x>0 LIMIT 2;
+SET LOCAL enable_material=on;
+SELECT a,s.x FROM outer_rows LEFT JOIN (SELECT x FROM inner_rows LIMIT 4) s ON a/s.x>0 LIMIT 2;
+ROLLBACK;
+BEGIN;
+-- Both matches come from the first group. Computing the next SUM would overflow.
+CREATE TEMP TABLE ag(k int,v float8);
+INSERT INTO ag VALUES(1,1),(2,1e308),(2,1e308);
+CREATE TEMP TABLE matches(k int,n int);
+INSERT INTO matches VALUES (1,1),(1,2);
+SET LOCAL enable_hashagg=off;
+SET LOCAL enable_material=off;
+SET LOCAL enable_mergejoin=off;
+SELECT a.k,a.s,p.n FROM (SELECT k,sum(v) s FROM ag GROUP BY k ORDER BY k) a
+JOIN matches p ON p.k=a.k LIMIT 2;
+ROLLBACK;

@@ -48,6 +48,7 @@ pub(super) fn rescan<R: StatementReader>(
     active.pull_with(
         child,
         layout,
+        NonZeroUsize::MIN,
         Some(outer),
         None,
         |_, _| {

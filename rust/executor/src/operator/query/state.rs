@@ -87,18 +87,38 @@ pub(super) struct Join<E> {
     active: crate::operator::nested_loop::JoinState<inner::ProbeScan<E>>,
     inner: Option<inner::Suspended>,
     prefiltered: bool,
-    replay: Option<Replay>,
+    replay: Option<Replay<E>>,
     first: Option<DataChunk>,
     tests: Option<JoinState>,
 }
 
-// An uncorrelated inner join can lend its buffered columns directly.
-// Keep only one outer binding and a logical cursor across FETCH calls.
-struct Replay {
+// Both forms of an independent nested loop borrow the inner columns.
+// Materialization advances a logical window. A rescan opens a fresh
+// inner execution per binding and never evaluates past that window.
+pub(super) struct Replay<E> {
+    matched: bool,
     outer: DataChunk,
     held: Reservation,
     chunk: usize,
     offset: usize,
+    scan: Option<Box<OperatorState<E>>>,
+}
+
+impl<E> Replay<E> {
+    pub(super) fn new<T, I>(
+        condition: &physical_plan::JoinCondition<T, I>,
+        memory: &MemoryBudget,
+    ) -> Option<Self> {
+        use physical_plan::JoinOutput;
+        (matches!(condition.output, JoinOutput::Matches | JoinOutput::PreserveLeft { .. })
+            && condition.left_nulls.is_none()
+            && condition.on_probes.is_empty() && condition.parent_width == 0
+            && condition.predicates.iter().all(|expr| expr.independent()))
+            .then(|| Self {
+                matched: false, outer: DataChunk::default(), held: memory.reserve(),
+                chunk: 0, offset: 0, scan: None,
+            })
+    }
 }
 
 pub(super) struct HashProbe<E> {
@@ -524,14 +544,10 @@ impl<
                     );
                     if matches!(state.inner, Some(Suspended::Buffer(_)))
                         && matches!(method, JoinMethod::NestedLoop { probe: None })
-                        && condition.reuse == physical_plan::InnerReuse::Materialize
-                        && matches!(condition.output, physical_plan::JoinOutput::Matches)
-                        && condition.on_probes.is_empty() && condition.parent_width == 0
-                        && condition.predicates.iter().all(|expr| expr.independent())
+                        && matches!(condition.reuse, physical_plan::InnerReuse::Materialize
+                            | physical_plan::InnerReuse::Scan)
                     {
-                        state.replay = Some(Replay {
-                            outer: DataChunk::default(), held: memory.reserve(), chunk: 0, offset: 0,
-                        });
+                        state.replay = Replay::new(condition, memory);
                     }
                     if let Some(metrics) = control.metrics.filter(|_| {
                         matches!(method, JoinMethod::NestedLoop { .. } | JoinMethod::PartitionLoop { .. })
@@ -653,8 +669,9 @@ impl<
                         let result = instantiate(&plan.root, ctx.inputs.subquery(), reader, control, eval, &build, &mut |right| {
                             let mut cursor = inner::PayloadCursor::default();
                             let build_ctx = Context { memory: &build, ..*ctx };
+                            let request = inner::build_request(&plan.root, NonZeroUsize::new(64).unwrap());
                             state.state = Some(crate::operator::full_hash::ProbeState::build(
-                                || cursor.next(right, &plan.root, NonZeroUsize::MIN, &build_ctx),
+                                || cursor.next(right, &plan.root, request, &build_ctx),
                                 keys, false, control, &build,
                             )?);
                             Ok(())
@@ -959,11 +976,23 @@ impl<
         max: usize,
         output: &mut DataChunk,
     ) -> Result<Option<PullResult>, E> {
-        let (Self::Join(child, state), OperatorKind::Join { outer, condition, .. }) =
-            (self, &node.kind) else { return Ok(None) };
-        let Some(replay) = &mut state.replay else { return Ok(None) };
-        let Some(inner::Suspended::Buffer(inner)) = &state.inner else { return Err(R::invalid_row()) };
-        let tests = state.tests.get_or_insert_with(|| JoinState::new(condition, ctx.control));
+        let OperatorKind::Join { outer, condition, inner, .. } = &node.kind else { return Ok(None) };
+        let (child, replay_slot, first, tests, buffer) = match self {
+            Self::Join(child, state) => {
+                let Some(inner::Suspended::Buffer(buffer)) = &state.inner else { return Ok(None) };
+                let tests = state.tests.get_or_insert_with(|| JoinState::new(condition, ctx.control));
+                (child, &mut state.replay, &mut state.first, tests, Some(buffer))
+            }
+            Self::Lateral(child, join) if condition.reuse == physical_plan::InnerReuse::Rescan => {
+                let state = join.get_or_insert_with(|| {
+                    Box::new(memoize::Lateral::new(condition, ctx.control, ctx.memory))
+                });
+                (child, &mut state.replay, &mut state.first, &mut state.tests, None)
+            }
+            _ => return Ok(None),
+        };
+        let Some(replay) = replay_slot else { return Ok(None) };
+        let mut fresh = DataChunk::default();
         let mut probes = crate::operator::ProbeStats::default();
         let result = loop {
             ctx.control.check()?;
@@ -978,18 +1007,49 @@ impl<
                 let position = replay.outer.rows().position(0, replay.outer.physical_len())
                     .ok_or_else(R::invalid_row)?;
                 if columnar::Columns::wide_position(&replay.outer, position) {
-                    state.first = Some(std::mem::take(&mut replay.outer));
-                    state.replay = None;
+                    *first = Some(std::mem::take(&mut replay.outer));
+                    *replay_slot = None;
                     break None;
                 }
                 replay.outer.broadcast(&outer.output).map_err(Error::from)?;
                 replay.held.resize(replay.outer.retained_metadata_bytes(None))?;
                 probes.loops += 1;
             }
-            let Some(batch) = inner.chunk(replay.chunk) else {
+            let batch = if let Some(inner) = buffer {
+                inner.chunk(replay.chunk)
+            } else {
+                let physical_plan::Inner::Query(plan) = inner else { return Err(R::invalid_row()) };
+                let request = inner::probe_request(&plan.root, NonZeroUsize::new(max).unwrap());
+                let context = Context {
+                    inputs: ctx.inputs.rescanned(&tests.rescans).subquery(), ..*ctx
+                };
+                let found = Measurements::with_inner(measurements, node, |_, samples| {
+                    let scan = replay.scan.get_or_insert_with(|| {
+                        if let Some(samples) = samples { samples.restart(); }
+                        Self::start(&plan.root, ctx.memory)
+                    });
+                    scan.next(&plan.root, &context, samples, &mut None, request, &mut fresh)
+                })?;
+                (found == PullResult::Data).then_some(&fresh)
+            };
+            let Some(batch) = batch else {
+                replay.scan = None;
+                let unmatched = !std::mem::take(&mut replay.matched);
+                if let (physical_plan::JoinOutput::PreserveLeft { null_width }, true) =
+                    (condition.output, unmatched)
+                {
+                    let nulls = std::iter::repeat_n(
+                        column_batch::Vector::Constant(ScalarValue::NULL), null_width,
+                    );
+                    output.replace(&node.output, 1, replay.outer.columns().iter().cloned().chain(nulls),
+                        column_batch::RowSet::All).map_err(Error::from)?;
+                }
                 replay.outer.clear();
                 replay.held.release(replay.held.bytes());
                 replay.chunk = 0;
+                if output.logical_len() > 0 {
+                    break Some(PullResult::Data);
+                }
                 continue;
             };
             // A selection stores physical indices. Bound the logical window
@@ -1013,6 +1073,7 @@ impl<
                 replay.offset = end;
             }
             if selected.len(length) > 0 {
+                replay.matched = true;
                 output.select(selected).map_err(Error::from)?;
                 break Some(PullResult::Data);
             }
@@ -1175,10 +1236,11 @@ impl<
                             loops: u64::from(hash.tests.is_none()),
                             rows: 0,
                         });
+                let request = inner::probe_request(outer, max);
                 let mut next = || {
                     check()?;
                     if !build_left {
-                        hash.outer.next(pull!(child, outer), outer, NonZeroUsize::MIN, ctx)
+                        hash.outer.next(pull!(child, outer), outer, request, ctx)
                     } else {
                         let row = hash.inner.as_mut().ok_or_else(R::invalid_row)?.next(inner, ctx, measurements)?;
                         if let Some(sample) = &mut probes {
@@ -1228,6 +1290,7 @@ impl<
                 let mut prepared = None;
                 let result = state.active.pull_with(
                     pull!(child, &join.outer), &join.outer.output,
+                    binding_request(node, join.condition.output, max),
                     Some(join.outer_slot),
                     probes.as_mut(),
                     |_, key| {
@@ -1303,6 +1366,15 @@ impl<
                         None => child.next(outer, ctx, measurements, stream, max, batch),
                     },
                     &outer.output,
+                    // An unkeyed nested loop may satisfy the entire LIMIT
+                    // with the first binding. Only prefetch keyed probes.
+                    match inner {
+                        inner::Suspended::Lookup { narrow: true, .. }
+                            if matches!(condition.output, physical_plan::JoinOutput::Matches) =>
+                                inner::probe_request(node, max),
+                        _ if probe.is_some() => binding_request(node, condition.output, max),
+                        _ => NonZeroUsize::MIN,
+                    },
                     probe,
                     probes.as_mut(),
                     |left, key| {
@@ -1380,5 +1452,21 @@ impl<
             (Self::Empty, _) => Ok(()),
             _ => Err(R::invalid_row()),
         }
+    }
+}
+
+// Only combine matches when an inner value cannot require forwarding
+// a wide alias. Other joins finish one binding at a time.
+fn binding_request<T, I>(
+    node: &Operator<T, I>,
+    output: physical_plan::JoinOutput,
+    max: NonZeroUsize,
+) -> NonZeroUsize {
+    if matches!(output, physical_plan::JoinOutput::Matches)
+        && node.output.columns().iter().all(|column| column.sql_type.oid().len_bytes() > 0)
+    {
+        inner::probe_request(node, max)
+    } else {
+        NonZeroUsize::MIN
     }
 }

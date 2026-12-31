@@ -129,7 +129,7 @@ impl<
         control: ExecContext<'_>,
         batch: &mut DataChunk,
     ) -> Result<(), E> {
-        if super::sparse_for_retention(batch) {
+        if batch.sparse_for_retention() {
             let (dense, copied) = batch
                 .copy_to(&self.plan.output, &self.cache)
                 .map_err(Error::from)?;

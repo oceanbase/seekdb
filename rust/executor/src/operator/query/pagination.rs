@@ -179,11 +179,20 @@ impl Page {
         }
         let request =
             |n| NonZeroUsize::new(max.get().min(usize::try_from(n).unwrap_or(usize::MAX))).unwrap();
-        while self.skip != 0 {
-            if child(request(self.skip), output)? == PullResult::End {
-                return Ok(false);
+        // Skipped rows never reach the caller. Read a batch at a time,
+        // bounded by the remaining offset even for FETCH 1.
+        if self.skip != 0 {
+            let child_plan = node.unary_input().ok_or(Error::InvalidProgram)?;
+            let skip_limit = super::inner::probe_request(
+                child_plan, NonZeroUsize::new(column_batch::MAX_ROWS).unwrap(),
+            );
+            while self.skip != 0 {
+                let size = NonZeroUsize::new(self.skip.min(skip_limit.get() as u64) as usize).unwrap();
+                if child(size, output)? == PullResult::End {
+                    return Ok(false);
+                }
+                self.skip -= output.logical_len() as u64;
             }
-            self.skip -= output.logical_len() as u64;
         }
         if child(request(self.remaining), output)? == PullResult::End {
             return Ok(false);

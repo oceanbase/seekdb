@@ -194,7 +194,7 @@ fn join_effect<T, I>(
             && condition
                 .predicates
                 .iter()
-                .any(|expr| !simple_predicate(expr)))
+                .any(|expr| !simple_predicate(expr) && expr.integer_slot_comparison().is_none()))
         || (observable
             && matches!(inner, Some(Inner::Query(plan))
             if plan.root.parameterized_function().is_some_and(|(functions,_)| has_fallible_step(functions))))
@@ -375,6 +375,11 @@ impl Consumer {
                     expressions,
                     ..
                 } => {
+                    // A probe can stop after the first group. Computing the
+                    // following group may fail, even for a built-in SUM.
+                    if self == Self::Query && observable && (!keys.is_empty() || !sets.is_empty()) {
+                        return true;
+                    }
                     // Finalizing a group can change the state observed by its
                     // consumer. Do not finish later groups before that callback.
                     if earlier

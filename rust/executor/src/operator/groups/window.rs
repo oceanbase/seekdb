@@ -442,7 +442,8 @@ impl WindowStream {
                 expressions,
                 ..
             } => {
-                let ordered = crate::operator::order::ordered_transition(input, expressions);
+                let ordered = crate::operator::order::needs_row_order(input)
+                    || crate::operator::order::ordered_transition(input, expressions);
                 let state = WindowState::Aggregates(Box::new(Aggregates::new(
                     expressions,
                     budget,
@@ -727,7 +728,7 @@ impl Aggregates {
                 } else if keys.is_empty() && peers.is_empty() {
                     // The single group consumes all input before its first
                     // result can be tested by the run condition.
-                    max
+                    max.max(NonZeroUsize::new(64).unwrap())
                 } else {
                     filter.demand(max)
                 };
