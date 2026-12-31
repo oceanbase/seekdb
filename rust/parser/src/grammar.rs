@@ -2722,11 +2722,26 @@ peg::parser! {
             }
 
         rule trigger_security() -> bool
-            = kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
+            = kw("external")? kw("security") value:(kw("definer") { true } / kw("invoker") { false }) { value }
 
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }
             / kw("called") kw("on") kw("null") kw("input") { false }
+
+        // The code groups actions that set the same attribute.
+        rule function_action() -> (u8, Node)
+            = pos:position!() action:(strict:function_strictness() { (0, u64::from(strict), None) }
+                / definer:trigger_security() { (1, 4 + u64::from(definer), None) }
+                / kw("immutable") { (2, 6, None) }
+                / kw("stable") { (2, 7, None) }
+                / kw("volatile") { (2, 8, None) }
+                / kw("cost") value:number() { (3, 10, Some(value)) }
+                / kw("leakproof") { (4, 11, None) }
+                / kw("not") kw("leakproof") { (4, 12, None) }
+                / action:parameter_action() { (5, 13, Some(action)) }) {
+                (action.0, Node::new(Kind::AlterSqlFunction, action.2.into_iter().collect()).value(action.1).at(pos, pos))
+            }
+
         rule language_clause() -> Node
             = kw("language") name:qualified_ident() { Node::name(name) }
         rule language_name(word: &'static str) -> ()
@@ -3527,21 +3542,24 @@ peg::parser! {
                 Node::new(Kind::TransferOperator, vec![name,left,right,Node::name(dest)])
             }
             / kind:(kw("function") { "function" } / kw("procedure") { "procedure" } / kw("routine") { "routine" })
-                target:pg_function_reference(Kind::AlterSqlFunction) pos:position!() action:(strict:function_strictness() { (u64::from(strict), None) }
-                    / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
-                    / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
-                    / definer:trigger_security() { (4 + u64::from(definer), None) }
-                    / kw("immutable") { (6, None) }
-                    / kw("stable") { (7, None) }
-                    / kw("volatile") { (8, None) }
-                    / action:parameter_action() { (13, Some(action)) }
-                    / kw("rename") kw("to") dest:ident() { (9, Some(Node::name(dest))) }
-                    / kw("cost") value:number() { (10, Some(value)) }
-                    / kw("leakproof") { (11, None) }
-                    / kw("not") kw("leakproof") { (12, None) }) {?
+                target:pg_function_reference(Kind::AlterSqlFunction) actions:(
+                    action:(kw("set") kw("schema") dest:ident() { (2, dest) }
+                        / kw("owner") kw("to") dest:ident() { (3, dest) }
+                        / kw("rename") kw("to") dest:ident() { (9, dest) }) {
+                        vec![(6, Node::new(Kind::AlterSqlFunction, vec![Node::name(action.1)]).value(action.0))]
+                    }
+                    / actions:function_action()+ kw("restrict")? { actions }) {?
                 let mut target = target;
-                target.children.extend(action.1);
-                Ok(target.value(action.0).text(kind.into()).at(pos,pos))
+                let mut seen = 0u8;
+                for (attribute, action) in actions {
+                    // Only SET and RESET can be repeated.
+                    if attribute != 5 && seen & (1 << attribute) != 0 {
+                        return Err("conflicting or redundant options");
+                    }
+                    seen |= 1 << attribute;
+                    target.children.push(action);
+                }
+                Ok(target.text(kind.into()))
             }
             / kw("type") name:relation_name()
                 kw("add") kw("value") absent:if_not_exists()? label:string()
