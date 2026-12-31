@@ -54,15 +54,27 @@ impl<'a> Layout<'a> {
 
 pub(super) fn project(
     resolver: Resolver<'_>,
+    oid: Oid,
     layouts: &RecordLayouts,
     value: &ScalarValue,
     deferred: Option<&mut Vec<record::FieldDescriptor>>,
 ) -> error::Result<ScalarValue> {
-    let ty = value.record_type().ok_or_else(sql_error::invalid_row)?;
+    let ty = if oid == Oid::RECORD {
+        value
+            .record_type()
+            .ok_or_else(sql_error::invalid_row)?
+            .clone()
+    } else {
+        resolver.resolve_type(oid, -1, Oid::INVALID)?
+    };
     let text = resolver.output(value, Oid::TEXT)?;
     let layout = Layout::new(layouts, value.nested_records());
-    let bytes = project_field(resolver, &layout, ty, text.into_bytes(), 0, deferred)?;
-    Ok(ScalarValue::record(bytes.into(), ty.clone()))
+    let bytes = project_field(resolver, &layout, &ty, text.into_bytes(), 0, deferred)?.into();
+    Ok(if ty.record_fields().is_some() {
+        ScalarValue::record(bytes, ty)
+    } else {
+        ScalarValue::binary(bytes)
+    })
 }
 
 // The original row text is already encoded. During a layout change only

@@ -661,6 +661,112 @@ INSERT INTO vr_stock VALUES (ARRAY[ROW(2, 'Bay')::vr_item, NULL], 'on hold', ROW
 SELECT row_to_json(s) AS stored, to_json(items) AS items FROM vr_stock s;
 SELECT to_json(ARRAY[ROW(2, 'Bay')::vr_item]::vr_item_d[]) AS domain_items, to_json(ARRAY[4]::vr_count[]) AS counts;
 DROP TABLE vr_stock;
+
+-- A record passed as a whole keeps its field names and types for JSON.
+--delimiter //
+DO $$
+DECLARE r record; q record; v text;
+BEGIN
+  SELECT 1 AS k, ROW(7, 'Ocean')::vr_item AS item INTO r;
+  RAISE NOTICE 'filled %', row_to_json(r);
+  SELECT 1 AS k, ROW(7, NULL)::vr_item AS item INTO r;
+  RAISE NOTICE 'null field %', row_to_json(r);
+  SELECT 1 AS k, NULL::vr_item AS item INTO r;
+  RAISE NOTICE 'null row %', row_to_json(r);
+  SELECT 1 AS k, ROW(NULL, NULL)::vr_item AS item INTO r;
+  RAISE NOTICE 'row of nulls %', row_to_json(r);
+  SELECT ROW('a', ROW(7, 'x'))::vr_box AS box, ROW('b', NULL)::vr_box AS bare INTO r;
+  RAISE NOTICE 'levels %', row_to_json(r);
+  SELECT ARRAY[ROW(1, 'x')::vr_item, NULL] AS items, '{}'::vr_item[] AS none INTO r;
+  RAISE NOTICE 'arrays %', row_to_json(r);
+  SELECT ROW(1, 'd')::vr_item::vr_item_d AS item, ARRAY[ROW(2, 'e')::vr_item]::vr_item_d[] AS items,
+         3::vr_count AS n, ARRAY[4]::vr_count[] AS ns INTO r;
+  RAISE NOTICE 'domains %', row_to_json(r);
+  SELECT 'on hold'::vr_state AS state, ARRAY[ROW('on hold', 2)::vr_entry] AS entries INTO r;
+  RAISE NOTICE 'enums %', row_to_json(r);
+  SELECT ROW(1, 'a')::vr_item AS k, 2 AS k, 3 AS "say ""hi""", 4 AS "字段", 5 AS "Up" INTO r;
+  RAISE NOTICE 'names %', row_to_json(r);
+  SELECT 1.50 AS n, '{"a" :  1}'::json AS j, '{"b":[1, 2]}'::jsonb AS jb, true AS f,
+         '2027-01-02 03:04:05.6'::timestamp AS ts, '\x00ff'::bytea AS b, 'NaN'::float8 AS nan INTO r;
+  RAISE NOTICE 'scalars %', row_to_json(r);
+  r := ROW();
+  RAISE NOTICE 'no columns %', row_to_json(r);
+
+  -- One anonymous row inside another, and a field that changes its shape.
+  SELECT 1 AS x, ROW(2, 'b')::vr_item AS item INTO r;
+  SELECT r AS part, 5 AS z INTO q;
+  RAISE NOTICE 'inner %', row_to_json(q);
+  SELECT 'other' AS shape INTO r;
+  q.part := r;
+  RAISE NOTICE 'replaced % %', row_to_json(q), row_to_json(q.part);
+  FOR r IN SELECT n, ROW(n, 'l')::vr_item AS item FROM generate_series(1, 2) n LOOP
+    RAISE NOTICE 'loop %', row_to_json(r);
+  END LOOP;
+
+  SELECT 1 AS k, ROW(7, 'Ocean')::vr_item AS item INTO r;
+  RAISE NOTICE 'pretty %', row_to_json(r, true);
+  RAISE NOTICE 'to_json %', to_json(r);
+  RAISE NOTICE 'to_jsonb %', to_jsonb(r);
+  RAISE NOTICE 'build %', json_build_object('r', r);
+  SELECT json_agg(r) INTO v;
+  RAISE NOTICE 'aggregate %', v;
+  RAISE NOTICE 'populate %', row_to_json(jsonb_populate_record(r, '{"item": {"id": 3}}'));
+END $$//
+
+-- JSON uses the current attributes of rows built before the change.
+DO $$
+DECLARE r record; q record; b vr_box;
+BEGIN
+  SELECT ROW(7, 'Ocean')::vr_item AS item, ARRAY[ROW(8, 'Lake')::vr_item, NULL] AS items INTO r;
+  SELECT r AS part, ARRAY[ROW(9, 'Pond')::vr_item] AS items INTO q;
+  b := ROW('a', ROW(7, 'x'));
+  ALTER TYPE vr_item ADD ATTRIBUTE active bool;
+  RAISE NOTICE 'added % %', row_to_json(q), row_to_json(b);
+  ALTER TYPE vr_item RENAME ATTRIBUTE id TO code;
+  RAISE NOTICE 'renamed %', row_to_json(q);
+  -- The number of attributes is the same as when the rows were built.
+  ALTER TYPE vr_item DROP ATTRIBUTE code;
+  RAISE NOTICE 'dropped %', row_to_json(q);
+  RAISE NOTICE 'array % %', to_json(r.items), r.items;
+  SELECT 1 AS k, ROW('Bay', true)::vr_item AS item INTO r;
+  RAISE NOTICE 'rebuilt %', row_to_json(r);
+END $$//
+--error 22P07
+DO $$
+DECLARE r record; s record;
+BEGIN
+  SELECT ARRAY[NULL::vr_item] AS items INTO s;
+  SELECT ARRAY[ROW('Bay', true)::vr_item] AS items INTO r;
+  ALTER TYPE vr_item ALTER ATTRIBUTE active TYPE text;
+  ASSERT row_to_json(s)::text = '{"items":[null]}';
+  SELECT r AS part, 42 AS k INTO s;
+  ASSERT s.k = 42;
+  RAISE NOTICE 'unexpected %', row_to_json(s);
+END $$//
+CREATE FUNCTION vr_json(n int) RETURNS json LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  IF n % 2 = 0 THEN
+    SELECT n AS k, NULL::vr_item AS item INTO r;
+  ELSE
+    SELECT jsonb_populate_record(NULL::vr_item, '{"title": "Bay"}') AS item INTO r;
+  END IF;
+  RETURN row_to_json(r);
+END $$//
+--delimiter ;
+SELECT n, vr_json(n) FROM generate_series(1, 3) n;
+--connect vr_other
+ALTER TYPE vr_item ADD ATTRIBUTE size int;
+--switch default
+SELECT vr_json(1) AS after_other_add;
+--switch vr_other
+ALTER TYPE vr_item RENAME ATTRIBUTE title TO name;
+ALTER TYPE vr_item DROP ATTRIBUTE active;
+--switch default
+SELECT vr_json(1) AS after_other_rename, vr_json(2) AS other_shape;
+--disconnect vr_other
+--switch default
+DROP FUNCTION vr_json(int);
 DROP TYPE vr_entry, vr_state;
 DROP DOMAIN vr_item_d, vr_count;
 DROP TYPE vr_box, vr_item;
