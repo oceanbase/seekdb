@@ -993,7 +993,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         }
                         if *ordinality { text.push_str(" WITH ORDINALITY"); }
                         let names = columns.iter().map(|n| display_name(n, self.pretty)).collect::<Result<Vec<_>>>()?;
-                        joined_columns = Some(format!("({})", names.join(", ")));
+                        if !matches!(argument, Expr::Call {function:Function::SqlJson(_), ..}) {
+                            joined_columns = Some(format!("({})", names.join(", ")));
+                        }
                         text
                     }
                     RangeTableEntry::Values { column_types, cells, .. } => {
@@ -1820,7 +1822,26 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
-                Function::SqlJson(opt) => format!("{}({})", opt.name(), self.args(operands)?),
+                Function::SqlJson(opt) => {
+                    let mut args=Vec::with_capacity(operands.len());
+                    for (i,arg) in operands.iter().enumerate() {
+                        if i == 2 && opt.has_context() {
+                            let mut passing = Vec::new();
+                            if let Expr::Call { operands: pairs, .. } = arg {
+                                for pair in pairs.chunks_exact(2) {
+                                    let Expr::Literal(key) = &pair[0] else {return Err(Error::InvalidCatalog)};
+                                    passing.push(format!("{} AS {}",self.expr(&pair[1])?,name(&key.bytes)?));
+                                }
+                            }
+                            args.push(if passing.is_empty(){String::new()}else{format!(" PASSING {}",passing.join(", "))});
+                        } else {
+                            args.push(self.expr(arg)?);
+                        }
+                    }
+                    let ty = self.resolver.format_type(result.oid(),Some(result.typmod()))?;
+                    let widths = operands.iter().map(|arg|arg.scan_record_fields().map(<[_]>::len));
+                    opt.render(&args,&ty,result,widths).ok_or(Error::InvalidCatalog)?
+                }
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",

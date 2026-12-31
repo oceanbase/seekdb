@@ -107,3 +107,118 @@ impl Options {
         }
     }
 }
+
+impl Options {
+    pub fn has_context(self) -> bool {
+        !self.column
+            && matches!(
+                self.op,
+                Operation::Exists | Operation::Value | Operation::Query | Operation::Table
+            )
+    }
+
+    /// Both catalog deparsing and EXPLAIN render the same argument layout.
+    /// The third context operand is rendered as a PASSING list by the caller.
+    pub fn render(
+        self,
+        args: &[String],
+        target: &str,
+        result: &crate::SqlType,
+        widths: impl Iterator<Item = Option<usize>>,
+    ) -> Option<String> {
+        use Operation::*;
+        let mut sql = self.name().to_ascii_uppercase();
+        let unique = if self.unique { " WITH UNIQUE KEYS" } else { "" };
+        match self.op {
+            IsJson => {
+                let kind = match self.shape {
+                    Shape::Value => "",
+                    Shape::Object => " OBJECT",
+                    Shape::Array => " ARRAY",
+                    Shape::Scalar => " SCALAR",
+                };
+                return Some(format!("({} IS JSON{kind}{unique})", args.first()?));
+            }
+            Object => {
+                let pairs = args
+                    .chunks_exact(2)
+                    .map(|p| format!("{} VALUE {}", p[0], p[1]))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let nulls = if self.absent { " ABSENT ON NULL" } else { "" };
+                return Some(format!("{sql}({pairs}{nulls}{unique} RETURNING {target})"));
+            }
+            Parse | Scalar => return Some(format!("{sql}({}{unique})", args.first()?)),
+            Serialize => return Some(format!("{sql}({} RETURNING {target})", args.first()?)),
+            Ordinality => return Some("FOR ORDINALITY".to_string()),
+            _ => {}
+        }
+        let mut rest = if self.has_context() {
+            let [doc, path, passing, tail @ ..] = args else {
+                return None;
+            };
+            sql.push_str(&format!("({doc}, {path}{passing}"));
+            if matches!(self.op, Value | Query) {
+                sql.push_str(&format!(" RETURNING {target}"));
+            }
+            tail.iter()
+        } else {
+            let [path, tail @ ..] = args else { return None };
+            let prefix = match self.op {
+                Nested => "NESTED".to_owned(),
+                Exists => format!("{target} EXISTS"),
+                Query if self.format_json => format!("{target} FORMAT JSON"),
+                _ => target.to_owned(),
+            };
+            sql = format!("{prefix} PATH {path}");
+            tail.iter()
+        };
+        if matches!(self.op, Table | Nested) {
+            let mut names = result.record_fields()?.iter();
+            let mut cols = Vec::new();
+            let skip = args.len() - rest.len();
+            for (col, width) in rest.by_ref().zip(widths.skip(skip)) {
+                if let Some(width) = width {
+                    for _ in 0..width {
+                        names.next()?;
+                    }
+                    cols.push(col.clone());
+                } else {
+                    let name = names.next()?.0.replace('"', "\"\"");
+                    cols.push(format!("\"{name}\" {col}"));
+                }
+            }
+            sql.push_str(&format!(" COLUMNS ({})", cols.join(", ")));
+        }
+        sql.push_str(match self.wrapper {
+            Wrapper::Without => "",
+            Wrapper::Conditional => " WITH CONDITIONAL ARRAY WRAPPER",
+            Wrapper::Unconditional => " WITH ARRAY WRAPPER",
+        });
+        if self.omit_quotes {
+            sql.push_str(" OMIT QUOTES");
+        }
+        for (when, action) in [("EMPTY", self.empty), ("ERROR", self.error)] {
+            use Behavior::*;
+            let action = match action {
+                Implicit => continue,
+                Null => "NULL",
+                Error => "ERROR",
+                Default => {
+                    sql.push_str(" DEFAULT");
+                    rest.next()?
+                }
+                EmptyArray => "EMPTY ARRAY",
+                EmptyObject => "EMPTY OBJECT",
+                True => "TRUE",
+                False => "FALSE",
+                Unknown => "UNKNOWN",
+            };
+            sql.push_str(&format!(" {action} ON {when}"));
+        }
+        if self.has_context() {
+            sql.push(')');
+        }
+        Some(sql)
+    }
+}

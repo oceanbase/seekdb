@@ -166,7 +166,7 @@ fn project_function(
     slots: &mut Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) -> Result<(), PlanBuildError> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind};
-    let (arguments, call) = match function.kind() {
+    let (mut arguments, call) = match function.kind() {
         PhysicalExprKind::Call { function, arguments, .. }
             if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
                 (arguments.to_vec(), function.row_function()),
@@ -176,15 +176,23 @@ fn project_function(
                 (arguments.clone(), Some(*function)),
         _ => (vec![function.clone()], None),
     };
+    // Only the context, row path and PASSING values are scan inputs.
+    // Column expressions execute against each matched document.
+    let columns = if matches!(call, Some(sql_types::postgres::routines::SessionFunction::SqlJson(_))) {
+        arguments.split_off(3)
+    } else {
+        Vec::new()
+    };
     let start = slots.len();
     slots.extend(arguments);
     let slot = |i: usize| PhysicalExprKind::Input(InputSlot(start + i));
     let kind = if let Some(call) = call {
-        let arguments = slots[start..]
+        let mut arguments: Vec<_> = slots[start..]
             .iter()
             .enumerate()
             .map(|(i, field)| PhysicalExpr::try_new(slot(i), field.result_type().clone()))
             .collect::<Result<_, _>>()?;
+        arguments.extend(columns);
         let fields = match function.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
             _ => Box::default(),
