@@ -29,17 +29,17 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch"),
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls"),
         default="filters",
     )
     parser.add_argument(
-        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, 100000 otherwise"
+        "--items", type=int, help="default 256 for wide and batch, 4096 for projection and controls, 100000 otherwise"
     )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
-        args.items = {"wide": 256, "batch": 256, "projection": 4096}.get(args.workload, 100000)
+        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096}.get(args.workload, 100000)
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
@@ -100,6 +100,22 @@ FROM generate_series(1,{args.items}) s(i);
                 "SELECT sum(id + n) " + nested_scan("json_stream_children"),
                 total + args.items,
             )
+    elif args.workload == "controls":
+        # Measure the text encoding tradeoff and the same arithmetic on
+        # ordinary rows. The table scan has a different storage cost.
+        setup = f"""BEGIN;
+CREATE TABLE input_text(t text);
+INSERT INTO input_text
+SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', '', 'children',
+       jsonb_build_array(jsonb_build_object('n', i))) ORDER BY i)::text
+FROM generate_series(1,{args.items}) s(i);
+CREATE TABLE plain(id int, n int);
+INSERT INTO plain SELECT i, i FROM generate_series(1,{args.items}) s(i);
+"""
+        queries = {
+            "cast": ("SELECT jsonb_array_length(t::jsonb) FROM input_text", args.items),
+            "sum": ("SELECT sum(id + n) FROM plain", args.items * (args.items + 1)),
+        }
     elif args.workload == "selectivity":
         # Reverse the matching end to measure the cost of a long run
         # of rejected items before or after the first match.
