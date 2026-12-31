@@ -51,3 +51,13 @@ SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '42', false) AS 
 SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '{"items":[9]}', true) AS p(v);
 SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$v[*]', '{"v":[3,4]}', true) AS p(v);
 SELECT JSON_VALUE('{"v":1}', '$.v' PASSING 2 AS v RETURNING int) AS doc, JSON_VALUE('{"v":1}', '$v' PASSING 2 AS v RETURNING int) AS var;
+SELECT * FROM JSON_TABLE(
+ '[{"a":[{"x":[1,2]},{"x":[]}],"b":[{"y":[3]}]},{"a":[],"b":[]},{"a":[{"x":4}],"b":[{"y":["5",32768,null]}]}]',
+ '$[*]' COLUMNS (
+   parent FOR ORDINALITY,
+   NESTED '$.a[*]' COLUMNS (a FOR ORDINALITY, NESTED '$.x[*]' COLUMNS (x int PATH '$')),
+   NESTED '$.b[*]' COLUMNS (b FOR ORDINALITY, NESTED '$.y[*]' COLUMNS (y smallint PATH '$'))
+ )) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"v":[-2147483648,2147483647]},{"id":-2,"v":[2.0,"+7",2147483648]},{"id":3,"v":[]}]',
+ '$[*]' COLUMNS (id bigint, NESTED 'strict $.v[*]' COLUMNS (n int PATH '$'))) jt;

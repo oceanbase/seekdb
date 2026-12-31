@@ -20,39 +20,74 @@ use sql_function::{JsonDocuments, JsonTableItem, JsonTablePath, JsonVariables};
 use sql_types::postgres::sql_json::Options;
 use std::borrow::Cow;
 
-// One immutable descriptor per row path. Children occupy consecutive
-// slots in the next level, even when a sibling has no matches.
+// Each row path owns a fixed slice of the output. Build the layout
+// breadth first, so the child index and column slots survive every rescan.
 struct Level {
-    columns: Vec<Expr>,
-    paths: Vec<Option<JsonTablePath>>,
-    first_child: usize,
+    slots: std::ops::Range<usize>,
+    columns: Vec<Column>,
+    branches: Vec<Branch>,
+}
+
+struct Column {
+    expr: Expr,
+    projection: Option<JsonTablePath>,
+}
+
+struct Branch {
+    path: Expr,
+    projection: Option<JsonTablePath>,
+    level: usize,
 }
 
 impl Level {
-    fn prepare(columns: &[Expr], vars: &JsonVariables) -> Result<Vec<Self>, Error> {
-        let mut pending = vec![columns];
+    fn prepare(columns: &[Expr], width: usize, vars: &JsonVariables) -> Result<Vec<Self>, Error> {
+        let mut pending = vec![(columns, 0..width)];
         let mut levels = Vec::new();
         while levels.len() < pending.len() {
-            let columns = pending[levels.len()];
-            let first_child = pending.len();
-            let mut paths = Vec::with_capacity(columns.len());
-            for column in columns {
-                let (opt, args) = operation(column)?;
-                if opt.op == Operation::Nested {
-                    pending.push(args.get(1..).ok_or(Error::InvalidProgram)?);
-                }
-                paths.push(match args.first().map(|path| path.kind()) {
+            let (columns, slots) = pending[levels.len()].clone();
+            let mut offset = slots.start;
+            let mut level = Level {
+                slots,
+                columns: Vec::new(),
+                branches: Vec::new(),
+            };
+            for expr in columns {
+                let (opt, args) = operation(expr)?;
+                let projection = match args.first().map(|path| path.kind()) {
                     Some(PhysicalExprKind::Constant(value)) => {
-                        JsonTablePath::prepare(value, vars, opt.op, column.result_type())
+                        JsonTablePath::prepare(value, vars, opt.op, expr.result_type())
                     }
                     _ => None,
-                });
+                };
+                if opt.op == Operation::Nested {
+                    let (path, children) = args.split_first().ok_or(Error::InvalidProgram)?;
+                    let width = expr
+                        .result_type()
+                        .record_fields()
+                        .ok_or(Error::InvalidProgram)?
+                        .len();
+                    level.branches.push(Branch {
+                        path: path.clone(),
+                        projection,
+                        level: pending.len(),
+                    });
+                    pending.push((children, offset..offset + width));
+                    offset += width;
+                } else {
+                    if !level.branches.is_empty() {
+                        return Err(Error::InvalidProgram);
+                    }
+                    level.columns.push(Column {
+                        expr: expr.clone(),
+                        projection,
+                    });
+                    offset += 1;
+                }
             }
-            levels.push(Self {
-                columns: columns.to_vec(),
-                paths,
-                first_child,
-            });
+            if offset != level.slots.end {
+                return Err(Error::InvalidProgram);
+            }
+            levels.push(level);
         }
         Ok(levels)
     }
@@ -71,28 +106,20 @@ fn path_value<'a>(
 struct Frame {
     items: JsonDocuments,
     level: usize,
-    start: usize,
-    width: usize,
     ordinal: usize,
     current: Option<JsonTableItem>,
     next_branch: usize,
-    next_child: usize,
-    next_slot: usize,
     matched: bool,
 }
 
 impl Frame {
-    fn new(items: JsonDocuments, level: usize, start: usize, width: usize) -> Self {
+    fn new(items: JsonDocuments, level: usize) -> Self {
         Self {
             items,
             level,
-            start,
-            width,
             ordinal: 0,
             current: None,
             next_branch: 0,
-            next_child: 0,
-            next_slot: start,
             matched: false,
         }
     }
@@ -181,10 +208,10 @@ impl PhysicalExpr {
         )?;
         Ok(Some(JsonTableRows {
             layout: self.result_type().clone(),
-            levels: Level::prepare(columns, &vars)?,
+            levels: Level::prepare(columns, width, &vars)?,
             vars,
             error_on_error,
-            frames: vec![Frame::new(items, 0, 0, width)],
+            frames: vec![Frame::new(items, 0)],
             row: vec![ScalarValue::NULL; width],
         }))
     }
@@ -200,40 +227,33 @@ impl JsonTableRows {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let budget = ctx.functions.control.memory_budget_bytes();
+        // A pull can exhaust several empty branches. Check at entry
+        // and periodically during long runs without output.
+        let mut steps = 0u32;
         while let Some(frame) = self.frames.last_mut() {
-            ctx.functions.control.check()?;
+            if steps.is_multiple_of(64) {
+                ctx.functions.control.check()?;
+            }
+            steps = steps.wrapping_add(1);
             let level = &self.levels[frame.level];
-            let columns = &level.columns;
             if let Some(doc) = &frame.current {
-                // Each branch starts from the same parent. Pop clears the
-                // complete descendant range before the next sibling runs.
-                if let Some(branch) = columns.get(frame.next_branch) {
-                    let (opt, args) = operation(branch)?;
-                    if opt.op != Operation::Nested {
-                        return Err(Error::InvalidProgram);
-                    }
-                    let path = args.first().ok_or(Error::InvalidProgram)?;
-                    let width = branch
-                        .result_type()
-                        .record_fields()
-                        .ok_or(Error::InvalidProgram)?
-                        .len();
-                    let items = match level.paths[frame.next_branch]
+                // Pop clears the whole descendant slice before another
+                // sibling starts from this same parent.
+                if let Some(branch) = level.branches.get(frame.next_branch) {
+                    let items = match branch
+                        .projection
                         .as_ref()
                         .and_then(|p| p.elements(doc, budget))
                     {
                         Some(items) => items,
                         None => JsonDocuments::open(
-                            doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
+                            doc.input(&self.vars, path_value(&branch.path, &eval)?.as_ref()),
                             self.error_on_error,
                             ctx.functions,
                         )?,
                     };
-                    let child = Frame::new(items, frame.next_child, frame.next_slot, width);
                     frame.next_branch += 1;
-                    frame.next_child += 1;
-                    frame.next_slot += width;
-                    self.frames.push(child);
+                    self.frames.push(Frame::new(items, branch.level));
                     continue;
                 }
                 frame.current = None;
@@ -244,7 +264,7 @@ impl JsonTableRows {
                 continue;
             }
             let Some(doc) = frame.items.next_document(&self.vars, ctx.functions)? else {
-                self.row[frame.start..frame.start + frame.width].fill(ScalarValue::NULL);
+                self.row[level.slots.clone()].fill(ScalarValue::NULL);
                 // A filtered branch can be empty even for a nonempty array.
                 // Only suppress the parent fallback after a real match.
                 let matched = frame.ordinal != 0;
@@ -256,12 +276,20 @@ impl JsonTableRows {
             };
             frame.ordinal += 1;
             frame.matched = false;
-            let mut index = frame.start;
-            // The parser orders ordinary columns before all NESTED groups.
-            // The remaining suffix is the ordered list of sibling branches.
-            for (column, prepared) in columns.iter().zip(&level.paths) {
-                let (opt, args) = operation(column)?;
-                let ty = column.result_type();
+            for (slot, column) in level.columns.iter().enumerate() {
+                let index = level.slots.start + slot;
+                if slot != 0 && slot.is_multiple_of(64) {
+                    ctx.functions.control.check()?;
+                }
+                if let Some(value) = column
+                    .projection
+                    .as_ref()
+                    .and_then(|p| p.integer(&doc, budget))
+                {
+                    self.row[index] = value;
+                    continue;
+                }
+                let (opt, args) = operation(&column.expr)?;
                 match opt.op {
                     Operation::Ordinality => {
                         let ordinal =
@@ -271,14 +299,8 @@ impl JsonTableRows {
                             })?;
                         self.row[index] = ScalarValue::integer(ordinal);
                     }
-                    Operation::Nested => break,
                     _ => {
-                        if let Some(value) = prepared.as_ref().and_then(|p| p.integer(&doc, budget))
-                        {
-                            self.row[index] = value;
-                            index += 1;
-                            continue;
-                        }
+                        let ty = column.expr.result_type();
                         let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
                         let (name, _) = self
                             .layout
@@ -296,17 +318,14 @@ impl JsonTableRows {
                         )?;
                     }
                 }
-                index += 1;
             }
             // Only a parent needs its context again. A leaf can publish
             // its columns into the caller's row immediately.
-            frame.next_branch = index - frame.start;
-            if frame.next_branch == columns.len() {
+            if level.branches.is_empty() {
                 output.extend_from_slice(&self.row);
                 return Ok(true);
             }
-            frame.next_slot = index;
-            frame.next_child = level.first_child;
+            frame.next_branch = 0;
             frame.current = Some(doc);
         }
         Ok(false)
