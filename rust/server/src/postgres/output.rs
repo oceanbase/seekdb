@@ -84,8 +84,13 @@ pub(super) fn row_serializer(
     }))
 }
 
+pub(super) struct Socket {
+    pub(super) stream: Arc<TcpStream>,
+    pub(super) terminated: tokio::sync::watch::Receiver<bool>,
+}
+
 pub(super) struct Rows<'a> {
-    socket: &'a TcpStream,
+    socket: &'a Socket,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -97,7 +102,7 @@ pub(super) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(super) fn new(
-        socket: &'a TcpStream,
+        socket: &'a Socket,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
@@ -227,14 +232,15 @@ impl<'a> Rows<'a> {
     }
 }
 
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_frame(socket: &Socket, frame: &[u8]) -> io::Result<()> {
     write_bytes(socket, frame).inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
-        let _ = socket.shutdown(Shutdown::Both);
+        let _ = socket.stream.shutdown(Shutdown::Both);
     })
 }
 
-fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+fn write_bytes(output: &Socket, mut frame: &[u8]) -> io::Result<()> {
+    let mut socket = output.stream.as_ref();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {
@@ -245,6 +251,11 @@ fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
             Ok(written) => frame = &frame[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                // A client that stopped reading cannot drain a partial frame
+                // or receive a fatal response. Do not retain its locks for 30s.
+                if *output.terminated.borrow() {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());

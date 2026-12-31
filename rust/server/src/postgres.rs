@@ -97,11 +97,16 @@ impl Server {
         let peer = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
+        // Unlike CancelRequest, termination survives query boundaries and
+        // also wakes a worker blocked on the next frontend message.
+        let (terminate, terminated) = tokio::sync::watch::channel(false);
+        let stopping = terminated.clone();
         let session = Session::new(
             self.instance.clone(),
             Arc::clone(&self.config),
             move || {
                 crate::shutdown::requested()
+                    || *stopping.borrow()
                     || closed(&peer)
                     || interrupted
                         .lock()
@@ -117,8 +122,8 @@ impl Server {
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
-            session: Arc::new(ProtocolSession::new(session, Arc::clone(&self.backend_ids))),
-            output: stream,
+            session: Arc::new(ProtocolSession::new(session, Arc::clone(&self.backend_ids), terminate)),
+            output: output::Socket { stream, terminated },
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -245,7 +250,7 @@ struct QueryHandler {
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
     session: Arc<ProtocolSession>,
-    output: Arc<TcpStream>,
+    output: output::Socket,
 }
 
 impl QueryHandler {
@@ -265,99 +270,121 @@ impl QueryHandler {
         };
         let startup = server.startup_handler(Arc::clone(&self.session));
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
-        loop {
-            let next = match socket.state() {
-                State::AwaitingStartup | State::AuthenticationInProgress => {
-                    timeout_at(deadline, socket.next()).await.unwrap_or(None)
-                }
-                _ => {
-                    let (transaction, idle) = {
-                        let session = self.session.lock();
-                        // COPY still runs a command. A failed block, on the other
-                        // hand, can outlive its rolled-back engine transaction.
-                        let idle = if matches!(socket.state(), State::ReadyForQuery)
-                            && socket.transaction_status() != TransactionStatus::Idle
-                        {
-                            session.idle_transaction_deadline()
-                        } else {
-                            None
-                        };
-                        (session.transaction_deadline(), idle)
-                    };
-                    if let Some(end) = transaction.into_iter().chain(idle).min() {
-                        let next = timeout_at(Instant::from_std(end), socket.next()).await;
-                        // A buffered command can win the poll even after expiry.
-                        match next {
-                            Ok(message) if std::time::Instant::now() < end => message,
-                            _ => {
-                                let mut error = errors::diagnostic(if transaction == Some(end) {
-                                    sql_error::Diagnostic::transaction_timeout()
-                                } else {
-                                    sql_error::Diagnostic::idle_transaction_timeout()
-                                });
-                                errors::ProtocolErrors.on_error(&socket, &mut error);
-                                process_error(&mut socket, error, true).await?;
-                                break;
-                            }
-                        }
-                    } else {
-                        socket.next().await
+        let mut terminated = self.output.terminated.clone();
+        // Race the whole exchange, including reads during COPY and async
+        // writes to clients that no longer consume protocol responses.
+        let requests = async {
+            loop {
+                let next = match socket.state() {
+                    State::AwaitingStartup | State::AuthenticationInProgress => {
+                        timeout_at(deadline, socket.next()).await.unwrap_or(None)
                     }
+                    _ => {
+                        let (transaction, idle) = {
+                            let session = self.session.lock();
+                            // COPY still runs a command. A failed block, on the other
+                            // hand, can outlive its rolled-back engine transaction.
+                            let idle = if matches!(socket.state(), State::ReadyForQuery)
+                                && socket.transaction_status() != TransactionStatus::Idle
+                            {
+                                session.idle_transaction_deadline()
+                            } else {
+                                None
+                            };
+                            (session.transaction_deadline(), idle)
+                        };
+                        if let Some(end) = transaction.into_iter().chain(idle).min() {
+                            let next = timeout_at(Instant::from_std(end), socket.next()).await;
+                            // A buffered command can win the poll even after expiry.
+                            match next {
+                                Ok(message) if std::time::Instant::now() < end => message,
+                                _ => {
+                                    let mut error = errors::diagnostic(if transaction == Some(end) {
+                                        sql_error::Diagnostic::transaction_timeout()
+                                    } else {
+                                        sql_error::Diagnostic::idle_transaction_timeout()
+                                    });
+                                    errors::ProtocolErrors.on_error(&socket, &mut error);
+                                    process_error(&mut socket, error, true).await?;
+                                    break;
+                                }
+                            }
+                        } else {
+                            socket.next().await
+                        }
+                    }
+                };
+                let Some(Ok(message)) = next else { break };
+                if *self.output.terminated.borrow() || matches!(message, PgWireFrontendMessage::Terminate(_)) {
+                    break;
                 }
-            };
-            let Some(Ok(message)) = next else { break };
-            if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
-            let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
-            let start = if socket.transaction_status() == TransactionStatus::Idle
-                && matches!(socket.state(), State::ReadyForQuery)
-                && matches!(message, PgWireFrontendMessage::Parse(_) | PgWireFrontendMessage::Bind(_)
-                    | PgWireFrontendMessage::Describe(_) | PgWireFrontendMessage::Execute(_))
-            {
-                let database = socket.metadata().get("database").map(String::as_str);
-                self.session.lock().start_extended_command(database).map_err(errors::query_error)
-            } else {
-                Ok(())
-            };
-            let extended = match socket.state() {
-                State::CopyInProgress(extended) => extended,
-                _ => message.is_extended_query() && !matches!(message, PgWireFrontendMessage::Sync(_)),
-            };
-            let resume = if matches!(socket.state(), State::CopyInProgress(false))
-                && matches!(message, PgWireFrontendMessage::CopyDone(_))
-            {
-                self.take_remainder()
-            } else {
-                None
-            };
-            let result = if let Err(error) = start {
-                Err(error)
-            } else if let Some(rest) = resume {
-                socket.set_state(State::QueryInProgress);
-                let pending = self.complete_input().map(Some);
-                let statements: Vec<_> = rest.iter().map(String::as_str).collect();
-                self.run_batch(&mut socket, &statements, pending).await
-            } else {
-                process_message(
-                    message,
-                    &mut socket,
-                    Arc::clone(&startup),
-                    Arc::clone(&self),
-                    Arc::clone(&self),
-                    Arc::clone(&self),
-                    Arc::clone(&cancel),
-                )
-                .await
-            };
-            if let Err(mut error) = result {
-                self.on_error(&socket, &mut error);
-                let fatal = error.is_fatal();
-                // A fatal error closes the socket without ReadyForQuery.
-                process_error(&mut socket, error, extended || fatal).await?;
-                if fatal { break; }
+                let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
+                let start = if socket.transaction_status() == TransactionStatus::Idle
+                    && matches!(socket.state(), State::ReadyForQuery)
+                    && matches!(message, PgWireFrontendMessage::Parse(_) | PgWireFrontendMessage::Bind(_)
+                        | PgWireFrontendMessage::Describe(_) | PgWireFrontendMessage::Execute(_))
+                {
+                    let database = socket.metadata().get("database").map(String::as_str);
+                    self.session.lock().start_extended_command(database).map_err(errors::query_error)
+                } else {
+                    Ok(())
+                };
+                let extended = match socket.state() {
+                    State::CopyInProgress(extended) => extended,
+                    _ => message.is_extended_query() && !matches!(message, PgWireFrontendMessage::Sync(_)),
+                };
+                let resume = if matches!(socket.state(), State::CopyInProgress(false))
+                    && matches!(message, PgWireFrontendMessage::CopyDone(_))
+                {
+                    self.take_remainder()
+                } else {
+                    None
+                };
+                let result = if let Err(error) = start {
+                    Err(error)
+                } else if let Some(rest) = resume {
+                    socket.set_state(State::QueryInProgress);
+                    let pending = self.complete_input().map(Some);
+                    let statements: Vec<_> = rest.iter().map(String::as_str).collect();
+                    self.run_batch(&mut socket, &statements, pending).await
+                } else {
+                    process_message(
+                        message,
+                        &mut socket,
+                        Arc::clone(&startup),
+                        Arc::clone(&self),
+                        Arc::clone(&self),
+                        Arc::clone(&self),
+                        Arc::clone(&cancel),
+                    )
+                    .await
+                };
+                // Synchronous SQL can observe the request and return an error
+                // in the same poll. Do not report a recoverable query cancel.
+                if *self.output.terminated.borrow() { break; }
+                if let Err(mut error) = result {
+                    self.on_error(&socket, &mut error);
+                    let fatal = error.is_fatal();
+                    // A fatal error closes the socket without ReadyForQuery.
+                    process_error(&mut socket, error, extended || fatal).await?;
+                    if fatal { break; }
+                }
+                if cancelling { break; }
             }
-            if cancelling { break; }
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = terminated.changed() => {}
+            result = requests => {
+                if !*terminated.borrow() { return result; }
+            }
         }
-        Ok(())
+        let mut error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
+        errors::ProtocolErrors.on_error(&socket, &mut error);
+        // A full socket must not hold the transaction open indefinitely.
+        tokio::time::timeout(Duration::from_millis(100), process_error(&mut socket, error, true))
+            .await.unwrap_or(Ok(()))
     }
 }
 
@@ -452,6 +479,9 @@ impl QueryHandler {
         C::PortalStore: PortalStore,
     {
         for (index, &sql) in statements.iter().enumerate() {
+            if *self.output.terminated.borrow() {
+                return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+            }
             if let Some(tag) = pending.take() {
                 let message = pgwire::messages::response::CommandComplete::from(tag);
                 output::Rows::new(&self.output, &Format::UnifiedText, None)

@@ -194,6 +194,16 @@ def run_local_login(binary, work):
     log = work / "local-login.log"
     for password in (None, ""):
         with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+            if password is None:
+                # Fill the listener's 128 slots. A successful wait must allow
+                # a replacement on the first attempt, without a retry loop.
+                with ExitStack() as clients:
+                    admin, idle, *_ = [clients.enter_context(closing(connect(port, ""))) for _ in range(128)]
+                    assert admin.execute("SELECT pg_terminate_backend(%s, 5000)",
+                                         (idle.info.backend_pid,)).fetchone() == (True,)
+                    with closing(connect(port, "")) as replacement:
+                        assert replacement.execute("SELECT 42").fetchone() == (42,)
+                    expect_terminated(idle)
             check_parameter_status(port, "")
             with closing(connect(port, "")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
@@ -266,6 +276,24 @@ def run_role_login(binary, work):
                     "WHERE a.pid=%s", (user.info.backend_pid,),
                 ).fetchone() == ("app_login", "app_login")
                 check_identity(user)
+                with closing(fresh(port, first)) as peer:
+                    pid = peer.info.backend_pid
+                    admin.execute("SET ROLE pg_read_all_data")
+                    diag = expect_error(admin, f"SELECT pg_terminate_backend({pid})", "42501",
+                                        "permission denied to terminate process")
+                    assert "pg_signal_backend" in diag.message_detail
+                    admin.execute("RESET ROLE")
+                    assert peer.execute("SELECT pg_backend_pid()").fetchone() == (pid,)
+                    assert user.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone() == (True,)
+                    expect_terminated(peer)
+                admin.execute("SET ROLE pg_signal_backend")
+                diag = expect_error(admin, "SELECT pg_terminate_backend(pg_backend_pid())", "42501")
+                assert "SUPERUSER" in diag.message_detail
+                with closing(fresh(port, first)) as peer:
+                    assert admin.execute("SELECT pg_terminate_backend(%s, 5000)",
+                                         (peer.info.backend_pid,)).fetchone() == (True,)
+                    expect_terminated(peer)
+                admin.execute("RESET ROLE")
                 for query in ("SET ROLE root", "SET SESSION AUTHORIZATION root", "SELECT rolpassword FROM pg_authid"):
                     try:
                         user.execute(query)
@@ -367,6 +395,24 @@ def run_streamed_lobs(binary, work):
                 cursor.execute("INSERT INTO payloads VALUES (4, '\\x02'::bytea)")
                 cursor.execute("SELECT data FROM payloads WHERE id=4")
                 assert cursor.fetchall() == [(b"\x02",),]
+
+            # Stop reading in the middle of a large DataRow. The worker must
+            # release the transaction even when it cannot finish the frame.
+            with closing(connect(port, password)) as stalled:
+                stalled.execute("BEGIN")
+                stalled.execute("UPDATE payloads SET data=NULL WHERE id=4")
+                with socket.socket(fileno=os.dup(stalled.pgconn.socket)) as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.settimeout(10)
+                    stalled.pgconn.send_query(b"SELECT data FROM payloads WHERE id=1")
+                    with sock.makefile("rb") as reader:
+                        tag, length = struct.unpack("!cI", reader.read(5))
+                        assert tag == b"T"
+                        reader.read(length - 4)
+                        assert reader.read(1) == b"D"
+                        assert client.execute("SELECT pg_terminate_backend(%s, 5000)",
+                                              (stalled.info.backend_pid,)).fetchone() == (True,)
+                assert client.execute("SELECT data FROM payloads WHERE id=4 FOR UPDATE NOWAIT").fetchone() == (b"\x02",)
 
 
 def expect_error(cursor, sql, code, message=None):
@@ -542,6 +588,14 @@ $$""")
     client.execute("ROLLBACK")
 
 
+def wait_for_sleep(observer, pid, pending):
+    deadline = time.monotonic() + 5
+    while not observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s "
+                               "AND state='active' AND wait_event='PgSleep'", (pid,)).fetchone():
+        assert not pending.done() and time.monotonic() < deadline, "query did not enter pg_sleep"
+        time.sleep(0.005)
+
+
 def check_trigger_cancellation(client, observer):
     client.execute("""
         BEGIN;
@@ -574,11 +628,7 @@ def check_trigger_cancellation(client, observer):
     pid = client.info.backend_pid
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(expect_error, client, "INSERT INTO delay_source VALUES(1)", "57014")
-        deadline = time.monotonic() + 5
-        while not observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s "
-                                   "AND state='active' AND wait_event='PgSleep'", (pid,)).fetchone():
-            assert not pending.done() and time.monotonic() < deadline, "trigger did not enter pg_sleep"
-            time.sleep(0.005)
+        wait_for_sleep(observer, pid, pending)
         sent = time.monotonic()
         client.cancel()
         diag = pending.result(timeout=5)
@@ -719,6 +769,11 @@ def run_database_login(binary, work):
             admin.execute("CREATE DATABASE app")
             with closing(connect(port, password, "app")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
+            # The PID from BackendKeyData must work even before the first query.
+            with closing(connect(port, password, "app")) as idle:
+                assert admin.execute("SELECT pg_terminate_backend(%s, 5000)",
+                                     (idle.info.backend_pid,)).fetchone() == (True,)
+                expect_terminated(idle)
             admin.execute("DROP DATABASE app")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
@@ -2254,9 +2309,9 @@ def run_catalog_contention(binary, work):
             a.execute("ROLLBACK")
 
 
-def expect_idle_timeout(client, request=b"", responses=b"", code=b"25P04"):
-    # No further frontend message should be necessary to trigger the
-    # timeout, and ReadyForQuery must not follow a fatal error.
+def expect_idle_fatal(client, request=b"", responses=b"", code=b"25P04"):
+    # No further frontend message should be necessary, and ReadyForQuery
+    # must not follow a fatal error.
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
         sock.settimeout(5)
         with sock.makefile("rb") as reader:
@@ -2268,6 +2323,12 @@ def expect_idle_timeout(client, request=b"", responses=b"", code=b"25P04"):
             fields = reader.read(length - 4).split(b"\0")
             assert b"SFATAL" in fields and b"C" + code in fields, fields
             assert reader.read(1) == b""
+            return fields
+
+
+def expect_terminated(client):
+    fields = expect_idle_fatal(client, code=b"57P01")
+    assert b"Mterminating connection due to administrator command" in fields, fields
 
 
 def check_extended_commit(port, password, observer):
@@ -2298,7 +2359,7 @@ def check_idle_in_transaction_timeout(port, password):
             if failed:
                 expect_error(db, "SELECT 1/0", "22012")
                 assert db.pgconn.transaction_status == TransactionStatus.INERROR
-            expect_idle_timeout(db, code=b"25P03")
+            expect_idle_fatal(db, code=b"25P03")
 
     # Waiting for CopyData is part of the active statement.
     with closing(connect(port, password)) as db:
@@ -2327,7 +2388,7 @@ def check_transaction_timeout(port, password):
         client.execute("SELECT pg_sleep(0.4)")
         client.execute("SET LOCAL transaction_timeout='300ms'")
         client.execute("UPDATE locked_rows SET value=99 WHERE id=2")
-        expect_idle_timeout(client)
+        expect_idle_fatal(client)
 
     # An extended-protocol transaction starts at Parse. Even a successful
     # Execute must remain rollbackable until Sync.
@@ -2339,7 +2400,7 @@ def check_transaction_timeout(port, password):
     ):
         with closing(connect(port, password)) as client:
             client.execute("SET transaction_timeout='300ms'")
-            expect_idle_timeout(client, request, responses)
+            expect_idle_fatal(client, request, responses)
 
     with closing(connect(port, password)) as client:
         check_extended_commit(port, password, client)
@@ -2363,6 +2424,61 @@ def check_transaction_timeout(port, password):
         assert diag.severity == "FATAL" and client.closed
 
 
+def check_terminate_backend(port, password, waiter, observer, pool):
+    # Hold up disconnect cleanup so even a fast worker cannot beat the timeout.
+    with closing(connect(port, password)) as delayed:
+        delayed.execute("CREATE TEMP TABLE delayed_cleanup(i int)")
+        schema, = delayed.execute("SELECT pg_my_temp_schema()::regnamespace::text").fetchone()
+        pid = delayed.info.backend_pid
+        waiter.execute("BEGIN")
+        waiter.execute(psycopg.sql.SQL("COMMENT ON SCHEMA {} IS 'held'").format(psycopg.sql.Identifier(schema)))
+        warnings = []
+
+        def record(diag):
+            warnings.append((diag.severity, diag.sqlstate, diag.message_primary))
+
+        observer.add_notice_handler(record)
+        try:
+            # A zero timeout signals immediately, even while cleanup is blocked.
+            sent = pool.submit(observer.execute, "SELECT pg_terminate_backend(%s, 0)", (pid,))
+            assert sent.result(timeout=5).fetchone() == (True,)
+            expect_terminated(delayed)
+            assert observer.execute("SELECT pg_terminate_backend(%s, 1)", (pid,)).fetchone() == (False,)
+            assert warnings == [("WARNING", "01000", f"backend with PID {pid} did not terminate within 1 millisecond")]
+        finally:
+            observer.remove_notice_handler(record)
+            waiter.execute("ROLLBACK")
+
+    with closing(connect(port, password)) as holder:
+        pid, = holder.execute("SELECT pg_backend_pid()").fetchone()
+        holder.execute("SELECT pg_advisory_lock(2953)")
+        holder.execute("BEGIN")
+        holder.execute("UPDATE locked_rows SET value=99 WHERE id=1")
+        waiter.execute("BEGIN")
+        pending = pool.submit(waiter.execute, "UPDATE locked_rows SET value=value+1 WHERE id=1")
+        wait_for_blocker(observer, holder, waiter, pending)
+        assert observer.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+        assert not observer.execute("SELECT 1 FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone()
+        assert observer.execute("SELECT pg_try_advisory_lock(2953)").fetchone() == (True,)
+        observer.execute("SELECT pg_advisory_unlock(2953)")
+        expect_terminated(holder)
+        assert pending.result(timeout=5).rowcount == 1
+        assert waiter.execute("SELECT value FROM locked_rows WHERE id=1").fetchone() == (11,)
+        waiter.execute("ROLLBACK")
+
+    message = "terminating connection due to administrator command"
+    with closing(connect(port, password)) as active:
+        pid, = active.execute("SELECT pg_backend_pid()").fetchone()
+        pending = pool.submit(expect_error, active, "SELECT pg_sleep(10)", "57P01", message)
+        wait_for_sleep(observer, pid, pending)
+        assert observer.execute("SELECT pg_terminate_backend(%s, 0)", (pid,)).fetchone() == (True,)
+        assert pending.result(timeout=5).severity == "FATAL" and active.closed
+    with closing(connect(port, password)) as target:
+        diag = expect_error(target, "SELECT pg_terminate_backend(pg_backend_pid(), 5000)", "57P01", message)
+        assert diag.severity == "FATAL" and target.closed
+    assert waiter.execute("SELECT value FROM locked_rows WHERE id=1").fetchone() == (10,)
+
+
 def run_row_lock_waits(binary, work):
     password = secrets.token_hex(16)
 
@@ -2378,6 +2494,7 @@ def run_row_lock_waits(binary, work):
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
             check_transaction_timeout(port, password)
+            check_terminate_backend(port, password, connections[1], connections[2], pool)
             waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")

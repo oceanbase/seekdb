@@ -165,10 +165,12 @@ impl Connections {
     fn accept(&mut self, listener: &TcpListener, server: Arc<postgres::Server>) -> io::Result<()> {
         let mut next_id = 1_u32;
         while !shutdown::requested() {
+            socket_wait::readable(listener, 100)?;
+            // A session may have exited while the listener waited. Reclaim
+            // its slot before deciding whether to admit the next connection.
             for connection in self.0.extract_if(.., |item| item.worker.is_finished()) {
                 let _ = connection.worker.join();
             }
-            socket_wait::readable(listener, 100)?;
             if shutdown::requested() {
                 break;
             }

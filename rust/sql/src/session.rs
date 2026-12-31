@@ -479,21 +479,16 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
-        // Never publish the temporary session ID as a backend.
+    /// Publish an authenticated session only if its logical PID is still free.
+    pub fn try_register_backend(&mut self, pid: i32, terminate: impl Fn() + Send + Sync + 'static) -> bool {
+        let connection = self.instance.connection.as_ref().expect("backend registration follows database admission");
+        let Some(activity) = self.instance.backends.register(pid, connection, &self.settings, terminate) else {
+            return false;
+        };
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
-    }
-
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, &self.settings, active.clone(),
-            );
-        }
+        self.backend_activity = Some(activity);
+        true
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -563,7 +558,6 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
         }
         Ok(())
     }
@@ -2151,17 +2145,17 @@ impl Drop for Session {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
-        if let Some(tx) = self.active.take() {
-            let _ = self.instance.engine().abort(&tx);
-        }
+        let _ = self.transaction(TransactionCommand::Rollback);
         if let Some(namespace) = self.temporary.get() {
             // On shutdown or a failed commit, startup reclaims the namespace.
             if let Err(error) = self.instance.catalog().and_then(|db| self.instance.discard_temporary(db, namespace)) {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
+        }
+        if self.backend_activity.is_some() {
+            // A successful wait must observe rollback and release of database admission.
+            self.instance.connection = None;
+            self.instance.backends.remove(self.client_id as i32);
         }
     }
 }

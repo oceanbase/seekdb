@@ -46,6 +46,12 @@ remains_empty
 t
 blocked
 f
+pg_terminate_backend	pg_terminate_backend
+NULL	NULL
+missing_backend
+f
+Warnings:
+WARNING	01000	PID -1 is not a PostgreSQL backend process
 oid
 2026
 reset

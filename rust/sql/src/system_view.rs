@@ -20,7 +20,8 @@ use values::ScalarValue;
 use variables::instance::Configuration;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::Duration;
 
 /// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
@@ -31,11 +32,11 @@ struct StatementStatus {
     query: String,
 }
 
-#[derive(Default)]
 pub(crate) struct BackendActivity {
     status: Mutex<StatementStatus>,
     copy: Mutex<Option<CopyStatus>>,
     pub(crate) sleeping: AtomicBool,
+    pub(crate) terminate: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -118,7 +119,10 @@ impl Drop for QueryActivity {
 }
 
 #[derive(Default)]
-pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
+pub(crate) struct Backends {
+    sessions: Mutex<BTreeMap<i32, Backend>>,
+    exited: Condvar,
+}
 
 struct Backend {
     database: (sql_types::postgres::Oid, String),
@@ -132,25 +136,44 @@ impl Backends {
         pid: i32,
         connection: &catalog::Connection,
         settings: &variables::SessionSettings,
-        activity: Arc<BackendActivity>,
-    ) {
-        self.0.lock().unwrap().insert(pid, Backend {
+        terminate: impl Fn() + Send + Sync + 'static,
+    ) -> Option<Arc<BackendActivity>> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let std::collections::btree_map::Entry::Vacant(slot) = sessions.entry(pid) else { return None };
+        let activity = Arc::new(BackendActivity {
+            status: Mutex::default(),
+            copy: Mutex::default(),
+            sleeping: AtomicBool::default(),
+            terminate: Box::new(terminate),
+        });
+        slot.insert(Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
             user: (sql_types::postgres::Oid(settings.session_role()), settings.session_user().to_owned()),
-            activity,
+            activity: activity.clone(),
         });
+        Some(activity)
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    // Pin the same connection for authorization, signaling and waiting, even
+    // if it disconnects and its logical PID is reused in the meantime.
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendActivity>)> {
+        self.sessions.lock().unwrap().get(&pid).map(|backend| (backend.user.0, backend.activity.clone()))
+    }
+
+    pub(crate) fn wait_for_exit(&self, pid: i32, target: &Arc<BackendActivity>, timeout: Duration) -> bool {
+        let (_sessions, result) = self.exited.wait_timeout_while(self.sessions.lock().unwrap(), timeout, |sessions| {
+            sessions.get(&pid).is_some_and(|backend| Arc::ptr_eq(&backend.activity, target))
+        }).unwrap();
+        !result.timed_out()
     }
 
     pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+        self.sessions.lock().unwrap().remove(&pid);
+        self.exited.notify_all();
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {
-        self.0.lock().unwrap().iter().filter_map(|(&pid, backend)| {
+        self.sessions.lock().unwrap().iter().filter_map(|(&pid, backend)| {
             let activity = backend.activity.copy.lock().unwrap();
             let status = activity.as_ref()?;
             let mut row = vec![ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.database.0.into()),
@@ -174,7 +197,7 @@ impl Backends {
         settings: &variables::SessionSettings,
     ) -> Vec<Vec<ScalarValue>> {
         use engine::LockWaitKind;
-        self.0.lock().unwrap().iter().map(|(&pid, backend)| {
+        self.sessions.lock().unwrap().iter().map(|(&pid, backend)| {
             let visible = settings.superuser() || settings.current_role() == backend.user.0.0;
             let status = backend.activity.status.lock().unwrap();
             let wait = if !visible {

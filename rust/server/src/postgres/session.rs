@@ -34,11 +34,16 @@ pub(super) type Prepared = Arc<PreparedStatement>;
 pub(super) struct ProtocolSession {
     inner: Mutex<Session>,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
+    terminate: tokio::sync::watch::Sender<bool>,
 }
 
 impl ProtocolSession {
-    pub(super) fn new(session: Session, backend_ids: Arc<RandomPidSecretKeyGenerator>) -> Self {
-        Self { inner: Mutex::new(session), backend_ids }
+    pub(super) fn new(
+        session: Session,
+        backend_ids: Arc<RandomPidSecretKeyGenerator>,
+        terminate: tokio::sync::watch::Sender<bool>,
+    ) -> Self {
+        Self { inner: Mutex::new(session), backend_ids, terminate }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
@@ -50,9 +55,14 @@ impl PidSecretKeyGenerator for ProtocolSession {
     fn generate(&self, client: &dyn ClientInfo) -> (i32, SecretKey) {
         // Both login paths allocate from the listener before BackendKeyData
         // and ReadyForQuery. An idle client may never send a first query.
-        let (pid, secret) = self.backend_ids.generate(client);
-        self.lock().register_backend(pid);
-        (pid, secret)
+        let mut session = self.lock();
+        loop {
+            let (pid, secret) = self.backend_ids.generate(client);
+            let terminate = self.terminate.clone();
+            if session.try_register_backend(pid, move || { terminate.send_replace(true); }) {
+                return (pid, secret);
+            }
+        }
     }
 }
 

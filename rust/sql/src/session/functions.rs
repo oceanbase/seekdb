@@ -19,7 +19,7 @@ use sql_function::{ExecutionServices, FunctionContext, FunctionError};
 use sql_types::Oid;
 use std::borrow::Cow;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use super::{system_view, Access, Key, Session, SessionSettings};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::{Encoding, routines::SessionFunction};
@@ -1158,18 +1158,9 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.privilege_function(function, args),
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
-            (TerminateBackend, [pid, rest @ ..]) => {
-                let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
-                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                        "\"timeout\" must not be negative").into());
-                }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
-                    return Ok(ScalarValue::boolean(false));
-                };
-                self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+            (TerminateBackend, [pid, timeout]) => {
+                let int = |v: &ScalarValue| v.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row);
+                self.terminate_backend(int(pid)? as i32, int(timeout)?).map(ScalarValue::boolean)
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
@@ -1409,6 +1400,48 @@ Ok(self.access.resolver()?.constraint_definition(
 }
 
 impl Calls<'_> {
+    fn terminate_backend(&self, pid: i32, timeout: i64) -> error::Result<bool> {
+        let timeout = u64::try_from(timeout).map_err(|_| Diagnostic::error(
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "\"timeout\" must not be negative",
+        ))?;
+        let warn = |message| self.session.notices.borrow_mut().push(super::Notice::new(
+            "WARNING", SqlState::WARNING, message,
+        ));
+        let backends = &self.access.instance.backends;
+        let Some((owner, target)) = backends.target(pid) else {
+            warn(format!("PID {pid} is not a PostgreSQL backend process"));
+            return Ok(false);
+        };
+        self.access.resolver()?.check_terminate_backend(owner)?;
+        (target.terminate)();
+        if pid == self.session.client_id as i32 {
+            return Err(Diagnostic::admin_shutdown().into());
+        }
+        if timeout == 0 { return Ok(true); }
+
+        // Waiting is a cancellable part of the caller's statement. Release the
+        // registry mutex between waits before probing the caller's connection.
+        let start = Instant::now();
+        let limit = Duration::from_millis(timeout);
+        let probe = self.session.cancellation_probe();
+        let control = self.session.read_control(&probe, &self.session.instance.active_workers);
+        loop {
+            control.check()?;
+            let mut wait = limit.saturating_sub(start.elapsed()).min(Duration::from_millis(10));
+            if let Some(deadline) = control.deadline() {
+                wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+            }
+            if backends.wait_for_exit(pid, &target, wait) {
+                return Ok(true);
+            }
+            if start.elapsed() >= limit {
+                let unit = if timeout == 1 { "millisecond" } else { "milliseconds" };
+                warn(format!("backend with PID {pid} did not terminate within {timeout} {unit}"));
+                return Ok(false);
+            }
+        }
+    }
+
     /// A scalar with OUT arguments produces the same single row as a
     /// FROM item and as a composite expression.
     fn output_row(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<Vec<ScalarValue>> {
