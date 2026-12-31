@@ -14,6 +14,7 @@
 
 use super::{CopyActivity, Encoding, Field, Oid, text};
 use sql_error::{Diagnostic, SqlState};
+use sql_types::postgres::Uuid;
 use std::io::{BufRead, Read};
 use values::ScalarValue;
 
@@ -35,6 +36,7 @@ pub(super) fn validate(fields: &[Field]) -> error::Result<()> {
                 | Oid::VARCHAR
                 | Oid::BPCHAR
                 | Oid::BYTEA
+                | Oid::UUID
         ) {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
@@ -94,6 +96,18 @@ fn decode(
         }
         Oid::FLOAT8 => {
             ScalarValue::double(f64::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
+        }
+        Oid::UUID => {
+            // PostgreSQL 对不足 16 字节和接收函数未消费完字段分别返回不同的 SQLSTATE。
+            if bytes.len() < 16 {
+                return Err(Diagnostic::error(
+                    SqlState::PROTOCOL_VIOLATION,
+                    "insufficient data left in message",
+                )
+                .into());
+            }
+            Uuid::from_slice(bytes).map_err(|_| invalid())?;
+            ScalarValue::binary(data.into())
         }
         Oid::BYTEA => ScalarValue::binary(data.into()),
         Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
@@ -209,6 +223,14 @@ pub(super) fn write_row(
             Oid::INT8 => out.extend(integer()?.to_be_bytes()),
             Oid::FLOAT4 => out.extend((float()? as f32).to_be_bytes()),
             Oid::FLOAT8 => out.extend(float()?.to_be_bytes()),
+            Oid::UUID => {
+                let bytes = value
+                    .as_bytes()
+                    .map_err(physical_expr::Error::from)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                let id = Uuid::from_slice(bytes).map_err(|_| sql_error::invalid_row())?;
+                out.extend_from_slice(id.as_bytes());
+            }
             Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
                 let bytes = value
                     .as_bytes()

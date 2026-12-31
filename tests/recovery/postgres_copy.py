@@ -127,6 +127,40 @@ def check_binary(db):
     db.execute("RESET client_encoding")
 
 
+def check_binary_uuid(db):
+    db.execute("CREATE TEMP TABLE copy_ids (k int PRIMARY KEY, id uuid)")
+    header = b"PGCOPY\n\xff\r\n\0" + bytes(8)
+    trailer = struct.pack("!h", -1)
+    raw = bytes.fromhex("00ff80aa1122334488776655deadbeef")
+
+    def row(k, value):
+        return (struct.pack("!hii", 2, 4, k) + struct.pack("!i", -1 if value is None else len(value))
+                + (value or b""))
+
+    load = "COPY copy_ids FROM STDIN (FORMAT binary)"
+    dump = "COPY (SELECT k,id FROM copy_ids ORDER BY k) TO STDOUT (FORMAT binary)"
+    payload = header + row(1, raw) + row(2, None) + row(3, bytes(16)) + trailer
+    db.execute("SET client_encoding='LATIN1'")
+    try:
+        # 拆开 UUID 的第一个字节与后续字节，验证协议分块和非 UTF-8 字节不会改变值。
+        assert send(db, load, payload[:34], payload[34:]) == 3
+        assert read(db, dump, 3) == payload
+        assert read(db, "COPY copy_ids (id,k) TO STDOUT (FORMAT binary)", 3) == (
+            header + struct.pack("!hi16sii", 2, 16, raw, 4, 1)
+            + struct.pack("!hiii", 2, -1, 4, 2)
+            + struct.pack("!hi16sii", 2, 16, bytes(16), 4, 3) + trailer
+        )
+        for size, state in ((0, "08P01"), (15, "08P01"), (17, "22P03")):
+            # 失败行前已有一个可写入的新主键；整个语句回滚，原有三行不变。
+            rejected(db, load, header + row(4, raw) + row(5, bytes(size)) + trailer, state)
+            assert read(db, dump, 3) == payload
+    finally:
+        db.execute("RESET client_encoding")
+    assert read(db, "COPY (SELECT id FROM copy_ids ORDER BY k) TO STDOUT", 3) == (
+        b"00ff80aa-1122-3344-8877-6655deadbeef\n\\N\n00000000-0000-0000-0000-000000000000\n"
+    )
+
+
 def check_defaults(db):
     db.execute("CREATE TEMP TABLE markers (i int, v text DEFAULT 'fallback', w int DEFAULT 7)")
     db.execute("CREATE TEMP TABLE sized (v varchar(2) DEFAULT 'long', i int)")
@@ -364,6 +398,7 @@ def check_copy_protocol(db):
     check_options(db)
     check_encoding(db)
     check_binary(db)
+    check_binary_uuid(db)
     check_defaults(db)
     check_types(db)
     check_conversion_errors(db)
