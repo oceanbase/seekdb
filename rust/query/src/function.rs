@@ -71,6 +71,7 @@ pub enum Function {
     /// The row is followed by its optional formatting flag and field names.
     JsonRecord { pretty: bool },
     JsonArray { absent: bool, returning: Oid },
+    SqlJson(sql_types::postgres::sql_json::Options),
     /// FROM unnest(a, b, ...) pairs independently typed arrays by position.
     UnnestArrays,
 }
@@ -428,6 +429,7 @@ impl crate::Expr {
                     f,
                     sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
                         | sql_types::postgres::routines::SessionFunction::UnnestArrays
+                        | sql_types::postgres::routines::SessionFunction::SqlJson(_)
                         | sql_types::postgres::routines::SessionFunction::Unnest(_)
                         | sql_types::postgres::routines::SessionFunction::ExpandArray(_)
                 ) {
@@ -474,6 +476,7 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::SqlJson(options) => Implementation::Session(SessionFunction::SqlJson(options)),
             Self::UnnestArrays => Implementation::Session(SessionFunction::UnnestArrays),
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
@@ -493,7 +496,7 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
-            Self::JsonRecord { .. } | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
+            Self::SqlJson(_) | Self::JsonRecord { .. } | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }

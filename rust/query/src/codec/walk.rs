@@ -1061,6 +1061,13 @@ impl<C: Catalog> Context<'_, C> {
             Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
                 return Err(Error::InvalidDefinition)
             }
+            Function::SqlJson(options) => {
+                use sql_types::postgres::sql_json::Operation;
+                if matches!(options.op, Operation::Exists | Operation::Value | Operation::Query)
+                    && operands.len() < if options.column { 1 } else { 3 } {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::JsonArray { returning, .. } => {
                 if result.oid() != returning || !matches!(returning, TypeOid::JSON | TypeOid::JSONB | TypeOid::TEXT | TypeOid::BYTEA) {
                     return Err(Error::InvalidDefinition);

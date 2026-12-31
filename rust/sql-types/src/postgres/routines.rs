@@ -194,6 +194,7 @@ pub enum SessionFunction {
     JsonRecord,
     JsonPopulate { mode: PopulateMode, target: Oid, scan: bool },
     JsonArray { absent: bool, binary: bool },
+    SqlJson(super::sql_json::Options),
     Strpos,
     SplitPart,
     Ascii,
@@ -443,7 +444,7 @@ impl SessionFunction {
     pub fn returns_set(self) -> bool {
         matches!(
             self,
-            Self::Stored(RoutineCall {
+            Self::SqlJson(super::sql_json::Options { op: super::sql_json::Operation::Table, .. }) | Self::Stored(RoutineCall {
                 returns_set: true,
                 ..
             }) | Self::AclExplode
@@ -484,7 +485,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::UnnestArrays | Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType)
+        !matches!(self, Self::UnnestArrays | Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::SqlJson(_) | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType)
     }
 }
 

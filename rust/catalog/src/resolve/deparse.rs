@@ -1820,6 +1820,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::SqlJson(opt) => format!("{}({})", opt.name(), self.args(operands)?),
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
