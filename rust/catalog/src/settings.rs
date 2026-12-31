@@ -55,12 +55,10 @@ impl Reader<'_> {
     }
 }
 
-/// Identity and verifier from one committed catalog snapshot. Never log key material.
-#[derive(PartialEq, Eq)]
+/// Identity and verifier bound to the authentication challenge. Never log key material.
 pub struct LoginRole {
     pub id: u32,
     pub name: String,
-    pub superuser: bool,
     pub verifier: Option<String>,
 }
 
@@ -71,7 +69,6 @@ impl ClusterCatalog {
             .map(|r| LoginRole {
                 id: r.oid.0,
                 name: r.rolname,
-                superuser: r.rolsuper != 0,
                 verifier: r.rolpassword,
             }))
     }
@@ -112,7 +109,6 @@ impl DatabaseCatalog<'_> {
     pub(super) fn login_defaults(&self, snapshot: &dyn catalog_storage::View, role: Oid) -> Result<LoginDefaults> {
         let read = self.local(snapshot);
         let db = Oid(self.db.0);
-        read.require_database(role, sql_types::postgres::acl::Privileges::CONNECT)?;
         let get = |db, role| -> Result<Settings> {
             Ok(read
                 .get::<DbRoleSetting>(DbRoleSetting::id(db, role))?

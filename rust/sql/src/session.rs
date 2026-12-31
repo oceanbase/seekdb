@@ -537,17 +537,13 @@ impl Session {
                 ).into()),
                 result => result?,
             };
-            let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication").into());
-                }
-                self.settings.set_login(login.id, login.name.clone(), login.superuser);
+            let authenticated = login.map(|LoginRole(role)| role);
+            let (defaults, superuser) = connection.login(
+                self.instance.engine().as_ref(), authenticated, Oid(self.settings.session_role()),
+            )?;
+            if let Some(role) = authenticated {
+                self.settings.set_login(role.id, role.name.clone(), superuser);
             }
-            let defaults = connection.login(&snapshot, Oid(self.settings.session_role()))?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),

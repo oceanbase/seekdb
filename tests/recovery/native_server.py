@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PGconn, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -319,6 +320,36 @@ def run_role_login(binary, work):
             rejected(port, second)
 
 
+def poll_login(pending, *, stop_at_read=False):
+    while True:
+        state = pending.connect_poll()
+        if state == PollingStatus.WRITING:
+            assert select.select([], [pending.socket], [], 5)[1]
+        elif state == PollingStatus.READING and not stop_at_read:
+            assert select.select([pending.socket], [], [], 5)[0]
+        else:
+            return state
+
+
+@contextmanager
+def scram_challenge(client, password):
+    # Pause another client at AuthenticationSASLContinue, before libpq sends
+    # the proof. Peek only at the message header and authentication code.
+    info = psycopg.conninfo.make_conninfo(client.info.dsn, password=password)
+    pending = PGconn.connect_start(info.encode())
+    try:
+        while poll_login(pending, stop_at_read=True) == PollingStatus.READING:
+            assert select.select([pending.socket], [], [], 5)[0]
+            with socket.fromfd(pending.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
+                header = sock.recv(9, socket.MSG_PEEK)
+            if header[:1] == b"R" and header[5:] == struct.pack("!I", 11):
+                yield pending
+                return
+        raise AssertionError("expected a SCRAM challenge")
+    finally:
+        pending.finish()
+
+
 def run_role_connection_limits(binary, work):
     directory = work / "role-limits"
     log = work / "role-limits.log"
@@ -339,6 +370,13 @@ def run_role_connection_limits(binary, work):
         admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
         admin.execute(f"CREATE USER independent PASSWORD '{password}'")
         admin.execute(f"CREATE USER exempt SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+        with closing(login()):
+            admin.execute("ALTER ROLE limited SUPERUSER")
+            with closing(login()) as promoted:
+                assert promoted.info.parameter_status("is_superuser") == "on"
+                admin.execute("ALTER ROLE limited NOSUPERUSER")
+                assert try_login() is None
+            assert try_login() is None
         admin.execute("SET ROLE limited")
         with closing(login()) as first:
             admin.execute("RESET ROLE")
@@ -365,7 +403,33 @@ def run_role_connection_limits(binary, work):
                     assert try_login() is None
             assert first.execute("SELECT 1").fetchone() == (1,)
 
-        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        # Widen the default-setting read while the last occupied slot is released.
+        admin.execute("ALTER ROLE limited SET search_path = " + ", ".join(["public"] * 8000))
+        for _ in range(12):
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+            with closing(login()) as first, scram_challenge(first, password) as pending:
+                # Send the proof, then commit and observe zero before freeing the slot.
+                assert poll_login(pending, stop_at_read=True) == PollingStatus.READING
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                assert admin.execute("SELECT rolconnlimit FROM pg_roles WHERE rolname='limited'").fetchone() == (0,)
+                first.close()
+                assert poll_login(pending) == PollingStatus.FAILED, "login accepted after the limit became zero"
+                assert b'too many connections for role "limited"' in pending.error_message
+        admin.execute("ALTER ROLE limited RESET search_path")
+
+        # Authentication binds the identity, not the privileges at challenge time.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+        with closing(login()) as first:
+            for attribute, expected in [("SUPERUSER", b"on"), ("NOSUPERUSER", b"off")]:
+                with scram_challenge(first, password) as pending:
+                    admin.execute(f"ALTER ROLE limited {attribute}")
+                    assert poll_login(pending) == PollingStatus.OK
+                    assert pending.parameter_status(b"is_superuser") == expected
+            with scram_challenge(first, password) as pending:
+                admin.execute("ALTER ROLE limited NOLOGIN")
+                assert poll_login(pending) == PollingStatus.FAILED
+                assert b'role "limited" is not permitted to log in' in pending.error_message
+        admin.execute("ALTER ROLE limited LOGIN CONNECTION LIMIT 1")
         for credential, options, message in [
             ("wrong", None, "authentication failed"),
             (password, "-c client_encoding=unknown", "client_encoding"),

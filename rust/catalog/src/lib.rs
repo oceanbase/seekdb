@@ -416,6 +416,10 @@ pub enum Error {
     DatabaseNotFound,
     #[error("role does not exist")]
     RoleNotFound,
+    #[error("login role changed during authentication")]
+    LoginRoleChanged,
+    #[error(r#"role "{0}" is not permitted to log in"#)]
+    CannotLogin(String),
     #[error(r#"too many connections for role "{0}""#)]
     TooManyConnections(String),
     #[error("role {0} was concurrently dropped")]
