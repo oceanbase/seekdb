@@ -734,7 +734,7 @@ peg::parser! {
                 / enabled(parts.len()!=1 || parts[0].quoted || !(matches!(parts[0].text.as_str(),
                     "substring" | "numeric" | "decimal" | "dec" | "varchar" | "bit" | "float" |
                     "int" | "integer" | "smallint" | "bigint" | "boolean" | "real" | "time" | "timestamp" | "interval"))
-                    && !matches!(parts[0].text.as_str(), "row" | "json_exists" | "json_query" | "json_value" | "trim" | "position" | "char" | "character" | "array" | "cast" | "extract"))
+                    && !matches!(parts[0].text.as_str(), "row" | "json_exists" | "json_query" | "json_value" | "json_table" | "trim" | "position" | "char" | "character" | "array" | "cast" | "extract"))
                     &"(" valid_function(parts.as_slice(),start)
                     "(" _ modifier:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All })?
                     args:(enabled(modifier.is_none()) value:star() { vec![value] }

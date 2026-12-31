@@ -886,7 +886,7 @@ impl<'sql> OperandInput<'sql> {
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
                     Self::SqlJson(node, _) => {
-                        return crate::sql_json::bind(catalog, node, values).map(Some);
+                        return crate::sql_json::bind(catalog, node, values, context.describe_only).map(Some);
                     }
                     Self::Array(query::Function::JsonArray { absent, returning }, _, _) => {
                         let returning = if *returning != Oid::INVALID { *returning }

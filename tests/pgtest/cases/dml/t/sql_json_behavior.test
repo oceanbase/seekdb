@@ -1,0 +1,112 @@
+--disable_query_log
+-- JSON_VALUE distinguishes multiple path items from a single non-scalar.
+--error 22034
+select json_value('[1,2]', '$[*]' error on error);
+--error 2203F
+select json_value('[1,2]', '$' error on error);
+--error 22034
+select * from json_table('[{"a":[1,2]}]', '$[*]' columns ("X" int path '$.a[*]' error on error));
+--error 22035
+select * from json_table('[{}]', '$[*]' columns (nested path '$' columns (a int path '$.a' error on empty)));
+--error 42804
+select json_value('{}', '$.k' returning int default (select 1) on empty);
+--error 42804
+select json_value('{}', '$.k' returning int default generate_series(1,3) on empty);
+--error 42804
+select json_value('{}', '$.k' returning int default x+1 on empty) from (values (1)) t(x);
+--error 42804
+select json_value('{}', '$.k' returning int default sum(1) over() on empty);
+-- A failed ON EMPTY response cannot be rescued by ON ERROR.
+--error 42804
+select json_query('{}', '$.k' returning int empty array on empty default 7 on error);
+--error 42804
+select json_value('{}', '$.k' returning int default ('a'||(random()*0)::int)::int on empty default 7 on error);
+--error 42804
+select json_query('"a"', '$' returning int default ('a'||(random()*0)::int)::int on error);
+--error 42804
+select * from json_table('[{}]', '$[*]' columns (a int path '$.k' default ('a'||(random()*0)::int)::int on empty));
+--error 42804
+select * from json_table('"a"', '$' columns (a int2 exists path '$.a'));
+--error 22P02
+select * from json_table('"a"', '$' columns (a int2 exists path '$.a' error on error));
+create domain json_required_int as int not null;
+--error 42804
+select json_value('"a"', '$' returning json_required_int default null on error);
+--error 42804
+select json_value('"a"', '$' returning json_required_int);
+drop domain json_required_int;
+-- Runtime failure of the chosen expression survives and the unused one stays lazy.
+--error 22012
+select json_value('{}', '$.k' returning int default 1/((random()*0)::int) on empty default 7 on error);
+select json_value('1', '$' returning int default 1/((random()*0)::int) on empty) as found,
+       json_value('{}', '$.k' returning int default 4 on empty default 7 on error) as missing,
+       json_value('"a"', '$' returning int default 4 on empty default 7 on error) as invalid;
+-- PostgreSQL folds these immutable expressions before inspecting the document.
+--error 22012
+select json_value('1', '$' returning int default 1/0 on empty);
+--error 22P02
+select json_value('1', '$' returning int default 'bad' on error);
+--error 22P02
+select json_value('1', '$' returning int default 'bad'::text on empty);
+--error 22026
+select json_value('1', '$' returning bit(3) default '00' on empty);
+--error 22001
+select json_value('1', '$' returning varchar(2) default 'abcd' on error);
+--error 22012
+select * from json_table('[{}]', '$[*]' columns (a int path '$.k' default 1/0 on error));
+-- A nested domain violation gets the response context only inside DEFAULT.
+create domain positive_json_int as int check (value > 0);
+--error 42804
+select json_value('{}', '$.x' returning positive_json_int default 0::positive_json_int on empty);
+--error 42804
+select json_value('{}', '$.x' returning int default (0::positive_json_int + 0) on empty);
+--error 42804
+select * from json_table('{}', '$' columns (a int path '$.a' default (0::positive_json_int + 0) on empty));
+--error 23514
+select 0::positive_json_int;
+select json_value('1', '$' returning int default (0::positive_json_int + 0) on empty) as found;
+drop domain positive_json_int;
+--error 42804
+select json_query('[3,4]', '$[*]' returning bigint[] empty object on error);
+--error 22P02
+select json_query('{}', '$' returning bigint[] error on error);
+select json_query('[]', '$' returning bigint[] error on error) as arr,
+       json_query('{}', '$' returning bigint[] default '{11}' on error) as fallback;
+--error 42601
+select json_table(1, '$');
+-- PREPARE checks untyped literals. Immutable calls fold when the statement is planned.
+--error 22P02
+prepare json_literal as select json_value('1', '$' returning int default 'bad' on error);
+prepare json_divide as select json_value('1', '$' returning int default 1/0 on empty);
+--error 22012
+execute json_divide;
+deallocate json_divide;
+prepare json_cast as select json_value('1', '$' returning int default 'bad'::varchar(3) on empty);
+--error 22P02
+execute json_cast;
+deallocate json_cast;
+prepare json_param(int) as select json_value('{}', '$.k' returning int default $1 + 1 on empty) as fallback;
+execute json_param(8);
+execute json_param(15);
+deallocate json_param;
+-- ERROR ON ERROR preserves the underlying error, including an ON EMPTY failure.
+create domain json_nonnull as int not null;
+--error 23502
+select json_value('1', '$.k' returning json_nonnull default null on empty error on error);
+--error 42804
+select json_value('1', '$.k' returning json_nonnull default null on empty);
+--error 22P02
+select json_value('1', '$' returning json_nonnull default 'bad' on empty);
+drop domain json_nonnull;
+-- The input type checks length before applying the domain constraint.
+create domain json_bits as varbit(3) check (value <> '01');
+--error 22001
+select json_value('1', '$' returning json_bits default '111111' on error);
+--error 42804
+select json_value('1234', '$' returning json_bits default '01' on error);
+--error 42846
+select json_value('1234', '$' returning json_bits default '111'::text on error);
+drop domain json_bits;
+--error 42846
+select json_value('1234', '$' returning bit(3) default 1 on error);
+select json_value('1234', '$' returning bit(3) default 1::bit(3) on error) as bits;

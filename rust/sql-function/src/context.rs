@@ -40,6 +40,9 @@ pub trait ExecutionServices {
     fn json_input(&self, _raw: Option<&str>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    /// A DEFAULT can contain a domain cast nested under another expression.
+    /// Let its caller attach the clause context to that constraint failure.
+    fn take_domain_violation(&self) -> Option<sql_error::Diagnostic> { None }
     fn warning(&self, _state: sql_error::SqlState, _message: String) {}
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.

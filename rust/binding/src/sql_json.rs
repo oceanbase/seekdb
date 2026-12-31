@@ -136,6 +136,7 @@ pub(crate) fn bind(
     catalog: &dyn Builtins,
     node: &Node,
     mut values: Vec<Expr>,
+    describe_only: bool,
 ) -> error::Result<Expr> {
     let (mut opt, target, syntax) = node.sql_json().ok_or_else(sql_error::syntax)?;
     let ty = target
@@ -245,19 +246,48 @@ pub(crate) fn bind(
             {
                 opt.op = Operation::Query;
             }
-            for v in &values[first..] {
-                if v.depends_on_row()
-                    || v.contains_subquery()
-                    || v.contains_window()
-                    || v.contains_aggregate()
-                    || v.contains_set_returning_call()
-                {
-                    return Err(Diagnostic::error(
-                        SqlState::FEATURE_NOT_SUPPORTED,
-                        "DEFAULT expression must not contain column references",
+            opt.defer_defaults = describe_only && values.len() > first;
+            for (value, source) in values[first..].iter().zip(&syntax[first..]) {
+                let message = if value.contains_set_returning_call() {
+                    "DEFAULT expression must not return a set"
+                } else if value.contains_subquery()
+                    || value.contains_window()
+                    || value.contains_aggregate()
+                    || matches!(
+                        value,
+                        Expr::Column(_)
+                            | Expr::Parameter(_)
+                            | Expr::OuterColumn { .. }
+                            | Expr::Case(_)
+                            | Expr::Coalesce { .. }
                     )
+                {
+                    "can only specify a constant, non-aggregate function, or operator expression for DEFAULT"
+                } else if value.depends_on_row() {
+                    "DEFAULT expression must not contain column references"
+                } else {
+                    if matches!(result.base_type().oid(), Oid::BIT | Oid::VARBIT) {
+                        let Some(oid) = crate::operand::input(value)
+                            .filter(|oid| !matches!(*oid, Oid::BIT | Oid::VARBIT))
+                        else {
+                            continue;
+                        };
+                        let from = catalog.type_label(oid)?;
+                        let to = catalog.type_label(result.oid())?;
+                        let mut report = Diagnostic::error(
+                            SqlState::CANNOT_COERCE,
+                            format!("cannot cast behavior expression of type {from} to {to}"),
+                        );
+                        report.hint = Some(format!(
+                            "You will need to explicitly cast the expression to type {to}."
+                        ));
+                        return Err(report.at_offset(source.span().start).into());
+                    }
+                    continue;
+                };
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, message)
+                    .at_offset(source.span().start)
                     .into());
-                }
             }
             result
         }

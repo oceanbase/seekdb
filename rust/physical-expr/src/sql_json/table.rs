@@ -59,6 +59,7 @@ fn operation(column: &PhysicalExpr) -> Result<(Options, &[Expr]), Error> {
 /// An open scan retains only its path cursors and the current ancestor
 /// values. Statement services are borrowed anew for every pull.
 pub struct JsonTableRows {
+    layout: sql_types::SqlType,
     vars: ScalarValue,
     frames: Vec<Frame>,
     row: Row,
@@ -125,6 +126,7 @@ impl PhysicalExpr {
             ctx.functions,
         )?;
         Ok(Some(JsonTableRows {
+            layout: self.result_type().clone(),
             vars,
             frames: vec![Frame::new(items, columns, 0, width)],
             row: vec![ScalarValue::NULL; width],
@@ -189,8 +191,14 @@ impl JsonTableRows {
                     }
                     _ => {
                         let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
+                        let (name, _) = self
+                            .layout
+                            .record_fields()
+                            .and_then(|fields| fields.get(index))
+                            .ok_or(Error::InvalidProgram)?;
                         self.row[index] = result(
                             opt,
+                            Some(name),
                             &[doc.clone(), eval(path)?, self.vars.clone()],
                             defaults,
                             ty,

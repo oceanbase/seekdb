@@ -72,7 +72,8 @@ pub fn immutable_json_path(raw: &[u8]) -> bool {
 
 pub enum JsonResult {
     Value(ScalarValue),
-    Default(usize),
+    OnEmpty,
+    OnError,
 }
 
 fn recoverable(e: &Error) -> bool {
@@ -136,7 +137,7 @@ fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<Scalar
 
 fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
     let base = ty.base_type();
-    if base.oid().is_true_array() && raw.starts_with('{') && raw != "{}" {
+    if base.oid().is_true_array() && raw.starts_with('{') {
         return Err(fail(
             SqlState::INVALID_TEXT_REPRESENTATION,
             "expected JSON array",
@@ -156,6 +157,7 @@ fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarVa
 
 fn sequence(
     opt: Options,
+    column: Option<&str>,
     args: &[ScalarValue],
     ty: &SqlType,
     ctx: FunctionContext<'_>,
@@ -206,13 +208,25 @@ fn sequence(
     if count == 0 {
         return Ok(None);
     }
+    let cardinality_error = |state, function: &str, requirement: &str| {
+        let origin = match column {
+            Some(name) => format!(r#"for column "{name}""#),
+            None => format!("in {function}"),
+        };
+        fail(
+            state,
+            format!("JSON path expression {origin} must return {requirement}"),
+        )
+    };
     let scalar = !raw.starts_with(['[', '{']);
     if opt.op == Operation::Value {
         if count != 1 || !scalar {
-            return Err(fail(
-                SqlState::SQL_JSON_SCALAR_REQUIRED,
-                "JSON path expression in JSON_VALUE must return single scalar item",
-            ));
+            let state = if count > 1 {
+                SqlState::MORE_THAN_ONE_SQL_JSON_ITEM
+            } else {
+                SqlState::SQL_JSON_SCALAR_REQUIRED
+            };
+            return Err(cardinality_error(state, "JSON_VALUE", "single scalar item"));
         }
         if raw == "null" {
             return null(ty, ctx).map(Some);
@@ -223,7 +237,11 @@ fn sequence(
         raw.insert(0, '[');
         raw.push(']');
     } else if count != 1 {
-        return Err(fail(SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,"JSON path expression in JSON_QUERY must return single item when no wrapper is requested"));
+        return Err(cardinality_error(
+            SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,
+            "JSON_QUERY",
+            "single item when no wrapper is requested",
+        ));
     }
     let target = ty.base_type().oid();
     if opt.op == Operation::Value && !matches!(target, Oid::JSON | Oid::JSONB) {
@@ -239,42 +257,42 @@ fn sequence(
     typed(raw, ty, ctx).map(Some)
 }
 
+/// Select a single response clause. Errors evaluating a response must never
+/// re-enter the path's ON ERROR policy.
 pub fn sql_json(
     opt: Options,
+    column: Option<&str>,
     args: &[ScalarValue],
     ty: &SqlType,
     ctx: FunctionContext<'_>,
 ) -> Result<JsonResult> {
-    let result = sequence(opt, args, ty, ctx);
-    let (behavior, index, error) = match result {
-        Ok(Some(v)) => return Ok(JsonResult::Value(v)),
-        Ok(None) => (opt.empty, 0, None),
-        Err(e) if recoverable(&e) => (
-            opt.error,
-            usize::from(opt.empty == Behavior::Default),
-            Some(e),
-        ),
-        Err(e) => return Err(e),
-    };
-    let value = match behavior {
-        Behavior::Default => return Ok(JsonResult::Default(index)),
-        Behavior::Error => {
-            return Err(error.unwrap_or_else(|| {
-                fail(
-                    SqlState::NO_SQL_JSON_ITEM,
-                    "no SQL/JSON item found for specified path",
-                )
-            }))
+    match sequence(opt, column, args, ty, ctx) {
+        Ok(Some(value)) => Ok(JsonResult::Value(value)),
+        Ok(None) if opt.empty == Behavior::Error => {
+            let mut message = String::from("no SQL/JSON item found for specified path");
+            if let Some(name) = column {
+                message.push_str(&format!(r#" of column "{name}""#));
+            }
+            Err(fail(SqlState::NO_SQL_JSON_ITEM, message))
         }
-        Behavior::True => boolean(true, ty, ctx)?,
-        Behavior::False | Behavior::Implicit if opt.op == Operation::Exists => {
-            boolean(false, ty, ctx)?
-        }
-        Behavior::EmptyArray => typed("[]".into(), ty, ctx)?,
-        Behavior::EmptyObject => typed("{}".into(), ty, ctx)?,
-        _ => null(ty, ctx)?,
-    };
-    Ok(JsonResult::Value(value))
+        Ok(None) => Ok(JsonResult::OnEmpty),
+        Err(e) if opt.error != Behavior::Error && recoverable(&e) => Ok(JsonResult::OnError),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn json_response(
+    action: Behavior,
+    ty: &SqlType,
+    ctx: FunctionContext<'_>,
+) -> Result<ScalarValue> {
+    match action {
+        Behavior::True | Behavior::False => boolean(action == Behavior::True, ty, ctx),
+        Behavior::EmptyArray => typed("[]".into(), ty, ctx),
+        Behavior::EmptyObject => typed("{}".into(), ty, ctx),
+        Behavior::Null | Behavior::Unknown => null(ty, ctx),
+        _ => Err(Error::InvalidProgram),
+    }
 }
 
 /// A final [*] after object member lookups can read array elements by

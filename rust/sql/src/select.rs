@@ -444,6 +444,7 @@ pub(crate) enum SelectPurpose<'a> {
     /// explicit target references and all independent source ranges.
     JoinedWrite(binding::state::Parameters<'a>),
     WriteSource(binding::state::Parameters<'a>),
+    Describe(binding::state::Parameters<'a>),
     Execute(binding::state::Parameters<'a>),
     Explain(binding::state::Parameters<'a>),
     View,
@@ -597,10 +598,11 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let (parallel, _) =
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
+    context.describe_only = matches!(purpose, SelectPurpose::Describe(_));
     context.retain_column_labels = matches!(purpose, SelectPurpose::Explain(_));
     let parameters = match purpose {
         SelectPurpose::Returning { parameters, .. } | SelectPurpose::Execute(parameters)
-        | SelectPurpose::Explain(parameters) | SelectPurpose::WriteSource(parameters)
+        | SelectPurpose::Describe(parameters) | SelectPurpose::Explain(parameters) | SelectPurpose::WriteSource(parameters)
         | SelectPurpose::JoinedWrite(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
@@ -660,7 +662,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     }
     checks.enforce(&bound)?;
-    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
+    if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Describe(_) | SelectPurpose::Explain(_)) {
         query_optimizer::fold_sources(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
@@ -692,7 +694,11 @@ pub fn prepare_select<C: ReadCatalog>(
     scans: ScanParameters<'_>,
     catalog: impl FnOnce() -> error::Result<C>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-    let analyzed = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
+    let purpose = match scans {
+        ScanParameters::Describe => SelectPurpose::Describe(parameters),
+        ScanParameters::Execute(_) => SelectPurpose::Execute(parameters),
+    };
+    let analyzed = analyze_select(resolver, schema, query, purpose, catalog)?;
     plan_observing_rewrite(resolver, analyzed, scans, |_| Ok(()))
 }
 

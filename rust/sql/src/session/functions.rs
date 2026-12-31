@@ -1617,6 +1617,26 @@ impl ExecutionServices for Calls<'_> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
     }
 
+    fn take_domain_violation(&self) -> Option<sql_error::Diagnostic> {
+        use sql_error::{Diagnostic, SqlState};
+        let mut pending = self.service_error.borrow_mut();
+        let error = pending.as_ref()?;
+        let report = if let Some(report) = Diagnostic::from_error(error) {
+            if !matches!(report.state, SqlState::NOT_NULL_VIOLATION | SqlState::CHECK_VIOLATION) {
+                return None;
+            }
+            report.clone()
+        } else if matches!(error.downcast_ref::<catalog::Error>(),
+            Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))
+        {
+            return crate::into_diagnostic(pending.take()?).ok();
+        } else {
+            return None;
+        };
+        pending.take();
+        Some(report)
+    }
+
     fn json_input(&self, raw: Option<&str>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
         self.json_conversion(raw, ty).map_err(|error| match crate::into_diagnostic(error) {
             Ok(report) => FunctionError::Function(Box::new(report)),

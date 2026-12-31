@@ -46,6 +46,22 @@ pub enum Behavior {
     Unknown,
 }
 
+impl Behavior {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Implicit => "",
+            Self::Null => "NULL",
+            Self::Error => "ERROR",
+            Self::Default => "DEFAULT",
+            Self::EmptyArray => "EMPTY ARRAY",
+            Self::EmptyObject => "EMPTY OBJECT",
+            Self::True => "TRUE",
+            Self::False => "FALSE",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Wrapper {
     #[default]
@@ -83,6 +99,9 @@ pub struct Options {
     pub encoding: Encoding,
     pub column: bool,
     pub immutable: bool,
+    /// Metadata plans need input coercion but must not evaluate typed defaults.
+    #[serde(skip)]
+    pub defer_defaults: bool,
     pub unique: bool,
     pub absent: bool,
     pub shape: Shape,
@@ -100,6 +119,7 @@ impl Options {
             encoding: Encoding::Unspecified,
             column: false,
             immutable: false,
+            defer_defaults: false,
             unique: false,
             absent: false,
             shape: Shape::Value,
@@ -219,20 +239,13 @@ impl Options {
             sql.push_str(" OMIT QUOTES");
         }
         for (when, action) in [("EMPTY", self.empty), ("ERROR", self.error)] {
-            use Behavior::*;
             let action = match action {
-                Implicit => continue,
-                Null => "NULL",
-                Error => "ERROR",
-                Default => {
+                Behavior::Implicit => continue,
+                Behavior::Default => {
                     sql.push_str(" DEFAULT");
                     rest.next()?
                 }
-                EmptyArray => "EMPTY ARRAY",
-                EmptyObject => "EMPTY OBJECT",
-                True => "TRUE",
-                False => "FALSE",
-                Unknown => "UNKNOWN",
+                _ => action.keyword(),
             };
             sql.push_str(&format!(" {action} ON {when}"));
         }

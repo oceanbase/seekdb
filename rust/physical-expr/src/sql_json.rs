@@ -32,66 +32,201 @@ type Eval<'a, 'b> = dyn Fn(&'a Expr) -> Result<ScalarValue, Error> + 'b;
 
 fn result<'a>(
     opt: Options,
+    column: Option<&str>,
     values: &[ScalarValue],
     defaults: &'a [Expr],
     ty: &SqlType,
     ctx: EvalContext<'_>,
     eval: &Eval<'a, '_>,
 ) -> Result<ScalarValue, Error> {
-    match sql_function::sql_json(opt, values, ty, ctx.functions)? {
-        JsonResult::Value(v) => Ok(v),
-        JsonResult::Default(index) => {
-            let expr = defaults.get(index).ok_or(Error::InvalidProgram)?;
-            let value = eval(expr)?;
-            if expr.result_type() == ty {
-                return Ok(value);
-            }
-            if ty.is_domain() || ty.is_named_enum() || ty.is_composite() {
-                let raw = if value.is_null() {
-                    None
-                } else {
-                    Some(crate::type_output(
-                        &value,
-                        expr.result_type()
-                            .base_type()
-                            .builtin()
-                            .unwrap_or(Oid::TEXT),
-                    )?)
-                };
-                return Ok(ctx.functions.services.json_input(raw.as_deref(), ty)?);
-            }
-            if value.is_null() {
-                return Ok(value);
-            }
-            if ty.max_chars().is_some() || matches!(ty.oid(), Oid::BIT | Oid::VARBIT) {
-                let source = expr
-                    .result_type()
+    let on_empty = match sql_function::sql_json(opt, column, values, ty, ctx.functions)? {
+        JsonResult::Value(v) => return Ok(v),
+        JsonResult::OnEmpty => true,
+        JsonResult::OnError => false,
+    };
+    let action = match if on_empty { opt.empty } else { opt.error } {
+        Behavior::Implicit if opt.op == Operation::Exists => Behavior::False,
+        Behavior::Implicit => Behavior::Null,
+        action => action,
+    };
+    let response = if action == Behavior::Default {
+        let index = usize::from(!on_empty && opt.empty == Behavior::Default);
+        let expr = defaults.get(index).ok_or(Error::InvalidProgram)?;
+        let value = default_value(opt, expr, ty, ctx, eval);
+        if !ty.is_domain() && matches!(expr.kind(), PhysicalExprKind::Constant(_)) {
+            return value;
+        }
+        value
+    } else {
+        sql_function::json_response(action, ty, ctx.functions).map_err(Error::from)
+    };
+    // ERROR ON ERROR also preserves the original cause when evaluating
+    // ON EMPTY. There is no soft-error context in this mode.
+    if opt.error == Behavior::Error {
+        return response;
+    }
+    response.map_err(|error| {
+        let error = if matches!(error, Error::InvalidProgram) {
+            ctx.functions
+                .services
+                .take_domain_violation()
+                .map_or(error, |report| Error::Function(Box::new(report)))
+        } else {
+            error
+        };
+        response_error(error, on_empty, action)
+    })
+}
+
+// Only conversion and constraint failures acquire the clause context. Keep
+// expression failures (e.g. division by zero), interruptions and limits intact.
+fn response_error(error: Error, on_empty: bool, action: Behavior) -> Error {
+    use sql_error::{Diagnostic, SqlState};
+    let cause = crate::diagnostic::diagnostic(error.clone());
+    if !matches!(
+        cause.state,
+        SqlState::INVALID_TEXT_REPRESENTATION
+            | SqlState::STRING_DATA_RIGHT_TRUNCATION
+            | SqlState::NUMERIC_VALUE_OUT_OF_RANGE
+            | SqlState::INVALID_DATETIME_FORMAT
+            | SqlState::DATETIME_FIELD_OVERFLOW
+            | SqlState::STRING_DATA_LENGTH_MISMATCH
+            | SqlState::NOT_NULL_VIOLATION
+            | SqlState::CHECK_VIOLATION
+    ) {
+        return error;
+    }
+    let clause = if on_empty { "ON EMPTY" } else { "ON ERROR" };
+    let mut report = Diagnostic::error(
+        SqlState::DATATYPE_MISMATCH,
+        format!(
+            "could not coerce {clause} expression ({}) to the RETURNING type",
+            action.keyword()
+        ),
+    );
+    report.detail = Some(cause.message);
+    Error::Function(Box::new(report))
+}
+
+// A typmod cast can lower to an immutable call over a binary coercion.
+// Retain session functions, parameters and user-defined casts for execution.
+fn constant_default(expr: &PhysicalExpr) -> bool {
+    use sql_types::postgres::routines::Volatility;
+    match expr.kind() {
+        PhysicalExprKind::Constant(_) => true,
+        PhysicalExprKind::Collate { input, .. } => constant_default(input),
+        PhysicalExprKind::Convert { input } => {
+            foldable_type(expr.result_type()) && constant_default(input)
+        }
+        PhysicalExprKind::Call {
+            function,
+            arguments,
+            volatility: Volatility::Immutable,
+            ..
+        } => function.row_function().is_none() && arguments.iter().all(|arg| constant_default(arg)),
+        _ => false,
+    }
+}
+
+fn foldable_type(ty: &SqlType) -> bool {
+    !ty.is_domain()
+        && matches!(
+            ty.builtin(),
+            Some(
+                Oid::INT2
+                    | Oid::INT4
+                    | Oid::INT8
+                    | Oid::FLOAT4
+                    | Oid::FLOAT8
+                    | Oid::NUMERIC
+                    | Oid::BOOL
+                    | Oid::BIT
+                    | Oid::VARBIT
+                    | Oid::VARCHAR
+                    | Oid::BPCHAR
+                    | Oid::TEXT
+            )
+        )
+}
+
+impl PhysicalExpr {
+    /// PostgreSQL folds immutable default expressions during planning, even
+    /// when the path will match. Keep dynamic expressions and conversions
+    /// that depend on the catalog or session in the selected branch.
+    pub fn prepare_json_default(
+        self: &Arc<Self>,
+        opt: Options,
+        ty: &SqlType,
+    ) -> Result<Arc<Self>, Error> {
+        if !constant_default(self) {
+            return Ok(self.clone());
+        }
+        let value = self.evaluate(&[])?;
+        let literal = Self::constant(value, self.result_type().clone());
+        if !foldable_type(ty) || ty.oid() == Oid::TEXT {
+            return Ok(literal);
+        }
+        let converted = crate::context::with_standalone_context(|ctx| {
+            default_value(opt, &literal, ty, ctx, &|expr| {
+                expr.evaluate_with_context(&[], ctx)
+            })
+        })?;
+        Ok(Self::constant(converted, ty.clone()))
+    }
+}
+
+fn default_value<'a>(
+    opt: Options,
+    expr: &'a Expr,
+    ty: &SqlType,
+    ctx: EvalContext<'_>,
+    eval: &Eval<'a, '_>,
+) -> Result<ScalarValue, Error> {
+    let value = eval(expr)?;
+    if expr.result_type() == ty {
+        return Ok(value);
+    }
+    if ty.is_domain() || ty.is_named_enum() || ty.is_composite() {
+        let raw = if value.is_null() {
+            None
+        } else {
+            Some(crate::type_output(
+                &value,
+                expr.result_type()
                     .base_type()
                     .builtin()
-                    .unwrap_or(Oid::TEXT);
-                let mut raw = crate::type_output(&value, source)?;
-                if opt.omit_quotes
-                    && matches!(source, Oid::JSON | Oid::JSONB)
-                    && raw.starts_with('"')
-                {
-                    raw = json::postgres::unquote(&raw)
-                        .map_err(|_| Error::InvalidText)?
-                        .into_owned();
-                }
-                return Ok(sql_function::conversion::input_value(
-                    Some(&ctx.functions),
-                    raw,
-                    ty,
-                )?);
-            }
-            Ok(convert_value(
-                &ctx.functions,
-                value,
-                expr.result_type(),
-                ty,
+                    .unwrap_or(Oid::TEXT),
             )?)
-        }
+        };
+        return Ok(ctx.functions.services.json_input(raw.as_deref(), ty)?);
     }
+    if value.is_null() {
+        return Ok(value);
+    }
+    if ty.max_chars().is_some() || matches!(ty.oid(), Oid::BIT | Oid::VARBIT) {
+        let source = expr
+            .result_type()
+            .base_type()
+            .builtin()
+            .unwrap_or(Oid::TEXT);
+        let mut raw = crate::type_output(&value, source)?;
+        if opt.omit_quotes && matches!(source, Oid::JSON | Oid::JSONB) && raw.starts_with('"') {
+            raw = json::postgres::unquote(&raw)
+                .map_err(|_| Error::InvalidText)?
+                .into_owned();
+        }
+        return Ok(sql_function::conversion::input_value(
+            Some(&ctx.functions),
+            raw,
+            ty,
+        )?);
+    }
+    Ok(convert_value(
+        &ctx.functions,
+        value,
+        expr.result_type(),
+        ty,
+    )?)
 }
 
 pub(super) fn scalar<'a>(
@@ -116,6 +251,7 @@ pub(super) fn scalar<'a>(
     }
     result(
         opt,
+        None,
         &[document, eval(path)?, eval(vars)?],
         defaults,
         ty,

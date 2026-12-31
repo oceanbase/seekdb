@@ -742,6 +742,17 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let mut arguments = Vec::with_capacity(operands.len());
                 for (i, field) in operands.iter().enumerate() {
                     let mut argument = self.expression(field)?;
+                    if matches!(opt.op, Operation::Value | Operation::Query)
+                        && i >= if opt.column { 1 } else { 3 }
+                    {
+                        // Untyped strings use the base input function during analysis.
+                        // Domain constraints apply only to the selected response.
+                        if matches!(field, Expr::Literal(lit) if lit.form == LiteralForm::Text) {
+                            argument = argument.prepare_json_default(*opt, result_type.base_type())?;
+                        } else if !opt.defer_defaults {
+                            argument = argument.prepare_json_default(*opt, &result_type)?;
+                        }
+                    }
                     if matches!(opt.op, Operation::Scalar | Operation::Object) {
                         let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                         let function = if opt.op == Operation::Object && i % 2 == 0 {
