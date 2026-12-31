@@ -17,6 +17,7 @@
 use executor::{MemoryBudget, Reservation};
 use physical_plan::PostingQuery;
 use row_store::LocatorBitmap;
+use storage_row::RowScan;
 
 struct Hits {
     bitmap: LocatorBitmap,
@@ -62,11 +63,13 @@ impl<R: storage_row::RowRead> Scan<'_, R> {
     fn collect(&mut self, rows: &mut R::Rows, hits: &mut Hits, limit: u64) -> error::Result<bool> {
         for _ in 0..limit {
             (self.check)()?;
-            let Some(entry) = rows.next() else {
+            let bytes = rows.next_with(|key, value| {
+                hits.bitmap.insert_posting(self.codec, key, value.bytes())
+            })?;
+            let Some(bytes) = bytes else {
                 return Ok(true);
             };
-            hits.charge
-                .grow(hits.bitmap.insert_entry(self.codec, entry?)?)?;
+            hits.charge.grow(bytes?)?;
         }
         Ok(false)
     }

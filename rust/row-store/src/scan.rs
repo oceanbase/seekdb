@@ -74,6 +74,24 @@ impl<I: RowScan> RowCursor<'_, I> {
         Ok(self.advance_with_writer()?.map(|(row, _)| row))
     }
 
+    /// Merge an ascending stream of known-visible locators with this scan.
+    /// Skip gaps before SQL decoding, checking cancellation even in long gaps.
+    pub fn advance_to(
+        &mut self, target: &[u8], check: &mut dyn FnMut() -> error::Result<()>,
+    ) -> Result<(Row, Option<u32>), Error> {
+        loop {
+            check().map_err(Error::Engine)?;
+            let row = self.rows.next_with(|key, value| match key.cmp(target) {
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Equal => Some(self.codec.decode_with_writer(key, value, self.columns)),
+                std::cmp::Ordering::Greater => Some(Err(Error::InvalidRow)),
+            }).map_err(Error::Engine)?.ok_or(Error::InvalidRow)?;
+            if let Some(row) = row {
+                return row;
+            }
+        }
+    }
+
     pub fn advance_with_writer(&mut self) -> Result<Option<(Row, Option<u32>)>, Error> {
         self.rows
             .next_with(|key, row| self.codec.decode_with_writer(key, row, self.columns))
@@ -436,7 +454,12 @@ impl LocatorBitmap {
     /// Return newly retained locator bytes. Adjacent signed rows share
     /// one 64-bit block and repeated probes need no additional space.
     pub fn insert_entry(&mut self, codec: &RowCodec, (key, payload): storage_row::ScannedRow) -> Result<usize, Error> {
-        let locator = codec.index_locator(&key, &payload)?;
+        self.insert_posting(codec, &key, &payload)
+    }
+
+    /// Borrow the posting until its locator has been copied into the bitmap.
+    pub fn insert_posting(&mut self, codec: &RowCodec, key: &[u8], payload: &[u8]) -> Result<usize, Error> {
+        let locator = codec.index_locator(key, payload)?;
         if codec.compact_primary() {
             self.insert(locator)
         } else if self.1.insert(crate::RowKey::from_slice(locator)) {
@@ -444,6 +467,20 @@ impl LocatorBitmap {
         } else {
             Ok(0)
         }
+    }
+
+    /// A compact signed key bounds the number of intervening rows. Avoid
+    /// scanning a wide gap for sparse locators or variable-length keys.
+    pub fn dense_range(&self) -> Option<(i64, i64)> {
+        if !self.1.is_empty() || self.0.len() < 2 {
+            return None;
+        }
+        let (&lo, &head) = self.0.first_key_value()?;
+        let (&hi, &tail) = self.0.last_key_value()?;
+        let first = (lo << 6) | i64::from(head.trailing_zeros());
+        let last = (hi << 6) | i64::from(63 - tail.leading_zeros());
+        let count = self.cardinality();
+        (count >= 64 && first.abs_diff(last) < count.saturating_mul(8)).then_some((first, last))
     }
 
     pub fn keys(mut self) -> impl Iterator<Item = crate::RowKey> {

@@ -1,0 +1,20 @@
+--disable_query_log
+-- Dense signed locators straddle zero and block boundaries. Extreme keys make the last range sparse.
+CREATE TABLE dense_docs(id bigint PRIMARY KEY, v int, doc jsonb);
+INSERT INTO dense_docs SELECT i, i + 500, jsonb_build_object('hit', i % 4 = 0)
+ FROM generate_series(-260,259) AS t(i);
+SET enable_seqscan=off;
+CREATE INDEX dense_ops ON dense_docs USING gin(doc jsonb_ops);
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dense_docs WHERE doc @> '{"hit":true}';
+DROP INDEX dense_ops;
+CREATE INDEX dense_path ON dense_docs USING gin(doc jsonb_path_ops);
+BEGIN;
+DELETE FROM dense_docs WHERE id IN (-260, -65, 0, 256);
+UPDATE dense_docs SET v=700, doc='{"hit":true}' WHERE id=-1;
+UPDATE dense_docs SET doc='{}' WHERE id=64;
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dense_docs WHERE doc @@ '$.hit == true';
+ROLLBACK;
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dense_docs WHERE doc @@ '$.hit == true';
+INSERT INTO dense_docs VALUES ('-9223372036854775808',1,'{"hit":true}'),('9223372036854775807',2,'{"hit":true}');
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dense_docs WHERE doc @> '{"hit":true}';
+DROP TABLE dense_docs;

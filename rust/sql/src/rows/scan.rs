@@ -1134,6 +1134,23 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         if let Some(HeapFetch::Inverted { query, .. }) = &key.heap {
             let (bitmap, charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
+            // Adjacent hits usually share a compressed block. Merge the
+            // sorted locators with a single bounded snapshot scan instead
+            // of opening and decompressing the block once per point.
+            if let Some((first, last)) = bitmap.dense_range() {
+                let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+                if let Some(count) = bitmap_rows {
+                    *count = Some(bitmap.cardinality());
+                }
+                let mut heap = row_store::scan(leaf.codec(), read, Some(first), Some(last))?;
+                return Ok(Box::new(bitmap.locators().map(move |id| {
+                    let _keep = &charge;
+                    let (row, writer) = heap.advance_to(&row_store::key(id), check)?;
+                    let row = leaf.parent_row(table.codec().layout(), row)?;
+                    if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
+                    finish(row.into_values(), writer)
+                })));
+            }
             return fetch_bitmap(bitmap, charge, bitmap_rows);
         }
         if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
