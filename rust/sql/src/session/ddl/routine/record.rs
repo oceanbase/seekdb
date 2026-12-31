@@ -48,8 +48,11 @@ impl Session {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
-            let nested = NestedSql::new(self, owner, control)
+            let mut nested = NestedSql::new(self, owner, control)
                 .with_snapshot((volatility != Volatility::Volatile).then_some(&access.snapshot));
+            if let Some(settings) = access.statement_settings {
+                nested = nested.with_settings(settings);
+            }
             match statement {
                 crate::Statement::Write(write) if volatility == Volatility::Volatile => nested
                     .write(

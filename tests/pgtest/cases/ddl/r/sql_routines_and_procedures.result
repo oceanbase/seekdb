@@ -32,8 +32,147 @@ pg_get_functiondef
 CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  RETURNS integer
  LANGUAGE sql
+ SECURITY DEFINER
 RETURN (v + 1)
 
+definer_expr
+5
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+RETURN (v + 1)
+
+invoker_expr
+5
+dep_count_before
+13
+inv_expr_id	inv_atomic_id	created_def_id	after_created_def
+sec_caller/root	sec_caller/root	sec_owner/root	sec_caller
+caller_after_inv_err
+sec_caller
+dep_count_definer
+13
+def_whoami_expr
+CREATE OR REPLACE FUNCTION public.sec_whoami_expr()
+ RETURNS text
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN ((current_user::text || '/'::text) || session_user::text)
+
+def_read_ret
+CREATE OR REPLACE FUNCTION public.sec_read_ret(k integer)
+ RETURNS text
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN ( SELECT sec_secret.val
+           FROM sec_secret
+          WHERE (sec_secret.id = $1)) AS val
+
+def_read_atomic
+CREATE OR REPLACE FUNCTION public.sec_read_atomic(k integer)
+ RETURNS text
+ LANGUAGE sql
+ SECURITY DEFINER
+BEGIN ATOMIC
+ SELECT val
+   FROM sec_secret
+  WHERE (id = $1);
+END
+
+def_insert_proc
+CREATE OR REPLACE PROCEDURE public.sec_insert_proc(IN k integer, IN v text)
+ LANGUAGE sql
+ SECURITY DEFINER
+BEGIN ATOMIC
+ INSERT INTO sec_secret (id, val)
+   VALUES (sec_insert_proc.k, sec_insert_proc.v);
+END
+
+proname	prosecdef	has_body
+sec_insert_proc	t	t
+sec_read_atomic	t	t
+sec_read_ret	t	t
+sec_whoami_expr	t	t
+def_read_ret_renamed
+CREATE OR REPLACE FUNCTION public.sec_read_ret(k integer)
+ RETURNS text
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN ( SELECT sec_secret.secret_val AS val
+           FROM sec_secret
+          WHERE (sec_secret.id = $1)) AS val
+
+def_insert_proc_renamed
+CREATE OR REPLACE PROCEDURE public.sec_insert_proc(IN k integer, IN v text)
+ LANGUAGE sql
+ SECURITY DEFINER
+BEGIN ATOMIC
+ INSERT INTO sec_secret (id, secret_val)
+   VALUES (sec_insert_proc.k, sec_insert_proc.v);
+END
+
+def_expr_id	after_expr_id
+sec_owner/root	sec_caller
+def_atomic_id	after_atomic_id
+sec_owner/root	sec_caller
+def_read_ret	after_read_ret
+top-secret	sec_caller
+def_read_atomic	after_read_atomic
+top-secret	sec_caller
+def_call_expr	after_call_expr
+top-secret	sec_caller
+def_strict_null	def_strict_val
+NULL	6
+from_def_expr
+sec_owner/root
+after_proc_ok
+sec_caller
+sec_update_atomic
+
+after_update_ok
+sec_caller
+setof_vals
+top-secret
+updated-by-definer
+after_setof_ok
+sec_caller
+after_div_expr_err	same_as_session
+sec_caller	f
+after_div_atomic_err
+sec_caller
+after_perm_err
+sec_caller
+after_sp_err
+sec_caller
+dep_count_invoker
+13
+inv_whoami_expr
+CREATE OR REPLACE FUNCTION public.sec_whoami_expr()
+ RETURNS text
+ LANGUAGE sql
+RETURN ((current_user::text || '/'::text) || session_user::text)
+
+inv_read_ret
+CREATE OR REPLACE FUNCTION public.sec_read_ret(k integer)
+ RETURNS text
+ LANGUAGE sql
+RETURN ( SELECT sec_secret.secret_val AS val
+           FROM sec_secret
+          WHERE (sec_secret.id = $1)) AS val
+
+inv_insert_proc
+CREATE OR REPLACE PROCEDURE public.sec_insert_proc(IN k integer, IN v text)
+ LANGUAGE sql
+BEGIN ATOMIC
+ INSERT INTO sec_secret (id, secret_val)
+   VALUES (sec_insert_proc.k, sec_insert_proc.v);
+END
+
+reverted_expr_id	reverted_atomic_id	reverted_caller
+sec_caller/root	sec_caller/root	sec_caller
+final_caller
+sec_caller
 def_v1
 1
 def_v2

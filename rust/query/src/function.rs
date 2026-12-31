@@ -91,6 +91,7 @@ pub struct SqlFunction {
     pub cost: f32,
     pub leakproof: bool,
     pub atomic: bool,
+    pub security_definer: bool,
     pub strict: bool,
     pub assertions: Vec<FunctionAssertion>,
     pub notices: Vec<FunctionNotice>,
@@ -258,7 +259,10 @@ impl SqlFunction {
     /// need the session's language handler and the caller's transaction.
     pub fn routine_call(&self) -> Option<sql_types::postgres::routines::RoutineCall> {
         use sql_types::postgres::routines::RoutineCall;
-        if !matches!(self.body, FunctionBody::SqlQuery { .. }) && !self.uses_block() {
+        if !matches!(self.body, FunctionBody::SqlQuery { .. })
+            && !self.uses_block()
+            && !self.security_definer
+        {
             return None;
         }
         Some(RoutineCall {
@@ -293,6 +297,7 @@ impl SqlFunction {
     /// The original call remains in the catalog for dependency tracking.
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
+        if self.security_definer { return None; }
         let FunctionBody::Expression(expr) = &self.body else { return None };
         // A direct parameter return has no failing operation inside the
         // function. Other PL bodies must retain their RETURN error frame.
@@ -449,6 +454,9 @@ impl crate::Expr {
 
     pub fn requires_session_routine(&self) -> bool {
         if let Self::Call { sql: Some(def), .. } = self {
+            if def.security_definer {
+                return true;
+            }
             match &def.body {
                 FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
                 FunctionBody::Expression(body) if body.requires_session_routine() => return true,

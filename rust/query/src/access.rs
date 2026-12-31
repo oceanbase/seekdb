@@ -96,8 +96,10 @@ impl Expr {
             calls.insert(oid);
         }
         if let Self::Call { sql: Some(def), .. } = self {
-            if let crate::FunctionBody::Expression(body) = &def.body {
-                body.collect_functions(calls);
+            if !def.security_definer {
+                if let crate::FunctionBody::Expression(body) = &def.body {
+                    body.collect_functions(calls);
+                }
             }
         }
         calls.extend(self.case_functions());
@@ -176,7 +178,8 @@ impl Expr {
         // such as nextval even when all call arguments are constants.
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
-                crate::FunctionBody::Expression(body) if !def.uses_block() && !body.requires_transaction() => {}
+                crate::FunctionBody::Expression(body)
+                    if !def.uses_block() && !def.security_definer && !body.requires_transaction() => {}
                 _ => return true,
             }
         }

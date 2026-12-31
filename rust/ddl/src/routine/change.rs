@@ -163,6 +163,7 @@ pub(super) fn apply(
                 ddl.alter_function(oid, FunctionChange::Security(definer))?
             }
         }
+        compiler.invalidate(oid);
         return Ok(match syntax.target {
             RoutineTarget::Procedure => "ALTER PROCEDURE",
             RoutineTarget::Routine => "ALTER ROUTINE",

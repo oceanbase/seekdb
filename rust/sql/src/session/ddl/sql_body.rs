@@ -74,14 +74,13 @@ impl Session {
 
     // EXECUTE is checked against the caller by block_function. Keep the
     // effective user confined to this invocation, including on errors.
-    pub(super) fn run_sql_body(
+    fn with_sql_invocation(
         &self,
         outer: &Access<'_>,
         block: &catalog::BlockFunction,
-        args: &[ScalarValue],
-        commands: &[parser::RoutineCommand],
         pending: Option<&mut DeferredChecks>,
         parent: &functions::AttemptSettings,
+        run: impl FnOnce(&Access<'_>, &RefCell<DeferredChecks>) -> error::Result<ScalarValue>,
     ) -> error::Result<ScalarValue> {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
@@ -100,9 +99,7 @@ impl Session {
         let start = self.notices.borrow().len();
         // Keep events local until the complete routine has succeeded.
         let checks = RefCell::default();
-        let result = self.with_routine_role(tx, role, block.definer, || {
-            self.run_sql_commands(&access, block, args, commands, &checks)
-        });
+        let result = self.with_routine_role(tx, role, block.definer, || run(&access, &checks));
         if matches!(settings.get(variables::Key::ClientMinMessages),
             Some(variables::Value::Text(level)) if level.eq_ignore_ascii_case("error"))
         {
@@ -117,6 +114,50 @@ impl Session {
         }
         frame.finish()?;
         Ok(value)
+    }
+
+    pub(super) fn run_sql_expression(
+        &self,
+        outer: &Access<'_>,
+        block: &catalog::BlockFunction,
+        expr: &query::Expr,
+        args: &[ScalarValue],
+        pending: Option<&mut DeferredChecks>,
+        parent: &functions::AttemptSettings,
+    ) -> error::Result<ScalarValue> {
+        let ids: Vec<_> = (1..=block.definition.args.len() as u64).collect();
+        let program = plan_builder::build_session_expression(expr, &ids)
+            .map_err(|_| sql_error::unsupported())?;
+        self.with_sql_invocation(outer, block, pending, parent, |access, checks| {
+            let resolver = access.resolver()?;
+            for oid in expr.called_functions() {
+                resolver.require_execute(oid)?;
+            }
+            let value = functions::Calls::new(self, access)
+                .with_checks(checks)
+                .evaluate(|eval| Ok(program.evaluate_with_context(args, eval)?))?;
+            Ok(if block.definition.result.oid() == Oid::VOID {
+                ScalarValue::NULL
+            } else {
+                value
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_sql_body(
+        &self,
+        outer: &Access<'_>,
+        block: &catalog::BlockFunction,
+        args: &[ScalarValue],
+        commands: &[parser::RoutineCommand],
+        rows: Option<&mut Vec<Vec<ScalarValue>>>,
+        pending: Option<&mut DeferredChecks>,
+        parent: &functions::AttemptSettings,
+    ) -> error::Result<ScalarValue> {
+        self.with_sql_invocation(outer, block, pending, parent, |access, checks| {
+            self.run_sql_commands(access, block, args, commands, rows, checks)
+        })
     }
 
     pub(super) fn validate_sql_body(
@@ -153,6 +194,7 @@ impl Session {
         block: &catalog::BlockFunction,
         args: &[ScalarValue],
         commands: &[parser::RoutineCommand],
+        mut rows: Option<&mut Vec<Vec<ScalarValue>>>,
         checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let resolver = access.resolver()?;
@@ -164,7 +206,25 @@ impl Session {
         for (index, step) in commands.iter().enumerate() {
             let value = match step {
                 parser::RoutineCommand::Sql(sql) => {
-                    if index + 1 == commands.len()
+                    if index + 1 == commands.len() && block.definition.returns_set {
+                        let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+                        let mut view = access.with_common(&[]);
+                        view.snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                        let probe = self.cancellation_probe();
+                        let control = self.nested_control(tx, &probe)?;
+                        self.function_query(
+                            &view,
+                            &block.name,
+                            sql,
+                            &block.names,
+                            &block.definition.args,
+                            &block.definition.result,
+                            Some((args, control)),
+                            rows.take(),
+                            Some(checks),
+                        )
+                        .and_then(|value| value.ok_or_else(sql_error::invalid_row))
+                    } else if index + 1 == commands.len()
                         && (result_type.oid() == Oid::RECORD || result_type.is_composite())
                     {
                         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
@@ -265,14 +325,20 @@ impl Session {
                     column.expression = binding::assignment_expression(
                         &binder, column.expression.clone(), function.result.clone(),
                     )?;
-                    column.sql_type = Some(function.result.clone());
+                    column.sql_type = Some(
+                        column
+                            .expression
+                            .try_return_type()
+                            .unwrap_or(&function.result)
+                            .clone(),
+                    );
                 }
                 let plan = analyzed.plan(current)?;
                 self.check_worker_read(access, &plan)?;
                 self.routine_records.borrow_mut().bind(block.oid, source, &plan, current)?;
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
-                functions::Calls::new(self, access)
+                let value = functions::Calls::new(self, access)
                     .with_checks(checks)
                     .evaluate(|eval| {
                         let mut first = None;
@@ -294,7 +360,19 @@ impl Session {
                             },
                         )?;
                         Ok(first.unwrap_or(ScalarValue::NULL))
-                    })
+                    })?;
+                if result != Oid::VOID && function.result.is_domain() {
+                    functions::Calls::new(self, access)
+                        .with_checks(checks)
+                        .invoke(
+                            sql_types::postgres::routines::SessionFunction::DomainInput(
+                                function.result.oid(),
+                                None,
+                            ),
+                            std::slice::from_ref(&value),
+                        )?;
+                }
+                Ok(value)
             }
             crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
                 if self.active.is_none() {
