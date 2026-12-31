@@ -52,7 +52,7 @@ pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, Func
 pub use builtins::extended::time_zone::time_zone_names;
 pub use builtins::extended::{interval, make_interval, regexp_replace};
 pub use builtins::jsonpath::jsonb_path_rows;
-pub use builtins::jsonpath::sql_json::{immutable_json_path, json_response, sql_json, JsonDocuments, JsonResult};
+pub use builtins::jsonpath::sql_json::{immutable_json_path, json_response, sql_json, JsonDocuments, JsonPathInput, JsonResult, JsonVariables};
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::like::match_like;

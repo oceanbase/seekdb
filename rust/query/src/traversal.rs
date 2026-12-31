@@ -174,6 +174,23 @@ impl Expr {
         matches!(self, Self::Subquery { .. }) || self.any_child(Self::contains_subquery)
     }
 
+    // PASSING is lowered to a JSONB object to transport the variable values.
+    // Inspect the original expressions, without inheriting the polymorphic
+    // object builder's STABLE declaration. Ordinary calls retain that property.
+    pub(crate) fn any_volatility_child(&self, mut test: impl FnMut(&Expr) -> bool) -> bool {
+        use ::sql_types::postgres::builtins::procedure::JSONB_BUILD_OBJECT_ANY;
+        if let Self::Call { function: crate::Function::SqlJson(opt), operands, .. } = self {
+            if let [doc, path, Self::Call {
+                function: crate::Function::Procedure(proc), operands: pairs, ..
+            }, defaults @ ..] = operands.as_ref() {
+                if opt.has_context() && opt.immutable && proc.oid == JSONB_BUILD_OBJECT_ANY {
+                    return test(doc) || test(path) || pairs.iter().chain(defaults).any(test);
+                }
+            }
+        }
+        self.any_child(test)
+    }
+
     /// An immutable wrapper cannot make a nested call safe to reuse. This
     /// check covers volatility only, not errors or short-circuit evaluation.
     pub fn is_immutable(&self) -> bool {
@@ -204,7 +221,7 @@ impl Expr {
             Self::UserVariable(_) | Self::Subquery { .. } | Self::StatementTimestamp { .. } => false,
             _ => true,
         };
-        immutable && !self.any_child(|child| !child.is_immutable())
+        immutable && !self.any_volatility_child(|child| !child.is_immutable())
     }
 }
 

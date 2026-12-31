@@ -34,6 +34,7 @@ mod datetime;
 mod methods;
 mod predicate;
 pub(crate) mod sql_json;
+mod volatility;
 mod walk;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -239,6 +240,7 @@ struct Execution<'a> {
     context: FunctionContext<'a>,
     root: Item<'a>,
     vars: Option<Document<'a>>,
+    passing: &'a [(String, sql_json::Argument)],
     lax: bool,
     tz: bool,
     ids: bool,
@@ -327,15 +329,37 @@ fn output(raw: &str) -> Result<ScalarValue> {
 fn run(
     args: &[ScalarValue],
     context: FunctionContext<'_>,
-    mut mode: Mode<'_>,
+    mode: Mode<'_>,
     tz: bool,
 ) -> Result<ScalarValue> {
-    context.control.check()?;
     let (doc, path, vars, silent) = match args {
         [doc, path] => (doc, path, None, true),
         [doc, path, vars, silent] => (doc, path, Some(vars), silent.as_i64()? == Some(1)),
         _ => return Err(Error::InvalidProgram),
     };
+    let input = sql_json::JsonPathInput {
+        doc,
+        path,
+        vars,
+        passing: &[],
+    };
+    execute(input, context, mode, tz, silent)
+}
+
+fn execute(
+    input: sql_json::JsonPathInput<'_>,
+    context: FunctionContext<'_>,
+    mut mode: Mode<'_>,
+    tz: bool,
+    silent: bool,
+) -> Result<ScalarValue> {
+    context.control.check()?;
+    let sql_json::JsonPathInput {
+        doc,
+        path,
+        vars,
+        passing,
+    } = input;
     let budget = context.control.memory_budget_bytes();
     let bytes = path.json_storage(Oid::JSONPATH)?;
     if bytes.len() > budget {
@@ -360,10 +384,11 @@ fn run(
         context,
         root: Item::from_node(Document::root(&document).map_err(invalid)?)?,
         vars,
+        passing,
         lax: path.lax,
         tz,
         ids: path.needs_ids,
-        next_id: Cell::new(1 + usize::from(vars.is_some())),
+        next_id: Cell::new(1 + usize::from(vars.is_some()) + passing.len()),
         available: Cell::new(budget - bytes.len()),
         ticks: Cell::new(0),
         depth: Cell::new(0),

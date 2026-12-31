@@ -60,7 +60,7 @@ fn operation(column: &PhysicalExpr) -> Result<(Options, &[Expr]), Error> {
 /// values. Statement services are borrowed anew for every pull.
 pub struct JsonTableRows {
     layout: sql_types::SqlType,
-    vars: ScalarValue,
+    vars: sql_function::JsonVariables,
     frames: Vec<Frame>,
     row: Row,
 }
@@ -117,11 +117,9 @@ impl PhysicalExpr {
             .len();
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
-        let vars = eval(vars)?;
+        let vars = super::passing(vars, ctx, &eval)?;
         let items = JsonDocuments::open(
-            &eval(doc)?,
-            eval(path)?,
-            &vars,
+            vars.input(&eval(doc)?, &eval(path)?),
             opt.error == Behavior::Error,
             ctx.functions,
         )?;
@@ -155,8 +153,11 @@ impl JsonTableRows {
                         .record_fields()
                         .ok_or(Error::InvalidProgram)?
                         .len();
-                    let items =
-                        JsonDocuments::open(doc, eval(path)?, &self.vars, false, ctx.functions)?;
+                    let items = JsonDocuments::open(
+                        self.vars.input(doc, &eval(path)?),
+                        false,
+                        ctx.functions,
+                    )?;
                     if !items.is_empty() {
                         frame.matched = true;
                         self.frames.push(Frame::new(items, columns, start, width));
@@ -199,7 +200,7 @@ impl JsonTableRows {
                         self.row[index] = result(
                             opt,
                             Some(name),
-                            &[doc.clone(), eval(path)?, self.vars.clone()],
+                            self.vars.input(&doc, &eval(path)?),
                             defaults,
                             ty,
                             ctx,

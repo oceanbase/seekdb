@@ -21,54 +21,7 @@ use sql_types::{
     SqlType,
 };
 
-/// A literal path without temporal conversions or external variables
-/// cannot consult the session timezone. Inspect parsed operations so that
-/// method names embedded in keys or string values never affect volatility.
-pub fn immutable_json_path(raw: &[u8]) -> bool {
-    fn independent(node: Node<'_>) -> Result<bool> {
-        Ok(match node.read().map_err(invalid)? {
-            Op::Variable(_) => false,
-            Op::Chain(base, mut steps) => {
-                if !independent(base)? {
-                    return Ok(false);
-                }
-                while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
-                    match step {
-                        Access::Method(
-                            "date" | "time" | "time_tz" | "timestamp" | "timestamp_tz" | "datetime",
-                            _,
-                        ) => return Ok(false),
-                        Access::Filter(expr) if !independent(expr)? => return Ok(false),
-                        Access::Index(ranges) => {
-                            for r in ranges {
-                                let (from, to) = r.map_err(invalid)?;
-                                if !independent(from)?
-                                    || !to.map(independent).transpose()?.unwrap_or(true)
-                                {
-                                    return Ok(false);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    steps = tail;
-                }
-                true
-            }
-            Op::Binary(_, a, b) => independent(a)? && independent(b)?,
-            Op::Unary(_, a) | Op::Regex(a, ..) => independent(a)?,
-            _ => true,
-        })
-    }
-    let Ok(raw) = charset::decode_utf8(raw) else {
-        return false;
-    };
-    let Ok(bytes) = parsed(raw) else { return false };
-    Program::read(&bytes)
-        .ok()
-        .and_then(|p| independent(p.expr).ok())
-        .unwrap_or(false)
-}
+pub use super::volatility::immutable_json_path;
 
 pub enum JsonResult {
     Value(ScalarValue),
@@ -96,25 +49,122 @@ fn recoverable(e: &Error, ty: &SqlType) -> bool {
         )
 }
 
-fn json_items(
-    args: &[ScalarValue],
-    context: FunctionContext<'_>,
-    strict: bool,
-    push: &mut dyn FnMut(ScalarValue) -> Result<()>,
-) -> Result<()> {
-    if args.iter().any(ScalarValue::is_null) {
-        return Ok(());
+/// SQL PASSING variables are separate items. Packing them into a JSON
+/// object would erase temporal types and require session-only constructors
+/// during index builds. Native jsonb values keep their existing storage.
+#[derive(Default)]
+pub struct JsonVariables {
+    object: Option<ScalarValue>,
+    arguments: Vec<(String, Argument)>,
+}
+
+pub(super) enum Argument {
+    Scalar(String, Option<datetime::Temporal>),
+    Document(ScalarValue),
+}
+
+impl Argument {
+    pub(super) fn item(&self) -> Result<Item<'_>> {
+        match self {
+            Self::Scalar(raw, date) => {
+                let mut item = Item::new(raw.as_str());
+                item.date = *date;
+                Ok(item)
+            }
+            Self::Document(value) => {
+                let bytes = value.packed_json(Oid::JSONB).ok_or(Error::InvalidProgram)?;
+                Item::from_node(Document::root(bytes).map_err(invalid)?)
+            }
+        }
     }
-    let [doc, path, vars] = args else {
-        return Err(Error::InvalidProgram);
-    };
-    let args = [
-        doc.clone(),
-        path.clone(),
-        vars.clone(),
-        ScalarValue::boolean(!strict),
-    ];
-    run(&args, context, Mode::Documents(push), true).map(|_| ())
+}
+
+impl JsonVariables {
+    pub fn packed(object: ScalarValue) -> Self {
+        Self {
+            object: Some(object),
+            arguments: Vec::new(),
+        }
+    }
+
+    pub fn push(
+        &mut self,
+        name: String,
+        value: ScalarValue,
+        ty: Oid,
+        ctx: FunctionContext<'_>,
+    ) -> Result<()> {
+        use sql_types::postgres::routines::SessionFunction;
+        use values::text_output::type_output;
+        ctx.control.check()?;
+        let arg = match ty {
+            _ if value.is_null() => Argument::Scalar("null".into(), None),
+            Oid::BOOL => Argument::Scalar((value.as_i64()? == Some(1)).to_string(), None),
+            Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 => {
+                let raw = type_output(&value, ty)?;
+                Argument::Scalar(
+                    if matches!(raw.as_str(), "NaN" | "Infinity" | "-Infinity") {
+                        quote(&raw)
+                    } else {
+                        raw
+                    },
+                    None,
+                )
+            }
+            Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::UNKNOWN => {
+                Argument::Scalar(quote(&type_output(&value, ty)?), None)
+            }
+            Oid::DATE
+            | Oid::TIME
+            | Oid::TIME_WITH_TIME_ZONE
+            | Oid::TIMESTAMP
+            | Oid::TIMESTAMPTZ => {
+                let date = datetime::Temporal::from_sql(&value, ty, ctx)?;
+                Argument::Scalar(quote(&date.render()), Some(date))
+            }
+            _ => {
+                let value = if matches!(ty, Oid::JSONB | Oid::JSON) {
+                    value
+                } else {
+                    ctx.services
+                        .call(SessionFunction::ToJsonb(Some(ty)), &[value])?
+                };
+                Argument::Document(if value.packed_json(Oid::JSONB).is_some() {
+                    value
+                } else {
+                    ScalarValue::from_json_storage(
+                        Oid::JSONB,
+                        value.json_storage(Oid::JSONB)?.into_owned(),
+                    )?
+                })
+            }
+        };
+        self.arguments.push((name, arg));
+        Ok(())
+    }
+
+    pub fn input<'a>(&'a self, doc: &'a ScalarValue, path: &'a ScalarValue) -> JsonPathInput<'a> {
+        JsonPathInput {
+            doc,
+            path,
+            vars: self.object.as_ref(),
+            passing: &self.arguments,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct JsonPathInput<'a> {
+    pub(super) doc: &'a ScalarValue,
+    pub(super) path: &'a ScalarValue,
+    pub(super) vars: Option<&'a ScalarValue>,
+    pub(super) passing: &'a [(String, Argument)],
+}
+
+impl JsonPathInput<'_> {
+    fn is_null(self) -> bool {
+        self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
+    }
 }
 
 fn null(ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
@@ -163,28 +213,15 @@ fn typed(
 fn sequence(
     opt: Options,
     column: Option<&str>,
-    args: &[ScalarValue],
+    input: JsonPathInput<'_>,
     ty: &SqlType,
     ctx: FunctionContext<'_>,
 ) -> Result<Option<ScalarValue>> {
-    let [doc, path, vars] = args else {
-        return Err(Error::InvalidProgram);
-    };
-    if args.iter().any(ScalarValue::is_null) {
+    if input.is_null() {
         return null(ty, ctx).map(Some);
     }
     if opt.op == Operation::Exists {
-        let found = run(
-            &[
-                doc.clone(),
-                path.clone(),
-                vars.clone(),
-                ScalarValue::boolean(false),
-            ],
-            ctx,
-            Mode::Exists,
-            true,
-        )?;
+        let found = execute(input, ctx, Mode::Exists, true, false)?;
         return boolean(found.as_i64()? == Some(1), ty, ctx).map(Some);
     }
     let mut raw = String::new();
@@ -199,17 +236,7 @@ fn sequence(
         }
         Ok(())
     };
-    run(
-        &[
-            doc.clone(),
-            path.clone(),
-            vars.clone(),
-            ScalarValue::boolean(false),
-        ],
-        ctx,
-        Mode::Rows(&mut append),
-        true,
-    )?;
+    execute(input, ctx, Mode::Rows(&mut append), true, false)?;
     if count == 0 {
         return Ok(None);
     }
@@ -272,11 +299,11 @@ fn sequence(
 pub fn sql_json(
     opt: Options,
     column: Option<&str>,
-    args: &[ScalarValue],
+    input: JsonPathInput<'_>,
     ty: &SqlType,
     ctx: FunctionContext<'_>,
 ) -> Result<JsonResult> {
-    match sequence(opt, column, args, ty, ctx) {
+    match sequence(opt, column, input, ty, ctx) {
         Ok(Some(value)) => Ok(JsonResult::Value(value)),
         Ok(None) if opt.empty == Behavior::Error => {
             let mut message = String::from("no SQL/JSON item found for specified path");
@@ -318,25 +345,25 @@ enum Source {
 }
 
 impl JsonDocuments {
-    pub fn open(
-        doc: &ScalarValue,
-        path: ScalarValue,
-        vars: &ScalarValue,
-        strict: bool,
-        ctx: FunctionContext<'_>,
-    ) -> Result<Self> {
+    pub fn open(input: JsonPathInput<'_>, strict: bool, ctx: FunctionContext<'_>) -> Result<Self> {
         ctx.control.check()?;
-        if doc.is_null() || path.is_null() || vars.is_null() {
+        if input.is_null() {
             return Ok(Self(Source::Matches(Vec::new().into_iter())));
         }
-        if let Some(source) = Self::array(doc, &path, ctx)? {
+        if let Some(source) = Self::array(input.doc, input.path, ctx)? {
             return Ok(Self(source));
         }
         let mut rows = Vec::new();
-        json_items(&[doc.clone(), path, vars.clone()], ctx, strict, &mut |v| {
-            rows.push(v);
-            Ok(())
-        })?;
+        execute(
+            input,
+            ctx,
+            Mode::Documents(&mut |v| {
+                rows.push(v);
+                Ok(())
+            }),
+            true,
+            !strict,
+        )?;
         Ok(Self(Source::Matches(rows.into_iter())))
     }
 

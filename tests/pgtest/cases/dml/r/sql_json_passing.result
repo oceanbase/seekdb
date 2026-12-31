@@ -1,0 +1,17 @@
+d	t	tz	ts	tstz	s
+"date"	"time without time zone"	"time with time zone"	"timestamp without time zone"	"timestamp with time zone"	"string"
+earlier
+true
+id	kind	valid
+1	date	t
+2	date	f
+id	later
+1	false
+2	true
+id
+2
+3
+id
+3
+first_name	future	past	kind
+1	"infinity"	"-infinity"	"timestamp without time zone"

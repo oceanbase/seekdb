@@ -92,6 +92,16 @@ impl<'d> Execution<'d> {
                 scope.last.ok_or(Error::InvalidProgram)?.to_string(),
             )),
             Op::Variable(name) => {
+                if let Some((index, (_, arg))) = self
+                    .passing
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (key, _))| key == name)
+                {
+                    let mut item = arg.item()?;
+                    item.id = (index as u64 + 1) * STRIDE;
+                    return emit(item);
+                }
                 let mut var = None;
                 if let Some(vars) = self.vars {
                     if self.ids {

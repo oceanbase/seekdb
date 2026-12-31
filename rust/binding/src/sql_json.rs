@@ -253,7 +253,18 @@ pub(crate) fn bind(
                 && values[0].sql_type().is_some_and(|t| t.oid() == Oid::JSONB)
             {
                 if let Expr::Literal(path) = &values[1] {
-                    opt.immutable = sql_function::immutable_json_path(&path.bytes);
+                    opt.immutable = sql_function::immutable_json_path(&path.bytes, |name| {
+                        let Expr::Call { operands, .. } = &values[2] else {
+                            return None;
+                        };
+                        operands.as_chunks::<2>().0.iter().find_map(|[key, value]| {
+                            let Expr::Literal(key) = key else { return None };
+                            if key.bytes.as_ref() != name.as_bytes() {
+                                return None;
+                            }
+                            Some(value.sql_type()?.base_type().oid())
+                        })
+                    });
                 }
             }
             let first = if opt.column {

@@ -15,7 +15,9 @@
 //! Expression evaluation owns default expressions and row expansion. The
 //! path engine owns item cardinality and SQL/JSON result conversion.
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind};
-use sql_function::{conversion::convert_value, JsonInput, JsonResult};
+use sql_function::{
+    conversion::convert_value, JsonInput, JsonPathInput, JsonResult, JsonVariables,
+};
 use sql_types::{
     postgres::{
         routines::SessionFunction,
@@ -33,13 +35,13 @@ type Eval<'a, 'b> = dyn Fn(&'a Expr) -> Result<ScalarValue, Error> + 'b;
 fn result<'a>(
     opt: Options,
     column: Option<&str>,
-    values: &[ScalarValue],
+    input: JsonPathInput<'_>,
     defaults: &'a [Expr],
     ty: &SqlType,
     ctx: EvalContext<'_>,
     eval: &Eval<'a, '_>,
 ) -> Result<ScalarValue, Error> {
-    let on_empty = match sql_function::sql_json(opt, column, values, ty, ctx.functions)? {
+    let on_empty = match sql_function::sql_json(opt, column, input, ty, ctx.functions)? {
         JsonResult::Value(v) => return Ok(v),
         JsonResult::OnEmpty => true,
         JsonResult::OnError => false,
@@ -232,6 +234,33 @@ fn default_value<'a>(
     )?)
 }
 
+fn passing<'a>(
+    vars: &'a Expr,
+    ctx: EvalContext<'_>,
+    eval: &Eval<'a, '_>,
+) -> Result<JsonVariables, Error> {
+    let mut result = JsonVariables::default();
+    // The parser emits a constructor with literal keys for PASSING and
+    // the constant empty object otherwise. Evaluate each SQL value once.
+    if let PhysicalExprKind::Call { arguments, .. } = vars.kind() {
+        for [key, expr] in arguments.as_chunks::<2>().0 {
+            let key = eval(key)?;
+            let name = key.as_bytes()?.ok_or(Error::InvalidProgram)?;
+            let name = charset::decode_utf8(name).map_err(|_| Error::InvalidText)?;
+            result.push(
+                name.to_owned(),
+                eval(expr)?,
+                expr.result_type().base_type().oid(),
+                ctx.functions,
+            )?;
+        }
+    } else {
+        // A subplan or projection may have materialized the constructor.
+        return Ok(JsonVariables::packed(eval(vars)?));
+    }
+    Ok(result)
+}
+
 pub(super) fn scalar<'a>(
     opt: Options,
     args: &'a [Expr],
@@ -252,10 +281,12 @@ pub(super) fn scalar<'a>(
     if document.is_null() && !ty.is_domain() {
         return Ok(document);
     }
+    let path = eval(path)?;
+    let vars = passing(vars, ctx, eval)?;
     result(
         opt,
         None,
-        &[document, eval(path)?, eval(vars)?],
+        vars.input(&document, &path),
         defaults,
         ty,
         ctx,

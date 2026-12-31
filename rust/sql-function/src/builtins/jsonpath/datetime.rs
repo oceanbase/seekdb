@@ -17,14 +17,14 @@
 use super::*;
 use sql_types::postgres::{
     time::{fixed_offset, Time},
-    timestamp, Date, DateStyle,
+    timestamp, Date, DateStyle, DateValue,
 };
 use std::cmp::Ordering;
 const SECOND: i64 = 1_000_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct Temporal {
-    date: Option<Date>,
+    date: Option<DateValue>,
     time: Option<i64>,
     offset: Option<i32>,
 }
@@ -51,11 +51,11 @@ fn iso(text: &str) -> Option<Temporal> {
     {
         let (year, md) = text[..first].split_once('-')?;
         let (month, day) = md.split_once('-')?;
-        date = Some(Date::from_calendar(
+        date = Some(DateValue::Finite(Date::from_calendar(
             year.parse().ok()?,
             month.parse().ok()?,
             day.parse().ok()?,
-        )?);
+        )?));
         if first == text.len() {
             return Some(Temporal {
                 date,
@@ -93,6 +93,61 @@ fn iso(text: &str) -> Option<Temporal> {
 }
 
 impl Temporal {
+    pub(super) fn from_sql(value: &ScalarValue, ty: Oid, ctx: FunctionContext<'_>) -> Result<Self> {
+        if matches!(ty, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+            let raw = charset::decode_utf8(value.as_bytes()?.ok_or(Error::InvalidTemporal)?)
+                .map_err(|_| Error::InvalidTemporal)?;
+            let clock = Time::from_storage(raw, ty == Oid::TIME_WITH_TIME_ZONE)
+                .map_err(|_| Error::InvalidTemporal)?;
+            return Ok(Self {
+                date: None,
+                time: Some(clock.micros),
+                offset: clock.east,
+            });
+        }
+        let instant = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
+        if ty == Oid::DATE {
+            let date = i32::try_from(instant)
+                .ok()
+                .and_then(DateValue::from_days)
+                .ok_or(Error::TemporalFieldOverflow)?;
+            return Ok(Self {
+                date: Some(date),
+                time: None,
+                offset: None,
+            });
+        }
+        if matches!(instant, i64::MIN | i64::MAX) {
+            return Ok(Self {
+                date: Some(if instant < 0 {
+                    DateValue::Past
+                } else {
+                    DateValue::Future
+                }),
+                time: Some(0),
+                offset: (ty == Oid::TIMESTAMPTZ).then_some(0),
+            });
+        }
+        let offset = if ty == Oid::TIMESTAMPTZ {
+            Some(match ctx.services.time_zone() {
+                Some(zone) => zone.offset_at_utc(timestamp::unix_seconds(instant))?,
+                None => 0,
+            })
+        } else {
+            None
+        };
+        let wall = instant
+            .checked_add(i64::from(offset.unwrap_or(0)) * SECOND)
+            .ok_or(Error::TemporalFieldOverflow)?;
+        Ok(Self {
+            date: Some(DateValue::Finite(
+                timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?,
+            )),
+            time: Some(wall.rem_euclid(timestamp::DAY)),
+            offset,
+        })
+    }
+
     pub(super) fn name(&self) -> &'static str {
         match (self.date, self.time, self.offset) {
             (_, None, _) => "date",
@@ -103,6 +158,9 @@ impl Temporal {
         }
     }
     pub(super) fn render(self) -> String {
+        if let Some(value @ (DateValue::Past | DateValue::Future)) = self.date {
+            return value.text(DateStyle::Iso);
+        }
         let mut text = self
             .date
             .map_or_else(String::new, |d| d.text(DateStyle::Iso));
@@ -124,7 +182,7 @@ impl Temporal {
         text
     }
     fn wall(self) -> i128 {
-        i128::from(self.date.map_or(0, Date::wire_days)) * i128::from(timestamp::DAY)
+        i128::from(self.date.map_or(0, DateValue::wire_days)) * i128::from(timestamp::DAY)
             + i128::from(self.time.unwrap_or(0))
     }
     fn offset_at_local(self, cx: &Execution<'_>) -> Result<i32> {
@@ -137,7 +195,9 @@ impl Temporal {
     }
     fn update(&mut self, wall: i64) -> Result<()> {
         if self.date.is_some() {
-            self.date = Some(timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?)
+            self.date = Some(DateValue::Finite(
+                timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?,
+            ))
         }
         self.time = Some(wall.rem_euclid(timestamp::DAY));
         Ok(())
@@ -164,6 +224,11 @@ impl Temporal {
     pub(super) fn compare(self, other: Self, cx: &Execution<'_>) -> Result<Option<Ordering>> {
         if self.date.is_some() != other.date.is_some() {
             return Ok(None);
+        }
+        if matches!(self.date, Some(DateValue::Past | DateValue::Future))
+            || matches!(other.date, Some(DateValue::Past | DateValue::Future))
+        {
+            return Ok(Some(self.date.cmp(&other.date)));
         }
         let instant = |value: Self| -> Result<_> {
             let east = match value.offset {
@@ -210,7 +275,11 @@ pub(super) fn parse(raw: &str, name: &str, args: &[&str], cx: &Execution<'_>) ->
                         e
                     }
                 })?;
-            return Ok(Temporal { date, time, offset });
+            return Ok(Temporal {
+                date: date.map(DateValue::Finite),
+                time,
+                offset,
+            });
         }
     }
     let mut v = iso(raw).ok_or_else(invalid)?;
