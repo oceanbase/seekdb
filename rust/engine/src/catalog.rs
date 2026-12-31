@@ -452,6 +452,7 @@ impl NewIndex for StagedTablet<'_> {
             None
         };
         visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
+            runs.check_timeout()?;
             for entry in project(primary, row)? {
                 if let Err(error) = runs.append(entry, primary) {
                     let error = error::Error::from(error);

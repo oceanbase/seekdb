@@ -3,6 +3,17 @@
 CREATE TABLE logs_json(id int PRIMARY KEY, doc jsonb);
 INSERT INTO logs_json SELECT i, jsonb_build_object('id',i,'g',i%10,'tags',jsonb_build_array(i%100,'x'))
   FROM generate_series(1,20000) s(i);
+-- A statement timeout during backfill must leave the session usable.
+BEGIN;
+SAVEPOINT before_build;
+SET LOCAL statement_timeout='10ms';
+--error 57014
+CREATE INDEX logs_ops ON logs_json USING gin(doc jsonb_ops);
+--error 25P02
+SELECT 1;
+ROLLBACK TO before_build;
+SELECT count(*) AS preserved FROM logs_json;
+COMMIT;
 CREATE INDEX logs_ops ON logs_json USING gin(doc jsonb_ops);
 SET enable_seqscan=off;
 SELECT count(*) AS hits FROM logs_json WHERE doc @> '{"g":7,"tags":[7]}';

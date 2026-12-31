@@ -172,7 +172,7 @@ impl<'a> IndexRuns<'a> {
     ) -> Result<Self, Error> {
         storage.tablets.commit_storage_effect(
             &storage.engine,
-            tx.statement_deadline(),
+            tx.deadline(),
             StorageEffect {
                 kind: effects::START_BACKFILL,
                 payload: &tablet.0.to_be_bytes(),
@@ -193,6 +193,18 @@ impl<'a> IndexRuns<'a> {
 
     pub(crate) fn version(&self) -> u64 {
         self.base.version.get()
+    }
+
+    // A run has its own durable commit. Giving that transaction the SQL
+    // statement timeout turns a recoverable cancellation into a fatal session
+    // timeout. Poll the owner outside the atomic publication instead.
+    pub(crate) fn check_timeout(&self) -> Result<(), Error> {
+        if let Some(end) = self.tx.statement_deadline() {
+            if std::time::Instant::now() >= end {
+                return Err(Error::transaction(error::transaction::Failure::StatementTimedOut.into()));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn append(&mut self, entry: storage_row::IndexRow, primary: &[u8]) -> Result<(), Error> {
@@ -226,6 +238,7 @@ impl<'a> IndexRuns<'a> {
     }
 
     fn flush(&mut self, last: bool) -> Result<(), Error> {
+        self.check_timeout()?;
         let mut payload = self.base.encode().to_vec();
         payload.reserve(self.bytes);
         self.rows.encode(&mut payload);
@@ -239,7 +252,7 @@ impl<'a> IndexRuns<'a> {
         let tablets = &self.storage.tablets;
         tablets.commit_effect_with(
             &self.storage.engine,
-            self.tx.statement_deadline(),
+            self.tx.deadline(),
             StorageEffect {
                 kind: if last { effects::COMPLETE_BACKFILL } else { effects::STAGE_BACKFILL },
                 payload: logged.as_deref().unwrap_or(&payload),
@@ -248,6 +261,7 @@ impl<'a> IndexRuns<'a> {
                 &payload, commit.version(), last, super::publication::RunSource::Builder,
             ),
         )?;
+        self.check_timeout()?;
         if !last && matches!(self.rows, Run::Unique(_)) {
             self.previous = Some(self.storage.tablets.pin(self.base.tablet)?);
         }
