@@ -482,7 +482,7 @@ impl StatementRows<'_, '_> {
         let physical_key = if let Some(targets) = arbiters {
             if targets.is_empty() {
                 if let Some(key) = storage.indexes().iter().find(|i| i.timing != catalog::ConstraintTiming::Immediate) {
-                    return Err(crate::diagnostic::deferred_arbiter(storage, key));
+                    return Err(crate::diagnostic::deferred_arbiter(storage, &key.name));
                 }
             }
             // No concurrent writer can race a precheck of our temporary
