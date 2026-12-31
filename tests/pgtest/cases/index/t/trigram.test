@@ -50,6 +50,10 @@ SELECT similarity('a海洋b' COLLATE "C",'ab') AS c_score,
 SELECT similarity(repeat('a',4096) || 'bc','aaabc') AS long_word,
        similarity('x' || repeat('-',8192) || 'y','x y') AS long_gap,
        similarity('a b',repeat('a',4095) || 'éB') AS split_utf8;
+SELECT similarity(t,'') AS empty_right, similarity(t,'---') AS gap_right,
+       similarity('---',t) AS gap_left, similarity(t,'a') AS overlap_right,
+       similarity('a',t) AS overlap_left, similarity(t,NULL::text) IS NULL AS strict_null
+FROM (SELECT repeat('a',8193) AS t) AS words;
 RESET search_path;
 SELECT trig.similarity('ocean','ocean') AS identical, trig.similarity('abc','xyz') AS unrelated,
        trig.similarity('Ocean Base','ocean-base') AS folded, trig.similarity('a_b','A b') AS boundary;

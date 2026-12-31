@@ -14,6 +14,8 @@ c_score	unicode_score	separated_words
 0.16666667	0.16666667	1
 long_word	long_gap	split_utf8
 1	1	0.42857143
+empty_right	gap_right	gap_left	overlap_right	overlap_left	strict_null
+0	0	0	0.2	0.2	t
 identical	unrelated	folded	boundary
 1	0	1	1
 partial_score	reversed_score	repeated

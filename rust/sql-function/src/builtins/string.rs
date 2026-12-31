@@ -223,12 +223,18 @@ pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     })
 }
 
+const TRIGRAM_CHUNK_SIZE: usize = 4096;
+
 pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let left = word_trigrams(call, &call.text(0)?)?;
+    // Only reorder multi-chunk scans. An empty set can skip the longer input entirely.
+    let len = |i| call.value(i)?.as_bytes()?.map(<[u8]>::len).ok_or(FunctionError::TypeMismatch);
+    let left_len = len(0)?;
+    let (first, second) = if left_len > TRIGRAM_CHUNK_SIZE && len(1)? < left_len { (1, 0) } else { (0, 1) };
+    let left = word_trigrams(call, &call.text(first)?)?;
     if left.is_empty() {
         return Ok(ScalarValue::float(0.0));
     }
-    let right = word_trigrams(call, &call.text(1)?)?;
+    let right = word_trigrams(call, &call.text(second)?)?;
     let common = left.intersection(&right).count();
     let union = left.len() + right.len() - common;
     Ok(ScalarValue::float(common as f32 / union as f32))
@@ -244,7 +250,7 @@ fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<[u8; 3]>
         keys.reserve(text.len() + 1);
     }
     let mut previous = [b' '; 2];
-    for chunk in text.as_bytes().chunks(4096) {
+    for chunk in text.as_bytes().chunks(TRIGRAM_CHUNK_SIZE) {
         call.context().control.check()?;
         for &byte in chunk {
             if byte.is_ascii_alphanumeric() {
