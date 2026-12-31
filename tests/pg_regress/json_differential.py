@@ -72,6 +72,23 @@ def generate(seed, start, count):
             f"SELECT json_value({doc}, '$.items[{index}].price' "
             f"RETURNING integer DEFAULT -1 ON EMPTY ERROR ON ERROR)"
         )
+        # Cross a type boundary after the first siblings, then revisit
+        # index zero. Exercise the first pull and the resumed scan with
+        # the same comparison, including empty ranges and lax unwrapping.
+        rhs = rng.choice([threshold, True, None, rng.choice(labels)])
+        op = rng.choice(["<", "<=", "==", "!=", ">=", ">"])
+        values = [rhs, rhs, [threshold, None], {}, "32768", *[row["price"] for row in rows]]
+        array = literal(json.dumps(values, ensure_ascii=False))
+        test = literal(f"$[0 to 1, 2 to last, 0]?(@ {op} {json.dumps(rhs, ensure_ascii=False)})")
+        statement(
+            f"SELECT n, v FROM jsonb_path_query({array}, {test}) "
+            f"WITH ORDINALITY AS p(v,n) ORDER BY n"
+        )
+        statement(
+            f"SELECT n, v, i FROM JSON_TABLE({array}::jsonb, {test} COLUMNS "
+            f"(n FOR ORDINALITY, v jsonb FORMAT JSON PATH '$', "
+            f"i smallint PATH '$' DEFAULT -1 ON ERROR)) AS jt ORDER BY n"
+        )
         statement("SAVEPOINT invalid_input")
         if case % 3 == 0:
             statement(f"SELECT {literal(raw[:-1] + ',}')}::jsonb", "22P02")
