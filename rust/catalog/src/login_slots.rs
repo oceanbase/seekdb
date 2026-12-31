@@ -35,7 +35,10 @@ impl LoginSlots {
     ///
     /// Unlimited roles and superusers are counted too. Their sessions use up
     /// capacity if the role is limited or demoted later.
+    ///
+    /// `login` may be stale by now. The caller confirms its limit afterwards.
     pub fn reserve(self: &Arc<Self>, login: &LoginRole) -> Option<LoginSlot> {
+        storage_row::catalog_pause("reserve");
         let mut live = self.0.lock().unwrap();
         let used = live.get(&login.id).copied().unwrap_or_default();
         if !login.superuser && login.connection_limit.is_some_and(|limit| used >= limit) {

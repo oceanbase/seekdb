@@ -41,3 +41,23 @@ pub fn catalog_step(label: &'static str) {
     #[cfg(not(feature = "catalog-test"))]
     let _ = label;
 }
+
+/// Hold a thread at `label` while a gate file exists, so that a recovery test can
+/// commit and disconnect other clients in between. SEEKDB_TEST_PAUSE is `label:path`.
+#[inline]
+pub fn catalog_pause(label: &'static str) {
+    #[cfg(feature = "catalog-test")]
+    {
+        let Ok(spec) = std::env::var("SEEKDB_TEST_PAUSE") else { return };
+        let Some((name, gate)) = spec.split_once(':') else { return };
+        let gate = std::path::Path::new(gate);
+        if name == label && gate.exists() {
+            eprintln!("catalog pause point {label}");
+            while gate.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    #[cfg(not(feature = "catalog-test"))]
+    let _ = label;
+}

@@ -540,20 +540,15 @@ impl Session {
                 ).into()),
                 result => result?,
             };
-            let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
             let mut slot = None;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                let current = ClusterCatalog.login_role(&snapshot, &login.name)?
-                    .filter(|role| login.same_account(role))
-                    .ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication"))?;
-                slot = Some(self.instance.login_slots.reserve(&current).ok_or_else(||
-                    sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_CONNECTIONS,
-                        format!(r#"too many connections for role "{}""#, current.name)))?);
+            let snapshot = if let Some(LoginRole(login)) = login {
+                let (reserved, snapshot) = self.reserve_login(login)?;
+                slot = Some(reserved);
                 self.settings.set_login(login.id, login.name.clone(), login.superuser);
-            }
+                snapshot
+            } else {
+                self.instance.engine().snapshot(None)?
+            };
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
@@ -574,6 +569,40 @@ impl Session {
             self.publish_backend();
         }
         Ok(())
+    }
+
+    /// Take a connection slot and return the snapshot that confirms it.
+    ///
+    /// Catalog reads hold no lock on the slots. Once the role has been read, its
+    /// limit can drop to 0 and another session can then leave, which frees a slot
+    /// that this login was never entitled to. So decide, then read the role again.
+    /// The decision stands if the role still matches, otherwise it is made anew.
+    fn reserve_login(&self, login: &catalog::LoginRole) -> error::Result<(catalog::LoginSlot, engine::Snapshot)> {
+        // Each retry takes another committed change of this very limit.
+        const ATTEMPTS: usize = 8;
+        let engine = self.instance.engine();
+        let changed = || sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+            "login role changed during authentication");
+        let read = || -> error::Result<_> {
+            let snapshot = engine.snapshot(None)?;
+            // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
+            let role = ClusterCatalog.login_role(&snapshot, &login.name)?
+                .filter(|role| login.same_account(role))
+                .ok_or_else(changed)?;
+            Ok((role, snapshot))
+        };
+        let (mut role, _) = read()?;
+        for _ in 0..ATTEMPTS {
+            let slot = self.instance.login_slots.reserve(&role);
+            let (current, snapshot) = read()?;
+            if current.connection_limit == role.connection_limit {
+                let slot = slot.ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::TOO_MANY_CONNECTIONS,
+                    format!(r#"too many connections for role "{}""#, role.name)))?;
+                return Ok((slot, snapshot));
+            }
+            role = current;
+        }
+        Err(changed().into())
     }
 
     pub fn statement_clock(&self) -> crate::StatementClock {

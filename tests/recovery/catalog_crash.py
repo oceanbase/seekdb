@@ -5,6 +5,7 @@ with cargo build --release --locked --bin seekdb --features server/catalog-test.
 Use --primary-keys-only --all-ddl to interrupt every step of changing a key.
 Use --databases-only to exercise WAL replay, bootstrap and database lifecycle.
 Use --sequence-decisions-only for serial, identity and sequence DDL commit points.
+Use --login-races-only to change a role between reading it and counting its session.
 """
 
 from collections import Counter
@@ -680,6 +681,68 @@ def check_index_publication(binary, root):
         print(sql, "passed", len(cases), "crash points", flush=True)
 
 
+def check_login_races(binary, root):
+    # A login reads its role, then takes a slot. Suspend it in between, while the
+    # role's only slot is taken, to commit a change and let the other session leave.
+    gate, log = root / "gate", root / "logins.log"
+    full = 'too many connections for role "pooled"'
+    changed = "login role changed during authentication"
+
+    def login(password="old"):
+        try:
+            return psycopg.connect(host="127.0.0.1", port=port, user="pooled", password=password,
+                                   dbname="test", sslmode="disable", autocommit=True), ""
+        except psycopg.OperationalError as error:
+            return None, str(error)
+
+    def wait_until(condition):
+        deadline = time.monotonic() + 30
+        while not condition():
+            assert time.monotonic() < deadline, log.read_text()
+            time.sleep(0.005)
+
+    # Every change but the last leaves no moment at which the login could be admitted.
+    cases = [
+        (["ALTER ROLE pooled CONNECTION LIMIT 0"], True, full),
+        (["ALTER ROLE pooled NOLOGIN"], True, changed),
+        (["ALTER ROLE pooled PASSWORD 'new'"], True, changed),
+        (["DROP ROLE pooled", "CREATE ROLE pooled LOGIN PASSWORD 'old'"], True, changed),
+        (["REVOKE CONNECT ON DATABASE test FROM PUBLIC"], True, "permission denied"),
+        (["ALTER ROLE pooled CONNECTION LIMIT 2"], False, ""),
+    ]
+    with server(binary, root / "logins", "", log, variables={"SEEKDB_TEST_PAUSE": f"reserve:{gate}"}) as port, \
+            closing(connect(port, "")) as admin, ThreadPoolExecutor(max_workers=1) as pool:
+        for paused, (changes, leaves, expected) in enumerate(cases, 1):
+            admin.execute("CREATE ROLE pooled LOGIN CONNECTION LIMIT 1 PASSWORD 'old'")
+            holder, error = login()
+            assert holder, error
+            with closing(holder):
+                gate.touch()
+                try:
+                    pending = pool.submit(login)
+                    wait_until(lambda: log.read_text().count("catalog pause point reserve") == paused)
+                    for sql in changes:
+                        admin.execute(sql)
+                    if leaves:
+                        pid = holder.info.backend_pid
+                        holder.close()
+                        wait_until(lambda: not admin.execute(
+                            "SELECT 1 FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone())
+                finally:
+                    gate.unlink()
+                client, error = pending.result(timeout=30)
+                if expected:
+                    assert client is None and expected in error, (changes, client, error)
+                else:
+                    assert client, (changes, error)
+                    with closing(client):
+                        assert client.execute("SELECT session_user").fetchone() == ("pooled",)
+                        assert full in login()[1]
+            admin.execute("GRANT CONNECT ON DATABASE test TO PUBLIC")
+            admin.execute("DROP ROLE pooled")
+            print("login across", *changes, "passed", flush=True)
+
+
 def check(binary, root):
     log = root / "server.log"
     with server(binary, root / "reference", "", log) as port, closing(connect(port, "")) as db:
@@ -712,6 +775,7 @@ def check(binary, root):
                 if index % 100 == 0 or index == total:
                     print(f"bootstrap {index}/{total} passed", flush=True)
 
+    check_login_races(binary, root)
     check_database(binary, root)
     if "--databases-only" in sys.argv:
         return
@@ -763,6 +827,8 @@ if __name__ == "__main__":
             "--views-only", "--partitions-only", "--primary-keys-only", "--sequence-decisions-only"
         )):
             run = check_actions
+        elif "--login-races-only" in sys.argv:
+            run = check_login_races
         else:
             run = timed_startup if "--timed-only" in sys.argv else check
         binary = Path(sys.argv[1]).resolve()

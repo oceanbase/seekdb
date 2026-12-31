@@ -44,9 +44,9 @@ def server_command(binary, directory):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=()):
+def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=(), variables={}):
     command = [*server_command(binary, directory), *options]
-    environment = os.environ.copy()
+    environment = {**os.environ, **variables}
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
