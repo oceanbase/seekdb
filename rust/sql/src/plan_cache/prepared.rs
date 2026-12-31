@@ -32,7 +32,7 @@ pub(crate) enum Source<'a> {
 }
 
 enum Hit<'a, 'db> {
-    Generic(Arc<ReadPlan>),
+    Generic(Arc<ReadPlan>, PlanDecision),
     Query {
         analyzed: AnalyzedSelect<'static, &'a Access<'db>>,
         saved: Arc<CachedRead>,
@@ -44,14 +44,14 @@ fn lookup<'a, 'db>(
     plans: &mut ReadPlans, access: &'a Access<'db>, sql: &[u8],
     settings: CompileSettings, metadata: &PreparedMetadata,
 ) -> error::Result<Option<Hit<'a, 'db>>> {
-    let mode = super::mode(access.settings.ok_or_else(sql_error::invalid_row)?.1);
     plans.lookup(|key| key.matches(&metadata.usage, sql), |dependency, prepared| {
         metadata.validate_records(access.resolver()?)?;
-        if let Some(plan) = prepared.choose_generic(mode, &metadata.usage, !metadata.parameters.is_empty()) {
+        let mut decision = planner::decision(access, metadata)?;
+        if let Some(plan) = prepared.template().filter(|plan| decision.consider(plan.cost)) {
             if !metadata.parameters.iter().enumerate().all(|(i, ty)| plan.executable.parameter_type(i) == ty.as_ref()) {
                 return Ok(None);
             }
-            return Ok(dependency.rebind(access)?.then(|| Hit::Generic(plan.executable.clone())));
+            return Ok(dependency.rebind(access)?.then(|| Hit::Generic(plan.executable.clone(), decision)));
         }
         let Some(query) = prepared.analyzed() else { return Ok(None) };
         let analyzed = query.revalidate(access, dependency, settings, metadata)?;
@@ -86,9 +86,8 @@ impl PlanCache {
         let parsed;
         let fresh = hit.is_none();
         let (analyzed, saved, qualified) = match hit {
-            Some(Hit::Generic(plan)) => {
+            Some(Hit::Generic(plan, decision)) => {
                 metadata.validate_result(plan.columns())?;
-                let decision = PlanDecision::generic(&metadata.usage);
                 return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
             }
             Some(Hit::Query { analyzed, saved, qualified }) => (analyzed, Some(saved), qualified),
@@ -109,10 +108,9 @@ impl PlanCache {
             }
         };
         let (mut plan, decision) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
-        let runtime_key = eligibility::parameterized_key(&plan);
         if let Some(store) = plans {
             let key = || Key::statement(&metadata.usage, sql);
-            let template_cost = decision.template_cost(values.is_empty() || runtime_key);
+            let template_cost = decision.template_cost();
             if let Some((cost, table)) = template_cost.and_then(|cost| {
                 eligibility::cacheable(access, &plan).map(|table| (cost, table))
             }) {
@@ -129,7 +127,7 @@ impl PlanCache {
             }
         }
         let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
-        if !decision.is_generic() && runtime_key {
+        if !decision.is_generic() && eligibility::parameterized_key(&plan) {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Prepared(plan, values, decision))

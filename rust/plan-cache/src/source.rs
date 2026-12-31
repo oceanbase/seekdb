@@ -15,7 +15,7 @@
 //! A statement's analyzed query may be reused even when the planner
 //! must build a fresh execution plan for every set of parameters.
 
-use crate::{Mode, PlanStatistics, TemplateCost};
+use crate::{PlanStatistics, TemplateCost};
 use std::sync::{Arc, Weak};
 
 pub enum Key {
@@ -74,16 +74,5 @@ impl<Q, P> PreparedQuery<Q, P> {
             Self::Analyzed(_) => None,
             Self::Planned { template, .. } => Some(template),
         }
-    }
-
-    /// A plan saved in forced mode must still pass the cost check in auto.
-    pub fn choose_generic(
-        &self,
-        mode: Mode,
-        usage: &PlanStatistics,
-        has_parameters: bool,
-    ) -> Option<&PlanTemplate<P>> {
-        self.template()
-            .filter(|plan| !has_parameters || mode.try_generic(usage, plan.cost))
     }
 }

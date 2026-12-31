@@ -38,7 +38,7 @@ pub enum TemplateCost {
 }
 
 impl Mode {
-    pub fn try_generic(self, usage: &PlanStatistics, cost: TemplateCost) -> bool {
+    fn try_generic(self, usage: &PlanStatistics, cost: TemplateCost) -> bool {
         match self {
             Self::ForceGeneric => true,
             Self::ForceCustom => false,
@@ -87,45 +87,67 @@ impl PlanStatistics {
     }
 }
 
-/// Compilation can be repeated after a conflicting DDL or when a read
-/// needs a transaction owner. Charge only the plan retained for execution.
+/// Only custom estimates contribute samples. A generic estimate belongs
+/// to the reusable template. Forced generic plans may have no estimate.
+enum Selection {
+    Custom(Option<f64>),
+    Generic(Option<TemplateCost>),
+}
+
+/// A decision belongs to one planning attempt. Discarding an attempt after
+/// a lock or snapshot retry must not update the statement's statistics.
 pub struct PlanDecision {
     usage: Arc<PlanStatistics>,
-    generic: bool,
-    // Only custom costs contribute samples. A generic estimate is retained
-    // with the template for the next auto decision.
-    cost: Option<f64>,
+    mode: Mode,
+    selection: Selection,
 }
 
 impl PlanDecision {
-    pub fn new(usage: &Arc<PlanStatistics>, generic: bool, cost: Option<f64>) -> Self {
+    pub fn new(usage: &Arc<PlanStatistics>, mode: Mode, has_parameters: bool) -> Self {
+        let selection = if !has_parameters {
+            Selection::Generic(Some(TemplateCost::Stable))
+        } else if mode == Mode::ForceGeneric {
+            Selection::Generic(None)
+        } else {
+            Selection::Custom(None)
+        };
         Self {
             usage: usage.clone(),
-            generic,
-            cost,
+            mode,
+            selection,
         }
     }
 
-    pub fn generic(usage: &Arc<PlanStatistics>) -> Self {
-        Self::new(usage, true, None)
-    }
-
     pub fn is_generic(&self) -> bool {
-        self.generic
+        matches!(self.selection, Selection::Generic(_))
     }
 
-    pub fn template_cost(&self, stable: bool) -> Option<TemplateCost> {
-        match (self.generic, self.cost) {
-            (true, Some(cost)) => Some(TemplateCost::Estimated(cost)),
-            (true, None) if stable => Some(TemplateCost::Stable),
-            _ => None,
+    /// Cached templates and newly planned paths use the same comparison.
+    pub fn consider(&mut self, cost: TemplateCost) -> bool {
+        if !self.is_generic() && !self.mode.try_generic(&self.usage, cost) {
+            return false;
+        }
+        self.selection = Selection::Generic(Some(cost));
+        true
+    }
+
+    pub fn set_custom_cost(&mut self, cost: f64) {
+        if let Selection::Custom(sample) = &mut self.selection {
+            *sample = Some(cost);
+        }
+    }
+
+    pub fn template_cost(&self) -> Option<TemplateCost> {
+        match self.selection {
+            Selection::Generic(cost) => cost,
+            Selection::Custom(_) => None,
         }
     }
 
     pub fn record(&self) {
-        if let Some(cost) = self.cost.filter(|_| !self.generic) {
+        if let Selection::Custom(Some(cost)) = self.selection {
             self.usage.record_cost(cost);
         }
-        self.usage.record(self.generic);
+        self.usage.record(self.is_generic());
     }
 }
