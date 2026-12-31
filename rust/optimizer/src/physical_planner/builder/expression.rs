@@ -733,7 +733,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                     fields: Box::default(),
                     arguments: operands.iter().map(|array| self.expression(array)).collect::<Result<_, _>>()?,
                 },
-            Expr::Call { function: query::Function::SqlJson(opt), operands, .. } => {
+            Expr::Call {
+                function: query::Function::SqlJson(opt),
+                operands,
+                ..
+            } => {
                 use sql_types::postgres::{routines::SessionFunction, sql_json::Operation};
                 let mut arguments = Vec::with_capacity(operands.len());
                 for (i, field) in operands.iter().enumerate() {
@@ -742,15 +746,25 @@ impl<'a> PhysicalExprBuilder<'a> {
                         let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                         let function = if opt.op == Operation::Object && i % 2 == 0 {
                             SessionFunction::JsonKey(ty)
-                        } else { SessionFunction::ToJson(Some(ty)) };
-                        argument = Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
-                            function, arguments: vec![argument],
-                        }, Oid::JSON.sql_type())?;
+                        } else {
+                            SessionFunction::ToJson(Some(ty))
+                        };
+                        argument = Self::build(
+                            PhysicalExprKind::SessionCall {
+                                fields: Box::default(),
+                                function,
+                                arguments: vec![argument],
+                            },
+                            Oid::JSON.sql_type(),
+                        )?;
                     }
                     arguments.push(argument);
                 }
-                PhysicalExprKind::SessionCall { fields: Box::default(),
-                    function: SessionFunction::SqlJson(*opt), arguments }
+                PhysicalExprKind::SessionCall {
+                    fields: Box::default(),
+                    function: SessionFunction::SqlJson(*opt),
+                    arguments,
+                }
             }
             Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;

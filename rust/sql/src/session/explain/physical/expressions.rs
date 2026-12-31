@@ -1121,28 +1121,50 @@ pub(super) fn term(
             }
             Some(format!("JSON_OBJECT({} NULL ON NULL)", fields.join(", ")))
         }
-        Expr::SessionCall { function: SessionFunction::SqlJson(opt), arguments, .. } => {
-            let mut args=Vec::with_capacity(arguments.len());
-            for (i,arg) in arguments.iter().enumerate() {
+        Expr::SessionCall {
+            function: SessionFunction::SqlJson(opt),
+            arguments,
+            ..
+        } => {
+            let mut args = Vec::with_capacity(arguments.len());
+            for (i, arg) in arguments.iter().enumerate() {
                 if i == 2 && opt.has_context() {
-                    let mut passing=Vec::new();
-                    if let Expr::Call { arguments: pairs, .. } = arg.kind() {
-                        for pair in pairs.chunks_exact(2) {
-                            let Expr::Constant(key) = pair[0].kind() else {return None};
-                            let name=std::str::from_utf8(key.as_bytes().ok()??).ok()?.replace('"',"\"\"");
-                            passing.push(format!("{} AS \"{name}\"",child(&pair[1])?));
+                    let mut passing = Vec::new();
+                    if let Expr::Call {
+                        arguments: pairs, ..
+                    } = arg.kind()
+                    {
+                        for pair in pairs.as_chunks::<2>().0 {
+                            let Expr::Constant(key) = pair[0].kind() else {
+                                return None;
+                            };
+                            let name = charset::decode_utf8(key.as_bytes().ok()??)
+                                .ok()?
+                                .replace('"', "\"\"");
+                            passing.push(format!("{} AS \"{name}\"", child(&pair[1])?));
                         }
                     }
-                    args.push(if passing.is_empty(){String::new()}else{format!(" PASSING {}",passing.join(", "))});
-                } else if let Expr::SessionCall { function:SessionFunction::ToJson(_)|SessionFunction::JsonKey(_),arguments,.. }=arg.kind() {
+                    args.push(if passing.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" PASSING {}", passing.join(", "))
+                    });
+                } else if let Expr::SessionCall {
+                    function: SessionFunction::ToJson(_) | SessionFunction::JsonKey(_),
+                    arguments,
+                    ..
+                } = arg.kind()
+                {
                     args.push(child(arguments.first()?)?);
                 } else {
                     args.push(child(arg)?);
                 }
             }
-            let ty=cast_target(access,expr.result_type())?;
-            let widths=arguments.iter().map(|arg|arg.result_type().record_fields().map(<[_]>::len));
-            opt.render(&args,&ty,expr.result_type(),widths)
+            let ty = cast_target(access, expr.result_type())?;
+            let widths = arguments
+                .iter()
+                .map(|arg| arg.result_type().record_fields().map(<[_]>::len));
+            opt.render(&args, &ty, expr.result_type(), widths)
         }
         Expr::SessionCall {
             function: SessionFunction::JsonArray { absent, .. },

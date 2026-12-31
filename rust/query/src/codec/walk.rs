@@ -1062,9 +1062,53 @@ impl<C: Catalog> Context<'_, C> {
                 return Err(Error::InvalidDefinition)
             }
             Function::SqlJson(options) => {
-                use sql_types::postgres::sql_json::Operation;
-                if matches!(options.op, Operation::Exists | Operation::Value | Operation::Query)
-                    && operands.len() < if options.column { 1 } else { 3 } {
+                use sql_types::postgres::sql_json::{Behavior, Operation};
+                let arity = operands.len();
+                let valid = match options.op {
+                    Operation::Exists | Operation::Value | Operation::Query => {
+                        let inputs = if options.column { 1 } else { 3 };
+                        let defaults = usize::from(options.empty == Behavior::Default)
+                            + usize::from(options.error == Behavior::Default);
+                        arity == inputs + defaults
+                    }
+                    Operation::Object => arity.is_multiple_of(2),
+                    Operation::Ordinality => arity == 0,
+                    Operation::Nested | Operation::Table => {
+                        let skip = if options.op == Operation::Table { 3 } else { 1 };
+                        arity > skip
+                            && result.record_fields().is_some_and(|fields| {
+                                let mut width = 0;
+                                for column in &operands[skip..] {
+                                    let Expr::Call {
+                                        function: Function::SqlJson(opt),
+                                        return_type,
+                                        ..
+                                    } = column
+                                    else {
+                                        return false;
+                                    };
+                                    width += match opt.op {
+                                        Operation::Nested => {
+                                            let Some(children) = return_type.record_fields() else {
+                                                return false;
+                                            };
+                                            children.len()
+                                        }
+                                        Operation::Ordinality => 1,
+                                        Operation::Exists | Operation::Value | Operation::Query
+                                            if opt.column =>
+                                        {
+                                            1
+                                        }
+                                        _ => return false,
+                                    };
+                                }
+                                width == fields.len()
+                            })
+                    }
+                    _ => arity == 1,
+                };
+                if !valid {
                     return Err(Error::InvalidDefinition);
                 }
             }

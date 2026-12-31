@@ -862,26 +862,57 @@ fn bind_json_table_source<'sql>(
 ) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
     let name = table.alias.map_or(b"json_table".as_slice(), Node::as_text);
     check_table_alias(scope, &[], name, context)?;
-    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
-    let (vars, layout, strict) = table.syntax.json_table_inputs().ok_or_else(sql_error::syntax)?;
+    let namespace = Namespace {
+        query: Some(frame),
+        ..Namespace::from_tables(scope)
+    };
+    let (vars, layout, strict) = table
+        .syntax
+        .json_table_inputs()
+        .ok_or_else(sql_error::syntax)?;
     let mut values = Vec::new();
     for node in [table.document, table.path, vars].into_iter().chain(layout) {
-        let Some(input) = OperandInput::read(node, context) else { return Ok(None) };
-        let Some(value) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {return Ok(None)};
+        let Some(input) = OperandInput::read(node, context) else {
+            return Ok(None);
+        };
+        let Some(value) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
+            return Ok(None);
+        };
         values.push(value);
     }
-    let Some(builtins) = catalog.builtins() else { return Ok(None) };
-    let (argument,fields) = crate::sql_json::table(builtins, values, layout, strict, table.syntax.as_text())?;
-    let columns: Vec<_> = fields.into_iter().enumerate().map(|(index,(name,ty))| Column {
-        id: index as u64, name: name.into_bytes(), visibility: ColumnVisibility::Visible,
-        not_null_for_read: false, auto_increment: false, generated: false, width: ColumnWidth::Default,
-        column_type: ColumnDesc::new(ty, true),
-    }).collect();
-    Ok(Some((RangeTableEntry::Generator {
-        origins: Vec::new(), columns: columns.iter().map(|c| c.name.clone()).collect(),
-        cast: false, argument, alias: Cow::Borrowed(name), name: b"json_table",
-        generated_id: None, function_source: true, ordinality: false,
-    }, columns)))
+    let Some(builtins) = catalog.builtins() else {
+        return Ok(None);
+    };
+    let (argument, fields) =
+        crate::sql_json::table(builtins, values, layout, strict, table.syntax.as_text())?;
+    let columns: Vec<_> = fields
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, ty))| Column {
+            id: index as u64,
+            name: name.into_bytes(),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            width: ColumnWidth::Default,
+            column_type: ColumnDesc::new(ty, true),
+        })
+        .collect();
+    Ok(Some((
+        RangeTableEntry::Generator {
+            origins: Vec::new(),
+            columns: columns.iter().map(|c| c.name.clone()).collect(),
+            cast: false,
+            argument,
+            alias: Cow::Borrowed(name),
+            name: b"json_table",
+            generated_id: None,
+            function_source: true,
+            ordinality: false,
+        },
+        columns,
+    )))
 }
 
 pub(crate) enum OutputNames<'a> {

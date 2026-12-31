@@ -141,10 +141,7 @@ impl JsonTableRows {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         while let Some(frame) = self.frames.last_mut() {
-            ctx.functions
-                .control
-                .check()
-                .map_err(sql_function::FunctionError::from)?;
+            ctx.functions.control.check()?;
             if let Some(doc) = &frame.current {
                 // Each branch starts from the same parent. Pop clears the
                 // complete descendant range before the next sibling runs.

@@ -1240,7 +1240,7 @@ peg::parser! {
                 opt.column = true;
                 let path = path.unwrap_or_else(|| {
                     let field = name.text.replace('\\',"\\\\").replace('"',"\\\"");
-                    Node::new(Kind::String,vec![]).text(format!("$.\"{field}\"").into())
+                    Node::new(Kind::String,vec![]).text(format!("$.\"{field}\""))
                 });
                 Ok(Node::json_column(name.text,Node::json_responses(opt,Some(ty),vec![path],responses)?))
             }

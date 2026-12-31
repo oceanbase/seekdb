@@ -1821,24 +1821,42 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
                 Function::SqlJson(opt) => {
-                    let mut args=Vec::with_capacity(operands.len());
-                    for (i,arg) in operands.iter().enumerate() {
+                    let mut args = Vec::with_capacity(operands.len());
+                    for (i, arg) in operands.iter().enumerate() {
                         if i == 2 && opt.has_context() {
                             let mut passing = Vec::new();
-                            if let Expr::Call { operands: pairs, .. } = arg {
-                                for pair in pairs.chunks_exact(2) {
-                                    let Expr::Literal(key) = &pair[0] else {return Err(Error::InvalidCatalog)};
-                                    passing.push(format!("{} AS {}",self.expr(&pair[1])?,name(&key.bytes)?));
+                            if let Expr::Call {
+                                operands: pairs, ..
+                            } = arg
+                            {
+                                for pair in pairs.as_chunks::<2>().0 {
+                                    let Expr::Literal(key) = &pair[0] else {
+                                        return Err(Error::InvalidCatalog);
+                                    };
+                                    passing.push(format!(
+                                        "{} AS {}",
+                                        self.expr(&pair[1])?,
+                                        name(&key.bytes)?
+                                    ));
                                 }
                             }
-                            args.push(if passing.is_empty(){String::new()}else{format!(" PASSING {}",passing.join(", "))});
+                            args.push(if passing.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" PASSING {}", passing.join(", "))
+                            });
                         } else {
                             args.push(self.expr(arg)?);
                         }
                     }
-                    let ty = self.resolver.format_type(result.oid(),Some(result.typmod()))?;
-                    let widths = operands.iter().map(|arg|arg.scan_record_fields().map(<[_]>::len));
-                    opt.render(&args,&ty,result,widths).ok_or(Error::InvalidCatalog)?
+                    let ty = self
+                        .resolver
+                        .format_type(result.oid(), Some(result.typmod()))?;
+                    let widths = operands
+                        .iter()
+                        .map(|arg| arg.scan_record_fields().map(<[_]>::len));
+                    opt.render(&args, &ty, result, widths)
+                        .ok_or(Error::InvalidCatalog)?
                 }
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
