@@ -40,6 +40,8 @@ pub struct Assertion {
 /// A language may offer SQL projections for use without a live session
 /// (for example, in index expressions). Fields are in result-column order.
 pub enum Projection {
+    /// 顺序执行无数据源的 PERFORM，最后一条投影提供标量返回值。
+    Performed { steps: Vec<Vec<u8>>, result: Vec<u8> },
     Scalar {
         sql: Vec<u8>,
         assertions: Vec<Assertion>,

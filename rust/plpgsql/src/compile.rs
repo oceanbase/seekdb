@@ -406,6 +406,13 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        if !prior.is_empty() && prior.iter().all(|s| matches!(s.action, Action::Perform(_))) {
+            let steps = prior.iter().filter_map(|s| match &s.action {
+                Action::Perform(sql) => Some(sql.clone()),
+                _ => None,
+            }).collect();
+            return Some(sql_spi::Projection::Performed { steps, result: expr.sql.clone() });
+        }
         let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {

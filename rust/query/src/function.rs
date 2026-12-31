@@ -137,6 +137,9 @@ pub enum FunctionBody {
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bindings: Vec<PlOutput>,
+        /// 仅用于索引维护。最后一项为 RETURN，前面的 PERFORM 必须按顺序求值。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        index_program: Vec<Expr>,
     },
 }
 
@@ -176,7 +179,7 @@ pub struct AtomicUpdate {
 
 impl FunctionBody {
     pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
-        let Self::Block { result, outputs, bindings } = self else { return false };
+        let Self::Block { result, outputs, bindings, .. } = self else { return false };
         if !bindings.is_empty() {
             if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
                 return false;
@@ -445,6 +448,18 @@ impl crate::Expr {
             }
         }
         Vec::new()
+    }
+
+    /// 只允许直接以列为参数的标量调用。其他使用场景保留原有会话要求。
+    pub fn index_block(&self) -> Option<(&Expr, &[Expr])> {
+        let Self::Call { function: Function::Sql { operator: None, .. }, sql: Some(def), operands, .. } = self else {
+            return None;
+        };
+        let FunctionBody::Block { index_program, .. } = &def.body else { return None };
+        if operands.is_empty() || !operands.iter().all(|v| matches!(v, Self::Column(_))) {
+            return None;
+        }
+        index_program.split_last()
     }
 
     pub fn requires_session_routine(&self) -> bool {

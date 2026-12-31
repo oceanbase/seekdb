@@ -1,3 +1,48 @@
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 2)
+n
+2
+QUERY PLAN
+Seq Scan on ledger
+  Filter: (checked_key(n) = 2)
+n
+2
+after_insert
+2
+after_insert
+2
+old_key
+0
+new_key
+2
+old_key
+0
+new_key
+2
+after_delete
+0
+after_delete
+0
+n
+3
+3
+NULL
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 3)
+n
+3
+3
+n
+3
+3
+QUERY PLAN
+Index Scan using ledger_shift on ledger
+  Index Cond: (shifted_key(n) = 6)
+n
+3
+3
 a	color	b	c	c_type	d
 7	red	3	40000	integer	{6}
 k

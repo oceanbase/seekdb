@@ -11,8 +11,75 @@ END $$//
 CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
 CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
 
---error 0A000
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
+SET enable_bitmapscan=off;
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=2;
+SELECT n FROM ledger WHERE checked_key(n)=2;
+SET enable_seqscan=on;
+SET enable_indexscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=2;
+SELECT n FROM ledger WHERE checked_key(n)=2;
+
+INSERT INTO ledger VALUES (2),(4),(NULL);
+SELECT count(*) AS after_insert FROM ledger WHERE checked_key(n)=2;
+SET enable_indexscan=on;
+SET enable_seqscan=off;
+SELECT count(*) AS after_insert FROM ledger WHERE checked_key(n)=2;
+UPDATE ledger SET n=3 WHERE n=2;
+SELECT count(*) AS old_key FROM ledger WHERE checked_key(n)=2;
+SELECT count(*) AS new_key FROM ledger WHERE checked_key(n)=3;
+SET enable_seqscan=on;
+SET enable_indexscan=off;
+SELECT count(*) AS old_key FROM ledger WHERE checked_key(n)=2;
+SELECT count(*) AS new_key FROM ledger WHERE checked_key(n)=3;
+DELETE FROM ledger WHERE n=4;
+SELECT count(*) AS after_delete FROM ledger WHERE checked_key(n)=4;
+SET enable_indexscan=on;
+SET enable_seqscan=off;
+SELECT count(*) AS after_delete FROM ledger WHERE checked_key(n)=4;
+--error 22003
+INSERT INTO ledger VALUES (6),(2147483647);
+SELECT n FROM ledger ORDER BY n;
+REINDEX INDEX ledger_ix;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=3;
+SELECT n FROM ledger WHERE checked_key(n)=3;
+SET enable_seqscan=on;
+SET enable_indexscan=off;
+SELECT n FROM ledger WHERE checked_key(n)=3;
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+--error 2BP01
+DROP FUNCTION checked_key(int);
+DROP INDEX ledger_ix;
+
+--delimiter //
+CREATE FUNCTION shifted_key(n int) RETURNS int IMMUTABLE STRICT LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM n + 1;
+  PERFORM -n;
+  RETURN n * 2;
+END $$//
+CREATE FUNCTION session_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM current_user;
+  RETURN n;
+END $$//
+--delimiter ;
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (session_key(n));
+DROP FUNCTION session_key(int);
+CREATE INDEX ledger_shift ON ledger (shifted_key(n));
+--kill
+--start
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE shifted_key(n)=6;
+SELECT n FROM ledger WHERE shifted_key(n)=6;
+RESET enable_seqscan;
+DROP INDEX ledger_shift;
+DROP FUNCTION shifted_key(int);
+
 --error 0A000
 CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
 --error 0A000
@@ -32,6 +99,9 @@ CREATE TABLE check_bad(n int CHECK (wrapped_key(n) > 0));
 
 CREATE INDEX ledger_const ON ledger (n) WHERE checked_key(2) > 0;
 DROP INDEX ledger_const;
+ALTER FUNCTION checked_key(int) STABLE;
+--error 42P17
+CREATE INDEX ledger_ix ON ledger (checked_key(n));
 ALTER FUNCTION checked_key(int) VOLATILE;
 --error 42P17
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
