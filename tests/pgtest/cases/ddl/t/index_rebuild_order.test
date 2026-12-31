@@ -29,24 +29,117 @@ DROP TABLE order_heap;
 DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
-INSERT INTO re_parent VALUES (4),(5);
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (4),(5),(14),(15);
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 --error 0A000
 REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
 --error 0A000
-REINDEX INDEX re_child_pkey;
+REINDEX INDEX CONCURRENTLY re_child_pkey;
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
+CREATE ROLE part_reader;
+GRANT SELECT ON re_parent, re_child TO part_reader;
+SET ROLE part_reader;
+--error 42501
+REINDEX INDEX re_child_pkey;
+RESET ROLE;
+REVOKE SELECT ON re_parent, re_child FROM part_reader;
+DROP ROLE part_reader;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`
---let $old_file = `SELECT pg_relation_filenode($leaf)`
+--let $old_pk_file = `SELECT pg_relation_filenode('re_child'::regclass)`
+--let $old_sib_file = `SELECT pg_relation_filenode('re_sibling'::regclass)`
+--let $old_ix_file = `SELECT pg_relation_filenode($leaf)`
+REINDEX INDEX re_child_pkey;
+--let $rebuilt_pk_file = `SELECT pg_relation_filenode('re_child'::regclass)`
+if ($old_pk_file == $rebuilt_pk_file) {
+  --die REINDEX did not rebuild the primary key index on the leaf partition
+}
+--eval SELECT pg_filenode_relation(0, $old_pk_file) IS NULL AS old_pk_retired
+if ($old_sib_file != `SELECT pg_relation_filenode('re_sibling'::regclass)`) {
+  --die REINDEX on leaf primary key unexpectedly changed sibling partition filenode
+}
+if ($old_ix_file != `SELECT pg_relation_filenode($leaf)`) {
+  --die REINDEX on leaf primary key unexpectedly changed secondary index filenode
+}
+SELECT i FROM re_parent ORDER BY i;
+SELECT i FROM re_child ORDER BY i;
+SET enable_seqscan = off;
+SELECT i FROM re_parent WHERE i + 1 = 5 AND i > 1;
+SELECT i FROM re_child WHERE i + 1 = 6 AND i > 1;
+RESET enable_seqscan;
+--error 23505
+INSERT INTO re_parent VALUES (4);
+--error 23505
+INSERT INTO re_child VALUES (5);
+INSERT INTO re_parent VALUES (6);
+INSERT INTO re_child VALUES (7);
+SELECT i FROM re_parent ORDER BY i;
+SELECT i FROM re_child ORDER BY i;
+SET enable_seqscan = off;
+SELECT i FROM re_parent WHERE i + 1 = 8 AND i > 1;
+RESET enable_seqscan;
+BEGIN;
+REINDEX INDEX re_child_pkey;
+if ($rebuilt_pk_file == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die REINDEX inside transaction did not allocate a new filenode
+}
+--error 23505
+INSERT INTO re_parent VALUES (4);
+ROLLBACK;
+if ($rebuilt_pk_file != `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die Rollback did not restore the leaf partition primary key filenode
+}
+SELECT i FROM re_parent ORDER BY i;
+--error 23505
+INSERT INTO re_parent VALUES (7);
+INSERT INTO re_parent VALUES (8);
+SELECT i FROM re_child ORDER BY i;
 REINDEX INDEX re_ix;
-if ($old_file == `SELECT pg_relation_filenode($leaf)`) {
+if ($old_ix_file == `SELECT pg_relation_filenode($leaf)`) {
   --die REINDEX did not rebuild the secondary index on the partition
 }
 SELECT i FROM re_parent ORDER BY i;
 DROP TABLE re_parent;
+CREATE TABLE sub_root(i int PRIMARY KEY) PARTITION BY RANGE(i);
+CREATE TABLE sub_mid PARTITION OF sub_root FOR VALUES FROM (0) TO (20) PARTITION BY RANGE(i);
+CREATE TABLE sub_leaf PARTITION OF sub_mid FOR VALUES FROM (0) TO (10);
+INSERT INTO sub_root VALUES (2),(3);
+--error 0A000
+REINDEX INDEX sub_root_pkey;
+--error 0A000
+REINDEX INDEX sub_mid_pkey;
+--let $old_sub_leaf = `SELECT pg_relation_filenode('sub_leaf'::regclass)`
+REINDEX INDEX sub_leaf_pkey;
+if ($old_sub_leaf == `SELECT pg_relation_filenode('sub_leaf'::regclass)`) {
+  --die REINDEX did not rebuild the primary key index on the sub-partition leaf
+}
+SELECT i FROM sub_root ORDER BY i;
+DROP TABLE sub_root;
+CREATE TABLE def_parent(i int) PARTITION BY RANGE(i);
+CREATE TABLE def_child PARTITION OF def_parent FOR VALUES FROM (0) TO (10);
+ALTER TABLE def_child ADD PRIMARY KEY (i) DEFERRABLE INITIALLY DEFERRED;
+INSERT INTO def_parent VALUES (1),(2);
+--let $old_def_file = `SELECT pg_relation_filenode('def_child_pkey'::regclass)`
+REINDEX INDEX def_child_pkey;
+--let $rebuilt_def_file = `SELECT pg_relation_filenode('def_child_pkey'::regclass)`
+if ($old_def_file == $rebuilt_def_file) {
+  --die REINDEX did not rebuild the deferrable primary key on the leaf partition
+}
+BEGIN;
+INSERT INTO def_parent VALUES (1);
+SAVEPOINT before_reindex;
+--error 23505
+REINDEX INDEX def_child_pkey;
+ROLLBACK TO SAVEPOINT before_reindex;
+ROLLBACK;
+if ($rebuilt_def_file != `SELECT pg_relation_filenode('def_child_pkey'::regclass)`) {
+  --die Failed REINDEX did not roll back the deferrable leaf primary key filenode
+}
+SELECT i FROM def_parent ORDER BY i;
+DROP TABLE def_parent;
 CREATE TABLE deferred_key(i int PRIMARY KEY DEFERRABLE);
 --error 0A000
 REINDEX INDEX deferred_key_pkey;

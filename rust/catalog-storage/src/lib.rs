@@ -243,6 +243,9 @@ pub trait SchemaChange: Edit {
         stage: impl FnOnce(&dyn StatementWrite) -> error::Result<T>,
     ) -> error::Result<T>;
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
+    /// Reject snapshot-isolated rewrites when `tablet` changed after the
+    /// transaction's fixed snapshot.
+    fn require_current_rows(&self, tablet: TabletId) -> error::Result<()>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     /// Create a write-only root in the registration transaction.
     fn register_index(&self, tablet: TabletId) -> error::Result<()>;
