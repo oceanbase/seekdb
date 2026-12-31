@@ -28,14 +28,18 @@ def main():
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
-        "--workload", choices=("filters", "ranges", "members", "nested", "selectivity", "wide"), default="filters"
+        "--workload",
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection"),
+        default="filters",
     )
-    parser.add_argument("--items", type=int, help="default 256 for wide, 100000 otherwise")
+    parser.add_argument(
+        "--items", type=int, help="default 256 for wide, 4096 for projection, 100000 otherwise"
+    )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
-        args.items = 256 if args.workload == "wide" else 100000
+        args.items = {"wide": 256, "projection": 4096}.get(args.workload, 100000)
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
@@ -45,12 +49,22 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload == "wide":
+    if args.workload in ("wide", "projection"):
         # Keep the output and number of visited nodes constant. Only the
         # unselected string grows, by 4 MiB at the default size.
         setup = "BEGIN;\n"
         queries = {}
-        for name, width in (("small", 0), ("wide", 16384)):
+
+        def nested_scan(source):
+            return (
+                f"FROM {source} s, LATERAL JSON_TABLE(s.doc, '$[*]' "
+                "COLUMNS(id int, NESTED '$.children[*]' COLUMNS(n int))) jt"
+            )
+
+        widths = [("small", 0)]
+        if args.workload == "wide":
+            widths.append(("wide", 16384))
+        for name, width in widths:
             source = f"json_stream_{name}"
             setup += f"""CREATE TABLE {source}(doc jsonb);
 INSERT INTO {source}
@@ -58,13 +72,28 @@ SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', repeat('x', {width}),
                                     'children', jsonb_build_array(jsonb_build_object('n', i))) ORDER BY i)
 FROM generate_series(1,{args.items}) s(i);
 """
-            scan = (
-                f"FROM {source} s, LATERAL JSON_TABLE(s.doc, '$[*]' "
-                "COLUMNS(id int, NESTED '$.children[*]' COLUMNS(n int))) jt"
-            )
+            scan = nested_scan(source)
             queries[name + "_length"] = (f"SELECT jsonb_array_length(doc) FROM {source}", args.items)
             queries[name + "_first"] = ("SELECT id, n " + scan + " LIMIT 1", "1|1")
             queries[name + "_sum"] = ("SELECT sum(id + n) " + scan, args.items * (args.items + 1))
+        if args.workload == "projection":
+            # Hold the output cardinality fixed and vary how often the
+            # nested path opens. Never construct a padded document here.
+            setup += f"""CREATE TABLE json_stream_children(doc jsonb);
+INSERT INTO json_stream_children
+SELECT jsonb_build_array(jsonb_build_object('id', 1, 'children',
+       jsonb_agg(jsonb_build_object('n', i) ORDER BY i)))
+FROM generate_series(1,{args.items}) s(i);
+"""
+            total = args.items * (args.items + 1) // 2
+            queries["parent_sum"] = (
+                "SELECT sum(id) FROM json_stream_small s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS(id int)) jt",
+                total,
+            )
+            queries["children_sum"] = (
+                "SELECT sum(id + n) " + nested_scan("json_stream_children"),
+                total + args.items,
+            )
     elif args.workload == "selectivity":
         # Reverse the matching end to measure the cost of a long run
         # of rejected items before or after the first match.
