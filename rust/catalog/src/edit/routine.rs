@@ -60,11 +60,69 @@ pub struct FunctionDefinition {
 }
 
 impl Reader<'_> {
-    fn ordinary_column_default(self, dep: &Dependency) -> Result<bool, Error> {
-        if dep.classid != DefaultExpr::DEF.oid { return Ok(false); }
-        let expr = self.require::<DefaultExpr>(dep.objid)?;
+    // Stored calls retain only explicit arguments. On reload an omitted
+    // argument can pull in another function, including through several
+    // levels of defaults. Body-only dependencies do not expand this way.
+    fn function_users(self, oid: Oid) -> Result<Vec<Dependency>, Error> {
+        let mut users = Vec::new();
+        let mut pending = vec![oid];
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(callee) = pending.pop() {
+            if !visited.insert(callee) { continue; }
+            for dep in self.incoming(ObjectAddress::procedure(callee))? {
+                if dep.classid != Proc::DEF.oid {
+                    users.push(dep);
+                    continue;
+                }
+                let caller = self.require::<Proc>(dep.objid)?;
+                if caller.proargdefaults.is_some()
+                    && self.resolver().parameter_defaults(&caller)?.1.procedures.contains(&callee)
+                {
+                    pending.push(caller.oid);
+                }
+            }
+        }
+        Ok(users)
+    }
+
+    fn ordinary_column_default(self, expr: &DefaultExpr) -> Result<bool, Error> {
         let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
         Ok(self.require::<Attribute>(key)?.attgenerated.is_empty())
+    }
+
+    fn needs_standalone_call(self, dep: &Dependency, proc: &Proc) -> Result<bool, Error> {
+        // Indirect users can supply the argument explicitly. Inspect calls
+        // after the descriptor's decoder has expanded only omitted defaults.
+        let direct = dep.refobjid == proc.oid;
+        let uses = |expr: &query::Expr| expr.called_functions().contains(&proc.oid);
+        if dep.classid == Constraint::DEF.oid {
+            let check = self.require::<Constraint>(dep.objid)?;
+            // Domain checks have row-call services for both DML and DDL.
+            if check.contypid != Oid::INVALID { return Ok(proc.prolang != Proc::SQL); }
+            return Ok(direct || uses(&self.check_expression(&check)?.0));
+        }
+        if dep.classid == DefaultExpr::DEF.oid {
+            let expr = self.require::<DefaultExpr>(dep.objid)?;
+            if self.ordinary_column_default(&expr)? { return Ok(proc.prosqlbody.is_none()); }
+            return Ok(direct || uses(&self.resolver().generation_expression(expr.adrelid, expr.adbin.as_bytes())?));
+        }
+        if dep.classid == TypeDefinition::DEF.oid {
+            return Ok(direct || self.resolver().domain_default(dep.objid)?.as_ref().is_none_or(uses));
+        }
+        if dep.classid != Class::DEF.oid { return Ok(false); }
+        if direct { return Ok(true); }
+        if let Some(index) = self.get::<IndexEntry>(dep.objid)? {
+            let keys = self.index_parts(&index)?;
+            return Ok(keys.predicate.as_deref().is_some_and(uses) || keys.parts.iter().any(|part| {
+                matches!(part, crate::IndexPart::Expression(expr, _) if uses(&expr.value))
+            }));
+        }
+        if let Some(table) = self.get::<Partitioned>(dep.objid)? {
+            return Ok(table.key_definitions(self)?.iter().any(|key| {
+                matches!(&key.source, crate::partition::KeyDefinition::Expression(expr) if uses(expr))
+            }));
+        }
+        Ok(true)
     }
 }
 
@@ -282,12 +340,13 @@ impl CatalogEdit<'_> {
             // Refresh physical keys before publishing that change. Views
             // and ordinary column defaults are evaluated on demand.
             if old.proargdefaults != row.proargdefaults {
-                for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+                for dep in w.read.function_users(oid)? {
                     if indexes.include_index(w.read, &dep, None)? {
                         continue;
                     }
-                    if w.read.ordinary_column_default(&dep)? {
-                        continue;
+                    if dep.classid == DefaultExpr::DEF.oid {
+                        let expr = w.read.require::<DefaultExpr>(dep.objid)?;
+                        if w.read.ordinary_column_default(&expr)? { continue; }
                     }
                     if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid].contains(&dep.classid) {
                         return Err(Error::DependentObjects);
@@ -376,22 +435,9 @@ impl CatalogEdit<'_> {
     }
 
     fn check_session_dependencies(&self, proc: &Proc) -> Result<(), Error> {
-        let w = self.writer();
-        for dep in w.read.incoming(ObjectAddress::procedure(proc.oid))? {
-            // Ordinary column defaults can invoke an analyzed SQL body via
-            // the session. Generated expressions may run in storage alone.
-            if proc.prosqlbody.is_some() && w.read.ordinary_column_default(&dep)? {
-                continue;
-            }
-            // Domain CHECKs rebind SQL functions through the row-call service.
-            if dep.classid == Constraint::DEF.oid && proc.prolang == Proc::SQL
-                && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
-            {
-                continue;
-            }
-            if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
-                .contains(&dep.classid)
-            {
+        let read = self.writer().read;
+        for dep in read.function_users(proc.oid)? {
+            if read.needs_standalone_call(&dep, proc)? {
                 return Err(Error::UnsupportedConstraint);
             }
         }
@@ -541,7 +587,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         // Stored expressions retain the function OID. Descriptors may also
         // hold a compiled program containing the previous invocation policy.
-        for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+        for dep in w.read.function_users(oid)? {
             let object = dep.edge()?.dependent;
             let id = object.object_id;
             let relation = match object.class_id {

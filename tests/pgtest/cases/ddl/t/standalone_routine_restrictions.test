@@ -41,6 +41,44 @@ INSERT INTO ledger VALUES (3);
 DROP INDEX ledger_key_ix;
 DROP FUNCTION ledger_key(int);
 
+-- An omitted argument is expanded again when a stored expression is loaded.
+CREATE FUNCTION cutoff_value() RETURNS int IMMUTABLE LANGUAGE sql RETURN 10;
+CREATE FUNCTION passes(n int, cutoff int DEFAULT cutoff_value()) RETURNS boolean
+LANGUAGE sql IMMUTABLE RETURN n >= cutoff;
+CREATE TABLE via_check(n int CHECK (passes(n)));
+INSERT INTO via_check VALUES (12);
+--error 0A000
+ALTER FUNCTION cutoff_value() SECURITY DEFINER;
+--error 0A000
+CREATE OR REPLACE FUNCTION cutoff_value() RETURNS int IMMUTABLE LANGUAGE sql SECURITY DEFINER RETURN 10;
+--kill
+--start
+SELECT prosecdef FROM pg_proc WHERE proname = 'cutoff_value';
+--error 23514
+INSERT INTO via_check VALUES (5);
+INSERT INTO via_check VALUES (11);
+SELECT n FROM via_check ORDER BY n;
+DROP TABLE via_check;
+CREATE INDEX via_index ON ledger (passes(n));
+--error 0A000
+ALTER FUNCTION cutoff_value() SECURITY DEFINER;
+DROP INDEX via_index;
+CREATE TABLE via_generated(n int, ok boolean GENERATED ALWAYS AS (passes(n)) STORED);
+--error 0A000
+ALTER FUNCTION cutoff_value() SECURITY DEFINER;
+DROP TABLE via_generated;
+
+-- An explicit cutoff does not depend on cutoff_value().
+CREATE TABLE explicit_check(n int CHECK (passes(n, 2)));
+CREATE TABLE explicit_parts(n int) PARTITION BY LIST (passes(n, 2));
+ALTER FUNCTION cutoff_value() SECURITY DEFINER;
+--error 23514
+INSERT INTO explicit_check VALUES (1);
+INSERT INTO explicit_check VALUES (2);
+SELECT n FROM explicit_check;
+DROP TABLE explicit_check, explicit_parts;
+DROP FUNCTION passes(int, int), cutoff_value();
+
 CREATE INDEX ledger_const ON ledger (n) WHERE checked_key(2) > 0;
 DROP INDEX ledger_const;
 ALTER FUNCTION checked_key(int) VOLATILE;

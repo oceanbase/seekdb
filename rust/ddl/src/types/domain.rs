@@ -177,7 +177,7 @@ fn bind_domain_default(
 }
 
 pub(crate) fn alter_domain(
-    runtime: &impl Execution,
+    runtime: &mut impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,
@@ -197,6 +197,7 @@ pub(crate) fn alter_domain(
     if action.kind() == parser::NodeKind::NotNull {
         let name = std::str::from_utf8(action.as_text())?;
         return ddl.add_domain_check(
+            runtime,
             oid,
             catalog::DomainCheck {
                 name: (!name.is_empty()).then(|| name.to_owned()),
@@ -220,12 +221,12 @@ pub(crate) fn alter_domain(
     match action.alter_constraint() {
         Some(AddCheck(check)) => {
             let check = bind_domain_check(runtime, name, resolver, &ty, check)?;
-            ddl.add_domain_check(oid, check)
+            ddl.add_domain_check(runtime, oid, check)
         }
         Some(Rename(from, to)) => {
             ddl.rename_domain_constraint(oid, std::str::from_utf8(from)?, std::str::from_utf8(to)?)
         }
-        Some(Validate(raw)) => ddl.validate_domain_check(oid, std::str::from_utf8(raw)?),
+        Some(Validate(raw)) => ddl.validate_domain_check(runtime, oid, std::str::from_utf8(raw)?),
         Some(DropNamed { name: raw, if_exists }) => {
             let constraint = std::str::from_utf8(raw)?;
             if !ddl.drop_domain_check(oid, constraint, behavior, if_exists)? {

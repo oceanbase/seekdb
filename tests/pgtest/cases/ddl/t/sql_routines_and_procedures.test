@@ -83,6 +83,38 @@ ALTER TABLE atomic_out DROP COLUMN unused;
 ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
+-- An outer SELECT must pass the transaction's deferred checks to a nested write.
+--delimiter //
+CREATE FUNCTION sync_wrapper() RETURNS void LANGUAGE sql BEGIN ATOMIC
+  SELECT sync_atomic();
+END//
+--delimiter ;
+ALTER FUNCTION sync_wrapper() SECURITY DEFINER;
+ALTER TABLE atomic_out ADD UNIQUE (amount) DEFERRABLE INITIALLY DEFERRED;
+UPDATE atomic_in SET qty = 8 WHERE id = 1;
+BEGIN;
+SET ROLE atomic_caller;
+SELECT sync_wrapper() IS NULL AS nested_write, current_user;
+RESET ROLE;
+SELECT amount FROM atomic_out WHERE id = 1;
+ROLLBACK;
+SELECT amount FROM atomic_out WHERE id = 1;
+BEGIN;
+SET ROLE atomic_caller;
+SELECT sync_wrapper() IS NULL AS nested_write, current_user;
+RESET ROLE;
+COMMIT;
+SELECT amount FROM atomic_out WHERE id = 1;
+BEGIN;
+UPDATE atomic_in SET qty = 5 WHERE id = 1;
+SET ROLE atomic_caller;
+SELECT sync_wrapper() IS NULL AS deferred_write, current_user;
+RESET ROLE;
+--error 23505
+COMMIT;
+SELECT amount FROM atomic_out WHERE id = 1;
+DROP FUNCTION sync_wrapper();
+
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
 CREATE ROLE atomic_owner;
 CREATE TABLE atomic_private(n int);
@@ -92,23 +124,32 @@ GRANT SELECT ON atomic_private, atomic_visible TO atomic_owner;
 CREATE FUNCTION atomic_row() RETURNS atomic_private LANGUAGE sql RETURN ROW(7)::atomic_private;
 CREATE FUNCTION atomic_actor() RETURNS text LANGUAGE sql
 RETURN current_user::text || '/' || session_user::text;
+CREATE FUNCTION default_actor(actor text DEFAULT atomic_actor()) RETURNS text LANGUAGE sql RETURN actor;
 CREATE TABLE atomic_default(actor text DEFAULT atomic_actor());
-GRANT INSERT, SELECT ON atomic_default TO atomic_caller;
+CREATE TABLE atomic_indirect(via_default text DEFAULT default_actor());
+GRANT INSERT, SELECT ON atomic_default, atomic_indirect TO atomic_caller;
 CREATE FUNCTION atomic_ratio(n int, divisor int) RETURNS int LANGUAGE sql RETURN n / divisor;
+CREATE OPERATOR public.~@ (FUNCTION = atomic_ratio, LEFTARG = int, RIGHTARG = int);
+CREATE OPERATOR public.~@ (FUNCTION = atomic_expr, RIGHTARG = int);
 --delimiter //
 CREATE FUNCTION atomic_read(divisor int) RETURNS text LANGUAGE sql BEGIN ATOMIC
   SELECT atomic_actor() || '/' || atomic_ratio(n, divisor)::text FROM atomic_private WHERE n = 42;
+END//
+CREATE FUNCTION atomic_ops() RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT OPERATOR(public.~@) (n OPERATOR(public.~@) 2) FROM atomic_private
+    WHERE n::text ~ ANY (ARRAY['^4']) AND n::text !~ ALL (ARRAY['8']);
 END//
 CREATE FUNCTION atomic_rows() RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC
   SELECT n FROM atomic_visible;
 END//
 --delimiter ;
 ALTER FUNCTION atomic_rows() OWNER TO atomic_owner;
+ALTER FUNCTION atomic_ops() OWNER TO atomic_owner;
 ALTER FUNCTION atomic_ratio(int, int) OWNER TO atomic_owner;
 ALTER FUNCTION atomic_actor() OWNER TO atomic_owner;
 ALTER FUNCTION atomic_read(int) OWNER TO atomic_owner;
---let $body = SELECT oid, proname, proargtypes, prorettype, prosqlbody FROM pg_proc WHERE proname IN ('atomic_expr','atomic_actor','atomic_read','atomic_rows','atomic_row') ORDER BY oid
---let $deps = SELECT d.* FROM pg_depend d JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid WHERE p.proname IN ('atomic_expr','atomic_actor','atomic_read','atomic_rows','atomic_row') ORDER BY d.objid,d.refclassid,d.refobjid,d.refobjsubid
+--let $body = SELECT oid, proname, proargtypes, prorettype, prosqlbody FROM pg_proc WHERE proname IN ('atomic_expr','atomic_actor','atomic_read','atomic_rows','atomic_row','atomic_ops') ORDER BY oid
+--let $deps = SELECT d.* FROM pg_depend d JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid WHERE p.proname IN ('atomic_expr','atomic_actor','atomic_read','atomic_rows','atomic_row','atomic_ops') ORDER BY d.objid,d.refclassid,d.refobjid,d.refobjsubid
 --let $before_body = query_digest("$body")
 --let $before_deps = query_digest("$deps")
 SET SESSION AUTHORIZATION atomic_caller;
@@ -126,10 +167,14 @@ REVOKE EXECUTE ON FUNCTION atomic_ratio(int, int) FROM PUBLIC;
 ALTER FUNCTION atomic_actor() EXTERNAL SECURITY DEFINER;
 ALTER FUNCTION atomic_read(int) SECURITY DEFINER;
 ALTER FUNCTION atomic_rows() SECURITY DEFINER;
+ALTER FUNCTION atomic_ops() SECURITY DEFINER;
 RESET ROLE;
--- The owner's $user schema must not redirect a previously bound function.
+-- The owner's $user schema must not redirect bound functions or operators.
 CREATE SCHEMA atomic_owner AUTHORIZATION atomic_owner;
 CREATE FUNCTION atomic_owner.atomic_ratio(int, int) RETURNS int LANGUAGE sql RETURN -1;
+CREATE FUNCTION atomic_owner.increment(int) RETURNS int LANGUAGE sql RETURN -1;
+CREATE OPERATOR atomic_owner.~@ (FUNCTION = atomic_owner.atomic_ratio, LEFTARG = int, RIGHTARG = int);
+CREATE OPERATOR atomic_owner.~@ (FUNCTION = atomic_owner.increment, RIGHTARG = int);
 --kill
 --start
 SELECT proname, prosecdef FROM pg_proc WHERE proname IN ('atomic_actor','atomic_read') ORDER BY proname;
@@ -147,8 +192,10 @@ SELECT * FROM atomic_private;
 SELECT atomic_ratio(42, 2);
 SET search_path TO "$user", public;
 INSERT INTO atomic_default DEFAULT VALUES RETURNING actor;
+INSERT INTO atomic_indirect DEFAULT VALUES RETURNING via_default;
 SELECT * FROM atomic_row();
 SELECT atomic_rows() AS visible ORDER BY 1;
+SELECT atomic_ops() AS bound_operators;
 SELECT atomic_actor() AS definer, atomic_expr(41) AS result, atomic_read(2) AS nested, current_user, session_user;
 BEGIN;
 SAVEPOINT before_failure;
@@ -174,6 +221,7 @@ ALTER FUNCTION atomic_row() SECURITY INVOKER;
 ALTER ROUTINE atomic_actor() EXTERNAL SECURITY INVOKER;
 ALTER FUNCTION atomic_read(int) SECURITY INVOKER;
 ALTER FUNCTION atomic_rows() SECURITY INVOKER;
+ALTER FUNCTION atomic_ops() SECURITY INVOKER;
 SELECT proname, prosecdef FROM pg_proc WHERE proname IN ('atomic_actor','atomic_read') ORDER BY proname;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
 if ($before_body != query_digest("$body")) {
@@ -185,6 +233,7 @@ if ($before_deps != query_digest("$deps")) {
 GRANT SELECT ON atomic_private TO atomic_owner;
 SET SESSION AUTHORIZATION atomic_caller;
 INSERT INTO atomic_default DEFAULT VALUES RETURNING actor;
+INSERT INTO atomic_indirect DEFAULT VALUES RETURNING via_default;
 SELECT * FROM atomic_row();
 SELECT atomic_actor() AS invoker, atomic_expr(41) AS result;
 --error 42501
@@ -195,12 +244,16 @@ SELECT current_user, session_user;
 RESET SESSION AUTHORIZATION;
 --error 2BP01
 DROP TABLE atomic_private;
-DROP TABLE atomic_default;
-DROP FUNCTION atomic_row();
+DROP TABLE atomic_default, atomic_indirect;
+DROP FUNCTION atomic_row(), default_actor(text), atomic_ops();
+DROP OPERATOR public.~@ (int, int);
+DROP OPERATOR public.~@ (NONE, int);
+DROP OPERATOR atomic_owner.~@ (int, int);
+DROP OPERATOR atomic_owner.~@ (NONE, int);
 --error 2BP01
 DROP FUNCTION atomic_actor();
 DROP FUNCTION atomic_read(int), atomic_actor(), atomic_ratio(int, int), atomic_rows();
-DROP FUNCTION atomic_owner.atomic_ratio(int, int);
+DROP FUNCTION atomic_owner.atomic_ratio(int, int), atomic_owner.increment(int);
 DROP SCHEMA atomic_owner;
 DROP VIEW atomic_visible;
 DROP TABLE atomic_private;

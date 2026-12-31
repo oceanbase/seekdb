@@ -66,6 +66,10 @@ pub trait Execution {
         name: parser::TableNameSyntax<'_>,
         args: &[Node],
     ) -> error::Result<Option<Self::Output>>;
+    fn with_row_calls<T>(
+        &mut self,
+        run: impl FnOnce(&row_store::RowCall<'_>) -> error::Result<T>,
+    ) -> error::Result<T>;
     fn with_maintenance(
         &self,
         owner: catalog::Oid,

@@ -50,7 +50,7 @@ pub(crate) enum OperandInput<'sql> {
         positions: [usize; 2],
         operands: Box<[Self; 2]>,
     },
-    UnaryOperator(&'static str, Box<Self>),
+    UnaryOperator(Option<&'sql str>, &'sql str, Box<Self>),
     ConvertCharset {
         value: Box<Self>,
         charset: &'sql [u8],
@@ -315,7 +315,7 @@ impl<'sql> OperandInput<'sql> {
                     return Some(Self::Constant(negative));
                 }
             }
-            return Some(Self::UnaryOperator(symbol, Box::new(operand)));
+            return Some(Self::UnaryOperator(None, symbol, Box::new(operand)));
         }
         if let Some((mode, columns, search)) = node.match_against() {
             use parser::FulltextMode;
@@ -382,6 +382,10 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::Case(Box::new(case)));
         }
         let (schema, symbol, left, right) = if let Some((schema, symbol, args)) = node.qualified_operator() {
+            if let [arg] = args {
+                let operand = Self::read_operand(arg, context, depth + 1)?;
+                return Some(Self::UnaryOperator(Some(schema), symbol, Box::new(operand)));
+            }
             let [left, right] = args else { return None };
             if right.quantified_subquery().is_some() {
                 return Some(Self::Predicate(Box::new(PredicateInput::read(node, context, depth)?)));
@@ -416,7 +420,7 @@ impl<'sql> OperandInput<'sql> {
             Self::BinaryOperator { schema: None, symbol, operands, .. } if *symbol != "||" => {
                 operands.iter().all(Self::is_constant)
             }
-            Self::UnaryOperator(_, operand) | Self::Collate { value: operand, .. } => operand.is_constant(),
+            Self::UnaryOperator(None, _, operand) | Self::Collate { value: operand, .. } => operand.is_constant(),
             _ => false,
         }
     }
@@ -430,7 +434,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
-            Self::ArraySubquery(value) | Self::Field(value, ..) | Self::NamedCast(value, ..) | Self::UnaryOperator(_, value) | Self::ConvertCharset { value, .. }
+            Self::ArraySubquery(value) | Self::Field(value, ..) | Self::NamedCast(value, ..) | Self::UnaryOperator(.., value) | Self::ConvertCharset { value, .. }
             | Self::Collate { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Call(call) => call.references_column(),
@@ -842,12 +846,12 @@ impl<'sql> OperandInput<'sql> {
                 )
                 .map_err(|err| crate::diagnostic::locate_comparison(err, *offset))?
             }
-            Self::UnaryOperator(symbol, value) => {
+            Self::UnaryOperator(schema, symbol, value) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                crate::overload::unary_operator(catalog, symbol, value)?
+                crate::overload::unary_operator(catalog, *schema, symbol, value)?
             }
             Self::ConvertCharset { value, charset } => {
                 let Some(mut value) = value.bind(scope, context, location, parameters)? else {

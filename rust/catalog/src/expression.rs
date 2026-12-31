@@ -198,9 +198,9 @@ impl Check {
     }
 
     pub fn accepts_domain_value(
-        &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
+        &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>, calls: &row_store::RowCall<'_>,
     ) -> error::Result<bool> {
-        self.accepts(std::slice::from_ref(value), notice, None, None)
+        self.accepts(std::slice::from_ref(value), notice, None, Some(calls))
     }
 
     fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>,

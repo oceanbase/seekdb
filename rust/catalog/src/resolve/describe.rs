@@ -455,7 +455,7 @@ impl Resolver<'_, '_> {
                 }
             }
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?)
+                format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates, false)?)
             }
             query::FunctionBody::SqlQuery { .. }
                 if function.atomic && p.prokind == ProcedureKind::Procedure =>

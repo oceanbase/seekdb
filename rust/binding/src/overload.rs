@@ -1349,8 +1349,14 @@ pub(crate) fn min_max(
     })
 }
 
-pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {
-    bind_operator(catalog, symbol, vec![value], &[])
+pub(crate) fn unary_operator(
+    catalog: &dyn Builtins, schema: Option<&str>, symbol: &str, value: Expr,
+) -> error::Result<Expr> {
+    if schema.is_none() {
+        return bind_operator(catalog, symbol, vec![value], &[]);
+    }
+    let signature = value.sql_type().map(|ty| (Oid::INVALID, ty.oid()));
+    named_operator(catalog, schema, symbol, signature, vec![value], &[])
 }
 
 pub(crate) fn operator(
@@ -1408,12 +1414,24 @@ pub(crate) fn qualified_operator(
             }
         }
     }
-    if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
-        if let Some((oid, def)) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
+    let signature = left.sql_type().zip(right.sql_type()).map(|(a, b)| (a.oid(), b.oid()));
+    named_operator(catalog, schema, symbol, signature, vec![left, right], positions)
+}
+
+fn named_operator(
+    catalog: &dyn Builtins,
+    schema: Option<&str>,
+    symbol: &str,
+    signature: Option<(Oid, Oid)>,
+    operands: Vec<Expr>,
+    positions: &[usize],
+) -> error::Result<Expr> {
+    if let Some((left, right)) = signature {
+        if let Some((oid, def)) = catalog.operator_function(schema, symbol, left, right)? {
             return match def {
                 Candidate::Aggregate { .. } => Err(sql_error::unsupported()),
                 Candidate::Sql(def) => {
-                    let mut call = sql_call(catalog, def, vec![left, right])?;
+                    let mut call = sql_call(catalog, def, operands)?;
                     if let Expr::Call { function: Function::Sql { operator, .. }, .. } = &mut call {
                         *operator = Some(oid);
                     }
@@ -1421,7 +1439,7 @@ pub(crate) fn qualified_operator(
                 }
                 Candidate::Builtin(proc) => {
                     catalog.require_execute(proc.oid)?;
-                    call(proc.into(), vec![left, right], proc.result.sql_type())
+                    call(proc.into(), operands, proc.result.sql_type())
                 }
             };
         }
@@ -1432,7 +1450,7 @@ pub(crate) fn qualified_operator(
             format!("operator {}.{symbol} does not exist", schema.unwrap_or_default()),
         ).into());
     }
-    bind_operator(catalog, symbol, vec![left, right], positions)
+    bind_operator(catalog, symbol, operands, positions)
 }
 
 pub(super) enum BoundCall {

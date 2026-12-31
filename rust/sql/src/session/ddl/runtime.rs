@@ -70,6 +70,18 @@ impl Execution for Runtime<'_, '_> {
         self.pending.append(checks.into_inner());
         Ok(output.map(super::super::Reply::Plan))
     }
+    fn with_row_calls<T>(
+        &mut self,
+        run: impl FnOnce(&row_store::RowCall<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let access = self.env.access()?;
+        let checks = std::cell::RefCell::default();
+        let calls = crate::session::functions::Calls::new(self.env.session, &access).with_checks(&checks);
+        let result = run(&|function, args| calls.invoke(function, args))?;
+        self.pending.append(checks.into_inner());
+        Ok(result)
+    }
+
     fn with_maintenance(
         &self,
         owner: catalog::Oid,

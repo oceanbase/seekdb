@@ -69,6 +69,7 @@ impl Resolver<'_, '_> {
             .collect::<Vec<_>>();
         let mut sql = Definition::new(self, None);
         sql.write_params = Some(&params);
+        sql.rebind = routine.is_none();
         if let Some(select) = &insert.select {
             let (tree, _) = query::codec::decode_atomic_select(select, args, &self)
                 .map_err(|_| Error::InvalidCatalog)?;
@@ -100,6 +101,7 @@ impl Resolver<'_, '_> {
         statement: &AtomicUpdate,
         tree: &query::Query<'_>,
         split: usize,
+        rebind: bool,
     ) -> Result<String> {
         let [RangeTableEntry::Table(target), RangeTableEntry::Table(source)] =
             tree.relations.as_slice()
@@ -121,6 +123,7 @@ impl Resolver<'_, '_> {
         }
         let mut sql = Definition::new(self, None);
         sql.pretty = true;
+        sql.rebind = rebind;
         sql.keep_predicate_parens = true;
         sql.push_query(tree)?;
         text.push_str(&format!("\n    ON {}", sql.conditions(&tree.filter)?));
@@ -146,11 +149,11 @@ impl Resolver<'_, '_> {
         Ok(text)
     }
 
-    pub(in crate::resolve) fn atomic_statement(self, updates: &[AtomicUpdate]) -> Result<String> {
+    pub(in crate::resolve) fn atomic_statement(self, updates: &[AtomicUpdate], rebind: bool) -> Result<String> {
         let (statement, ctes) = updates.split_last().ok_or(Error::InvalidCatalog)?;
         let main = query::codec::decode(statement.query.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
         if let Some(split) = statement.merge_insert_start {
-            return self.atomic_merge(statement, &main, split);
+            return self.atomic_merge(statement, &main, split, rebind);
         }
         let mut prefix = Vec::new();
         let reserved = main
@@ -169,10 +172,10 @@ impl Resolver<'_, '_> {
             if alias != base {
                 target.alias = Some(alias.into_bytes().into());
             }
-            let body = self.atomic_update(update, &tree)?.replace('\n', "\n        ");
+            let body = self.atomic_update(update, &tree, rebind)?.replace('\n', "\n        ");
             prefix.push(format!("{name} AS (\n         {body}\n         )"));
         }
-        let body = self.atomic_update(statement, &main)?;
+        let body = self.atomic_update(statement, &main, rebind)?;
         if prefix.is_empty() {
             Ok(body)
         } else {
@@ -180,7 +183,7 @@ impl Resolver<'_, '_> {
         }
     }
 
-    fn atomic_update(self, update: &AtomicUpdate, tree: &query::Query<'_>) -> Result<String> {
+    fn atomic_update(self, update: &AtomicUpdate, tree: &query::Query<'_>, rebind: bool) -> Result<String> {
         let Some(RangeTableEntry::Table(target)) = tree.relations.first() else {
             return Err(Error::InvalidCatalog);
         };
@@ -194,6 +197,7 @@ impl Resolver<'_, '_> {
         let attrs = self.reader.attributes(target.id)?;
         let mut sql = Definition::new(self, None);
         sql.pretty = true;
+        sql.rebind = rebind;
         sql.keep_predicate_parens = true;
         sql.push_query(tree)?;
         sql.target_member = Some(&alias);

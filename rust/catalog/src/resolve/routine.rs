@@ -206,7 +206,7 @@ impl Resolver<'_, '_> {
                 ..
             } => renderer.atomic_insert(insert, &definition.args, None)?,
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                renderer.atomic_statement(updates)?
+                renderer.atomic_statement(updates, true)?
             }
             query::FunctionBody::SqlQuery {
                 select: Some(select),
@@ -243,7 +243,7 @@ impl Resolver<'_, '_> {
         Ok(function)
     }
 
-    pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
+    pub(crate) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
         match &p.proargdefaults {
             None if p.pronargdefaults == 0 => Ok(Default::default()),
             Some(data) if p.pronargdefaults > 0 && p.pronargdefaults <= p.pronargs => {

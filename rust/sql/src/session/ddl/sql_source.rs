@@ -322,19 +322,21 @@ impl Session {
             self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending, settings)
                 .map(Some)
         } else {
-            self.function_query(
-                access,
-                name,
-                source.as_bytes(),
-                names,
-                &def.args,
-                &def.result,
-                Some((args, control)),
-                set.as_mut()
-                    .filter(|_| def.returns_set)
-                    .map(|(_, rows)| &mut **rows),
-                None,
-            )
+            DeferredChecks::with_nested(pending, |checks| {
+                self.function_query(
+                    access,
+                    name,
+                    source.as_bytes(),
+                    names,
+                    &def.args,
+                    &def.result,
+                    Some((args, control)),
+                    set.as_mut()
+                        .filter(|_| def.returns_set)
+                        .map(|(_, rows)| &mut **rows),
+                    checks,
+                )
+            })
         };
 
         let has_source = matches!(&statement, crate::Statement::Select { query, .. }

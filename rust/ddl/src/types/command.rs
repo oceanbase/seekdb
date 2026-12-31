@@ -153,7 +153,7 @@ impl<'sql> TypeCommand<'sql> {
     pub(crate) fn execute(
         self,
         ddl: &Ddl<'_, impl SchemaChange>,
-        runtime: &(impl Execution + Routines),
+        runtime: &mut (impl Execution + Routines),
         notices: &mut Notices,
     ) -> error::Result<&'static str> {
         use Action::*;

@@ -63,12 +63,9 @@ impl Session {
                     query,
                     explain: None,
                 } => {
-                    let checks = pending.as_ref().map(|_| Default::default());
-                    let rows = nested.query(query, (mode, &values), None, checks.as_ref())?;
-                    if let (Some(checks), Some(target)) = (checks, pending) {
-                        target.append(checks.into_inner());
-                    }
-                    rows
+                    DeferredChecks::with_nested(pending, |checks| {
+                        nested.query(query, (mode, &values), None, checks)
+                    })?
                 }
                 _ => return Err(sql_error::unsupported()),
             }
