@@ -879,8 +879,109 @@ leaving a broad term for heap recheck. These are initial tuning choices.
 A partial posting list must never eliminate a candidate. The
 [late-match test](../../../tests/pgtest/cases/index/t/jsonb_gin_tail.test)
 places all valid IDs beyond the early part of the longer list.
-Both classes remain well below the throughput target. Large result sets
-still spend substantial time decompressing blocks during heap fetches.
+
+### Avoiding repeated reads during GIN builds and heap rechecks
+
+A fresh builder reads each primary key once. Non-unique entries encode
+the locator and the inverted index removes duplicate terms per document.
+Unique builds check earlier runs before appending. Commit `6d216d3db8`
+uses these guarantees to publish a fresh run without checking every key
+against every preceding run again. Replay still validates existing
+values at the exact baseline version. In a separate 150,000-row test, we
+killed the server during an ordinary GIN build. Recovery preserved the
+rows, a sequential scan passed, the same index name could be reused and
+all five indexed predicates passed after another restart.
+
+Commit `22f6133d8a` borrows posting bytes while filling the bitmap. For
+dense signed locators, a bounded scan merges visible keys with the bitmap
+and only decodes matching SQL rows. The scan checks cancellation in gaps.
+The initial threshold requires at least 64 hits across multiple bitmap
+words and at most eight integer positions per hit on average. Sparse
+and variable-length keys retain point scans. The [dense locator test](../../../tests/pgtest/cases/index/t/jsonb_gin_dense.test)
+covers negative IDs, gaps, changes, rollback and both bigint extremes.
+
+We repeated the million-row benchmark with `22f6133d8a` on a fresh table
+per class, checking each ID and plan again. The settings and units follow
+the previous run. Builds are single observations in seconds and queries
+are five-sample medians in milliseconds. Validation jobs ran on separate
+CPU sets on the same host. Other resource contention was possible.
+
+| Class | Build (s) | ID 8 or 17 | Nested and status | Nested filter | Status 3 | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| jsonb_path_ops | 33.501 | 2.709 | 74.900 | 63.950 | 2,664.642 | 0.969 |
+| jsonb_ops | 49.064 | 4,390.638 | 2,244.031 | 2,209.632 | 4,432.381 | 2.632 |
+
+To compare the read paths, we restarted two copies of the same
+path_ops database after write tests and ran the read phase successively
+on CPUs 12–15 with three measured samples per query. The 250,000-hit
+median went from 25,187.754 ms on `6d216d3db8` to 2,568.612 ms on
+`22f6133d8a` (9.81× speedup). Background maintenance ran independently,
+and a three-second profile overlapped the earlier version. A follow-up
+profile on the new version showed CPU time in SSTable row selection,
+cell projection and version merging.
+
+The sparse ops ID query rose from 738.917 ms in the previous fresh run
+to 4,390.638 ms. To check sensitivity to the storage state, we repeated
+the test on copies of the same ops database after writes, on CPUs 12–15.
+One measured count after warmup took 4,010.627 ms on `6d216d3db8`
+and 5,515.201 ms on `22f6133d8a`. The 250,000-hit count took
+65,350.848 and 4,155.747 ms respectively. These single observations cannot
+separate storage maintenance, machine load and code effects.
+
+On another pair of copies, we ran the ID query in reverse version order.
+After one EXPLAIN ANALYZE warmup, five counts gave medians of
+4,298.290 ms on `6d216d3db8` and 5,540.916 ms on `22f6133d8a`.
+Both plans show 20,000 candidates and 19,998 rows removed at recheck.
+The values 8 and 17 occur in other fields as well as in the ID.
+Each candidate still opens a point scan. A separate four-second profile
+on CPUs 8–11 attributed 18.4% of samples to `ZSTD_createDCtx`.
+
+The first path_ops insert took 106.200 ms. Five
+more rollback batches after restart on CPUs 8–11 took 9.434–14.724 ms
+for the insert. The [samples](json-gin-samples.json) include all these
+observations. Both classes remain well below the target of 80% of PG19
+throughput. These measurements do not establish tail latency or a
+controlled comparison with PG19.
+
+### Skipping unrelated blocks on sparse heap reads
+
+The heap cursor scans versions of a single logical key. Commit
+`fe4431ea30` checks the existing row-prefix Bloom filter when the upper
+bound is the exclusive end of that key and the directory finds just
+one candidate child. Multiple children still go through the full range
+reader. The [lifecycle tests](../../../rust/engine/tests/lifecycle.rs)
+exercise snapshots and reverse scans across child boundaries and check
+the read count on 512 absent binary keys after recovery. Disabling the
+filter raised that count to 709 pages, exceeding the test limit of 128.
+
+On a fresh copy of the same restarted ops database, the five ID counts
+after EXPLAIN ANALYZE had a median of 1,658.303 ms.
+The plan still showed 20,000 candidates and 19,998 rows removed.
+Reported shared reads fell from 172,279 to 45,203. For comparison with
+the full read phase, the single-query experiment warmed up with EXPLAIN
+ANALYZE and omitted the separate ID fetch.
+
+The full benchmark on a newly loaded million-row ops table took
+46.854 s to build the index. The table below gives count medians
+in milliseconds with the sample count in parentheses. The first two
+rows use new copies of the respective post-write databases on CPUs
+12–15. The last row used CPUs 2–5. All ten restarted predicates and
+five fresh predicates passed ID and plan verification. Both classes
+also passed rollback and concurrent snapshot checks.
+
+| Data (samples) | ID 8 or 17 | Nested and status | Nested filter | Status 3 | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| path_ops copy (3) | 1.840 | 112.045 | 139.537 | 2,348.427 | 1.060 |
+| ops copy (5) | 1,923.796 | 1,525.485 | 1,451.232 | 5,344.218 | 2.194 |
+| ops fresh (5) | 857.188 | 805.692 | 613.911 | 4,344.253 | 3.749 |
+
+The fresh and restarted results are separate workloads. On the fresh
+ops table the ID median is still 16% above the earlier 738.917 ms.
+The single 1,000-row insert, update and delete took 29.366, 84.430 and
+32.626 ms respectively, all slower than in the earlier run. Repeat those
+measurements under controlled load before attributing the difference to
+a particular change. The sparse ops query still pays for many false positives. The changes do not
+remove the need for heap rechecks or meet the PG19 performance target.
 
 ## JSON input
 

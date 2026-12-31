@@ -769,5 +769,1330 @@
         }
       }
     }
+  },
+  "SeekDB-22f6133d8a": {
+    "jsonb_path_ops": {
+      "build": {
+        "class": "jsonb_path_ops",
+        "build_ms": 33500.958,
+        "reported_bytes": 52340701
+      },
+      "scan": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 5829.608,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ]
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 5813.766,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ]
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 6129.993,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ]
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 6040.419,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ]
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 5875.82,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"id\": -1}'::jsonb)"
+          ]
+        }
+      },
+      "read": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 9.682,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ],
+          "samples_ms": [
+            2.535,
+            2.876,
+            2.934,
+            2.709,
+            2.306
+          ],
+          "median_ms": 2.709
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 76.126,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ],
+          "samples_ms": [
+            84.117,
+            67.492,
+            68.195,
+            74.9,
+            84.994
+          ],
+          "median_ms": 74.9
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 74.531,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ],
+          "samples_ms": [
+            63.712,
+            63.864,
+            64.085,
+            63.95,
+            71.161
+          ],
+          "median_ms": 63.95
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 4263.329,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ],
+          "samples_ms": [
+            2760.175,
+            2664.642,
+            2421.893,
+            2440.971,
+            2799.218
+          ],
+          "median_ms": 2664.642
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 3.501,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+          ],
+          "samples_ms": [
+            0.971,
+            0.969,
+            1.32,
+            0.911,
+            0.884
+          ],
+          "median_ms": 0.969
+        }
+      },
+      "write": {
+        "batch_rows": 1000,
+        "times_ms": {
+          "insert": 106.2,
+          "update": 33.353,
+          "delete": 11.076,
+          "rollback": 0.522
+        }
+      }
+    },
+    "jsonb_ops": {
+      "build": {
+        "class": "jsonb_ops",
+        "build_ms": 49064.262,
+        "reported_bytes": 86447110
+      },
+      "scan": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 5172.155,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ]
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 6698.02,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ]
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 7759.085,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ]
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 4984.85,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ]
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 4455.504,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"id\": -1}'::jsonb)"
+          ]
+        }
+      },
+      "read": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 3717.404,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ],
+          "samples_ms": [
+            4233.65,
+            3839.674,
+            4729.572,
+            5293.784,
+            4390.638
+          ],
+          "median_ms": 4390.638
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 2337.653,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ],
+          "samples_ms": [
+            2244.031,
+            2935.185,
+            2404.365,
+            2154.322,
+            1928.777
+          ],
+          "median_ms": 2244.031
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 2546.565,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ],
+          "samples_ms": [
+            2211.316,
+            2209.632,
+            2170.086,
+            2314.723,
+            2137.973
+          ],
+          "median_ms": 2209.632
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 5183.261,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ],
+          "samples_ms": [
+            4212.54,
+            4257.71,
+            4432.381,
+            4827.59,
+            4694.259
+          ],
+          "median_ms": 4432.381
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 9.695,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+          ],
+          "samples_ms": [
+            4.05,
+            2.629,
+            2.402,
+            2.632,
+            2.838
+          ],
+          "median_ms": 2.632
+        }
+      },
+      "write": {
+        "batch_rows": 1000,
+        "times_ms": {
+          "insert": 26.167,
+          "update": 59.977,
+          "delete": 17.024,
+          "rollback": 0.796
+        }
+      }
+    },
+    "path_ops_restart_writes": [
+      {
+        "insert": 14.724,
+        "update": 34.292,
+        "delete": 13.507,
+        "rollback": 0.622
+      },
+      {
+        "insert": 11.598,
+        "update": 28.195,
+        "delete": 9.427,
+        "rollback": 0.514
+      },
+      {
+        "insert": 9.434,
+        "update": 26.145,
+        "delete": 20.915,
+        "rollback": 0.516
+      },
+      {
+        "insert": 14.347,
+        "update": 33.407,
+        "delete": 10.729,
+        "rollback": 0.452
+      },
+      {
+        "insert": 11.72,
+        "update": 31.719,
+        "delete": 10.913,
+        "rollback": 0.461
+      }
+    ]
+  },
+  "ops_restarted_copies": {
+    "6d216d3db8": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 4749.95,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          4010.627
+        ],
+        "median_ms": 4010.627
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 2404.31,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          2442.647
+        ],
+        "median_ms": 2442.647
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 2959.413,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2867.593
+        ],
+        "median_ms": 2867.593
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 64063.959,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          65350.848
+        ],
+        "median_ms": 65350.848
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 2.597,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          1.178
+        ],
+        "median_ms": 1.178
+      }
+    },
+    "22f6133d8a": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 5362.177,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          5515.201
+        ],
+        "median_ms": 5515.201
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 2802.785,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          2359.713
+        ],
+        "median_ms": 2359.713
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 2297.779,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2754.447
+        ],
+        "median_ms": 2754.447
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 5365.953,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          4155.747
+        ],
+        "median_ms": 4155.747
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 8.488,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          3.128
+        ],
+        "median_ms": 3.128
+      }
+    },
+    "fe4431ea30": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 1988.945,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          1850.47,
+          1825.333,
+          1923.796,
+          2681.167,
+          2624.458
+        ],
+        "median_ms": 1923.796
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 2044.548,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          1494.804,
+          1465.611,
+          1700.319,
+          1662.692,
+          1525.485
+        ],
+        "median_ms": 1525.485
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 1480.706,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          1362.59,
+          1356.575,
+          1451.232,
+          1627.781,
+          1644.799
+        ],
+        "median_ms": 1451.232
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 6489.061,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          6206.88,
+          5344.218,
+          5494.503,
+          5232.617,
+          4103.242
+        ],
+        "median_ms": 5344.218
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 5.815,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          1.871,
+          2.177,
+          2.194,
+          3.676,
+          3.469
+        ],
+        "median_ms": 2.194
+      }
+    }
+  },
+  "ops_sparse_counts": {
+    "6d216d3db8": {
+      "plan": [
+        "Aggregate (actual rows=1.00 loops=1)",
+        "  Buffers: shared read=172279",
+        "  ->  Bitmap Heap Scan on gin_docs (actual rows=2.00 loops=1)",
+        "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "        Rows Removed by Index Recheck: 19998",
+        "        ->  Bitmap Index Scan on ix (actual rows=20000.00 loops=1)",
+        "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "Planning:",
+        "  Buffers: shared read=21"
+      ],
+      "samples_ms": [
+        3875.93,
+        3980.139,
+        4298.29,
+        4319.136,
+        4492.772
+      ],
+      "median_ms": 4298.29
+    },
+    "22f6133d8a": {
+      "plan": [
+        "Aggregate (actual rows=1.00 loops=1)",
+        "  Buffers: shared read=172279",
+        "  ->  Bitmap Heap Scan on gin_docs (actual rows=2.00 loops=1)",
+        "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "        Rows Removed by Index Recheck: 19998",
+        "        ->  Bitmap Index Scan on ix (actual rows=20000.00 loops=1)",
+        "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "Planning:",
+        "  Buffers: shared read=21"
+      ],
+      "samples_ms": [
+        5088.941,
+        5662.308,
+        5253.485,
+        5668.821,
+        5540.916
+      ],
+      "median_ms": 5540.916
+    },
+    "fe4431ea30": {
+      "plan": [
+        "Aggregate (actual rows=1.00 loops=1)",
+        "  Buffers: shared read=45203",
+        "  ->  Bitmap Heap Scan on gin_docs (actual rows=2.00 loops=1)",
+        "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "        Rows Removed by Index Recheck: 19998",
+        "        ->  Bitmap Index Scan on ix (actual rows=20000.00 loops=1)",
+        "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+        "Planning:",
+        "  Buffers: shared read=21"
+      ],
+      "samples_ms": [
+        1752.2,
+        1397.263,
+        1596.123,
+        1658.303,
+        1939.768
+      ],
+      "median_ms": 1658.303
+    }
+  },
+  "path_ops_restarted_copies": {
+    "6d216d3db8": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 7.126,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          1.803,
+          1.612,
+          1.672
+        ],
+        "median_ms": 1.672
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 131.522,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          107.687,
+          116.731,
+          115.942
+        ],
+        "median_ms": 115.942
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 117.098,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          129.377,
+          130.707,
+          129.524
+        ],
+        "median_ms": 129.524
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 30909.71,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          25187.754,
+          24428.905,
+          28249.832
+        ],
+        "median_ms": 25187.754
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 0.567,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          0.364,
+          0.412,
+          0.499
+        ],
+        "median_ms": 0.412
+      }
+    },
+    "22f6133d8a": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 7.183,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2.117,
+          1.8,
+          1.966
+        ],
+        "median_ms": 1.966
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 171.674,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          128.101,
+          134.409,
+          134.08
+        ],
+        "median_ms": 134.08
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 150.11,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          131.497,
+          127.74,
+          127.442
+        ],
+        "median_ms": 127.74
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 3284.72,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2568.612,
+          2655.182,
+          2528.29
+        ],
+        "median_ms": 2568.612
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 2.938,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          1.639,
+          1.633,
+          1.899
+        ],
+        "median_ms": 1.639
+      }
+    },
+    "fe4431ea30": {
+      "ids": {
+        "matches": 2,
+        "ids_ms": 6.34,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2.152,
+          1.84,
+          1.563
+        ],
+        "median_ms": 1.84
+      },
+      "nested": {
+        "matches": 1000,
+        "ids_ms": 166.176,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+        ],
+        "samples_ms": [
+          112.045,
+          106.825,
+          112.625
+        ],
+        "median_ms": 112.045
+      },
+      "filter": {
+        "matches": 1000,
+        "ids_ms": 134.807,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+        ],
+        "samples_ms": [
+          143.432,
+          139.537,
+          132.626
+        ],
+        "median_ms": 139.537
+      },
+      "common": {
+        "matches": 250000,
+        "ids_ms": 2683.232,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+        ],
+        "samples_ms": [
+          2235.057,
+          3035.798,
+          2348.427
+        ],
+        "median_ms": 2348.427
+      },
+      "miss": {
+        "matches": 0,
+        "ids_ms": 2.085,
+        "plans": [
+          "Bitmap Heap Scan on gin_docs",
+          "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "  ->  Bitmap Index Scan on ix",
+          "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "Aggregate",
+          "  ->  Bitmap Heap Scan on gin_docs",
+          "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+          "        ->  Bitmap Index Scan on ix",
+          "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+        ],
+        "samples_ms": [
+          1.064,
+          1.06,
+          1.027
+        ],
+        "median_ms": 1.06
+      }
+    }
+  },
+  "SeekDB-fe4431ea30": {
+    "path_ops_restart_write": {
+      "batch_rows": 1000,
+      "times_ms": {
+        "insert": 12.815,
+        "update": 30.083,
+        "delete": 11.919,
+        "rollback": 0.641
+      }
+    },
+    "ops_restart_write": {
+      "batch_rows": 1000,
+      "times_ms": {
+        "insert": 20.522,
+        "update": 40.69,
+        "delete": 16.13,
+        "rollback": 0.759
+      }
+    },
+    "jsonb_ops": {
+      "build": {
+        "class": "jsonb_ops",
+        "build_ms": 46853.771,
+        "reported_bytes": 86452207
+      },
+      "scan": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 6232.666,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ]
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 4446.956,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ]
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 5206.108,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ]
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 5069.787,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ]
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 3664.091,
+          "plans": [
+            "Seq Scan on gin_docs",
+            "  Filter: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Seq Scan on gin_docs",
+            "        Filter: (doc @> '{\"id\": -1}'::jsonb)"
+          ]
+        }
+      },
+      "read": {
+        "ids": {
+          "matches": 2,
+          "ids_ms": 1142.019,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"id\" == 8 || $.\"id\" == 17)'::jsonpath)"
+          ],
+          "samples_ms": [
+            1195.753,
+            1075.271,
+            850.415,
+            848.147,
+            857.188
+          ],
+          "median_ms": 857.188
+        },
+        "nested": {
+          "matches": 1000,
+          "ids_ms": 713.425,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"meta\": {\"n\": 7}, \"status\": 3}'::jsonb)"
+          ],
+          "samples_ms": [
+            863.243,
+            830.131,
+            805.692,
+            759.735,
+            727.348
+          ],
+          "median_ms": 805.692
+        },
+        "filter": {
+          "matches": 1000,
+          "ids_ms": 606.207,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @? '$.\"meta\".\"n\"?(@ == 7)'::jsonpath)"
+          ],
+          "samples_ms": [
+            630.071,
+            619.825,
+            613.911,
+            521.599,
+            494.709
+          ],
+          "median_ms": 613.911
+        },
+        "common": {
+          "matches": 250000,
+          "ids_ms": 4775.095,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @@ '($.\"status\" == 3)'::jsonpath)"
+          ],
+          "samples_ms": [
+            4285.322,
+            4684.857,
+            4758.362,
+            4246.803,
+            4344.253
+          ],
+          "median_ms": 4344.253
+        },
+        "miss": {
+          "matches": 0,
+          "ids_ms": 11.926,
+          "plans": [
+            "Bitmap Heap Scan on gin_docs",
+            "  Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "  ->  Bitmap Index Scan on ix",
+            "        Index Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "Aggregate",
+            "  ->  Bitmap Heap Scan on gin_docs",
+            "        Recheck Cond: (doc @> '{\"id\": -1}'::jsonb)",
+            "        ->  Bitmap Index Scan on ix",
+            "              Index Cond: (doc @> '{\"id\": -1}'::jsonb)"
+          ],
+          "samples_ms": [
+            3.958,
+            3.762,
+            3.749,
+            2.938,
+            2.492
+          ],
+          "median_ms": 3.749
+        }
+      },
+      "write": {
+        "batch_rows": 1000,
+        "times_ms": {
+          "insert": 29.366,
+          "update": 84.43,
+          "delete": 32.626,
+          "rollback": 1.024
+        }
+      }
+    }
   }
 }
