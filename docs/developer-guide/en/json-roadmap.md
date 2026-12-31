@@ -97,6 +97,42 @@ order, including JSONPath sequence order. Compare unordered SQL rows with
 their multiplicities. For deparsed view definitions, verify that recreating
 the view preserves types and behavior before classifying a change as cosmetic.
 
+### Core JSON regressions
+
+The [core schedule](../../../tests/pg_regress/core/parallel_schedule) runs
+all nine JSON suites together. The [CI list](../../../tests/pg_regress/ci.list)
+includes the entire group. Set `PG_BIN` to the directory containing
+PostgreSQL 19's `pg_regress` and `psql`. Run CI with a fresh data directory.
+
+```sh
+python3 tests/pg_regress/run.py --pg-bin-dir "$PG_BIN" \
+  --seekdb "$PWD/target/release/seekdb" --run-dir "$(mktemp -d)" \
+  --schedule ci --user root --maintenance-db test --output-dir "$PWD/target/json-ci"
+```
+
+At `d367cc9344`, all nine core cases passed against SeekDB and PostgreSQL
+[`154617c64f`](../../../tests/pg_regress/UPSTREAM_VERSION) with UTF-8 and
+the C locale. The local Release CI run passed all 115 cases, including
+the nine JSON cases. Generate expected output on that PostgreSQL build. Across the
+nine primary outputs, all 826 error messages and 112 hints occur in the
+same order as in the upstream cases.
+
+The unchanged upstream schedule passed nine of nine on the pinned
+PostgreSQL build and five of nine on SeekDB. The four cases below have
+distinct checks in core.
+
+| Suite | What core verifies |
+| --- | --- |
+| jsonb | Order updated rows by ID to check the value of every modified subscript. |
+| sqljson | Declare the shell type explicitly. Verify string-category inputs before and after an implicit text cast. Specify aggregate ordering and execute deparsed views. Use a sequence to observe when a volatile expression runs. |
+| sqljson_queryfuncs | Execute the catalog definitions of checks and defaults. Verify both 100,000-byte values survive PASSING under the two storage settings. PostgreSQL TOAST chunk identifiers are outside this check. |
+| sqljson_jsontable | Execute the deparsed queries, order lateral results and verify the column types. Nested FOR ORDINALITY columns are integer. WITH ORDINALITY on a set-returning function produces bigint. |
+
+The [differential test](../../../tests/pg_regress/json_differential.py)
+checks the JSON_TABLE plan and execution counts separately. Keep upstream
+files unchanged so differences in rendering and unsupported prerequisites
+remain visible.
+
 ### Reproduce the compatibility baseline
 
 Run from the repository root with a built server and PostgreSQL 19 client
@@ -156,8 +192,9 @@ The runner at `2e050f6109` also splits generated rows between sibling
 paths, projects a nested ID and checks ordinalities, null extension and
 defaults. Both seeds matched PostgreSQL 19 on 1,542 statements each at
 `8f01e7e64a`. The nine upstream suites produced byte-identical output
-to `86932cd0c2`. Five passed. Outstanding functionality includes
-`CREATE TYPE` with `CATEGORY` and `pg_column_toast_chunk_id`.
+to `86932cd0c2`. Five passed. The later core run covers `CATEGORY` and
+long values as described above. Both differential seeds matched again
+on `df8c7a8c24` against PostgreSQL `154617c64f`.
 
 ### Streaming and full scans
 
