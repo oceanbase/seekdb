@@ -15,6 +15,7 @@
 //! Validate all source occurrences before installing physical scan bindings.
 //! Name resolution follows SQL qualification, while bindings follow plan order.
 
+use super::shape::Candidate;
 use crate::{rows::Access, select::ReadPlan, TableReference};
 use std::sync::Arc;
 
@@ -78,8 +79,11 @@ impl ReadDependency {
         Some(Self::Block { names: names.clone(), slots })
     }
 
-    pub(super) fn qualified(&self) -> bool {
-        matches!(self, Self::Single(name) if name.schema.is_some())
+    pub(super) fn candidate(&self) -> Candidate {
+        match self {
+            Self::Single(name) => Candidate::Direct { qualified: name.schema.is_some() },
+            Self::Block { .. } => Candidate::Block,
+        }
     }
 
     pub(super) fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
@@ -115,9 +119,9 @@ pub(super) fn single_table(access: &Access<'_>) -> Option<catalog::Relation> {
     reusable(&binding.table).then(|| binding.table.clone())
 }
 
-pub(super) fn template_table(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog::Relation> {
-    if plan.columns().iter().any(|column| column.computed) { return None; }
-    let table = single_table(access)?;
-    let (id, _) = plan.template_scan()?;
-    (!id.is_virtual() && id.version == table.version()).then_some(table)
+impl ReadPlan {
+    pub(super) fn matches_table(&self, table: &catalog::Relation) -> bool {
+        !self.columns().iter().any(|column| column.computed)
+            && self.template_scan().is_some_and(|(id, _)| !id.is_virtual() && id.version == table.version())
+    }
 }

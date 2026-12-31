@@ -14,7 +14,7 @@
 
 //! Bounded, session-local sources. Statement counters survive LRU eviction.
 
-use crate::{Key, PlanStatistics, PreparedQuery};
+use crate::{Key, PlanStatistics, PlanTemplate, PreparedQuery, TemplateCost};
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -58,7 +58,26 @@ impl<D, Q, P> PlanStore<D, Q, P> {
         self.entries.is_empty()
     }
 
-    pub fn insert(&mut self, key: Key, dependency: D, query: PreparedQuery<Q, P>) {
+    pub fn insert_analyzed(&mut self, key: Key, dependency: D, query: Arc<Q>) {
+        self.insert(key, dependency, PreparedQuery::Analyzed(query));
+    }
+
+    /// The first execution shares the same immutable plan as later hits.
+    pub fn insert_template(
+        &mut self,
+        key: Key,
+        dependency: D,
+        analyzed: Option<Arc<Q>>,
+        plan: P,
+        cost: TemplateCost,
+    ) -> Arc<P> {
+        let plan = Arc::new(plan);
+        let template = PlanTemplate { executable: plan.clone(), cost };
+        self.insert(key, dependency, PreparedQuery::Planned { analyzed, template });
+        plan
+    }
+
+    fn insert(&mut self, key: Key, dependency: D, query: PreparedQuery<Q, P>) {
         self.entries.retain(|entry| match (&entry.key, &key) {
             (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
                 owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)

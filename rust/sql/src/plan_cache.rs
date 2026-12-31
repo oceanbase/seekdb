@@ -12,16 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Entry points for reusable read plans. The session owns a PlanCache and
-//! supplies a fresh Access on each attempt. Only the winning execution records
-//! a choice. EXPLAIN runs the same planner with an observer, without storing it.
+//! Session-local read planning. Start at `PlanCache::prepared` for EXECUTE
+//! and Bind, or `PlanCache::literal` for integer point reads.
+//!
+//! `scope` owns the store. `shape` classifies SQL before binding, `snapshot`
+//! owns reusable query data and `dependency` validates it on the next attempt.
+//! `planner` selects a plan and `admission` decides what the store may keep.
+//! EXPLAIN shares the planner without writing entries.
 
+mod admission;
 mod dependency;
-mod eligibility;
 mod literal;
 mod planner;
 mod prepared;
 mod scope;
+mod shape;
 mod snapshot;
 
 pub(crate) use literal::Literal;
@@ -31,7 +36,7 @@ pub(crate) use prepared::Source;
 pub(crate) use scope::PlanCache;
 
 use crate::{rows::Access, select::{self, ReadPlan}, PreparedMetadata, QuerySource};
-use eligibility::{candidate, Candidate};
+use shape::{candidate, Candidate};
 use std::sync::Arc;
 use scope::ReadPlans;
 use values::ScalarValue;
@@ -90,7 +95,7 @@ impl ReadExecution {
 pub(crate) fn record_dispatch(
     statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
 ) {
-    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata) != Candidate::None) {
+    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata) != Candidate::Bypass) {
         return;
     }
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
@@ -102,8 +107,9 @@ impl PlanCache {
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<ReadExecution> {
         let (types, values) = if let Some((metadata, values)) = prepared {
-            if candidate(query, metadata) != Candidate::None {
-                return self.prepared(access, Source::Parsed(query), metadata, values);
+            let source = Source::parsed(query, metadata);
+            if !source.bypass() {
+                return self.prepared(access, source, metadata, values);
             }
             metadata.validate_records(access.resolver()?)?;
             (metadata.binding_parameters(), values)

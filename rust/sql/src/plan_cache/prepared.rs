@@ -12,40 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! A text match can skip parsing. Only a snapshot-validated hit can skip
 //! analysis or planning. A retry may turn any earlier text match into a miss.
 
-use super::{eligibility::{self, Candidate}, planner, snapshot::CachedRead, PlanCache, ReadExecution, ReadPlans};
-use crate::{
-    rows::Access, select::{AnalyzedSelect, ReadPlan},
-    CompileSettings, PreparedMetadata, QuerySource,
+use super::{
+    admission::{parameterized_key, Admission, Entry},
+    shape::{candidate, Candidate},
+    planner, PlanCache, ReadExecution, ReadPlans,
 };
-use ::plan_cache::{Key, PlanDecision, PlanTemplate, PreparedQuery};
+use crate::{
+    rows::Access, select::{AnalyzedSelect, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource,
+};
+use ::plan_cache::{Key, PlanDecision};
 use std::sync::Arc;
 use values::ScalarValue;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Source<'a> {
-    Parsed(QuerySource<'a>),
-    Known { sql: &'a [u8], settings: CompileSettings },
+pub(crate) struct Source<'a> {
+    sql: &'a [u8],
+    settings: CompileSettings,
+    parsed: Option<(&'a parser::Node, Candidate)>,
 }
 
 impl<'a> Source<'a> {
-    // An invalidated text hit needs the original SQL again. Keep the parser
-    // owner in the caller until planning has consumed all borrowed nodes.
-    fn query<'q>(self, parsed: &'q mut Option<crate::ParsedStatement<'a>>) -> error::Result<QuerySource<'q>>
+    pub(crate) fn parsed(query: QuerySource<'a>, metadata: &PreparedMetadata) -> Self {
+        Self { sql: query.source, settings: query.settings, parsed: Some((query.node, candidate(query, metadata))) }
+    }
+
+    pub(super) fn bypass(&self) -> bool {
+        matches!(self.parsed, Some((_, Candidate::Bypass)))
+    }
+
+    // A stale text hit must parse and classify the original statement again.
+    fn resolve<'q>(
+        self, owner: &'q mut Option<crate::ParsedStatement<'a>>, metadata: &PreparedMetadata,
+    ) -> error::Result<(QuerySource<'q>, Candidate)>
     where 'a: 'q {
-        match self {
-            Self::Parsed(query) => Ok(query),
-            Self::Known { sql, settings } => {
-                let statement = parsed.insert(crate::statement::parse(sql, settings)?);
-                match statement.classify()? {
-                    crate::Statement::Select { query, explain: None } => Ok(query),
-                    _ => Err(sql_error::invalid_row()),
-                }
-            }
+        if let Some((node, shape)) = self.parsed {
+            return Ok((QuerySource { node, source: self.sql, settings: self.settings }, shape));
         }
+        let statement = owner.insert(crate::statement::parse(self.sql, self.settings)?);
+        let crate::Statement::Select { query, explain: None } = statement.classify()? else {
+            return Err(sql_error::invalid_row());
+        };
+        Ok((query, candidate(query, metadata)))
     }
 }
 
@@ -53,8 +63,7 @@ enum Hit<'a, 'db> {
     Generic(Arc<ReadPlan>, PlanDecision),
     Query {
         analyzed: Box<AnalyzedSelect<'static, &'a Access<'db>>>,
-        saved: Arc<CachedRead>,
-        qualified: bool,
+        admission: Admission,
     },
 }
 
@@ -68,14 +77,14 @@ fn lookup<'a, 'db>(
             let mut decision = planner::decision(access, metadata)?;
             if decision.consider(template.cost) {
                 let plan = &template.executable;
-                if !eligibility::compatible(plan, metadata) || !dependency.rebind(access)? { return Ok(None); }
+                if !plan.compatible(metadata) || !dependency.rebind(access)? { return Ok(None); }
                 return Ok(Some(Hit::Generic(plan.clone(), decision)));
             }
         }
         let Some(query) = prepared.analyzed() else { return Ok(None) };
         let analyzed = query.revalidate(access, dependency, settings, metadata)?;
         Ok(analyzed.map(|analyzed| Hit::Query {
-            analyzed: Box::new(analyzed), saved: query.clone(), qualified: dependency.qualified(),
+            analyzed: Box::new(analyzed), admission: Admission::hit(dependency, query),
         }))
     })
 }
@@ -86,67 +95,51 @@ impl PlanCache {
     ) -> Option<Source<'a>> {
         let sql = sql.trim_ascii();
         self.keys(settings)?.any(|key| key.matches(&metadata.usage, sql))
-            .then_some(Source::Known { sql, settings })
+            .then_some(Source { sql, settings, parsed: None })
     }
 
+    /// A generic hit executes immediately. An analyzed hit and a miss
+    /// converge on the same planner and admission checks.
     pub(crate) fn prepared(
         &mut self, access: &Access<'_>, request: Source<'_>,
         metadata: &PreparedMetadata, values: &[ScalarValue],
     ) -> error::Result<ReadExecution> {
-        let (sql, settings, requested) = match request {
-            Source::Known { sql, settings } => (sql, settings, None),
-            Source::Parsed(q) => (q.source, q.settings, Some(eligibility::candidate(q, metadata))),
-        };
-        let mut plans = if requested != Some(Candidate::None) { self.open(access, settings) } else { None };
+        let mut plans = if request.bypass() { None } else { self.open(access, request.settings) };
         let hit = match plans.as_deref_mut() {
-            Some(store) => lookup(store, access, sql, settings, metadata)?,
+            Some(store) => lookup(store, access, request.sql, request.settings, metadata)?,
             None => None,
         };
         let mut parsed = None;
-        let fresh = hit.is_none();
-        let (analyzed, saved, qualified, candidate) = match hit {
+        let (analyzed, admission) = match hit {
             Some(Hit::Generic(plan, decision)) => {
                 metadata.validate_result(plan.columns())?;
                 return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
             }
-            Some(Hit::Query { analyzed, saved, qualified }) => {
-                let candidate = if saved.block() { Candidate::Block } else { Candidate::Direct };
-                (*analyzed, Some(saved), qualified, candidate)
-            }
+            Some(Hit::Query { analyzed, admission }) => (*analyzed, admission),
             None => {
-                let source = request.query(&mut parsed)?;
+                let (source, shape) = request.resolve(&mut parsed, metadata)?;
                 let analyzed = planner::analyze(access, source, metadata)?;
-                let candidate = requested.unwrap_or_else(|| eligibility::candidate(source, metadata));
-                let block = candidate == Candidate::Block;
-                let saved = plans.as_ref().and_then(|_| CachedRead::capture(&analyzed, metadata, block)).map(Arc::new);
-                // Never treat a rejected block as a single-table read, even
-                // if optimization happens to leave only one physical scan.
-                let candidate = if block && saved.is_none() { Candidate::None } else { candidate };
-                (analyzed, saved, eligibility::qualified(source), candidate)
+                let admission = Admission::capture(shape, &analyzed, metadata, plans.is_some());
+                (analyzed, admission)
             }
         };
-        let (mut plan, decision) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
-        let cost = decision.template_cost().filter(|_| eligibility::compatible(&plan, metadata));
-        // Custom executions never replace an existing generic template.
-        if let Some(store) = plans.filter(|_| candidate != Candidate::None && (fresh || cost.is_some())) {
-            let key = || Key::statement(&metadata.usage, sql);
-            match eligibility::admission(access, &plan, saved.as_deref(), qualified, cost) {
-                Some((dependency, Some(cost))) => {
-                    let plan = Arc::new(plan);
-                    let template = PlanTemplate { executable: plan.clone(), cost };
-                    store.insert(key(), dependency, PreparedQuery::Planned { analyzed: saved, template });
+        let (mut plan, decision) = planner::build(access, analyzed, metadata, values, admission.candidate(), |_| None)?;
+        if let Some(store) = plans {
+            let cost = decision.template_cost().filter(|_| plan.compatible(metadata));
+            let key = || Key::statement(&metadata.usage, request.sql);
+            match admission.entry(access, &plan, cost) {
+                Some(Entry::Template(dependency, analyzed, cost)) => {
+                    let plan = store.insert_template(key(), dependency, analyzed, plan, cost);
                     return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
                 }
-                Some((dependency, None)) if fresh => {
-                    if let Some(query) = saved {
-                        store.insert(key(), dependency, PreparedQuery::Analyzed(query));
-                    }
+                Some(Entry::Analyzed(dependency, query)) => {
+                    store.insert_analyzed(key(), dependency, query);
                 }
-                _ => {}
+                None => {}
             }
         }
         let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
-        if !decision.is_generic() && eligibility::parameterized_key(&plan) {
+        if !decision.is_generic() && parameterized_key(&plan) {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Prepared(plan, values, decision))

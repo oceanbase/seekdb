@@ -15,14 +15,14 @@
 //! Extract integer literals from parsed predicates. Only the changing
 //! token is parameterized. Admission and lifetime belong to PlanCache.
 use super::{
-    dependency::{template_table, ReadDependency},
-    eligibility::{direct_read, parameterized_key, qualified},
+    admission::parameterized_key,
+    dependency::{single_table, ReadDependency},
+    shape::{direct_read, qualified},
     PlanCache, ReadExecution,
 };
 use crate::select::{self, AnalyzedSelect, ReadPlan, SelectPurpose};
-use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
+use ::plan_cache::{Key, TemplateCost};
 use crate::{rows::Access, CompileSettings, QuerySource};
-use std::sync::Arc;
 use parser::{BinaryOperator, NodeKind};
 use binding::state::Parameters;
 use values::ScalarValueView;
@@ -105,9 +105,7 @@ impl PlanCache {
         let Some((key, dependency)) = literal.admission(access, &plan) else {
             return Ok(ReadExecution::Ordinary(plan, values));
         };
-        let plan = Arc::new(plan);
-        let template = PlanTemplate { executable: plan.clone(), cost: TemplateCost::Stable };
-        plans.insert(key, dependency, PreparedQuery::Planned { analyzed: None, template });
+        let plan = plans.insert_template(key, dependency, None, plan, TemplateCost::Stable);
         Ok(ReadExecution::Cached(plan, values, None))
     }
 }
@@ -116,7 +114,7 @@ impl Literal<'_> {
     fn admission(self, access: &Access<'_>, plan: &ReadPlan) -> Option<(Key, ReadDependency)> {
         let ty = query::Expr::signed_integer_type(self.value);
         if plan.parameter_type(0) != Some(ty) || !parameterized_key(plan) { return None; }
-        let table = template_table(access, plan)?;
+        let table = single_table(access).filter(|table| plan.matches_table(table))?;
         let max = table.codec().max_primary_key()?;
         if self.value as u64 > max { return None; }
         let key = Key::Literal {

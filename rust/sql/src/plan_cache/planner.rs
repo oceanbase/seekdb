@@ -17,7 +17,10 @@
 
 mod estimate;
 
-use super::{dependency, eligibility::{self, Candidate}, snapshot::CachedRead};
+use super::{
+    admission::Admission,
+    shape::{self, Candidate},
+};
 use ::plan_cache::{PlanDecision, TemplateCost};
 use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource};
 use optimizer::physical_planner::scan::prepared::{sequential_cost, Equality};
@@ -31,11 +34,10 @@ pub(crate) fn plan<'a>(
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
 ) -> error::Result<(ReadPlan, PlanDecision)> {
     let analyzed = analyze(access, source, metadata)?;
-    let mut candidate = eligibility::candidate(source, metadata);
-    if candidate == Candidate::Block && CachedRead::capture(&analyzed, metadata, true).is_none() {
-        candidate = Candidate::None;
-    }
-    build(access, analyzed, metadata, values, candidate, observe)
+    let shape = shape::candidate(source, metadata);
+    // EXPLAIN validates the same block shape but never publishes a template.
+    let admission = Admission::capture(shape, &analyzed, metadata, shape == Candidate::Block);
+    build(access, analyzed, metadata, values, admission.candidate(), observe)
 }
 
 pub(super) fn analyze<'sql, 'a, 'db>(
@@ -104,13 +106,8 @@ pub(super) fn build<'a>(
     metadata.validate_result(plan.columns())?;
     // A parameter probe or folded VALUES can embed this execution's data.
     // Only value-independent paths qualify for stable template reuse.
-    if !specialized && decision.template_cost().is_none() {
-        let stable = match candidate {
-            Candidate::None => false,
-            Candidate::Direct => eligibility::parameterized_key(&plan) && dependency::template_table(access, &plan).is_some(),
-            Candidate::Block => plan.reusable_block(),
-        };
-        if stable { decision.consider(TemplateCost::Stable); }
+    if !specialized && decision.template_cost().is_none() && plan.stable_path(access, candidate) {
+        decision.consider(TemplateCost::Stable);
     }
     Ok((plan, decision))
 }

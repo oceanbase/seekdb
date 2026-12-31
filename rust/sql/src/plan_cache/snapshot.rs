@@ -14,11 +14,16 @@
 
 //! Own only the supported bound query forms. Keep range indices, join
 //! predicates and correlated references intact across planning attempts.
-use super::dependency::{NamedTable, ReadDependency};
+use super::{
+    dependency::{NamedTable, ReadDependency},
+    shape::{Candidate, MAX_COLUMNS},
+};
 use crate::{rows::Access, select::AnalyzedSelect, CompileSettings, PreparedMetadata};
-use std::sync::Arc;
 use query::{CommonTableExpr, Query, RangeTableEntry, RelationRef, TargetEntry};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
+
+const MAX_TABLES: usize = 16;
+const MAX_DEPTH: usize = 8;
 
 pub(super) struct CachedRead {
     query: Query<'static>,
@@ -29,9 +34,12 @@ pub(super) struct CachedRead {
 }
 
 impl CachedRead {
-    pub(super) fn capture(read: &AnalyzedSelect<'_, &Access<'_>>, metadata: &PreparedMetadata, block: bool) -> Option<Self> {
+    pub(super) fn capture(
+        read: &AnalyzedSelect<'_, &Access<'_>>, metadata: &PreparedMetadata, candidate: Candidate,
+    ) -> Option<Self> {
+        let block = candidate == Candidate::Block;
         let tables = read.base_sources()?;
-        if tables.is_empty() || tables.len() > 16 { return None; }
+        if tables.is_empty() || tables.len() > MAX_TABLES { return None; }
         let q = &read.query;
         if block {
             if !reusable(q) { return None; }
@@ -51,8 +59,6 @@ impl CachedRead {
         let names = block.then(|| Arc::from(names));
         Some(Self { query, names, parallel: read.parallel(), parameters: metadata.parameters.clone() })
     }
-
-    pub(super) fn block(&self) -> bool { self.names.is_some() }
 
     pub(super) fn dependencies(&self, access: &Access<'_>) -> Option<ReadDependency> {
         ReadDependency::block(self.names.as_ref()?, access)
@@ -112,7 +118,7 @@ fn relation(entry: &RangeTableEntry<'_>, depth: usize, visit: &mut dyn FnMut(&Re
 }
 
 fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>) -> Option<Query<'static>> {
-    if depth > 8 || q.projection.len() > 32 || q.set.is_some() || q.lock.is_some()
+    if depth > MAX_DEPTH || q.projection.len() > MAX_COLUMNS || q.set.is_some() || q.lock.is_some()
         || !q.lock_targets.is_empty() || !q.warnings.is_empty() || q.options.values_list
         || q.options.row_presence || q.options.straight_join || q.options.calc_found_rows
         || !q.hints.items.is_empty() || !q.hints.name.is_empty() || q.hints.enable_hidden_rowid

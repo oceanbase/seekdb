@@ -12,21 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Admission is intentionally narrower than the set of executable reads.
-//! Check both the source dependencies and the resulting physical plan.
-use super::{dependency::{single_table, template_table, ReadDependency}, snapshot::CachedRead};
-use crate::{rows::Access, select::ReadPlan, PreparedMetadata, QuerySource};
-use ::plan_cache::TemplateCost;
+//! Classify the SQL shape before binding. Admission checks the bound query
+//! and the generated plan separately.
+
+use crate::{PreparedMetadata, QuerySource};
 use parser::{BinaryOperator, NodeKind};
-use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use sql_types::Oid;
 
 const MAX_STATEMENT_BYTES: usize = 4096;
-const MAX_COLUMNS: usize = 32;
-const MAX_BLOCK_PLAN_BYTES: usize = 256 * 1024;
+pub(super) const MAX_COLUMNS: usize = 32;
+const MAX_PARAMETERS: usize = 8;
 
-// The AST rules exclude extra dependencies. The physical scan below
-// decides whether the resulting plan can outlive this execution.
 pub(super) fn direct_read(source: QuerySource<'_>) -> Option<parser::query::Query<'_>> {
     let query = source.node.as_query()?;
     let [table] = query.sources() else { return None };
@@ -57,43 +53,45 @@ fn comparison(expr: parser::AstExpr<'_>) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Candidate {
-    None,
-    Direct,
+    Bypass,
+    Direct { qualified: bool },
     Block,
 }
 
 pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> Candidate {
     // Bound retained projection metadata even for SELECT * on very wide tables.
-    if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS || metadata.parameters.len() > 8
+    if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS
+        || metadata.parameters.len() > MAX_PARAMETERS
         || !metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
             matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)))
     {
-        return Candidate::None;
+        return Candidate::Bypass;
     }
     if let Some(query) = direct_read(source) {
-        if direct_predicate(query, metadata) { return Candidate::Direct; }
-        if !query.filter().is_some_and(|f| f.as_node().contains_subquery()) { return Candidate::None; }
+        if direct_predicate(query, metadata) { return Candidate::Direct { qualified: qualified(source) }; }
+        if !query.filter().is_some_and(|f| f.as_node().contains_subquery()) { return Candidate::Bypass; }
     }
-    let Some(query) = source.node.as_query() else { return Candidate::None };
+    let Some(query) = source.node.as_query() else { return Candidate::Bypass };
     if query.has_write_target() || query.set_query().is_some() || !query.hints().is_empty()
         || source.node.contains_query_lock() || query.with_clause().is_recursive()
         || source.node.requires_cte_materialization()
     {
-        return Candidate::None;
+        return Candidate::Bypass;
     }
     // The bound snapshot checks every nested block before anything is stored.
     if query.sources().is_empty() && !query.projections().any(|p| p.expression().as_node().contains_subquery()) {
-        return Candidate::None;
+        return Candidate::Bypass;
     }
-    let complex = query.sources().len() > 1 || query.sources().iter().any(|n| n.as_joined_table().is_some()
-        || n.contains_subquery()) || query.grouping().is_some() || query.having().is_some()
+    let joined = query.sources().len() > 1
+        || query.sources().iter().any(|n| n.as_joined_table().is_some() || n.contains_subquery());
+    let complex = joined || query.grouping().is_some() || query.having().is_some()
         || query.order().len() > 0 || query.contains_with_clause()
         || query.projections().any(|p| {
             let e = p.expression().as_node();
             e.column_path().is_none() && e.wildcard_path().is_none()
         })
         || query.filter().is_some_and(|f| f.as_node().contains_subquery());
-    if complex { Candidate::Block } else { Candidate::None }
+    if complex { Candidate::Block } else { Candidate::Bypass }
 }
 
 fn direct_predicate(query: parser::query::Query<'_>, metadata: &PreparedMetadata) -> bool {
@@ -109,44 +107,4 @@ fn direct_predicate(query: parser::query::Query<'_>, metadata: &PreparedMetadata
             && between_upper(node).kind() == NodeKind::Parameter;
     }
     comparison(filter)
-}
-
-pub(super) fn compatible(plan: &ReadPlan, metadata: &PreparedMetadata) -> bool {
-    metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
-}
-
-// A rejected template may still leave a reusable analyzed query.
-pub(super) fn admission(
-    access: &Access<'_>, plan: &ReadPlan, saved: Option<&CachedRead>, qualified: bool, cost: Option<TemplateCost>,
-) -> Option<(ReadDependency, Option<TemplateCost>)> {
-    if let Some(query) = saved.filter(|q| q.block()) {
-        let cost = cost.filter(|_| plan.reusable_block()
-            && plan.planning_memory().allocated_bytes <= MAX_BLOCK_PLAN_BYTES);
-        return Some((query.dependencies(access)?, cost));
-    }
-    if let Some(table) = cost.and_then(|_| template_table(access, plan)) {
-        return Some((ReadDependency::direct(&table, qualified), cost));
-    }
-    saved?;
-    Some((ReadDependency::direct(&single_table(access)?, qualified), None))
-}
-
-// All seek bounds must still reference runtime parameters. In particular,
-// a custom index probe may embed the first execution's value in its key.
-pub(super) fn parameterized_key(plan: &ReadPlan) -> bool {
-    use std::ops::Bound::{Excluded, Included, Unbounded};
-    let dynamic = |bound| matches!(bound, Included(PrimaryKeyOperand::Parameter(_))
-        | Excluded(PrimaryKeyOperand::Parameter(_)) | Unbounded);
-    match plan.template_scan().map(|(_, key)| key) {
-        Some(PrimaryKeySelection::Point(PrimaryKeyOperand::Parameter(_))) => true,
-        Some(PrimaryKeySelection::Range { lower, upper }) => dynamic(lower) && dynamic(upper),
-        _ => false,
-    }
-}
-
-impl ReadPlan {
-    pub(super) fn reusable_block(&self) -> bool {
-        !self.requires_transaction && !self.locks_rows && !self.expanded && self.records.is_empty()
-            && self.timeout_hint_us().is_none()
-    }
 }
