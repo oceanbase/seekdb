@@ -119,12 +119,27 @@ v
 v
 3
 4
+v
+a
+id	v
+1	a
+2	b
+3	c
+u
+A
+id
+1
+2
+id
+4
 proname	prosecdef	owner	table_deps
 amounts	t	body_owner	1
 append	t	body_owner	1
 bump	t	body_owner	1
 total	t	body_owner	1
 whoami	t	body_owner	0
+count
+4
 whoami	total	caller
 restart:body_owner	21	body_caller
 proname	prosecdef	owner	table_deps

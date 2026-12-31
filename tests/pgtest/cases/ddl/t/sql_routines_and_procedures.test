@@ -308,11 +308,118 @@ RESET ROLE;
 SELECT * FROM body_ns.shielded;
 SELECT v FROM body_ns.checked ORDER BY v;
 
+-- The owner needs EXECUTE on the functions in its body wherever the body runs,
+-- also without a session. The caller's own right on upper is no substitute.
+CREATE FUNCTION body_ns.folded(v text) RETURNS text IMMUTABLE SECURITY DEFINER RETURN upper(v);
+ALTER FUNCTION body_ns.folded(text) OWNER TO body_owner;
+CREATE TABLE body_ns.keyed(id int PRIMARY KEY, v text);
+CREATE INDEX keyed_v ON body_ns.keyed((body_ns.folded(v)));
+CREATE TABLE body_ns.partial(id int PRIMARY KEY, v text);
+CREATE INDEX partial_id ON body_ns.partial(id) WHERE body_ns.folded(v) = 'A';
+CREATE TABLE body_ns.excluded(id int, v text, r int4range, EXCLUDE USING gist (r WITH &&) WHERE (body_ns.folded(v) = 'A'));
+CREATE TABLE body_ns.guarded(v text CHECK (body_ns.folded(v) <> 'BAD'));
+CREATE TABLE body_ns.computed(v text, u text GENERATED ALWAYS AS (body_ns.folded(v)) STORED);
+CREATE TABLE body_ns.split(id int, v text) PARTITION BY LIST (body_ns.folded(v));
+CREATE TABLE body_ns.split_a PARTITION OF body_ns.split FOR VALUES IN ('A');
+CREATE TABLE body_ns.split_rest PARTITION OF body_ns.split DEFAULT;
+CREATE TABLE body_ns.filtered(v text);
+ALTER TABLE body_ns.filtered ENABLE ROW LEVEL SECURITY;
+CREATE POLICY only_a ON body_ns.filtered USING (body_ns.folded(v) = 'A');
+CREATE DOMAIN body_ns.word AS text CHECK (body_ns.folded(VALUE) <> 'BAD');
+CREATE TABLE body_ns.sampled(v text, n int);
+CREATE STATISTICS body_ns.sampled_stats ON (body_ns.folded(v)), n FROM body_ns.sampled;
+CREATE TABLE body_ns.unchecked(v text);
+INSERT INTO body_ns.keyed VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO body_ns.partial VALUES (1, 'a');
+INSERT INTO body_ns.guarded VALUES ('a');
+INSERT INTO body_ns.computed VALUES ('a');
+INSERT INTO body_ns.split VALUES (1, 'a'), (2, 'b');
+INSERT INTO body_ns.filtered VALUES ('a'), ('b');
+INSERT INTO body_ns.sampled VALUES ('a', 1), ('b', 2);
+INSERT INTO body_ns.unchecked VALUES ('a');
+ALTER TABLE body_ns.unchecked ADD CONSTRAINT later CHECK (body_ns.folded(v) <> 'BAD') NOT VALID;
+GRANT ALL ON body_ns.keyed, body_ns.partial, body_ns.excluded, body_ns.guarded, body_ns.computed, body_ns.split,
+  body_ns.filtered TO body_caller;
+SET ROLE body_caller;
+SELECT v FROM body_ns.filtered;
+RESET ROLE;
+
+REVOKE EXECUTE ON FUNCTION upper(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION upper(text) TO body_caller;
+SET ROLE body_caller;
+--error 42501
+SELECT body_ns.folded('a');
+--error 42501
+SELECT body_ns.folded(v) FROM body_ns.keyed;
+--error 42501
+INSERT INTO body_ns.keyed VALUES (4, 'd');
+--error 42501
+UPDATE body_ns.keyed SET v = 'd' WHERE id = 1;
+--error 42501
+MERGE INTO body_ns.keyed k USING (SELECT 4 AS id) s ON k.id = s.id WHEN NOT MATCHED THEN INSERT VALUES (s.id, 'd');
+--error 42501
+INSERT INTO body_ns.partial VALUES (2, 'a');
+--error 42501
+INSERT INTO body_ns.excluded VALUES (1, 'a', '[1,2)');
+--error 42501
+INSERT INTO body_ns.guarded VALUES ('b');
+--error 42501
+INSERT INTO body_ns.computed VALUES ('b');
+--error 42501
+INSERT INTO body_ns.split VALUES (3, 'a');
+--error 42501
+SELECT v FROM body_ns.filtered;
+--error 42501
+SELECT 'x'::body_ns.word;
+-- Stored rows can be read and removed.
+SELECT id, v FROM body_ns.keyed ORDER BY id;
+SELECT u FROM body_ns.computed;
+SELECT id FROM body_ns.split ORDER BY id;
+DELETE FROM body_ns.keyed WHERE id = 2;
+DELETE FROM body_ns.split WHERE id = 2;
+RESET ROLE;
+--error 42501
+CREATE INDEX keyed_again ON body_ns.keyed((body_ns.folded(v)));
+--error 42501
+REINDEX INDEX body_ns.keyed_v;
+--error 42501
+ALTER TABLE body_ns.keyed ADD CHECK (body_ns.folded(v) <> 'BAD');
+--error 42501
+ALTER TABLE body_ns.unchecked VALIDATE CONSTRAINT later;
+--error 42501
+ALTER TABLE body_ns.keyed ADD COLUMN u text GENERATED ALWAYS AS (body_ns.folded(v)) STORED;
+--error 42501
+ANALYZE body_ns.sampled;
+
+-- No table changes when a right does. Follow the grant, the owner and its roles.
+GRANT EXECUTE ON FUNCTION upper(text) TO body_owner;
+SET ROLE body_caller;
+INSERT INTO body_ns.keyed VALUES (4, 'b');
+INSERT INTO body_ns.guarded VALUES ('b');
+RESET ROLE;
+SET enable_seqscan = off;
+SELECT id FROM body_ns.keyed WHERE body_ns.folded(v) = 'B';
+RESET enable_seqscan;
+CREATE ROLE body_heir;
+ALTER FUNCTION body_ns.folded(text) OWNER TO body_heir;
+SET ROLE body_caller;
+--error 42501
+INSERT INTO body_ns.keyed VALUES (5, 'e');
+RESET ROLE;
+GRANT body_owner TO body_heir;
+SET ROLE body_caller;
+INSERT INTO body_ns.keyed VALUES (5, 'e');
+RESET ROLE;
+REVOKE body_owner FROM body_heir;
+
 --kill
 --start
 --eval $describe
 SET ROLE body_caller;
 UPDATE body_ns.checked SET v = 2 WHERE v = 3;
+--error 42501
+INSERT INTO body_ns.keyed VALUES (6, 'f');
+SELECT count(*) FROM body_ns.keyed;
 SELECT body_ns.whoami('restart'), body_ns.total(), current_user AS caller;
 RESET ROLE;
 ALTER FUNCTION body_ns.whoami(text) EXTERNAL SECURITY INVOKER;
@@ -336,7 +443,9 @@ RESET ROLE;
 --disable_warnings
 DROP SCHEMA body_ns, decoy CASCADE;
 --enable_warnings
-DROP ROLE body_owner, body_caller;
+REVOKE EXECUTE ON FUNCTION upper(text) FROM body_owner, body_caller;
+GRANT EXECUTE ON FUNCTION upper(text) TO PUBLIC;
+DROP ROLE body_owner, body_caller, body_heir;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);
