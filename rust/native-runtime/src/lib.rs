@@ -15,19 +15,13 @@
 //! Trusted, process-resident native scalar libraries.
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod module;
 use plugin_abi as abi;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock},
-};
 
 pub const ABI_MAJOR: u32 = abi::MAJOR;
 pub const MAX_ARGS: usize = abi::MAX_ARGS;
-
-type Exports = BTreeMap<String, Function>;
-type Slot = Arc<OnceLock<Result<Exports, String>>>;
-static MODULES: Mutex<BTreeMap<[u8; 32], Slot>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Copy)]
 pub struct Function {
@@ -63,87 +57,17 @@ impl Image {
         arity: usize,
         boolean: bool,
     ) -> Result<Function, String> {
-        let key = self.digest;
-        let slot = {
-            let mut modules = MODULES.lock().map_err(|_| "native registry poisoned")?;
-            if modules.len() >= 64 && !modules.contains_key(&key) {
-                return Err("native library limit reached, restart required".into());
-            }
-            modules.entry(key).or_default().clone()
-        };
-        // Do not hold the registry lock while calling into a library. Failed
-        // images also count against the limit as they may already be resident.
-        let exports = slot
-            .get_or_init(|| load(&self.bytes))
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let f = exports.get(export).ok_or("missing native export")?;
+        // SAFETY: the caller guarantees the image implements the trusted plugin ABI.
+        let f = unsafe { self.lookup(export)? };
         if f.arity != arity || f.boolean != boolean {
             return Err("native signature mismatch".into());
         }
-        Ok(*f)
+        Ok(f)
     }
-}
 
-#[cfg(not(target_os = "linux"))]
-fn load(_: &[u8]) -> Result<Exports, String> {
-    Err("native plugins require Linux".into())
-}
-
-#[cfg(target_os = "linux")]
-fn load(bytes: &[u8]) -> Result<Exports, String> {
-    let query = linux::load(bytes)?;
-    let mut head = std::ptr::null();
-    // SAFETY: the trusted entry point guarantees a readable static header
-    // on success, then the advertised immutable prefix and descriptor tree.
-    // Never form a reference to the full module before checking its size.
-    unsafe {
-        if query(ABI_MAJOR, &mut head) != 0
-            || head.is_null()
-            || !head.is_aligned()
-            || (*head).major != ABI_MAJOR
-            || ((*head).size as usize) < size_of::<abi::Module>()
-            || !head.cast::<abi::Module>().is_aligned()
-        {
-            return Err("incompatible native ABI".into());
-        }
-        let module = &*head.cast::<abi::Module>();
-        let stride = module.stride as usize;
-        let count = module.count as usize;
-        if module.required_features != 0
-            || !(1..=1024).contains(&count)
-            || module.exports.is_null()
-            || !module.exports.is_aligned()
-            || !stride.is_multiple_of(align_of::<abi::Export>())
-            || stride < size_of::<abi::Export>()
-            || stride
-                .checked_mul(count)
-                .is_none_or(|n| n > isize::MAX as usize)
-        {
-            return Err("invalid native module".into());
-        }
-        let mut exports = Exports::new();
-        for i in 0..count {
-            let e = &*module.exports.byte_add(i * stride);
-            if !(1..=MAX_ARGS).contains(&(e.arity as usize))
-                || !matches!(e.result, abi::FLOAT8 | abi::BOOL)
-                || e.name.is_null()
-                || !(1..=255).contains(&e.name_len)
-            {
-                return Err("invalid native export".into());
-            }
-            let name = std::str::from_utf8(std::slice::from_raw_parts(e.name, e.name_len as usize))
-                .map_err(|_| "invalid native export name")?;
-            let f = Function {
-                invoke: e.invoke.ok_or("missing native callback")?,
-                arity: e.arity as usize,
-                boolean: e.result == abi::BOOL,
-            };
-            if exports.insert(name.to_owned(), f).is_some() {
-                return Err("duplicate native export".into());
-            }
-        }
-        Ok(exports)
+    #[cfg(not(target_os = "linux"))]
+    unsafe fn lookup(&self, _: &str) -> Result<Function, String> {
+        Err("native plugins require Linux".into())
     }
 }
 
