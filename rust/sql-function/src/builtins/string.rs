@@ -224,31 +224,38 @@ pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
 }
 
 pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let left = word_trigrams(&call.text(0)?);
-    let right = word_trigrams(&call.text(1)?);
-    if left.is_empty() || right.is_empty() {
+    let left = word_trigrams(call, &call.text(0)?)?;
+    if left.is_empty() {
         return Ok(ScalarValue::float(0.0));
     }
+    let right = word_trigrams(call, &call.text(1)?)?;
     let common = left.intersection(&right).count();
     let union = left.len() + right.len() - common;
     Ok(ScalarValue::float(common as f32 / union as f32))
 }
 
-fn word_trigrams(text: &str) -> HashSet<[u8; 3]> {
-    // pg_trgm uses the database LC_CTYPE (C in seekdb), not the LIKE index's case folding.
+fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<[u8; 3]>, FunctionError> {
+    // LC_CTYPE=C treats non-ASCII bytes as separators. Carry the word across
+    // chunks so even one long word or a run of separators stays cancellable.
     let mut keys = HashSet::new();
-    for word in text.as_bytes().split(|byte| !byte.is_ascii_alphanumeric()) {
-        if word.is_empty() {
-            continue;
-        }
-        // Each word has two leading spaces and one trailing space.
-        let mut previous = [b' '; 2];
-        for byte in word.iter().map(u8::to_ascii_lowercase).chain([b' ']) {
-            keys.insert([previous[0], previous[1], byte]);
-            previous = [previous[1], byte];
+    let mut previous = [b' '; 2];
+    for chunk in text.as_bytes().chunks(4096) {
+        call.context().control.check()?;
+        for &byte in chunk {
+            if byte.is_ascii_alphanumeric() {
+                let lower = byte.to_ascii_lowercase();
+                keys.insert([previous[0], previous[1], lower]);
+                previous = [previous[1], lower];
+            } else if previous[1] != b' ' {
+                keys.insert([previous[0], previous[1], b' ']);
+                previous = [b' '; 2];
+            }
         }
     }
-    keys
+    if previous[1] != b' ' {
+        keys.insert([previous[0], previous[1], b' ']);
+    }
+    Ok(keys)
 }
 
 pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
