@@ -67,7 +67,7 @@ impl Node {
         let Some(Operator::SqlJson(opt)) = node.operator else {
             return None;
         };
-        let [target, args] = node.children.as_slice() else {
+        let [target, args, ..] = node.children.as_slice() else {
             return None;
         };
         Some((
@@ -81,45 +81,33 @@ impl Node {
         mut opt: Options,
         target: Option<Self>,
         mut args: Vec<Self>,
-        responses: Vec<(bool, Behavior, Option<Node>)>,
-    ) -> Result<Self, &'static str> {
-        let mut defaults = [None, None];
-        for (error, behavior, value) in responses {
-            if !error && opt.error != Behavior::Implicit {
-                return Err("ON EMPTY must precede ON ERROR");
-            }
-            let valid = match opt.op {
-                Operation::Exists => {
-                    error
-                        && matches!(
-                            behavior,
-                            Behavior::True | Behavior::False | Behavior::Unknown | Behavior::Error
-                        )
-                }
-                _ => match behavior {
-                    Behavior::EmptyArray | Behavior::EmptyObject => {
-                        opt.column || opt.op == Operation::Query
-                    }
-                    Behavior::Null | Behavior::Error | Behavior::Default => true,
-                    _ => false,
-                },
-            };
-            if !valid {
-                return Err("invalid SQL/JSON behavior");
-            }
-            let slot = if error {
-                &mut opt.error
+        responses: Vec<(bool, Behavior, Option<Node>, crate::Span)>,
+    ) -> Self {
+        let mut clauses = Vec::with_capacity(responses.len());
+        for (error, behavior, value, span) in responses {
+            if error {
+                opt.error = behavior;
             } else {
-                &mut opt.empty
-            };
-            if *slot != Behavior::Implicit {
-                return Err("duplicate SQL/JSON response clause");
+                opt.empty = behavior;
             }
-            *slot = behavior;
-            defaults[usize::from(error)] = value;
+            args.extend(value);
+            clauses.push(
+                Self::new(Kind::JsonResponse, vec![])
+                    .value(u64::from(error))
+                    .at(span.start, span.end),
+            );
         }
-        args.extend(defaults.into_iter().flatten());
-        Ok(Self::json_expression(opt, target, args))
+        let mut node = Self::json_expression(opt, target, args);
+        node.children.extend(clauses);
+        node
+    }
+
+    pub fn json_response_position(&self, error: bool) -> Option<usize> {
+        self.unparenthesized()
+            .children
+            .iter()
+            .find(|n| n.kind == Kind::JsonResponse && n.value == u64::from(error))
+            .map(|n| n.start)
     }
 
     /// Aggregate the result of the entire subquery so ORDER BY, LIMIT,

@@ -163,6 +163,64 @@ pub(crate) fn table(
     Ok((call(opt, values, result), fields))
 }
 
+// JSON_TABLE decides whether a column is scalar or formatted from its
+// resolved output type. Only then can we validate the response alternatives.
+fn check_responses(node: &Node, opt: Options) -> error::Result<()> {
+    for (error, behavior) in [(false, opt.empty), (true, opt.error)] {
+        if matches!(behavior, Behavior::Implicit | Behavior::Error) {
+            continue;
+        }
+        let (allowed, kind) = match opt.op {
+            Operation::Exists => {
+                if matches!(
+                    behavior,
+                    Behavior::True | Behavior::False | Behavior::Unknown
+                ) {
+                    continue;
+                }
+                ("ERROR, TRUE, FALSE, or UNKNOWN", "EXISTS columns")
+            }
+            Operation::Value | Operation::Query => {
+                if matches!(behavior, Behavior::Default | Behavior::Null) {
+                    continue;
+                }
+                if opt.op == Operation::Query {
+                    if matches!(behavior, Behavior::EmptyArray | Behavior::EmptyObject) {
+                        continue;
+                    }
+                    (
+                        "ERROR, NULL, EMPTY ARRAY, EMPTY OBJECT, or DEFAULT expression",
+                        "formatted columns",
+                    )
+                } else {
+                    ("ERROR, NULL, or DEFAULT expression", "scalar columns")
+                }
+            }
+            _ => continue,
+        };
+        let clause = if error { "ON ERROR" } else { "ON EMPTY" };
+        let mut message = format!("invalid {clause} behavior");
+        let target = if opt.column {
+            message.push_str(&format!(
+                r#" for column "{}""#,
+                String::from_utf8_lossy(node.as_text())
+            ));
+            kind.to_owned()
+        } else {
+            format!("{}()", opt.name().to_ascii_uppercase())
+        };
+        let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, message);
+        report.detail = Some(format!(
+            "Only {allowed} is allowed in {clause} for {target}."
+        ));
+        let position = node
+            .json_response_position(error)
+            .unwrap_or(node.span().start);
+        return Err(report.at_offset(position).into());
+    }
+    Ok(())
+}
+
 pub(crate) fn bind(
     catalog: &dyn Builtins,
     node: &Node,
@@ -306,6 +364,7 @@ pub(crate) fn bind(
             {
                 opt.op = Operation::Query;
             }
+            check_responses(node, opt)?;
             opt.defer_defaults = describe_only && values.len() > first;
             for (value, source) in values[first..].iter().zip(&syntax[first..]) {
                 let message = if value.contains_set_returning_call() {

@@ -865,8 +865,14 @@ peg::parser! {
                 / kw("unknown") { (Behavior::Unknown,None) }
                 / kw("empty") kw("object") { (Behavior::EmptyObject,None) }
                 / kw("empty") kw("array")? { (Behavior::EmptyArray,None) }
-        rule json_behavior(level: usize) -> (bool, Behavior, Option<Node>)
-            = pair:json_action(level) kw("on") error:(kw("error") { true } / kw("empty") { false }) { (error,pair.0,pair.1) }
+        rule json_behavior(level: usize, exists: bool) -> Vec<(bool, Behavior, Option<Node>, crate::Span)>
+            = first:(start:position!() pair:json_action(level) kw("on")
+                error:(kw("error") { true } / enabled(!exists) kw("empty") { false })
+                end:position!() { (error,pair.0,pair.1,crate::Span {start,end}) })?
+              second:(enabled(first.as_ref().is_some_and(|v| !v.0)) start:position!()
+                pair:json_action(level) kw("on") kw("error") end:position!() {
+                    (true,pair.0,pair.1,crate::Span {start,end})
+                })? { first.into_iter().chain(second).collect() }
 
         rule json_format() -> (usize, Option<Name>)
             = start:position!() kw("format") kw("json")
@@ -891,13 +897,13 @@ peg::parser! {
                 / kw("json_value") { Operation::Value } / kw("json_exists") { Operation::Exists })
               "(" _ data:json_arg(level) "," _ path:expr(level)
               vars:json_passing(level) target:json_returning() wrapper:json_wrapper() omit:json_quotes()
-              responses:json_behavior(level)* ")" end:position!() _ {?
+              responses:json_behavior(level, op==Operation::Exists) ")" end:position!() _ {?
                 if op!=Operation::Query && (wrapper!=Wrapper::Without || omit.is_some())
                     || op==Operation::Exists && target.0.is_some() {return Err("invalid SQL/JSON clause");}
                 let mut opt = Options::new(op);
                 opt.wrapper = wrapper;
                 opt.omit_quotes = omit.unwrap_or(false);
-                Node::json_responses(opt,target.0,vec![data,path,vars],responses)?
+                Node::json_responses(opt,target.0,vec![data,path,vars],responses)
                     .with_json_format(target.1).expression(start,end)
             }
         rule postgres_substring(level: usize) -> Node
@@ -1232,7 +1238,7 @@ peg::parser! {
             }
             / name:ident() ty:pg_cast_type() fmt:json_format()?
               exists:(kw("exists") { true })? path:(kw("path") p:string() { p })?
-              wrapper:json_wrapper() omit:json_quotes() responses:json_behavior(level)* {?
+              wrapper:json_wrapper() omit:json_quotes() responses:json_behavior(level, exists.is_some()) {?
                 let mut opt = Options::new(if exists.is_some() {Operation::Exists} else if omit.is_some() {Operation::Query} else {Operation::Value});
                 opt.wrapper = wrapper;
                 opt.omit_quotes = omit.unwrap_or(false);
@@ -1241,7 +1247,7 @@ peg::parser! {
                     let field = name.text.replace('\\',"\\\\").replace('"',"\\\"");
                     Node::new(Kind::String,vec![]).text(format!("$.\"{field}\""))
                 });
-                let column = Node::json_responses(opt,Some(ty),vec![path],responses)?
+                let column = Node::json_responses(opt,Some(ty),vec![path],responses)
                     .with_json_format(fmt);
                 Ok(Node::json_column(name,column))
             }

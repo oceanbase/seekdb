@@ -594,6 +594,7 @@ pub enum NodeKind {
     HiddenDouble,
     HiddenString,
     SqlJson,
+    JsonResponse,
     DateUnit,
     Respect,
     NamedWindows,
