@@ -141,8 +141,10 @@ supplied separately. Each run needs a new output directory. It contains
 the seed and pass `--start 2 --cases 1`. Each case has an independent
 random stream and exercises a prepared path, variable binding, table
 expansion, filtered window aggregation, default evaluation and savepoint
-recovery. Seeds 190731 and 194820 each matched on 128 cases at
-`09124946a3`.
+recovery. Each case also filters a mixed array with a repeated subscript
+and checks ordinality, JSONB projection and smallint conversion. Seeds
+190731 and 194820 each matched on 128 cases at server revision
+`1e19c79450` with the runner from `6c5a562b66`.
 
 ### Streaming and full scans
 
@@ -323,6 +325,76 @@ The isolated median improved while the tail and the interleaved median
 got worse. This run does not establish a consistent speedup for nested
 documents. In a separate user-mode CPU profile of 180 nested sums,
 `memmove` still accounted for 31% of samples after deferring text output.
+
+#### Scalar filters and column projection
+
+A branch with a final `@ OP literal` filter stores the comparison
+operator and a span into the packed path. It can compare adjacent
+same-type scalars with the same ordering used by the general visitor.
+Mixed operands and containers return to the visitor at the first
+unconsumed index. This preserves null comparisons and lax array
+unwrapping. The scan checks cancellation between pulls and at least
+every 64 consecutive rejections. A match can still suspend the scan.
+
+For a packed scalar selected by `$`, SQL/JSON can borrow the scalar
+spelling for the duration of the conversion. It charges the path and
+result bytes before applying any error policy. Integer input uses a
+borrowed text view and the regular cast and diagnostics. Explicit
+variables requiring validation and non-scalar contexts still use the
+visitor. See the [Rust boundary tests](../../../rust/sql-function/tests/jsonpath.rs)
+and [SQL cases](../../../tests/pgtest/cases/dml/t/sql_json_table_stream.test).
+
+Repeat the stream benchmark with `--workload selectivity` on 100,000
+ascending integers. It checks a count for the path function and both
+count and sum for JSON_TABLE. The early and late predicates select
+the first or last 1,000 integers. The half predicate selects the first
+50,000, and the empty predicate rejects every item.
+
+The [samples](json-filter-samples.csv) include two experiments. Both
+ran PostgreSQL 19.0, the starting build 0a92dcb56d and the candidate
+on logical CPU 3 of a shared host, then repeated in reverse order.
+The starting server was built from 6a9ef38e75. Only documentation and
+the benchmark script changed between that commit and 0a92dcb56d.
+Each run used one warmup and seven timed iterations per query for
+`filters`, `selectivity` and `ranges`, or 101 for `nested`. Times below
+are medians in milliseconds. Compare builds within each experiment.
+
+In 95c0e83783 only a resumed branch used the direct comparison. The
+early and late path counts took 14.40 and 27.63 ms respectively. This
+made the cost of finding the first match visible. The next build also
+uses the comparison on initial entry and when switching ranges.
+
+| Query | PG 19.0 | 0a92dcb56d | 1e19c79450 |
+| --- | ---: | ---: | ---: |
+| Filtered path, full count | 52.53 | 105.60 | 75.51 |
+| Filtered JSON_TABLE, full count | 141.24 | 203.29 | 168.87 |
+| Path, first 1% | 11.46 | 26.67 | 14.85 |
+| Path, last 1% | 11.73 | 26.52 | 13.87 |
+| Path, first 50% | 37.30 | 67.58 | 53.49 |
+| Path, no matches | 11.55 | 24.65 | 13.92 |
+| JSON_TABLE, first 1% | 11.81 | 27.14 | 15.59 |
+| JSON_TABLE, last 1% | 13.00 | 27.72 | 18.39 |
+| JSON_TABLE, first 50% | 73.21 | 115.29 | 107.56 |
+| JSON_TABLE, no matches | 10.40 | 25.63 | 13.11 |
+| Path range, full count | 40.27 | 65.96 | 64.36 |
+| JSON_TABLE range, full count | 123.60 | 156.32 | 151.95 |
+| Nested sum with range scans | 2.48 | 5.95 | 6.18 |
+| Isolated nested sum | 2.04 | 3.53 | 2.96 |
+| Isolated nested sum, P95 | 19.03 | 15.36 | 4.69 |
+
+At 1e19c79450, the filtered path and JSON_TABLE counts took 28.5% and
+16.9% less time than at 0a92dcb56d. They still took 1.44 and 1.20 times
+as long as PostgreSQL. Changing the position of the first match no
+longer doubled the path count time. The two filtered first-row queries
+also changed slightly. JSON_TABLE rose from 3.66 to 3.88 ms and the
+lateral path rose from 3.47 to 3.48 ms.
+
+The nested timings varied considerably. For example, the two isolated
+PostgreSQL medians were 12.14 and 1.64 ms. The `nested-repeat` experiment
+repeated the isolated workload in the same order. Its medians were
+1.57, 2.82 and 2.68 ms in the table's column order. The corresponding
+nearest-rank P95 values were 2.23, 4.00 and 4.52 ms. The repeat and the
+interleaved run leave the tail latency of wide documents unresolved.
 
 ### SQL/JSON response handling
 

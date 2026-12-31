@@ -27,7 +27,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
-    parser.add_argument("--workload", choices=("filters", "ranges", "members", "nested"), default="filters")
+    parser.add_argument(
+        "--workload", choices=("filters", "ranges", "members", "nested", "selectivity"), default="filters"
+    )
     parser.add_argument("--items", type=int, default=100000)
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
@@ -40,7 +42,29 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload == "members":
+    if args.workload == "selectivity":
+        # Reverse the matching end to measure the cost of a long run
+        # of rejected items before or after the first match.
+        few = max(1, args.items // 100)
+        half = args.items // 2
+        queries = {}
+        for name, condition, count, total in (
+            ("early", f"@ <= {few}", few, few * (few + 1) // 2),
+            ("late", f"@ > {args.items - few}", few, few * (2 * args.items - few + 1) // 2),
+            ("half", f"@ <= {half}", half, half * (half + 1) // 2),
+            ("none", "@ < 0", 0, 0),
+        ):
+            path = f"$[*]?({condition})"
+            source = "FROM json_stream_sample s, LATERAL "
+            queries["path_" + name] = (
+                f"SELECT count(*) {source}jsonb_path_query(s.doc, '{path}') p(v)",
+                count,
+            )
+            queries["table_" + name] = (
+                "SELECT count(*), coalesce(sum(n), 0) " + table.format(path),
+                f"{count}|{total}",
+            )
+    elif args.workload == "members":
         path = "$[last, 0 to last, 1, 1]"
         function = f"jsonb_path_query(s.doc, '{path}')"
         source = "FROM json_stream_sample s, LATERAL "
