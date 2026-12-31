@@ -37,3 +37,10 @@ SELECT * FROM JSON_TABLE('[3,1,2.00,2.000000000000000001,[4,1],null,"9",{},5]'::
 SELECT * FROM JSON_TABLE('[32767,32768,2147483648,"-12",9223372036854775808,null,"bad"]'::jsonb, '$[*]'
  COLUMNS (i FOR ORDINALITY, s smallint PATH '$' DEFAULT -1 ON ERROR,
  n int PATH '$' DEFAULT -2 ON ERROR, b bigint PATH '$' DEFAULT -3 ON ERROR)) jt;
+SELECT * FROM JSON_TABLE('[{"id":1,"a":{"v":2.00}},{"id":"-3","a":{"v":null}},{"a":[{"v":4},{"v":5}]},{"id":{}},{"a":{"v":"x"}}]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, id int DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR,
+ n int PATH '$.a.v' DEFAULT -3 ON EMPTY DEFAULT -4 ON ERROR,
+ k jsonb FORMAT JSON PATH 'strict $.a.v' DEFAULT 'false' ON ERROR)) jt;
+SELECT * FROM JSON_TABLE('[{"a":[{"x":1},{"x":2}],"b":[{"y":"a"}]},{"a":[]},{"b":[{"y":"b"}]},{"a":{"x":3}}]'::jsonb, '$[*]'
+ COLUMNS (i FOR ORDINALITY, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY, x int),
+ NESTED '$.b[*]' COLUMNS (y text))) jt;
