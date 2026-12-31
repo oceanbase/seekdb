@@ -129,8 +129,16 @@ new instance for variable-width inputs, the host sizes the first segment
 within the declared row limit and checks the largest individual row.
 Output and fuel limits apply across all segments of a call.
 
-The [math example](../../../extensions/math/src/lib.rs) imports memory from
-the host. Its stack must fit in the first 64 KiB reserved by the manifest.
+The [math example](../../../extensions/math/src/lib.rs) uses
+[`column_abi::export!`](../../../extensions/column-abi/src/lib.rs) once per
+module. Write an independent Rust function for each SQL operation, with
+`f64` arguments and an `f64` or `bool` result. Use `#[name = "in-range"]` when
+the export name differs from the Rust name. The macro generates the
+`sql-column-abi` section and batch entry points. The host skips NULL inputs
+for these `STRICT` functions and restores their positions in the result.
+
+The module imports memory from the host. Its stack must fit in the first
+64 KiB reserved by the manifest.
 With the `wasm32-unknown-unknown` target installed, run this from the repository
 root to build a loadable module.
 

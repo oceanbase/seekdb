@@ -123,6 +123,10 @@ def check(client):
         AS '$libdir/scalar_component', 'add' LANGUAGE WASM IMMUTABLE STRICT
     """, "expected a wasm32 core module")
     client.execute("CREATE EXTENSION math")
+    expect_guest_error(client, """
+        CREATE FUNCTION wrong_math_result(float8, float8) RETURNS bool
+        AS '$libdir/math', 'add' LANGUAGE WASM IMMUTABLE STRICT
+    """, "column ABI signature mismatch for add")
     client.execute("""
         CREATE DOMAIN bounded_wasm AS float8
         CHECK (wasm_in_range(VALUE, 1::float8, 3::float8))
@@ -309,6 +313,11 @@ def check(client):
         assert Counter(values) == {(1024,): 1024}, (expression, Counter(values))
     widths = client.execute("SELECT batch_width(a) FROM wide_scan").fetchall()
     assert Counter(widths) == {(32,): 32, (256,): 256, (1024,): 1024, (188,): 188}, Counter(widths)
+    rows = client.execute("""
+        SELECT id, wasm_add(a, a), wasm_sub(a, 1), wasm_in_range(a, 289, 1312)
+        FROM wide_scan
+    """).fetchall()
+    assert sorted(rows) == [(i, 2 * i, i - 1, 289 <= i <= 1312) for i in range(1, 1501)]
 
     assert client.execute("""
         SELECT count(*) FROM wide_scan WHERE batch_width(a) = 32::float8
