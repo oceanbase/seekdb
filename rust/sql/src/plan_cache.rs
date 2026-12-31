@@ -27,7 +27,7 @@ pub(crate) use ::plan_cache::{Mode, PlanDecision, PlanStatistics};
 pub(crate) use prepared::Source;
 
 use crate::{rows::Access, select::{self, CachedRead, ReadDependency, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
-use eligibility::candidate;
+use eligibility::{candidate, Candidate};
 use std::sync::Arc;
 use ::plan_cache::{Key, PlanStore};
 use values::ScalarValue;
@@ -82,7 +82,7 @@ impl ReadExecution {
 pub(crate) fn record_dispatch(
     statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
 ) {
-    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata)) {
+    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata) != Candidate::None) {
         return;
     }
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
@@ -148,7 +148,7 @@ impl PlanCache {
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
     ) -> error::Result<ReadExecution> {
         let (types, values) = if let Some((metadata, values)) = prepared {
-            if candidate(query, metadata) {
+            if candidate(query, metadata) != Candidate::None {
                 return self.prepared(access, Source::Parsed(query), metadata, values);
             }
             metadata.validate_records(access.resolver()?)?;

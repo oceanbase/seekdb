@@ -15,7 +15,7 @@
 //! Choose a custom or generic scan on the current statement snapshot.
 //! A bounded index probe estimates equality fanout without reading the heap.
 
-use super::eligibility;
+use super::eligibility::{self, Candidate};
 use ::plan_cache::{PlanDecision, TemplateCost};
 use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
@@ -32,7 +32,11 @@ pub(crate) fn plan<'a>(
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
 ) -> error::Result<(ReadPlan, PlanDecision)> {
     let analyzed = analyze(access, source, metadata)?;
-    build(access, analyzed, metadata, values, eligibility::candidate(source, metadata), observe)
+    let mut candidate = eligibility::candidate(source, metadata);
+    if candidate == Candidate::Block && select::CachedRead::capture(&analyzed, metadata, true).is_none() {
+        candidate = Candidate::None;
+    }
+    build(access, analyzed, metadata, values, candidate, observe)
 }
 
 pub(super) fn analyze<'sql, 'a, 'db>(
@@ -54,11 +58,12 @@ pub(super) fn build<'a>(
     mut analyzed: select::AnalyzedSelect<'_, &Access<'_>>,
     metadata: &PreparedMetadata,
     values: &[ScalarValue],
-    candidate: bool,
+    candidate: Candidate,
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
 ) -> error::Result<(ReadPlan, PlanDecision)> {
     let resolver = access.resolver()?;
     let mut decision = decision(access, metadata)?;
+    let mut specialized = false;
     if !decision.is_generic() && matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) {
         let q = &mut analyzed.query;
         if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
@@ -67,16 +72,20 @@ pub(super) fn build<'a>(
             if !decision.consider(TemplateCost::Estimated(cost))
                 && optimizer::query_optimizer::fold_values(q, values).is_some()
             {
+                specialized = true;
                 decision.set_custom_cost(cost);
             }
         }
     }
     let origins = observe(&analyzed.query);
     let mut equality = None;
+    // Captured blocks exclude partitions. Keep runtime values out of
+    // their scan bindings so a stable template can serve the next Bind.
+    let scan_values = if candidate == Candidate::Block { &[][..] } else { values };
     let mut planned = select::optimize_with_origins(
         resolver,
         analyzed,
-        select::ScanParameters::Execute(values),
+        select::ScanParameters::Execute(scan_values),
         origins,
         |q| {
             equality = Equality::capture(q);
@@ -88,16 +97,21 @@ pub(super) fn build<'a>(
             estimate_scan(access, &mut decision, table, column, values.get(parameter), slots, prefix)
         })?;
         if let Some(cost) = estimate {
+            specialized = true;
             decision.set_custom_cost(cost);
         }
     }
     let plan = planned.generate()?;
     metadata.validate_result(plan.columns())?;
-    // EXPLAIN uses this same decision even when it bypasses the store.
-    if candidate && decision.template_cost().is_none()
-        && eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some()
-    {
-        decision.consider(TemplateCost::Stable);
+    // A parameter probe or folded VALUES can embed this execution's data.
+    // Only value-independent paths qualify for stable template reuse.
+    if !specialized && decision.template_cost().is_none() {
+        let stable = match candidate {
+            Candidate::None => false,
+            Candidate::Direct => eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some(),
+            Candidate::Block => plan.reusable_block(),
+        };
+        if stable { decision.consider(TemplateCost::Stable); }
     }
     Ok((plan, decision))
 }

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Own only the supported bound query forms. Keep range indices, join
+//! predicates and correlated references intact across planning attempts.
+use query::{CommonTableExpr, Query, RangeTableEntry, RelationRef, TargetEntry};
+use std::borrow::Cow;
+
+fn owned(name: &[u8]) -> Cow<'static, [u8]> {
+    Cow::Owned(name.to_vec())
+}
+
+fn projection(item: &TargetEntry<'_>) -> TargetEntry<'static> {
+    TargetEntry {
+        sql_type: item.sql_type.clone(), expression: item.expression.clone(),
+        source_name: owned(&item.source_name),
+        original_name: item.original_name.as_deref().map(owned),
+        display_name: owned(&item.display_name),
+        from_star: item.from_star, explicit_alias: item.explicit_alias,
+        parameter_template: item.parameter_template.clone(),
+    }
+}
+
+fn relation(entry: &RangeTableEntry<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>)
+    -> Option<RangeTableEntry<'static>>
+{
+    use RangeTableEntry::{Table, Derived, CommonTable};
+    Some(match entry {
+        Table(r) if !r.only && !r.shared_binding && !r.returning_image && r.index_hints.is_none()
+            && r.snapshot.is_none() && r.sampling.is_none() && r.partitions.is_none() && r.column_labels.is_none() =>
+        {
+            visit(r)?;
+            Table(RelationRef {
+                id: r.id, version: r.version, schema: r.schema.clone(), name: r.name.clone(),
+                alias: r.alias.as_deref().map(owned), schema_explicit: r.schema_explicit,
+                binding: r.binding, shared_binding: false, returning_image: false, only: false,
+                index_hints: None, sampling: None, snapshot: None, partitions: None, column_labels: None,
+            })
+        }
+        Derived { joined, query, alias, anonymous_id, column_aliases, snapshot: None, hybrid_search: false, lateral } =>
+            Derived {
+                joined: *joined, query: Box::new(copy(query, depth + 1, visit)?), alias: owned(alias),
+                anonymous_id: *anonymous_id, column_aliases: column_aliases.iter().map(|a| owned(a)).collect(),
+                snapshot: None, hybrid_search: false, lateral: *lateral,
+            },
+        CommonTable { reference, name, alias } => CommonTable {
+            reference: *reference, name: owned(name), alias: alias.as_deref().map(owned),
+        },
+        _ => return None,
+    })
+}
+
+pub(super) fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>) -> Option<Query<'static>> {
+    if depth > 8 || q.projection.len() > 32 || q.set.is_some() || q.lock.is_some()
+        || !q.lock_targets.is_empty() || !q.warnings.is_empty() || q.options.values_list
+        || q.options.row_presence || q.options.straight_join || q.options.calc_found_rows
+        || !q.hints.items.is_empty() || !q.hints.name.is_empty() || q.hints.enable_hidden_rowid
+        || q.hints.from_collapse_limit.is_some()
+    {
+        return None;
+    }
+    Some(Query {
+        options: q.options.clone(), hints: Default::default(), lock: None, lock_targets: vec![],
+        projection: q.projection.iter().map(projection).collect(),
+        relations: q.relations.iter().map(|r| relation(r, depth, visit)).collect::<Option<_>>()?,
+        sources: q.sources.clone(), filter: q.filter.clone(),
+        named_window_columns: q.named_window_columns.clone(),
+        grouping: q.grouping.clone(), having: q.having.clone(), warnings: vec![],
+        order: q.order.clone(), limit: q.limit.clone(),
+        subqueries: q.subqueries.iter().map(|child| copy(child, depth + 1, visit)).collect::<Option<_>>()?,
+        common_tables: q.common_tables.iter().map(|cte| Some(CommonTableExpr {
+            materialized: cte.materialized, name: owned(&cte.name),
+            query: copy(&cte.query, depth + 1, visit)?,
+            column_aliases: cte.column_aliases.iter().map(|a| owned(a)).collect(),
+            columns: cte.columns.clone(),
+        })).collect::<Option<_>>()?,
+        set: None,
+    })
+}
+
+// Binding can bake in session state. Restrict reuse to immutable built-ins
+// and ordinary table references validated on the executing snapshot.
+pub(super) fn reusable(q: &Query<'_>) -> bool {
+    use sql_types::postgres::routines::Volatility;
+    if q.locks_rows() || q.requires_transaction() || q.contains_volatile_calls()
+        || q.called_functions().iter().any(|&id| id >= sql_types::Oid::FIRST_USER)
+        || !q.regclass_constants().is_empty()
+    {
+        return false;
+    }
+    let mut safe = true;
+    q.visit_expressions(&mut |expr| {
+        safe &= !expr.exceeds_volatility(Volatility::Immutable);
+    });
+    safe
+}

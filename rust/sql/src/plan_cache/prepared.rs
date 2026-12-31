@@ -16,9 +16,9 @@
 //! A text match can skip parsing. Only a snapshot-validated hit can skip
 //! analysis or planning. A retry may turn any earlier text match into a miss.
 
-use super::{eligibility, planner, PlanCache, ReadExecution, ReadPlans};
+use super::{eligibility::{self, Candidate}, planner, PlanCache, ReadExecution, ReadPlans};
 use crate::{
-    rows::Access, select::{AnalyzedSelect, CachedRead, ReadDependency, ReadPlan},
+    rows::Access, select::{AnalyzedSelect, CachedRead, ReadPlan},
     CompileSettings, PreparedMetadata, QuerySource,
 };
 use ::plan_cache::{Key, PlanDecision, PlanTemplate, PreparedQuery};
@@ -68,9 +68,7 @@ fn lookup<'a, 'db>(
             let mut decision = planner::decision(access, metadata)?;
             if decision.consider(template.cost) {
                 let plan = &template.executable;
-                let compatible = metadata.parameters.iter().enumerate()
-                    .all(|(i, ty)| plan.parameter_type(i) == ty.as_ref());
-                if !compatible || !dependency.rebind(access)? { return Ok(None); }
+                if !eligibility::compatible(plan, metadata) || !dependency.rebind(access)? { return Ok(None); }
                 return Ok(Some(Hit::Generic(plan.clone(), decision)));
             }
         }
@@ -95,46 +93,56 @@ impl PlanCache {
         &mut self, access: &Access<'_>, request: Source<'_>,
         metadata: &PreparedMetadata, values: &[ScalarValue],
     ) -> error::Result<ReadExecution> {
-        let (sql, settings, candidate) = match request {
-            Source::Known { sql, settings } => (sql, settings, true),
-            Source::Parsed(q) => (q.source, q.settings, eligibility::candidate(q, metadata)),
+        let (sql, settings, requested) = match request {
+            Source::Known { sql, settings } => (sql, settings, None),
+            Source::Parsed(q) => (q.source, q.settings, Some(eligibility::candidate(q, metadata))),
         };
-        let mut plans = if candidate { self.open(access, settings) } else { None };
+        let mut plans = if requested != Some(Candidate::None) { self.open(access, settings) } else { None };
         let hit = match plans.as_deref_mut() {
             Some(store) => lookup(store, access, sql, settings, metadata)?,
             None => None,
         };
         let mut parsed = None;
         let fresh = hit.is_none();
-        let (analyzed, saved, qualified) = match hit {
+        let (analyzed, saved, qualified, candidate) = match hit {
             Some(Hit::Generic(plan, decision)) => {
                 metadata.validate_result(plan.columns())?;
                 return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
             }
-            Some(Hit::Query { analyzed, saved, qualified }) => (*analyzed, Some(saved), qualified),
+            Some(Hit::Query { analyzed, saved, qualified }) => {
+                let candidate = if saved.block() { Candidate::Block } else { Candidate::Direct };
+                (*analyzed, Some(saved), qualified, candidate)
+            }
             None => {
                 let source = request.query(&mut parsed)?;
                 let analyzed = planner::analyze(access, source, metadata)?;
-                let saved = plans.as_ref().and_then(|_| CachedRead::capture(&analyzed, metadata)).map(Arc::new);
-                (analyzed, saved, eligibility::qualified(source))
+                let candidate = requested.unwrap_or_else(|| eligibility::candidate(source, metadata));
+                let block = candidate == Candidate::Block;
+                let saved = plans.as_ref().and_then(|_| CachedRead::capture(&analyzed, metadata, block)).map(Arc::new);
+                // Never treat a rejected block as a single-table read, even
+                // if optimization happens to leave only one physical scan.
+                let candidate = if block && saved.is_none() { Candidate::None } else { candidate };
+                (analyzed, saved, eligibility::qualified(source), candidate)
             }
         };
         let (mut plan, decision) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
-        if let Some(store) = plans {
-            let mut insert = |table: &catalog::Relation, query| {
-                store.insert(Key::statement(&metadata.usage, sql), ReadDependency::new(table, qualified), query);
-            };
-            if let Some((table, cost)) = eligibility::template(access, &plan, &decision) {
-                let plan = Arc::new(plan);
-                let template = PlanTemplate { executable: plan.clone(), cost };
-                insert(&table, PreparedQuery::Planned { analyzed: saved, template });
-                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
-            }
-            // Custom executions never replace an existing generic template.
-            if let Some(query) = saved.filter(|_| fresh) {
-                if let Some(table) = eligibility::dependency(access) {
-                    insert(&table, PreparedQuery::Analyzed(query));
+        let cost = decision.template_cost().filter(|_| eligibility::compatible(&plan, metadata));
+        // Custom executions never replace an existing generic template.
+        if let Some(store) = plans.filter(|_| candidate != Candidate::None && (fresh || cost.is_some())) {
+            let key = || Key::statement(&metadata.usage, sql);
+            match eligibility::admission(access, &plan, saved.as_deref(), qualified, cost) {
+                Some((dependency, Some(cost))) => {
+                    let plan = Arc::new(plan);
+                    let template = PlanTemplate { executable: plan.clone(), cost };
+                    store.insert(key(), dependency, PreparedQuery::Planned { analyzed: saved, template });
+                    return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
                 }
+                Some((dependency, None)) if fresh => {
+                    if let Some(query) = saved {
+                        store.insert(key(), dependency, PreparedQuery::Analyzed(query));
+                    }
+                }
+                _ => {}
             }
         }
         let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();

@@ -14,14 +14,15 @@
 
 //! Admission is intentionally narrower than the set of executable reads.
 //! Check both the source dependencies and the resulting physical plan.
-use crate::{rows::Access, select::ReadPlan, PreparedMetadata, QuerySource};
+use crate::{rows::Access, select::{CachedRead, ReadDependency, ReadPlan}, PreparedMetadata, QuerySource};
+use ::plan_cache::TemplateCost;
 use parser::{BinaryOperator, NodeKind};
 use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use sql_types::Oid;
-use ::plan_cache::{PlanDecision, TemplateCost};
 
 const MAX_STATEMENT_BYTES: usize = 4096;
 const MAX_COLUMNS: usize = 32;
+const MAX_BLOCK_PLAN_BYTES: usize = 256 * 1024;
 
 // The AST rules exclude extra dependencies. The physical scan below
 // decides whether the resulting plan can outlive this execution.
@@ -53,15 +54,48 @@ fn comparison(expr: parser::AstExpr<'_>) -> bool {
     pair(a, b) || pair(b, a)
 }
 
-pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Candidate {
+    None,
+    Direct,
+    Block,
+}
+
+pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> Candidate {
     // Bound retained projection metadata even for SELECT * on very wide tables.
-    if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS || metadata.parameters.len() > 2
+    if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS || metadata.parameters.len() > 8
         || !metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
             matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)))
     {
-        return false;
+        return Candidate::None;
     }
-    let Some(query) = direct_read(source) else { return false };
+    if let Some(query) = direct_read(source) {
+        if direct_predicate(query, metadata) { return Candidate::Direct; }
+        if !query.filter().is_some_and(|f| f.as_node().contains_subquery()) { return Candidate::None; }
+    }
+    let Some(query) = source.node.as_query() else { return Candidate::None };
+    if query.has_write_target() || query.set_query().is_some() || !query.hints().is_empty()
+        || source.node.contains_query_lock() || query.with_clause().is_recursive()
+        || source.node.requires_cte_materialization()
+    {
+        return Candidate::None;
+    }
+    // The bound snapshot checks every nested block before anything is stored.
+    if query.sources().is_empty() && !query.projections().any(|p| p.expression().as_node().contains_subquery()) {
+        return Candidate::None;
+    }
+    let complex = query.sources().len() > 1 || query.sources().iter().any(|n| n.as_joined_table().is_some()
+        || n.contains_subquery()) || query.grouping().is_some() || query.having().is_some()
+        || query.order().len() > 0 || query.contains_with_clause()
+        || query.projections().any(|p| {
+            let e = p.expression().as_node();
+            e.column_path().is_none() && e.wildcard_path().is_none()
+        })
+        || query.filter().is_some_and(|f| f.as_node().contains_subquery());
+    if complex { Candidate::Block } else { Candidate::None }
+}
+
+fn direct_predicate(query: parser::query::Query<'_>, metadata: &PreparedMetadata) -> bool {
     let Some(filter) = query.filter() else { return metadata.parameters.is_empty() };
     if let Some((BinaryOperator::LogicalAnd, left, right)) = filter.binary() {
         return comparison(left) && comparison(right);
@@ -91,13 +125,24 @@ pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog:
     (!id.is_virtual() && id.version == table.version()).then_some(table)
 }
 
-/// A generic decision alone is insufficient. The scan must be reusable
-/// on a new snapshot and have a cost suitable for a later auto decision.
-pub(super) fn template(
-    access: &Access<'_>, plan: &ReadPlan, decision: &PlanDecision,
-) -> Option<(catalog::Relation, TemplateCost)> {
-    let cost = decision.template_cost()?;
-    Some((cacheable(access, plan)?, cost))
+pub(super) fn compatible(plan: &ReadPlan, metadata: &PreparedMetadata) -> bool {
+    metadata.parameters.iter().enumerate().all(|(i, ty)| plan.parameter_type(i) == ty.as_ref())
+}
+
+// A rejected template may still leave a reusable analyzed query.
+pub(super) fn admission(
+    access: &Access<'_>, plan: &ReadPlan, saved: Option<&CachedRead>, qualified: bool, cost: Option<TemplateCost>,
+) -> Option<(ReadDependency, Option<TemplateCost>)> {
+    if let Some(query) = saved.filter(|q| q.block()) {
+        let cost = cost.filter(|_| plan.reusable_block()
+            && plan.planning_memory().allocated_bytes <= MAX_BLOCK_PLAN_BYTES);
+        return Some((query.dependencies(access)?, cost));
+    }
+    if let Some(table) = cost.and_then(|_| cacheable(access, plan)) {
+        return Some((ReadDependency::new(&table, qualified), cost));
+    }
+    saved?;
+    Some((ReadDependency::new(&dependency(access)?, qualified), None))
 }
 
 // All seek bounds must still reference runtime parameters. In particular,
