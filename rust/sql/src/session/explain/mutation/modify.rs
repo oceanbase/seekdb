@@ -144,10 +144,11 @@ impl Modification {
         pair: &PairJoin,
         memory: PlanningMemory,
         output: &[String],
-        verbose: bool,
+        options: PgExplainOptions,
         display: &[values::ScalarValue],
         reads: Option<BufferReads>,
     ) -> Result<Self> {
+        let verbose = options.verbose;
         let table = &pair.target.table;
         let alias = std::str::from_utf8(&pair.target.alias)?;
         let schema = |table: &Relation| {
@@ -202,7 +203,7 @@ impl Modification {
             assignments: Vec::new(),
             returning: None,
             sources: vec![super::super::Plan::merge_candidates(
-                access, pair, verbose, display,
+                access, pair, options, display,
             )?],
             tuples: merge,
             probes: super::super::Plan::merge_probes(pair, verbose),
@@ -218,9 +219,8 @@ impl Modification {
     ) -> Result<Self> {
         if let Some(pair) = &plan.pair {
             let memory = Self::merge_memory(pair, Some(plan), options.memory);
-            return Self::merge(access, pair, memory, plan.output(), options.verbose, values, None);
+            return Self::merge(access, pair, memory, plan.output(), options, values, None);
         }
-        let verbose = options.verbose;
         let mut action = Self::describe(access, plan, options, values)?;
         if let Some(filters) = plan
             .target
@@ -230,7 +230,7 @@ impl Modification {
         {
             action
                 .probes
-                .extend(filters.describe(access, verbose, false)?);
+                .extend(filters.describe(access, options, false)?);
         }
         Ok(action)
     }
@@ -391,7 +391,7 @@ impl Modification {
                         .ok_or_else(sql_error::unsupported)?;
                     if input.metrics.is_none() {
                         sources.push(super::super::Plan::view_cursor(
-                            access, plan, terms, verbose, values,
+                            access, plan, terms, options, values,
                         )?);
                     }
                 }
@@ -591,7 +591,7 @@ impl Modification {
                 assignments.push(term);
             }
         }
-        let probes = Self::conflict_probes(access, plan, verbose, values, false)?;
+        let probes = Self::conflict_probes(access, plan, options, values, false)?;
         Ok(Self {
             memory,
             operation,
@@ -628,7 +628,7 @@ impl Modification {
     fn conflict_probes(
         access: &Access<'_>,
         plan: &WritePlan,
-        verbose: bool,
+        options: PgExplainOptions,
         values: &[values::ScalarValue],
         measured: bool,
     ) -> Result<Vec<(super::super::physical::SubplanName, super::super::Plan)>> {
@@ -658,13 +658,13 @@ impl Modification {
         };
         let mut inputs = Vec::new();
         if let Some(probe) = exists {
-            let input = Plan::conflict_guard(access, probe, verbose, params)?;
+            let input = Plan::conflict_guard(access, probe, options, params)?;
             inputs.push((SubplanName::conflict_guard(), input));
         }
         for (checking, projection) in [(true, guard), (false, assignment)] {
             if let Some(projection) = projection {
                 let input =
-                    Plan::conflict_projection(access, projection, verbose, &table, alias, params)?;
+                    Plan::conflict_projection(access, projection, options, &table, alias, params)?;
                 inputs.push((SubplanName::conflict_projection(checking), input));
             }
         }
@@ -675,7 +675,7 @@ impl Modification {
         mut self,
         access: &Access<'_>,
         plan: &WritePlan,
-        verbose: bool,
+        options: PgExplainOptions,
         display: &[values::ScalarValue],
         returned: usize,
         reads: Option<BufferReads>,
@@ -721,21 +721,21 @@ impl Modification {
                 plan,
                 view,
                 join,
-                verbose,
+                options.verbose,
             )?);
         } else if terms.view_input.is_some() {
             self.sources.push(super::super::Plan::view_cursor(
-                access, plan, terms, verbose, display,
+                access, plan, terms, options, display,
             )?);
         } else if let Some(scan) = self.sources.first_mut() {
             scan.measure_images(plan)?;
         }
         self.probes
-            .extend(Self::conflict_probes(access, plan, verbose, display, true)?);
+            .extend(Self::conflict_probes(access, plan, options, display, true)?);
         self.returning = plan.measured_returning()?;
         let stats = terms.insert.get();
         if let Some(filters) = &terms.view_filters {
-            self.probes.extend(filters.describe(access, verbose, true)?);
+            self.probes.extend(filters.describe(access, options, true)?);
         }
         self.measured = Some(Outcome {
             elapsed: None,

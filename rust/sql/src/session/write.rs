@@ -1705,7 +1705,7 @@ impl Session {
                         &pair,
                         super::explain::mutation::Modification::merge_memory(&pair, None, options.memory),
                         &[],
-                        options.verbose,
+                        options,
                         display,
                         reads,
                     )?
@@ -1725,7 +1725,9 @@ impl Session {
             let (action, read, origins) = super::explain::mutation::Modification::read_merge(
                 access, bound, options.verbose,
             )?;
-            let mut source = origins.bound(access, &read, options.verbose, display).ok_or_else(sql_error::unsupported)?;
+            let mut source = origins
+                .bound(access, &read, options, display)
+                .ok_or_else(sql_error::unsupported)?;
             source.track_memory(&read, options.memory);
             if let Some(named) = named { named.selected(&[])?; }
             let metrics = super::explain::metrics(options);
@@ -1836,10 +1838,18 @@ impl Session {
         });
         let action = if let Some(action) = action {
             let returned = result.returned.as_ref().map_or(0, |(_, rows)| rows.len());
-            action.measured(access, plan, options.verbose, display, returned, reads)?
+            action.measured(access, plan, options, display, returned, reads)?
         } else {
             let pair = plan.pair.as_deref().ok_or_else(sql_error::invalid_row)?;
-            Modification::merge(access, pair, merge_memory.unwrap_or_default(), plan.output(), options.verbose, display, reads)?
+            Modification::merge(
+                access,
+                pair,
+                merge_memory.unwrap_or_default(),
+                plan.output(),
+                options,
+                display,
+                reads,
+            )?
         };
         Ok((result, action.completed(elapsed)))
     }

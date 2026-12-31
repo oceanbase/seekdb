@@ -116,11 +116,9 @@ impl QueryPlan for Plan<'_> {
         let description = origins
             .as_ref()
             .map(|origins| {
-                let mut description = origins.bound(access, input, display.verbose, parameters)
+                let mut description = origins
+                    .bound(access, input, display, parameters)
                     .ok_or_else(sql_error::unsupported)?;
-                if display.costs {
-                    description.estimate(access, input);
-                }
                 description.track_memory(input, display.memory);
                 Ok::<_, error::Error>(description)
             })

@@ -43,6 +43,7 @@ pub(in crate::session) fn observed_write(
     // Serialization belongs to the final receiver.
     query.settings.explain_write = Some(PgExplainOptions {
         verbose: options.verbose,
+        costs: options.costs,
         memory: options.memory,
         analyze: run.is_some(),
         ..Default::default()

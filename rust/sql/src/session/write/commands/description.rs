@@ -110,7 +110,7 @@ impl<'a> Observation<'a> {
             scope.bindings.replace(command.bindings);
             let describe = |input: &ReadPlan, origins: &Origins| -> error::Result<Plan> {
                 let mut description = origins
-                    .bound(&scope, input, self.options.verbose, self.display)
+                    .bound(&scope, input, self.options, self.display)
                     .ok_or_else(sql_error::unsupported)?;
                 description.track_memory(input, self.options.memory);
                 if let Some(metrics) = &self.metrics {
@@ -139,7 +139,7 @@ impl<'a> Observation<'a> {
                         pair,
                         memory,
                         plan.output(),
-                        self.options.verbose,
+                        self.options,
                         self.display,
                         None,
                     )?.completed(elapsed))
@@ -150,7 +150,7 @@ impl<'a> Observation<'a> {
                         action.measured(
                             &scope,
                             &plan,
-                            self.options.verbose,
+                            self.options,
                             self.display,
                             returned,
                             None,
@@ -181,6 +181,7 @@ pub(in crate::session) fn describe(
 ) -> error::Result<Plan> {
     let options = PgExplainOptions {
         verbose: display.verbose,
+        costs: display.costs,
         memory: display.memory,
         ..Default::default()
     };

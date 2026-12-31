@@ -654,8 +654,14 @@ impl Plan {
             }
             plan["Node Type"] = Value::from(step.label());
             if let Some(estimate) = step.estimate.filter(|_| options.costs) {
-                plan["Startup Cost"] = json!(estimate.startup);
-                plan["Total Cost"] = json!(estimate.total);
+                for (key, cost) in [
+                    ("Startup Cost", estimate.startup),
+                    ("Total Cost", estimate.total),
+                ] {
+                    if let Some(value) = serde_json::Number::from_f64(cost) {
+                        plan[key] = Value::Number(value);
+                    }
+                }
                 plan["Plan Rows"] = json!(estimate.rows);
                 plan["Plan Width"] = json!(estimate.width);
             }

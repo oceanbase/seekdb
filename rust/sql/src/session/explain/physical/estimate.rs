@@ -336,8 +336,17 @@ impl Step {
     }
 }
 
+fn round_cost(cost: f64) -> f64 {
+    // Large finite floats are already integral. Scaling them can overflow.
+    if cost.fract() == 0.0 {
+        cost
+    } else {
+        (cost * 100.0).round() / 100.0
+    }
+}
+
 impl Description<'_> {
-    pub(in crate::session) fn estimate(&mut self, access: &Access<'_>, plan: &ReadPlan) {
+    pub(super) fn estimate(&mut self, access: &Access<'_>, plan: &ReadPlan) {
         let count = self.steps.len();
         for (index, evidence) in self.evidence.iter().enumerate() {
             let (prior, rest) = self.steps.split_at_mut(index);
@@ -359,8 +368,8 @@ impl Description<'_> {
             .iter_mut()
             .filter_map(|step| step.estimate.as_mut())
         {
-            estimate.startup = (estimate.startup * 100.0).round() / 100.0;
-            estimate.total = (estimate.total * 100.0).round() / 100.0;
+            estimate.startup = round_cost(estimate.startup);
+            estimate.total = round_cost(estimate.total);
         }
     }
 }

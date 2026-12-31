@@ -528,7 +528,7 @@ impl<'a> NestedSql<'a> {
                 (origins, metrics, observe)
             {
                 let mut description = origins
-                    .bound(access, &plan, options.verbose, params.1)
+                    .bound(access, &plan, options, params.1)
                     .ok_or_else(sql_error::unsupported)?;
                 description.track_memory(&plan, options.memory);
                 description.attach(&metrics);

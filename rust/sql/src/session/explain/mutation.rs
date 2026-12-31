@@ -198,16 +198,17 @@ fn conflict(
 }
 
 fn merge_read(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>, options: parser::query::PgExplainOptions, display: &[values::ScalarValue]) -> Result<Option<Modification>> {
-    let verbose = options.verbose;
     let Some(node) = query.node.merge_read() else { return Ok(None) };
     let bound = crate::select::analyze_select(access.resolver()?, b"", crate::QuerySource { node, ..query },
         crate::select::SelectPurpose::Execute(types), || Ok(access))?;
     if let Some(pair) = PairJoin::read_only(access, &bound.query) {
         let memory = Modification::merge_memory(&pair, None, options.memory);
-        return Modification::merge(access, &pair, memory, &[], verbose, display, None).map(Some);
+        return Modification::merge(access, &pair, memory, &[], options, display, None).map(Some);
     }
-    let (action, read, origins) = Modification::read_merge(access, bound, verbose)?;
-    let mut source = origins.bound(access, &read, verbose, display).ok_or_else(sql_error::unsupported)?;
+    let (action, read, origins) = Modification::read_merge(access, bound, options.verbose)?;
+    let mut source = origins
+        .bound(access, &read, options, display)
+        .ok_or_else(sql_error::unsupported)?;
     source.track_memory(&read, options.memory);
     Ok(Some(action.read_result(source.finish(), None)))
 }
