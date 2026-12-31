@@ -28,6 +28,7 @@ pub enum JsonResult {
 
 fn recoverable(e: &Error) -> bool {
     soft(e)
+        || matches!(e,Error::Function(d) if d.state.code().starts_with("23"))
         || matches!(
             e,
             Error::InvalidText
@@ -64,22 +65,37 @@ pub fn json_items(
     run(&args, context, Mode::Documents(push), true).map(|_| ())
 }
 
-fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
-    let raw = match (ty.base_type().oid(), raw.as_str()) {
-        (Oid::INT2 | Oid::INT4 | Oid::INT8, "true") => "1".into(),
-        (Oid::INT2 | Oid::INT4 | Oid::INT8, "false") => "0".into(),
-        _ => raw,
-    };
-    let base = ty.base_type();
-    let value = input_value(Some(&ctx), raw, base)?;
+fn null(ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
     if ty.is_domain() {
-        ctx.services.call_typed(
-            sql_types::postgres::routines::SessionFunction::DomainInput(ty.oid(), None),
-            &[value],
-            ty,
-        )
+        ctx.services.json_input(None, ty)
     } else {
-        Ok(value)
+        Ok(ScalarValue::NULL)
+    }
+}
+
+fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
+    if ty.oid() == Oid::BOOL {
+        return Ok(ScalarValue::boolean(value));
+    }
+    let raw = if matches!(ty.base_type().oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
+        u8::from(value).to_string()
+    } else {
+        value.to_string()
+    };
+    typed(raw, ty, ctx)
+}
+
+fn typed(raw: String, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<ScalarValue> {
+    let base = ty.base_type();
+    if ty.is_domain()
+        || base.is_named_enum()
+        || base.is_composite()
+        || base.record_element().is_some()
+        || base.oid().is_true_array()
+    {
+        ctx.services.json_input(Some(&raw), ty)
+    } else {
+        input_value(Some(&ctx), raw, base)
     }
 }
 
@@ -93,7 +109,7 @@ fn sequence(
         return Err(Error::InvalidProgram);
     };
     if args.iter().any(ScalarValue::is_null) {
-        return Ok(Some(ScalarValue::NULL));
+        return null(ty, ctx).map(Some);
     }
     if opt.op == Operation::Exists {
         let found = run(
@@ -107,21 +123,7 @@ fn sequence(
             Mode::Exists,
             true,
         )?;
-        return if ty.oid() == Oid::BOOL {
-            Ok(Some(found))
-        } else {
-            typed(
-                if found.as_i64()? == Some(1) {
-                    "true"
-                } else {
-                    "false"
-                }
-                .into(),
-                ty,
-                ctx,
-            )
-            .map(Some)
-        };
+        return boolean(found.as_i64()? == Some(1), ty, ctx).map(Some);
     }
     let mut raw = String::new();
     let mut count = 0;
@@ -135,7 +137,17 @@ fn sequence(
         }
         Ok(())
     };
-    run(&[doc.clone(),path.clone(),vars.clone(),ScalarValue::boolean(false)],ctx,Mode::Rows(&mut append),true)?;
+    run(
+        &[
+            doc.clone(),
+            path.clone(),
+            vars.clone(),
+            ScalarValue::boolean(false),
+        ],
+        ctx,
+        Mode::Rows(&mut append),
+        true,
+    )?;
     if count == 0 {
         return Ok(None);
     }
@@ -148,7 +160,7 @@ fn sequence(
             ));
         }
         if raw == "null" {
-            return Ok(Some(ScalarValue::NULL));
+            return null(ty, ctx).map(Some);
         }
     } else if opt.wrapper == Wrapper::Unconditional
         || opt.wrapper == Wrapper::Conditional && (count > 1 || scalar)
@@ -191,13 +203,13 @@ pub fn sql_json(
                 )
             }))
         }
-        Behavior::True => typed("true".into(), ty, ctx)?,
+        Behavior::True => boolean(true, ty, ctx)?,
         Behavior::False | Behavior::Implicit if opt.op == Operation::Exists => {
-            typed("false".into(), ty, ctx)?
+            boolean(false, ty, ctx)?
         }
         Behavior::EmptyArray => typed("[]".into(), ty, ctx)?,
         Behavior::EmptyObject => typed("{}".into(), ty, ctx)?,
-        _ => ScalarValue::NULL,
+        _ => null(ty, ctx)?,
     };
     Ok(JsonResult::Value(value))
 }

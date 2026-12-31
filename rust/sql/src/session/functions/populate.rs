@@ -290,6 +290,22 @@ impl Calls<'_> {
         Ok(row)
     }
 
+    pub(super) fn json_conversion(&self, raw: Option<&str>, ty: &SqlType) -> error::Result<ScalarValue> {
+        let base = ty.base_type();
+        let value = match raw {
+            None => ScalarValue::NULL,
+            Some(s) if s.starts_with('{') && base.is_composite()
+                || s.starts_with('[') && (base.oid().is_true_array() || base.record_element().is_some()) =>
+                self.populate_field(base, "", &ScalarValue::NULL, s)?,
+            Some(s) => self.read_input(&text(s), base)?,
+        };
+        if ty.is_domain() {
+            self.invoke(SessionFunction::DomainInput(ty.oid(), None), &[value])
+        } else {
+            Ok(value)
+        }
+    }
+
     fn populate_field(
         &self,
         ty: &SqlType,

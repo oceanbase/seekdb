@@ -43,6 +43,20 @@ fn result<'a>(
         JsonResult::Default(index) => {
             let expr = defaults.get(index).ok_or(Error::InvalidProgram)?;
             let value = eval(expr)?;
+            if ty.is_domain() || ty.is_named_enum() || ty.is_composite() {
+                let raw = if value.is_null() {
+                    None
+                } else {
+                    Some(crate::type_output(
+                        &value,
+                        expr.result_type()
+                            .base_type()
+                            .builtin()
+                            .unwrap_or(Oid::TEXT),
+                    )?)
+                };
+                return Ok(ctx.functions.services.json_input(raw.as_deref(), ty)?);
+            }
             if expr.result_type() == ty || value.is_null() {
                 return Ok(value);
             }
@@ -73,7 +87,7 @@ pub(super) fn scalar<'a>(
         return Err(Error::InvalidProgram);
     };
     let document = eval(doc)?;
-    if document.is_null() {
+    if document.is_null() && !ty.is_domain() {
         return Ok(document);
     }
     result(
@@ -312,6 +326,9 @@ fn construct<'a>(
         }
         text.to_owned()
     };
+    if ty.is_domain() {
+        return Ok(ctx.functions.services.json_input(Some(&raw), ty)?);
+    }
     if ty.oid() == Oid::BYTEA {
         return Ok(ScalarValue::binary(raw.into_bytes().into()));
     }

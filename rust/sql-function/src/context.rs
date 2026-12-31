@@ -35,6 +35,11 @@ pub struct SetContext<'a> {
 }
 
 pub trait ExecutionServices {
+    /// Catalog-aware JSON coercion must report a recoverable diagnostic so
+    /// that SQL/JSON can evaluate ON ERROR before failing the statement.
+    fn json_input(&self, _raw: Option<&str>, _ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     fn warning(&self, _state: sql_error::SqlState, _message: String) {}
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.

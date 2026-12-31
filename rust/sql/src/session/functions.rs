@@ -1617,6 +1617,13 @@ impl ExecutionServices for Calls<'_> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
     }
 
+    fn json_input(&self, raw: Option<&str>, ty: &sql_types::SqlType) -> Result<ScalarValue, FunctionError> {
+        self.json_conversion(raw, ty).map_err(|error| match crate::into_diagnostic(error) {
+            Ok(report) => FunctionError::Function(Box::new(report)),
+            Err(error) => self.service_failure(error.into()),
+        })
+    }
+
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {

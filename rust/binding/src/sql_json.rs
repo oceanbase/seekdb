@@ -115,6 +115,13 @@ pub(crate) fn bind(
     let ty = target
         .map(|target| crate::declaration::input::record_column(catalog, target))
         .transpose()?;
+    if ty.as_ref().is_some_and(|t| t.oid().pseudo()) {
+        return Err(Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "returning pseudo-types is not supported in SQL/JSON functions",
+        )
+        .into());
+    }
     let result = match opt.op {
         Operation::Ordinality => Oid::INT8.sql_type(),
         Operation::Nested => {
