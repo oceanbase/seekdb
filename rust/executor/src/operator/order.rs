@@ -429,6 +429,7 @@ impl Consumer {
                 }
                 Kind::Projection { .. }
                 | Kind::BindOuter { .. }
+                | Kind::Distinct { .. }
                 | Kind::Limit { .. }
                 | Kind::Page { .. } => Effect::None,
                 Kind::Sort { .. } if self == Self::Join => Effect::None,
@@ -437,7 +438,6 @@ impl Consumer {
                 | Kind::Gather { .. }
                 | Kind::Sample { .. }
                 | Kind::SetOp { .. }
-                | Kind::Distinct { .. }
                 | Kind::ScalarSubquery { .. }
                 | Kind::MergeAppend { .. }
                 | Kind::Scan { .. }

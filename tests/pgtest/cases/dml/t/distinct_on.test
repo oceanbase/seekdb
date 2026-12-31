@@ -13,3 +13,12 @@ UPDATE do_targets t SET label = s.label FROM (SELECT DISTINCT ON (grp) grp,label
 SELECT * FROM do_targets ORDER BY id;
 DROP TABLE do_targets;
 DROP TABLE do_rows;
+
+-- Streaming Unique must pass through the order of visible side effects.
+CREATE SEQUENCE distinct_calls;
+SELECT i,n,nextval('distinct_calls') AS m FROM (
+  SELECT DISTINCT ON (i) i,n FROM (
+    SELECT i,nextval('distinct_calls') AS n FROM generate_series(1,3) g(i) ORDER BY i
+  ) a ORDER BY i
+) b;
+DROP SEQUENCE distinct_calls;
