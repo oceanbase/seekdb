@@ -47,7 +47,7 @@ inside_transaction
 debug_parallel_query
 on
 QUERY PLAN
-[{"Plan":{"Node Type":"Result","Plan Rows":1,"Plan Width":4,"Startup Cost":0.0,"Total Cost":0.01}}]
+[{"Plan":{"Node Type":"Result","Startup Cost":0.0,"Total Cost":0.01,"Plan Rows":1,"Plan Width":4}}]
 after_rollback
 15
 QUERY PLAN
