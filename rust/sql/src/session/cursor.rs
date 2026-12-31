@@ -528,6 +528,7 @@ impl Session {
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<(u64, bool)> {
+        self.reset_wait_limits();
         let limit = if max_rows <= 0 { i64::MAX } else { i64::from(max_rows) };
         let motion = parser::CursorMotion::Traverse(limit);
         let fetched = if !name.is_empty() && self.portals.contains(name) {

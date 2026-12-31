@@ -578,6 +578,8 @@ impl Session {
             let table = copy.table.stored()?;
             let progress = CopyActivity::start(&self.backend_activity, table.oid().0, false, copy.path.is_some(), 0);
             let access = self.read_access()?;
+            let probe = self.cancellation_probe();
+            let control = self.read_control(&probe, &self.instance.active_workers);
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
@@ -594,6 +596,7 @@ impl Session {
                 let read = self.instance.engine().read(leaf.leaf()?.base.tablet, &access.snapshot, None)?;
                 let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
                 while let Some(row) = rows.advance()? {
+                    control.check()?;
                     let row = leaf.parent_row(table.codec().layout(), row)?;
                     if !table.policy_allows(row.values(), false)? { continue; }
                     if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
@@ -620,6 +623,7 @@ impl Session {
                     count += 1;
                 }
             }
+            control.check()?;
             writer.finish()?;
             Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
         })();

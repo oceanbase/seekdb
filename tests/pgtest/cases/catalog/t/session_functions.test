@@ -47,6 +47,10 @@ if ($reader == $peer) {
 --eval SELECT pg_catalog.pg_isolation_test_session_is_blocked($reader,'{$peer}') AS blocked
 --disconnect peer
 --switch default
+--error 22003
+SELECT pg_terminate_backend(-1, -1);
+SELECT pg_terminate_backend(NULL::int), pg_terminate_backend(-1, NULL::bigint);
+SELECT pg_terminate_backend(-1) AS missing_backend;
 --kill
 --start
 SELECT oid FROM pg_proc WHERE proname='pg_backend_pid';

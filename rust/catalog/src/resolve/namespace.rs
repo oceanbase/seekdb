@@ -26,12 +26,17 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
+    role: Option<Oid>,
     temporary: Option<&'a TemporaryNamespace>,
 }
 
 impl<'a> SearchPath<'a> {
     pub fn new(configured: &'a [String], user: &'a str) -> Self {
-        Self { configured, user, temporary: None }
+        Self { configured, user, role: None, temporary: None }
+    }
+
+    pub fn with_role(self, role: Oid) -> Self {
+        Self { role: Some(role), ..self }
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
@@ -378,7 +383,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn current_role(self) -> Result<Oid> {
-        self.reader.role_id(self.path.user)
+        // A live session keeps its identity when its role is renamed.
+        self.path.role.map_or_else(|| self.reader.role_id(self.path.user), Ok)
     }
 
     /// Follow the same visibility rule as input lookup. A shadowed name

@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use async_trait::async_trait;
 use pgwire::api::portal::Format;
 use pgwire::api::results::FieldInfo;
 use pgwire::api::stmt::QueryParser;
-use pgwire::api::{ClientInfo, Type};
+use pgwire::api::{ClientInfo, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, Type};
 use pgwire::error::PgWireResult;
+use pgwire::messages::startup::SecretKey;
 use sql::{PreparedStatement, Session};
 use sql_error::SqlState;
 use sql_types::Oid;
@@ -30,15 +31,44 @@ pub(super) type Prepared = Arc<PreparedStatement>;
 
 /// Login, Parse, Describe and execution share one SQL session. pgwire can
 /// request a parser without retaining COPY state or a cancellation guard.
-pub(super) struct ProtocolSession(Mutex<Session>);
+pub(super) struct ProtocolSession {
+    // Fields drop in order: release SQL resources, return the listener slot,
+    // then remove the PID and wake callers waiting for termination.
+    inner: Mutex<Session>,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    registration: OnceLock<sql::BackendRegistration>,
+    backend_ids: Arc<RandomPidSecretKeyGenerator>,
+    terminate: tokio::sync::watch::Sender<bool>,
+}
 
 impl ProtocolSession {
-    pub(super) fn new(session: Session) -> Self {
-        Self(Mutex::new(session))
+    pub(super) fn new(
+        session: Session,
+        backend_ids: Arc<RandomPidSecretKeyGenerator>,
+        terminate: tokio::sync::watch::Sender<bool>,
+        slot: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        Self { inner: Mutex::new(session), _slot: slot, registration: OnceLock::new(), backend_ids, terminate }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
-        self.0.lock().expect("SQL session lock poisoned")
+        self.inner.lock().expect("SQL session lock poisoned")
+    }
+}
+
+impl PidSecretKeyGenerator for ProtocolSession {
+    fn generate(&self, client: &dyn ClientInfo) -> (i32, SecretKey) {
+        // Both login paths allocate from the listener before BackendKeyData
+        // and ReadyForQuery. An idle client may never send a first query.
+        let mut session = self.lock();
+        loop {
+            let (pid, secret) = self.backend_ids.generate(client);
+            let terminate = self.terminate.clone();
+            if let Some(registration) = session.try_register_backend(pid, move || { terminate.send_replace(true); }) {
+                assert!(self.registration.set(registration).is_ok(), "backend already registered");
+                return (pid, secret);
+            }
+        }
     }
 }
 

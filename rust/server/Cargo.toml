@@ -27,7 +27,7 @@ pgwire = { version = "=0.42.2", default-features = false, features = ["server-ap
 postgres-types = "0.2"
 postgres-protocol = "0.6"
 socket2 = "0.6"
-tokio = { workspace = true, features = ["default", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["default", "macros", "net", "rt", "sync", "time"] }
 sql = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }

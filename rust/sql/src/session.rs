@@ -321,6 +321,7 @@ pub struct Session {
     large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
     implicit_deadline: Option<Instant>,
+    statement_deadline: Option<Instant>,
     extended: bool,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
@@ -357,6 +358,18 @@ struct TransactionOverrides {
 
 /// Opaque account snapshot bound to one authentication exchange.
 pub struct LoginRole(catalog::LoginRole);
+
+/// The frontend releases this registration after the session and its connection slot.
+pub struct BackendRegistration {
+    backends: Arc<system_view::Backends>,
+    pid: i32,
+}
+
+impl Drop for BackendRegistration {
+    fn drop(&mut self) {
+        self.backends.remove(self.pid);
+    }
+}
 
 impl LoginRole {
     pub fn has_password(&self) -> bool {
@@ -432,6 +445,7 @@ impl Session {
             large_objects: Default::default(),
             transaction_timestamp: 0,
             implicit_deadline: None,
+            statement_deadline: None,
             extended: false,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
@@ -479,21 +493,17 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
-        // Never publish the temporary session ID as a backend.
+    /// Publish an authenticated session only if its logical PID is still free.
+    pub fn try_register_backend(
+        &mut self, pid: i32, terminate: impl Fn() + Send + Sync + 'static,
+    ) -> Option<BackendRegistration> {
+        let connection = self.instance.connection.as_ref().expect("backend registration follows database admission");
+        let backends = &self.instance.backends;
+        let activity = backends.register(pid, connection, &self.settings, terminate)?;
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
-    }
-
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
-            );
-        }
+        self.backend_activity = Some(activity);
+        Some(BackendRegistration { backends: backends.clone(), pid })
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -563,7 +573,6 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
         }
         Ok(())
     }
@@ -771,11 +780,15 @@ impl Session {
     fn reset_wait_limits(&mut self) {
         self.trigger_conditions = Default::default();
         self.execution_roles.reset();
-        if self.active.is_some() {
-            let statement = self.timeout(Key::StatementTimeout);
-            let lock = self.timeout(Key::LockTimeout);
-            self.active.as_mut().unwrap().set_wait_limits(statement, lock);
-        }
+        // Nested execution and backend waits share the command's original budget.
+        let statement = self.timeout(Key::StatementTimeout);
+        let lock = self.timeout(Key::LockTimeout);
+        self.statement_deadline = if let Some(tx) = &mut self.active {
+            tx.set_wait_limits(statement, lock);
+            tx.statement_deadline()
+        } else {
+            statement.and_then(|limit| Instant::now().checked_add(limit))
+        };
     }
 
     /// PostgreSQL parses an entire simple query before executing any of it.
@@ -2151,12 +2164,7 @@ impl Drop for Session {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
-        if let Some(tx) = self.active.take() {
-            let _ = self.instance.engine().abort(&tx);
-        }
+        let _ = self.transaction(TransactionCommand::Rollback);
         if let Some(namespace) = self.temporary.get() {
             // On shutdown or a failed commit, startup reclaims the namespace.
             if let Err(error) = self.instance.catalog().and_then(|db| self.instance.discard_temporary(db, namespace)) {
