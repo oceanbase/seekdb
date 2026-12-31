@@ -27,9 +27,49 @@ fn complexity() -> Diagnostic {
     invalid("regular expression is too complex")
 }
 
+// fancy-regex reports no aggregate heap size. Limit each delegated
+// automaton and the backtracking program when preparing for reuse. A
+// pattern outside these limits still has its normal SQL execution path.
+const MAX_PATTERNS: usize = 8;
+const MAX_SOURCE_BYTES: usize = 32 * 1024;
+const MAX_INSTRUCTIONS: usize = 8192;
+const PROGRAM_BYTES: usize = 512 * 1024;
+const DFA_BYTES: usize = 128 * 1024;
+
+pub(crate) struct CachedPattern {
+    source: Box<str>,
+    insensitive: bool,
+    pattern: Pattern,
+}
+
+pub(super) fn matches(
+    context: &crate::FunctionContext<'_>, input: &str, source: &str, insensitive: bool,
+) -> Result<bool, FunctionError> {
+    let flags = if insensitive { "i" } else { "" };
+    let uncached = || Pattern::build(source, flags, false)
+        .map_err(FunctionError::Function)?.is_match(input).map_err(report);
+    let Some(state) = context.services.function_state() else { return uncached() };
+    {
+        let entries = state.patterns.borrow();
+        if let Some(entry) = entries.iter().find(|e| e.insensitive == insensitive && &*e.source == source) {
+            return entry.pattern.is_match(input).map_err(report);
+        }
+        if entries.len() >= MAX_PATTERNS || source.len() > MAX_SOURCE_BYTES {
+            return uncached();
+        }
+    }
+    let Ok(pattern) = Pattern::build(source, flags, true) else { return uncached() };
+    let matched = pattern.is_match(input).map_err(report)?;
+    let programs = 1 + pattern.alternatives.len() + usize::from(pattern.candidate.is_some());
+    let bytes = size_of::<CachedPattern>() + source.len() + programs * (PROGRAM_BYTES + DFA_BYTES);
+    if context.services.reserve_function_memory(bytes, context.control.memory_budget_bytes()) {
+        state.patterns.borrow_mut().push(CachedPattern { source: source.into(), insensitive, pattern });
+    }
+    Ok(matched)
+}
+
 #[derive(Clone)]
 pub(crate) struct Pattern {
-    pub(crate) source: String,
     expression: Regex,
     alternatives: Vec<Regex>,
     candidate: Option<regex::Regex>,
@@ -252,6 +292,10 @@ fn empty_candidates(pattern: &str) -> Option<String> {
 
 impl Pattern {
     pub(crate) fn compile(source: &str, flags: &str) -> Result<Self, Diagnostic> {
+        Self::build(source, flags, false).map_err(|err| *err)
+    }
+
+    fn build(source: &str, flags: &str, bounded: bool) -> Result<Self, Box<Diagnostic>> {
         let mut global = false;
         let mut literal = false;
         let mut insensitive = false;
@@ -274,7 +318,7 @@ impl Pattern {
                     return Err(Diagnostic::error(
                         SqlState::INVALID_PARAMETER_VALUE,
                         format!("invalid regular expression option: \"{flag}\""),
-                    ))
+                    ).into())
                 }
             }
         }
@@ -284,14 +328,20 @@ impl Pattern {
             translate(source)?
         };
         let build = |p: &str| {
-            RegexBuilder::new(p)
-                .case_insensitive(insensitive)
+            let mut builder = RegexBuilder::new(p);
+            if bounded {
+                builder.delegate_size_limit(PROGRAM_BYTES)
+                    .delegate_dfa_size_limit(DFA_BYTES)
+                    .delegate_dfa_skip_cache_capacity_check(false)
+                    .max_prog_size(MAX_INSTRUCTIONS);
+            }
+            builder.case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
                 .ignore_whitespace(expanded && !literal)
                 .backtrack_limit(1_000_000)
                 .build()
-                .map_err(|_| invalid("invalid regular expression"))
+                .map_err(|_| Box::new(invalid("invalid regular expression")))
         };
         let expression = build(&pattern)?;
         let alternatives = if expression.captures_len() == 1 && !expanded && !pattern.contains("(?")
@@ -303,17 +353,23 @@ impl Pattern {
         } else {
             Vec::new()
         };
-        let candidate = empty_candidates(&pattern).and_then(|p| {
-            regex::RegexBuilder::new(&p)
-                .case_insensitive(insensitive)
+        let candidate = if let Some(p) = empty_candidates(&pattern) {
+            let mut builder = regex::RegexBuilder::new(&p);
+            if bounded {
+                builder.size_limit(PROGRAM_BYTES).dfa_size_limit(DFA_BYTES);
+            }
+            let result = builder.case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
                 .ignore_whitespace(expanded && !literal)
-                .build()
-                .ok()
-        });
+                .build();
+            // An optional candidate that fits the usual limits can affect
+            // matching. Retry normally before treating it as unavailable.
+            if bounded { Some(result.map_err(|_| complexity())?) } else { result.ok() }
+        } else {
+            None
+        };
         Ok(Self {
-            source: source.into(),
             expression,
             global,
             alternatives,

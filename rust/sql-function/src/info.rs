@@ -15,7 +15,6 @@
 use crate::{FunctionCall, FunctionError};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
 use values::ScalarValue;
 
 /// A bound and catalog-validated call site. Argument types are the actual
@@ -42,7 +41,6 @@ pub struct FunctionInfo {
     pub(crate) entry: ScalarFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) stored_input: bool,
-    pub(crate) pattern: OnceLock<Arc<crate::builtins::regexp::Pattern>>,
 }
 
 impl std::fmt::Debug for FunctionInfo {

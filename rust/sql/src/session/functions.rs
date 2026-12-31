@@ -224,6 +224,8 @@ pub(super) struct Calls<'a> {
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
+    function_state: sql_function::FunctionState,
+    function_memory: OnceCell<Box<RefCell<executor::Reservation>>>,
     namespace: OnceCell<Option<String>>,
     labels: OnceCell<Arc<ProcedureLabels>>,
     service_error: RefCell<Option<error::Error>>,
@@ -276,6 +278,8 @@ impl<'a> Calls<'a> {
             counters: RefCell::default(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
+            function_state: sql_function::FunctionState::default(),
+            function_memory: OnceCell::new(),
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
             service_error: RefCell::new(None),
@@ -1653,6 +1657,18 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn function_state(&self) -> Option<&sql_function::FunctionState> {
+        Some(&self.function_state)
+    }
+
+    fn reserve_function_memory(&self, bytes: usize, limit: usize) -> bool {
+        let memory = self.function_memory.get_or_init(|| {
+            let control = ExecContext::default().with_memory_budget_bytes(limit);
+            Box::new(RefCell::new(self.session.memory.for_optional_cache(control).reserve()))
+        });
+        memory.borrow_mut().grow(bytes).is_ok()
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);

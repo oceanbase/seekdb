@@ -16,3 +16,25 @@ SELECT id FROM matches ORDER BY id;
 SELECT id FROM matches ORDER BY id;
 DROP VIEW matches;
 DROP TABLE patterns;
+
+--delimiter //
+CREATE FUNCTION pattern_pair(p text) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 'Abc' ~ p OR 'abc' ~ p;
+END;
+$$//
+--delimiter ;
+SELECT pattern_pair('^A') AS first, pattern_pair('^a') AS second, pattern_pair('^z') AS miss;
+--error 2201B
+SELECT pattern_pair('[');
+SELECT pattern_pair('^a') AS recovered, pattern_pair(NULL) IS NULL AS unknown;
+DISCARD PLANS;
+SELECT pattern_pair(repeat('x',8192)) AS large, pattern_pair('^A') AS changed;
+DROP FUNCTION pattern_pair(text);
+
+CREATE TABLE regex_inputs(id int, p text);
+INSERT INTO regex_inputs VALUES (1, '^a'), (2, '^A'), (3, '^z'), (4, NULL);
+SELECT id, 'Abc' ~ p AS exact, 'Abc' ~* p AS folded,
+       'Abc' !~ p AS negated, 'Abc' !~* p AS negated_folded
+FROM regex_inputs ORDER BY id;
+DROP TABLE regex_inputs;

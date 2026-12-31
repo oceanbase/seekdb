@@ -41,7 +41,6 @@ impl FunctionManager {
             entry: entry.function,
             implementation: entry.signature.implementation,
             stored_input: false,
-            pattern: Default::default(),
             description,
         })
     }
