@@ -60,8 +60,8 @@ impl Index {
                     ..
                 },
             ) => {
-                if set.len() == 0 {
-                    return Ok(!*any && set.excludes(None));
+                if set.is_empty() {
+                    return Ok(!*any);
                 }
                 let value = evaluate()?.value(expr)?;
                 let key = inner::numeric_key(value.view(expr.result_type())?)?;

@@ -21,6 +21,12 @@ pub(super) fn column_cache(memory: &MemoryBudget) -> VectorCache {
     VectorCache::with_account(column_batch::DEFAULT_IDLE_BYTES, std::sync::Arc::new(memory.clone()))
 }
 
+// A small selection can otherwise pin every input buffer until the
+// last scroll or inner-table probe. Contiguous Arrow slices also pin it.
+fn sparse_for_retention(chunk: &DataChunk) -> bool {
+    chunk.logical_len() * 4 < chunk.physical_len()
+}
+
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 

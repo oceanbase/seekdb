@@ -27,3 +27,7 @@ id	hits	total	label
 2	27	5292	v91
 3	27	5562	v86
 4	0	NULL	NULL
+id	matches	width
+1	1	524288
+2	1	524288
+3	1	524288

@@ -7,3 +7,12 @@ SELECT a.id, count(b.id) AS hits, sum(b.id) AS total, max(b.label) AS label
 FROM (VALUES(1),(2),(3),(4)) a(id)
 LEFT JOIN (SELECT i AS id, i%3+1 AS k, 'v'||i AS label FROM generate_series(1,401) i WHERE i%5=1 OFFSET 0) b
 ON a.id=b.k GROUP BY a.id ORDER BY a.id;
+
+-- The four aliases must retain just one payload across rescans.
+CREATE TABLE retained_inputs (id int PRIMARY KEY, v text);
+INSERT INTO retained_inputs SELECT i,repeat('x',131072) FROM generate_series(1,160) i;
+SELECT x.id, count(p.id) AS matches, max(length(p.a) + length(p.b)+length(p.c)+length(p.d)) AS width
+FROM (VALUES(1),(2),(3)) AS x(id)
+LEFT JOIN (SELECT id, v a, v b, v c, v d FROM retained_inputs WHERE id%5<>0 OFFSET 0) p ON x.id=p.id
+GROUP BY x.id ORDER BY x.id;
+DROP TABLE retained_inputs;

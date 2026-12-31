@@ -196,9 +196,11 @@ impl<
                 return Ok(false);
             }
             if !matches!(output.rows(), column_batch::RowSet::All) {
-                *output = output
-                    .compact(&self.plan.output, &self.cache)
-                    .map_err(Error::from)?;
+                *output = if !self.emitting && super::sparse_for_retention(output) {
+                    output.copy_to(&self.plan.output, &self.cache)
+                } else {
+                    output.compact(&self.plan.output, &self.cache)
+                }.map_err(Error::from)?;
             }
             Ok(true)
         })();

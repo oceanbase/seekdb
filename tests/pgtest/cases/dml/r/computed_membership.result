@@ -35,6 +35,15 @@ NULL	f	t	t
 unexpected
 calls
 1
+null_in
+null_not_in
+after_nulls
+3
+empty_in
+empty_not_in
+1
+still_three
+3
 unexpected
 calls
 1

@@ -425,8 +425,7 @@ fn materialize<R: StatementReader>(
             let mut chunk = DataChunk::default();
             if input(request, &mut chunk)? == PullResult::End { return Ok(()); }
             control.check()?;
-            if chunk.logical_len() * 4 < chunk.physical_len() {
-                // A few selected rows must not pin a wide batch for all probes.
+            if sparse_for_retention(&chunk) {
                 chunk = chunk.copy_to(&plan.output, inputs.cache).map_err(Error::from)?;
             }
             rows.push(chunk)?;
@@ -715,6 +714,12 @@ impl NumericKeys {
 
     pub(super) fn len(&self) -> usize {
         self.keys.len()
+    }
+
+    // The index counts stored keys for EXPLAIN. Even one NULL still
+    // requires evaluating a computed left operand of ANY/ALL.
+    pub(super) fn is_empty(&self) -> bool {
+        self.keys.is_empty() && !self.has_null
     }
 
     pub(super) fn contains(&self, value: i64) -> bool {
