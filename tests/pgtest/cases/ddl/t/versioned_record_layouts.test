@@ -648,3 +648,19 @@ END $$//
 SELECT * FROM vr_set_ddl();
 DROP FUNCTION vr_cached(), vr_poly_ddl(anyelement), vr_set_ddl();
 DROP SCHEMA vr_sc CASCADE;
+
+-- JSON expands arrays of rows, domains and enums by their declared type.
+CREATE TYPE vr_item AS (id int, title text);
+CREATE TYPE vr_box AS (tag text, item vr_item);
+CREATE DOMAIN vr_item_d AS vr_item;
+CREATE DOMAIN vr_count AS int CHECK (VALUE > 0);
+CREATE TYPE vr_state AS ENUM ('new', 'on hold');
+CREATE TYPE vr_entry AS (state vr_state, qty vr_count);
+CREATE TABLE vr_stock (items vr_item[], state vr_state, entry vr_entry);
+INSERT INTO vr_stock VALUES (ARRAY[ROW(2, 'Bay')::vr_item, NULL], 'on hold', ROW('new', 1)::vr_entry);
+SELECT row_to_json(s) AS stored, to_json(items) AS items FROM vr_stock s;
+SELECT to_json(ARRAY[ROW(2, 'Bay')::vr_item]::vr_item_d[]) AS domain_items, to_json(ARRAY[4]::vr_count[]) AS counts;
+DROP TABLE vr_stock;
+DROP TYPE vr_entry, vr_state;
+DROP DOMAIN vr_item_d, vr_count;
+DROP TYPE vr_box, vr_item;

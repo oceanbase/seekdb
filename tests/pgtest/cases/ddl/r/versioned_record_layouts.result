@@ -57,3 +57,7 @@ after_discard_plans
 (1,2)
 Warnings:
 NOTICE	00000	drop cascades to type vr_sc.pair
+stored	items
+{"items":[{"id":2,"title":"Bay"},null],"state":"on hold","entry":{"state":"new","qty":1}}	[{"id":2,"title":"Bay"},null]
+domain_items	counts
+[{"id":2,"title":"Bay"}]	[4]

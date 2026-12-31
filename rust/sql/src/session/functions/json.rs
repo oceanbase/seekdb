@@ -131,8 +131,8 @@ pub(in crate::session) fn json_value(
                     let labels = array.enum_array_text(text_arg(value)?).ok_or_else(sql_error::invalid_row)?;
                     return json_field(Some(access), clock, Oid::TEXT_ARRAY.sql_type(), &labels);
                 }
-                if let Some(storage) = array.domain_array_storage() {
-                    return json_field(Some(access), clock, storage.sql_type(), text_arg(value)?);
+                if array.record_element().is_some() {
+                    return json_field(Some(access), clock, array, text_arg(value)?);
                 }
             }
             if resolver.is_enum(ty)? {
@@ -185,7 +185,45 @@ pub(in crate::session) fn json_value(
     )
 }
 
+fn json_array(
+    access: Option<&super::Access<'_>>, clock: &crate::StatementClock, element: &SqlType, items: &Array,
+) -> error::Result<String> {
+    let fields = items
+        .elements
+        .iter()
+        .map(|v| match v {
+            None => Ok("null".to_owned()),
+            Some(value) => json_field(access, clock, element.clone(), value),
+        })
+        .collect::<error::Result<Vec<_>>>()?;
+    // Dims are stored separately from the row-major element list.
+    // Fold successive axes inward first, retaining nested arrays.
+    let mut level = fields;
+    for axis in items.dimensions.iter().rev() {
+        let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
+        if width == 0 { return Ok("[]".to_owned()); }
+        level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
+    }
+    Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
+}
+
+// Fields and elements are already rendered as text. The declared type alone
+// decides whether that text is a scalar, an array or another row.
 fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock, ty: SqlType, text: &str) -> error::Result<String> {
+    let ty = ty.base_type();
+    if ty.is_named_enum() || ty.range_subtype().is_some() {
+        return quote(text);
+    }
+    if let Some(element) = ty.enum_element() {
+        let items = Array::parse(text, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
+        return json_array(access, clock, element, &items);
+    }
+    if let Some(element) = ty.record_element() {
+        let storage = ty.domain_array_storage().unwrap_or(Oid::TEXT_ARRAY);
+        let items = Array::parse(text, storage).ok_or_else(sql_error::invalid_row)?;
+        let element = access.ok_or_else(sql_error::unsupported)?.resolver()?.resolve_type(element, -1, Oid::INVALID)?;
+        return json_array(access, clock, &element, &items);
+    }
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
@@ -211,30 +249,14 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
         Some(array) if array.array_element().is_some() => {
             let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
             let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
-            let fields = items
-                .elements
-                .iter()
-                .map(|v| match v {
-                    None => Ok("null".to_owned()),
-                    Some(value) => json_field(access, clock, element.sql_type(), value),
-                })
-                .collect::<error::Result<Vec<_>>>()?;
-            // Dims are stored separately from the row-major element list.
-            // Fold successive axes inward first, retaining nested arrays.
-            let mut level = fields;
-            for axis in items.dimensions.iter().rev() {
-                let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
-                if width == 0 { return Ok("[]".to_owned()); }
-                level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
-            }
-            Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
+            json_array(access, clock, &element.sql_type(), &items)
         }
         Some(_) => quote(text),
         None => {
             let columns = if let Some(fields) = ty.record_fields() {
                 fields.to_vec()
             } else {
-                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.base_type().oid())?
+                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.oid())?
             };
             let mut values = values::record::parse(text.as_bytes())
                 .map_err(|_| sql_error::invalid_row())?;
