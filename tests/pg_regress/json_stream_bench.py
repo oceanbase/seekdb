@@ -31,6 +31,7 @@ def main():
         "--workload", choices=("filters", "ranges", "members", "nested", "selectivity", "wide"), default="filters"
     )
     parser.add_argument("--items", type=int, help="default 256 for wide, 100000 otherwise")
+    parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
@@ -136,6 +137,10 @@ FROM generate_series(1,256) s(i);
             "table_filter_all": ("SELECT count(*) " + filtered, args.items - 3),
             "path_lateral_all": ("SELECT count(*) " + lateral, args.items - 3),
         }
+    if args.query is not None:
+        if args.query not in queries:
+            parser.error(f"choose a query from {', '.join(queries)} for {args.workload}")
+        queries = {args.query: queries[args.query]}
     setup += "SET LOCAL work_mem = '64kB';\n"
     block = "".join(query + ";\n" for query, _ in queries.values())
     script = setup + "\\timing on\n" + block * (args.samples + 1) + "\\timing off\nROLLBACK;\n"

@@ -455,7 +455,104 @@ samples do not identify which copies could be avoided. The empty
 padding control also shows a substantial cost for expanding 256 rows.
 Both input copying and nested path evaluation need further work.
 
+#### Sharing stored JSON fields
+
+On an unprojected resident scan, 36c9151e55 shares the visible immutable
+row with the decoder. Starting in 703cbd283a, a JSONB or JSONPath field
+can retain that row if it occupies more than half of it. A checked range
+limits reads to the field. A smaller field, a layout default or a field
+in a transient buffer receives its own allocation. This avoids pinning
+an unrelated wide column. The budget in c98d7d7f10 includes the retained
+row, its reference counts and the potential text cache. Projected images
+and merged updates still require materialization.
+
+Use the preceding five workloads and sample counts with PostgreSQL
+19.0, 4134986071 and c98d7d7f10 in that order and then in reverse. The
+4134986071 executable was built at 3bdb601b5a. The intervening commit
+only changed the benchmark and documentation. The [raw measurements](json-storage-samples.csv)
+include 3,072 client timings per experiment. Filter on the candidate
+revision and workload to separate the experiments. Values are pooled
+medians in milliseconds or nearest-rank P95 where indicated.
+
+| Query | PG 19.0 | 4134986071 | c98d7d7f10 |
+| --- | ---: | ---: | ---: |
+| Empty padding, array length | 0.153 | 0.465 | 0.447 |
+| Empty padding, nested sum | 0.345 | 1.836 | 1.790 |
+| Wide, array length | 0.988 | 1.266 | 0.436 |
+| Wide, nested first row | 1.571 | 1.411 | 0.633 |
+| Wide, nested sum | 1.638 | 2.650 | 1.848 |
+| Wide, nested sum P95 | 2.159 | 3.649 | 3.728 |
+| Isolated nested sum | 1.872 | 2.956 | 1.889 |
+| Isolated nested sum P95 | 5.323 | 3.775 | 3.760 |
+| Filtered path count | 53.846 | 64.888 | 67.424 |
+| Filtered JSON_TABLE count | 143.156 | 149.709 | 167.963 |
+| Path range count | 43.958 | 57.837 | 61.611 |
+| JSON_TABLE range count | 127.953 | 143.076 | 149.862 |
+
+Adding 4 MiB of unused padding no longer increased median array-length
+time in this experiment. In 180 separate wide nested sums, `memmove`
+accounted for 6.32% of user-mode CPU samples. For array length it was absent
+from the report, which had just 25 samples and a 0.5% cutoff. The nested
+sum still takes substantial time on small documents. Tail latency varied
+and the full array counts were slower in this run, especially filtered
+JSON_TABLE (+12.2%). The measurements do not establish a general speedup.
+
+The second experiment repeated the same procedure after the SQL/JSON
+format and nested error policy changes. This run used b9bcb40edb as
+the candidate and remeasured both comparison servers.
+
+| Query | PG 19.0 | 4134986071 | b9bcb40edb |
+| --- | ---: | ---: | ---: |
+| Empty padding, array length | 0.153 | 0.471 | 0.494 |
+| Empty padding, nested sum | 0.374 | 1.845 | 1.924 |
+| Wide, array length | 0.996 | 1.270 | 0.470 |
+| Wide, nested first row | 1.617 | 1.458 | 0.653 |
+| Wide, nested sum | 1.697 | 2.824 | 1.913 |
+| Wide, nested sum P95 | 2.782 | 5.086 | 3.277 |
+| Isolated nested sum | 1.942 | 2.942 | 1.784 |
+| Isolated nested sum P95 | 2.487 | 5.017 | 2.520 |
+| Filtered path count | 53.986 | 64.761 | 68.909 |
+| Filtered JSON_TABLE count | 140.677 | 161.796 | 164.543 |
+| Path with ordinality | 57.812 | 69.599 | 71.780 |
+| Paired functions | 65.308 | 69.377 | 73.048 |
+| Path range count | 42.421 | 55.572 | 70.352 |
+| JSON_TABLE range count | 126.988 | 139.012 | 149.104 |
+
+In both experiments the wide first row took about 55% less time.
+Full counts regressed. In the second run the filtered JSON_TABLE
+count took 1.7% longer and the filtered path count took 6.4% longer.
+The largest change was the path range count (+26.6%). Individual
+candidate timings for that query varied from 53 to 96 ms.
+
+To check the range count separately, run the same script with
+`--workload ranges --query path_range_all --samples 51`. Use PostgreSQL,
+b9bcb40edb and 4134986071, then reverse the order. Each run checks
+100,003 rows after expanding the overlapping ranges. The 306 additional
+client timings are labeled `isolated-range` in the CSV.
+
+| Isolated path count, ms | PG 19.0 | 4134986071 | b9bcb40edb |
+| --- | ---: | ---: | ---: |
+| Median | 41.789 | 54.115 | 56.481 |
+| P95 | 60.236 | 66.224 | 85.437 |
+
+The isolated median increased 4.4% and the tail also worsened. The
+mixed workload overstated the change relative to this repeat. Both
+builds still trail PostgreSQL on this query. A separate user-mode CPU
+profile of 1,000 nested sums with empty padding found work in traversal,
+column evaluation, memory copies and computing the retained text size.
+Further work should measure these costs independently.
+
 ### SQL/JSON response handling
+
+The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
+exercise formatted PASSING variables, string output types and the
+table-level error policy for nested row paths. A local pg_regress run
+against 31 unchanged seekdb_test cases at 985c9b6e66 passed 31 on
+PostgreSQL 19.0, 27 on 4134986071 and 30 on b9bcb40edb. Both SeekDB
+runs used the same dedicated database setup. The initial failures in
+pg150, pg151 and pg152 were resolved. In pg024, the trigger function
+still fails to parse at declaration time (42601) and the subsequent
+trigger creation cannot find it (42883). Remote CI remains pending.
 
 The [response cases](../../../tests/pgtest/cases/dml/t/sql_json_behavior.test)
 exercise cardinality errors, domain constraints, arrays and typed defaults
@@ -470,6 +567,18 @@ check that excluded rows never evaluate their keys or values. The
 cover session time zones, daylight saving time and DateStyle. The
 [table cases](../../../tests/pgtest/cases/dml/t/json_table_sublinks.test)
 exercise correlated subqueries and three-valued predicates in PASSING.
+
+### Default values and snapshot visibility
+
+The [column history case](../../../tests/pgtest/cases/dml/t/json_storage_defaults.test)
+adds JSONB and JSONPath columns to a populated table. Existing rows use
+the original default, even after SET or DROP DEFAULT. Encode the catalog
+text as a physical field when building the layout. Sending that text
+directly to the binary decoder used to raise 22000.
+The [cursor](../../../tests/pgtest/cases/dml/t/json_storage_hold.test),
+[concurrent reader](../../../tests/pgtest/cases/concurrency/t/json_snapshot.test)
+and [restart](../../../tests/pgtest/cases/recovery/t/json_storage.test)
+cases cover rollback, snapshot visibility and an interrupted update.
 
 ## JSON input
 
