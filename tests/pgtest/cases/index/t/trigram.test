@@ -1,18 +1,60 @@
 --disable_query_log
 CREATE SCHEMA trig;
+--error 42883
+SELECT similarity('ocean','ocean');
 BEGIN;
 CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+SELECT trig.similarity('ocean','ocean') AS transactional;
 ROLLBACK;
+--error 42883
+SELECT trig.similarity('ocean','ocean');
 SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
 CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
 INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
 --error 42704
 CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+# The extension owns the function. No builtin exposes the same score.
+SELECT n.nspname,p.oid::regprocedure AS member,d.deptype,p.prorettype::regtype AS result,p.proisstrict,p.provolatile,p.proparallel
+FROM pg_extension e JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.classid='pg_proc'::regclass
+JOIN pg_proc p ON p.oid=d.objid JOIN pg_namespace n ON n.oid=p.pronamespace WHERE e.extname='pg_trgm';
+SELECT count(*) AS declared FROM pg_proc WHERE proname='similarity';
+--error 42883
+SELECT similarity('ocean','ocean');
+--error 42883
+SELECT pg_catalog.similarity('ocean','ocean');
+--error 2BP01
+DROP FUNCTION trig.similarity(text,text);
+SET search_path=public,trig;
+# Results match PostgreSQL in a UTF8 database whose LC_CTYPE is C.
+SELECT id,left(a,16) AS a,left(b,16) AS b,similarity(a,b) AS score,similarity(a,b)=similarity(b,a) AS symmetric FROM (VALUES
+(1,'ocean','ocean'),(2,'ocean','ocen'),(3,'ocean','xyz'),(4,'Ocean Base','ocean-base'),(5,'OCEAN','ocean'),
+(6,'ocean base','oceanbase'),(7,'base ocean','ocean base'),(8,'ocean ocean','ocean'),(9,'banana','bananana'),(10,'a','a'),(11,'a','ab'),
+(12,'room 101','room101'),(13,'2027','2028'),(14,'a_b','a b'),(15,'...','...'),(16,'  ocean!  ','ocean'),(17,'',''),(18,'','ocean'),(19,'---','ocean'),
+(20,'café','caffè'),(21,'café','cafe'),(22,'cafe'||chr(769),'café'),(23,'海洋','海洋'),(24,'a海洋b','a b'),(25,'İstanbul','istanbul'),(26,'Ω','ω'),
+(27,repeat('ocean',2000),repeat('ocean',2001)),(28,repeat('a',5000)||' '||repeat('海',5000)||'b','a b')
+) AS v(id,a,b) ORDER BY id;
+SELECT similarity(NULL,'ocean') AS null_left,similarity('ocean',NULL) AS null_right,similarity(NULL,NULL) AS both_null;
+SELECT similarity('海洋' COLLATE pg_unicode_fast,'海洋') AS database_locale,similarity('ocean'::varchar,'ocean '::char(9)) AS coerced,pg_typeof(similarity('a','b')) AS type;
+SELECT id,similarity(title,'abc') AS score FROM text_items ORDER BY score DESC NULLS LAST,id;
+RESET search_path;
+CREATE ROLE trig_reader;
+GRANT USAGE ON SCHEMA trig TO trig_reader;
+SET ROLE trig_reader;
+SELECT trig.similarity('ocean','ocen') AS public_score;
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM PUBLIC;
+SET ROLE trig_reader;
+--error 42501
+SELECT trig.similarity('ocean','ocen');
+RESET ROLE;
+REVOKE USAGE ON SCHEMA trig FROM trig_reader;
+DROP ROLE trig_reader;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin_body ON text_items USING gin (lower(coalesce(body,'')) trig.gin_trgm_ops);
+CREATE INDEX title_score ON text_items (trig.similarity(title,'abc'));
 CREATE INDEX test_gin_plain ON text_items USING gin (title trig.gin_trgm_ops);
 SELECT cls.relname,am.amname,opc.opcname,opc.opcintype,opc.opckeytype,att.atttypid FROM pg_index i JOIN pg_class cls ON i.indexrelid=cls.oid JOIN pg_opclass opc ON i.indclass[0]=opc.oid JOIN pg_am am ON opc.opcmethod=am.oid JOIN pg_attribute att ON att.attrelid=i.indexrelid AND att.attnum=1 WHERE cls.relname LIKE 'test_gin%' ORDER BY 1;
 SELECT pg_get_indexdef('test_gin'::regclass) AS definition;
@@ -43,10 +85,15 @@ REINDEX INDEX test_gin;
 --start
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
+SELECT id FROM text_items WHERE trig.similarity(title,'abc')>0 ORDER BY id;
+SELECT trig.similarity('ocean','ocen') AS restarted;
 --error 2BP01
 DROP EXTENSION pg_trgm;
+DROP INDEX title_score;
 DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
+--error 42883
+SELECT trig.similarity('ocean','ocen');
 SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';
 INSERT INTO text_items VALUES (9,'abc',NULL);
 SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;

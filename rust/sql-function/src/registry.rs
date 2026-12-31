@@ -43,6 +43,7 @@ enum Entry {
 
 macro_rules! emit_registry {
     (@entry scalar($handler:ident)) => { Some(Entry::Scalar(builtins::$handler)) };
+    (@entry kernel($handler:ident)) => { Some(Entry::Scalar(builtins::$handler)) };
     (@entry integer_transition($handler:ident)) => {
         Some(Entry::IntegerTransition(aggregate::$handler))
     };

@@ -1,5 +1,54 @@
+transactional
+1
 installed
 0
+nspname	member	deptype	result	proisstrict	provolatile	proparallel
+trig	trig.similarity(text,text)	e	real	t	i	s
+declared
+1
+id	a	b	score	symmetric
+1	ocean	ocean	1	t
+2	ocean	ocen	0.375	t
+3	ocean	xyz	0	t
+4	Ocean Base	ocean-base	1	t
+5	OCEAN	ocean	1	t
+6	ocean base	oceanbase	0.61538464	t
+7	base ocean	ocean base	1	t
+8	ocean ocean	ocean	1	t
+9	banana	bananana	1	t
+10	a	a	1	t
+11	a	ab	0.25	t
+12	room 101	room101	0.54545456	t
+13	2027	2028	0.42857143	t
+14	a_b	a b	1	t
+15	...	...	0	t
+16	  ocean!  	ocean	1	t
+17			0	t
+18		ocean	0	t
+19	---	ocean	0	t
+20	café	caffè	0.5	t
+21	café	cafe	0.5	t
+22	café	café	0.5	t
+23	海洋	海洋	0	t
+24	a海洋b	a b	1	t
+25	İstanbul	istanbul	0.54545456	t
+26	Ω	ω	0	t
+27	oceanoceanoceano	oceanoceanoceano	1	t
+28	aaaaaaaaaaaaaaaa	a b	0.42857143	t
+null_left	null_right	both_null
+NULL	NULL	NULL
+database_locale	coerced	type
+0	1	real
+id	score
+4	1
+2	0.5
+6	0.375
+1	0
+5	0
+7	0
+3	NULL
+public_score
+0.375
 relname	amname	opcname	opcintype	opckeytype	atttypid
 test_gin	gin	gin_trgm_ops	25	23	23
 test_gin_body	gin	gin_trgm_ops	25	23	23
@@ -56,6 +105,11 @@ id
 3
 id
 3
+id
+2
+3
+restarted
+0.375
 Warnings:
 NOTICE	00000	drop cascades to index test_gin_plain
 remaining

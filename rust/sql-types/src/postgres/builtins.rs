@@ -39,6 +39,9 @@ pub struct ProcedureSignature {
     pub comparison: Option<Comparison>,
     pub executable: bool,
     pub support_only: bool,
+    /// Only the body of a native extension's member can call this entry point.
+    /// It has no pg_proc row: installing the extension declares the SQL function.
+    pub extension_only: bool,
 }
 
 impl ProcedureSignature {

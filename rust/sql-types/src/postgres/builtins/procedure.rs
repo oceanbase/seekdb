@@ -39,6 +39,8 @@ macro_rules! procedures {
     (@support final_function) => { true };
     (@support support) => { true };
     (@support $entry:ident) => { false };
+    (@extension kernel) => { true };
+    (@extension $entry:ident) => { false };
     (@text $operation:ident) => { "" };
     (@text $symbol:literal) => { $symbol };
     (@operator $offset:ident $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
@@ -83,6 +85,7 @@ macro_rules! procedures {
                     comparison: procedures!(@comparison $($symbol)*),
                     executable: procedures!(@executable $entry),
                     support_only: procedures!(@support $entry),
+                    extension_only: procedures!(@extension $entry),
                 },)+
             ];
             let (mut names, mut args) = (0usize, 0usize);
@@ -1333,6 +1336,7 @@ macro_rules! builtin_procedures {
             TO_OCT_INT8 = 6333: to_oct(INT8) -> TEXT, null Strict, Immutable, Propagate, scalar(to_oct);
             TRANSLATE_TEXT_TEXT_TEXT = 878: translate(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(translate);
             UNISTR_TEXT = 6198: unistr(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(unistr);
+            TRIGRAM_SIMILARITY = 16369: similarity(TEXT, TEXT) -> FLOAT4, null Strict, Immutable, Propagate, kernel(similarity);
             LOWER = 870: lower(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(lower);
             UPPER = 871: upper(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(upper);
             SUBSTR_TEXT_INT4_INT4 = 877: substr(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);

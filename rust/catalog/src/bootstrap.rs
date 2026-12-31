@@ -827,7 +827,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    PROCEDURES.iter().map(procedure).chain([
+    PROCEDURES.iter().filter(|p| !p.extension_only).map(procedure).chain([
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
