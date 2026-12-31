@@ -213,10 +213,15 @@ fn sequence(
             Some(name) => format!(r#"for column "{name}""#),
             None => format!("in {function}"),
         };
-        fail(
+        let mut report = Diagnostic::error(
             state,
             format!("JSON path expression {origin} must return {requirement}"),
-        )
+        );
+        if opt.op == Operation::Query {
+            report.hint =
+                Some("Use the WITH WRAPPER clause to wrap SQL/JSON items into an array.".into());
+        }
+        Error::Function(Box::new(report))
     };
     let scalar = !raw.starts_with(['[', '{']);
     if opt.op == Operation::Value {

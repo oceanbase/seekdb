@@ -86,9 +86,21 @@ python3 tests/pg_regress/run.py --pg-bin-dir "$PG_BIN" \
 
 At `9bc25d8a3f` five of nine suites passed. The document suite differed on
 the order of two rows without ORDER BY. All three SQL/JSON suites had
-differences. Start with result and error semantics shared by scalar queries
-and JSON_TABLE, then verify constructions, view definitions and diagnostics.
-Keep the remaining acceptance criteria open until measured.
+differences.
+
+### SQL/JSON response handling
+
+The [response cases](../../../tests/pgtest/cases/dml/t/sql_json_behavior.test)
+exercise cardinality errors, domain constraints, arrays and typed defaults
+in scalar calls and JSON_TABLE. They also distinguish PREPARE from EXECUTE
+and check recovery after INSERT fails inside a savepoint. Compare the
+SQLSTATEs and returned rows with PostgreSQL 19. Use the unchanged upstream
+suites to check the corresponding messages, details and hints.
+
+The same four suites still have outstanding differences. Next, verify
+constructor and aggregate semantics, JSON_ARRAY subquery views, path type
+checking and JSON_TABLE nesting. Keep the remaining criteria open until
+measured.
 
 ## JSON input
 
