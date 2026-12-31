@@ -61,6 +61,7 @@ fn operation(column: &PhysicalExpr) -> Result<(Options, &[Expr]), Error> {
 pub(crate) struct JsonTableRows {
     layout: sql_types::SqlType,
     vars: sql_function::JsonVariables,
+    error_on_error: bool,
     frames: Vec<Frame>,
     row: Row,
 }
@@ -118,14 +119,16 @@ impl PhysicalExpr {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let vars = super::passing(vars, ctx, &eval)?;
+        let error_on_error = opt.error == Behavior::Error;
         let items = JsonDocuments::open(
             vars.input(&eval(doc)?, &eval(path)?),
-            opt.error == Behavior::Error,
+            error_on_error,
             ctx.functions,
         )?;
         Ok(Some(JsonTableRows {
             layout: self.result_type().clone(),
             vars,
+            error_on_error,
             frames: vec![Frame::new(items, columns, 0, width)],
             row: vec![ScalarValue::NULL; width],
         }))
@@ -156,7 +159,7 @@ impl JsonTableRows {
                         .len();
                     let items = JsonDocuments::open(
                         doc.input(&self.vars, &eval(path)?),
-                        false,
+                        self.error_on_error,
                         ctx.functions,
                     )?;
                     self.frames.push(Frame::new(items, columns, start, width));

@@ -24,6 +24,7 @@ pub enum JsonInput {
     Constructor,
     Value,
     Document,
+    Passing,
 }
 
 impl Node {
@@ -47,6 +48,7 @@ impl Node {
         match self.unparenthesized().value {
             v if v == JsonInput::Value as u64 => JsonInput::Value,
             v if v == JsonInput::Document as u64 => JsonInput::Document,
+            v if v == JsonInput::Passing as u64 => JsonInput::Passing,
             _ => JsonInput::Constructor,
         }
     }

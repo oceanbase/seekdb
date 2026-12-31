@@ -888,7 +888,7 @@ peg::parser! {
                 (kw("on") kw("scalar") kw("string"))? { Some(omit) }
             / { None }
         rule json_passing(level: usize) -> Node
-            = p:(kw("passing") args:((v:expr(level+1) kw("as") name:ident()
+            = p:(kw("passing") args:((v:json_arg(level+1, JsonInput::Passing) kw("as") name:ident()
                 { (v,Node::name(name)) }) ++ ("," _)) { args })? { Node::json_variables(p) }
         rule json_function(level: usize) -> Node
             = start:position!() op:(kw("json_query") { Operation::Query }
@@ -1235,7 +1235,7 @@ peg::parser! {
                 Node::json_column(name,Node::json_expression(Options::new(Operation::Ordinality),None,vec![]))
             }
             / name:ident() ty:pg_cast_type() fmt:json_format()?
-              exists:(kw("exists") { true })? path:(kw("path") p:string() { p })?
+              exists:(enabled(fmt.is_none()) kw("exists") { true })? path:(kw("path") p:string() { p })?
               wrapper:json_wrapper() omit:json_quotes() responses:json_behavior(level, exists.is_some()) {?
                 let mut opt = Options::new(if exists.is_some() {Operation::Exists} else if omit.is_some() {Operation::Query} else {Operation::Value});
                 opt.wrapper = wrapper;

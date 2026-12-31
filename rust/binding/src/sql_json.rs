@@ -261,6 +261,19 @@ pub(crate) fn bind(
         .at_offset(position)
         .into());
     }
+    if opt.format_json && (opt.column || opt.op == Operation::Query) {
+        if let Some(target) = &ty {
+            let oid = target.base_type().oid();
+            if oid.category() != "S" && !matches!(oid, Oid::JSON | Oid::JSONB | Oid::BYTEA) {
+                return Err(Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    "cannot use JSON format with non-string output types",
+                )
+                .at_offset(position)
+                .into());
+            }
+        }
+    }
     if opt.encoding != Encoding::Unspecified
         && opt.op != Operation::Parse
         && ty
@@ -444,6 +457,14 @@ pub(crate) fn bind(
                     )
                     .at_offset(node.span().start)
                     .into());
+                }
+                // PASSING parses formatted strings, but native SQL values
+                // still go through the typed variable conversion.
+                if node.json_input() == parser::JsonInput::Passing
+                    && source.category() != "S"
+                    && !matches!(source, Oid::UNKNOWN | Oid::BYTEA)
+                {
+                    return Ok(values.remove(0));
                 }
                 // FORMAT on an already structured argument preserves its type.
                 // The JSON() constructor always returns json.

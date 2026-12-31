@@ -1,0 +1,23 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[]', '$' PASSING '[1]' FORMAT JSON AS d, '[2]'::text FORMAT JSON AS e COLUMNS (v int PATH '$d[0]', w int PATH '$e[0]')) jt;
+SELECT JSON_VALUE('[]', '$d[0]' PASSING '[2]'::text FORMAT JSON AS d RETURNING int) AS n,
+       JSON_EXISTS('[]', '$d[*]' PASSING '[1]' FORMAT JSON AS d) AS hit,
+       JSON_QUERY('[]', '$d' PASSING '{"a":2}' FORMAT JSON AS d) AS obj;
+SELECT JSON_QUERY('[]', '$d' PASSING 1 FORMAT JSON AS d) AS num,
+       JSON_QUERY('[]', '$d' PASSING ARRAY[1] FORMAT JSON AS d) AS arr,
+       JSON_QUERY('[]', '$d' PASSING '1'::bytea FORMAT JSON ENCODING UTF8 AS d) AS binary_doc;
+SELECT JSON_QUERY('1', '$' RETURNING int) AS plain;
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]' COLUMNS(a text FORMAT JSON, b jsonb FORMAT JSON PATH '$.a')) jt;
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]' COLUMNS(a int, NESTED 'strict $.q' COLUMNS(b int PATH '$')) EMPTY ON ERROR) jt;
+--error 2203A
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]' COLUMNS(a int, NESTED 'strict $.q' COLUMNS(b int PATH '$')) ERROR ON ERROR) jt;
+--error 2203A
+SELECT * FROM JSON_TABLE('[{"a":[{}]}]', '$[*]' COLUMNS(NESTED '$.a[*]' COLUMNS(NESTED 'strict $.q' COLUMNS(c int))) ERROR ON ERROR) jt;
+--error 0A000
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]' COLUMNS(a int FORMAT JSON)) jt;
+--error 0A000
+SELECT JSON_QUERY('1', '$' RETURNING int FORMAT JSON);
+--error 42804
+SELECT JSON_QUERY('[]', '$d' PASSING '1'::text FORMAT JSON ENCODING UTF8 AS d);
+--error 22P02
+SELECT JSON_QUERY('[]', '$d' PASSING 'abc'::text FORMAT JSON AS d);
