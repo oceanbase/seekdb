@@ -46,6 +46,28 @@ pub fn array_element(value: &str, element: Oid) -> Result<ScalarValue, Error> {
     input(value.to_owned(), element, -1)
 }
 
+/// Array indexes refer to row-major offsets, independently of SQL bounds.
+pub(super) fn array_cell(
+    source: &ScalarValue,
+    index: usize,
+    item: &str,
+    ty: Oid,
+) -> Result<ScalarValue, Error> {
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    let mut value = if let Some(types) = source.record_array_types() {
+        sql_function::record_field_input(item.to_owned(), types.get(index).ok_or(Error::InvalidRow)?)?
+    } else if element == Oid::RECORD {
+        text(item.to_owned())
+    } else {
+        array_element(item, element)?
+    };
+    let fields = values::record::FieldDescriptor::select(source.nested_records(), &[index]);
+    if !fields.is_empty() {
+        value = value.with_nested_records(fields.into_boxed_slice())?;
+    }
+    Ok(value)
+}
+
 pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
@@ -57,6 +79,12 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
 
 pub fn array_item_text(value: &ScalarValue, element: Oid) -> Result<String, Error> {
     value.check_record_output()?;
+    array_item_storage(value, element)
+}
+
+/// A constructor can forward a stale element because it retains the
+/// corresponding descriptors. Text-only consumers must check it first.
+pub fn array_item_storage(value: &ScalarValue, element: Oid) -> Result<String, Error> {
     Ok(values::array::storage_text(value, element).map_err(sql_function::FunctionError::from)?)
 }
 
@@ -74,11 +102,15 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
 
 /// Both array_agg and ARRAY(subquery) add a leading dimension when
 /// their input rows are arrays. Keep vector types as scalar elements.
-pub fn collect_array(items: Vec<Option<String>>, ty: Oid) -> Result<ScalarValue, Error> {
+pub fn collect_array(
+    items: Vec<Option<String>>,
+    ty: Oid,
+    layouts: values::record::ArrayLayouts,
+) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
     use sql_types::postgres::ArrayDimension;
     if !ty.is_true_array() || items.is_empty() {
-        return Ok(text_array(items));
+        return Ok(layouts.finish(text_array(items), None)?);
     }
     let error = |state, message: &'static str| Error::Function(Box::new(Diagnostic::error(state, message)));
     let rows = i32::try_from(items.len()).map_err(|_| Error::ProgramLimit)?;
@@ -101,7 +133,9 @@ pub fn collect_array(items: Vec<Option<String>>, ty: Oid) -> Result<ScalarValue,
         }
         elements.extend(part.elements);
     }
-    Ok(text(Array { dimensions, elements }.to_string()))
+    let width = elements.len() / rows as usize;
+    let array = text(Array { dimensions, elements }.to_string());
+    Ok(layouts.finish(array, Some(width))?)
 }
 
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
@@ -355,7 +389,7 @@ pub(super) fn array_access(
         let Some(Some(value)) = values.get(offset) else {
             return Ok(ScalarValue::NULL);
         };
-        array_element(value, ty.array_element().ok_or(Error::InvalidProgram)?)
+        array_cell(left, offset, value, ty)
     }
 }
 

@@ -637,6 +637,113 @@ DROP TYPE vr_json_span;
 DROP DOMAIN vr_json_qty;
 DROP TYPE vr_json_mood;
 
+-- Version checks follow the selected elements, including through array operations.
+CREATE TYPE vr_json_cell AS (n text);
+CREATE TYPE vr_json_box AS (k int, item vr_json_cell);
+--delimiter //
+DO $$
+DECLARE
+  a vr_json_cell[] := ARRAY[NULL::vr_json_cell, ROW('abc')::vr_json_cell];
+  b vr_json_box[] := ARRAY[ROW(1, ROW('abc')::vr_json_cell)::vr_json_box];
+  old_record record;
+  fresh_record record;
+BEGIN
+  SELECT 1 AS k, ROW('abc')::vr_json_cell AS item INTO old_record;
+  ALTER TYPE vr_json_cell ALTER ATTRIBUTE n TYPE int;
+  BEGIN
+    PERFORM row_to_json(a[2]);
+    RAISE EXCEPTION 'expected stale array element';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  SELECT 2 AS k, ROW(42)::vr_json_cell AS item INTO fresh_record;
+  ASSERT cardinality(array_remove(ARRAY[old_record, fresh_record], fresh_record)) = 1;
+  ASSERT (array_replace(ARRAY[fresh_record, old_record], fresh_record, NULL::record))[1] IS NULL;
+  ASSERT ARRAY[old_record] <> ARRAY[old_record, old_record];
+  ASSERT ARRAY[ROW(1), old_record] <> ARRAY[ROW(2), old_record];
+  ASSERT b[1] <> ROW(2, ROW(1)::vr_json_cell)::vr_json_box;
+  ASSERT b[1] <> ROW(1, NULL::vr_json_cell)::vr_json_box;
+  RAISE NOTICE 'selected % % % %', row_to_json(a[1]), to_json(a[1:1]), row_to_json(a[3]), a[2] IS NULL;
+  RAISE NOTICE 'fresh % %', row_to_json((array_append(a, ROW(3)::vr_json_cell))[3]),
+        to_json((ARRAY[a,a])[1:2][1:1]);
+  BEGIN
+    PERFORM b[1] <> ROW(1, ROW(1)::vr_json_cell)::vr_json_box;
+    RAISE EXCEPTION 'expected comparison to reach stale field';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM ARRAY[old_record] = ARRAY[old_record];
+    RAISE EXCEPTION 'expected array comparison to reach stale field';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM row_to_json((ARRAY[a, a])[2][2]);
+    RAISE EXCEPTION 'expected stale multidimensional array element';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM to_json(a[2:2]);
+    RAISE EXCEPTION 'expected stale slice';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM to_json(ARRAY[a,a]);
+    RAISE EXCEPTION 'expected stale matrix';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM to_json(array_append(a, ROW(1)::vr_json_cell));
+    RAISE EXCEPTION 'expected stale array after append';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM row_to_json(u) FROM unnest(a) AS u;
+    RAISE EXCEPTION 'expected stale unnest row';
+  EXCEPTION WHEN SQLSTATE '22P07' THEN
+    NULL;
+  END;
+END $$//
+--delimiter ;
+DROP TYPE vr_json_box, vr_json_cell;
+
+-- All three array constructors and SQL field selection retain anonymous layouts.
+CREATE TYPE vr_json_cell AS (n int);
+CREATE DOMAIN vr_json_domain AS vr_json_cell;
+CREATE DOMAIN vr_json_batch AS vr_json_cell[];
+--delimiter //
+DO $$
+DECLARE x record; y record; z record; w record;
+BEGIN
+  SELECT ROW(7)::vr_json_cell AS item INTO x;
+  RAISE NOTICE 'empty % %', row_to_json((ROW(ROW())).f1), row_to_json((ARRAY[ROW()])[1]);
+  RAISE NOTICE 'projected % %', row_to_json(x), row_to_json((ROW(x)).f1);
+  SELECT ARRAY[x] AS explicit, ARRAY(SELECT x) AS sub, array_agg(x) AS agg INTO y;
+  SELECT ARRAY[ROW(1)::vr_json_domain, NULL::vr_json_domain] AS a,
+         array_agg(ROW(2)::vr_json_cell) AS b,
+         ARRAY[ARRAY[ROW(4)::vr_json_cell]::vr_json_batch] AS c INTO z;
+  SELECT array_agg(ROW(3)::vr_json_cell) OVER () AS a INTO w;
+  RAISE NOTICE 'direct % % %', to_json(ARRAY[x]), row_to_json(y.sub[1]), row_to_json(w);
+  SELECT array_agg(CASE WHEN g = 1 THEN ROW(ARRAY[ROW(ROW(g)::vr_json_cell)])
+                        ELSE ROW(ARRAY[ROW(ROW(g)::vr_json_cell, g)]) END ORDER BY g DESC) AS a
+    INTO x FROM generate_series(1, 2) AS s(g);
+  RAISE NOTICE 'constructors %', row_to_json(y);
+  ALTER TYPE vr_json_cell ADD ATTRIBUTE tag text;
+  RAISE NOTICE 'added % %', row_to_json(y), row_to_json(z);
+  RAISE NOTICE 'ordered %', row_to_json(x);
+  RAISE NOTICE 'transformed %', to_json(trim_array(y.sub || y.agg, 1));
+  ALTER TYPE vr_json_cell DROP ATTRIBUTE n;
+  RAISE NOTICE 'dropped % %', row_to_json(y), row_to_json(z);
+END $$//
+--delimiter ;
+DROP DOMAIN vr_json_batch, vr_json_domain;
+DROP TYPE vr_json_cell;
+
 CREATE TYPE vr_prep AS (i int);
 CREATE TYPE vr_prep_h AS (v vr_prep);
 CREATE DOMAIN vr_prep_d AS vr_prep;

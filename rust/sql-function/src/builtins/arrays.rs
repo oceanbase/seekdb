@@ -19,7 +19,7 @@ use sql_types::{
     Oid,
     postgres::{Array, ArrayDimension, builtins::procedure::*},
 };
-use values::ScalarValue;
+use values::{record::ArrayLayouts, ScalarValue};
 
 fn failure(state: SqlState, message: impl Into<String>) -> Error {
     Error::Function(Box::new(Diagnostic::error(state, message.into())))
@@ -92,6 +92,7 @@ pub(crate) fn array_reorder(call: &FunctionCall<'_>) -> Result<ScalarValue, Erro
     if take == 0 {
         return Ok(text("{}".to_owned()));
     }
+    let mut layouts = ArrayLayouts::from_array(call.value(0)?, array.elements.len())?;
     let stride = array.elements.len() / count as usize;
     if op == TRIM_ARRAY {
         for dim in &mut array.dimensions {
@@ -106,9 +107,8 @@ pub(crate) fn array_reorder(call: &FunctionCall<'_>) -> Result<ScalarValue, Erro
                 fastrand::usize(i..count as usize)
             };
             for offset in 0..stride {
-                array
-                    .elements
-                    .swap(i * stride + offset, j * stride + offset);
+                array.elements.swap(i * stride + offset, j * stride + offset);
+                layouts.swap(i * stride + offset, j * stride + offset);
             }
         }
         if op == ARRAY_SAMPLE {
@@ -117,7 +117,8 @@ pub(crate) fn array_reorder(call: &FunctionCall<'_>) -> Result<ScalarValue, Erro
     }
     array.dimensions[0].len = take;
     array.elements.truncate(take as usize * stride);
-    Ok(text(array.to_string()))
+    layouts.truncate(array.elements.len());
+    Ok(layouts.finish(text(array.to_string()), None)?)
 }
 
 fn shape_error(detail: &str) -> Error {
@@ -247,7 +248,14 @@ pub(crate) fn array_fill(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
         prefix.push('=');
         body.insert_str(0, &prefix);
     }
-    Ok(text(body))
+    let ty = call.argument_type(0)?;
+    let mut layouts = ArrayLayouts::default();
+    if ty.oid() == Oid::RECORD {
+        for index in 0..count {
+            layouts.set(index, value, ty);
+        }
+    }
+    Ok(layouts.finish(text(body), None)?)
 }
 
 // Sort the first axis. Nested arrays order their NULL cells last before
@@ -257,7 +265,7 @@ pub(crate) fn array_sort(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
     let mut array = read(call, 0)?;
     let rows = array.dimensions.first().map_or(0, |d| d.len as usize);
     if rows < 2 {
-        return Ok(text(array.to_string()));
+        return Ok(call.value(0)?.clone());
     }
     let ty = call.argument_type(0)?.base_type().oid();
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
@@ -437,11 +445,21 @@ pub(super) fn edit_elements(
             .transpose()
     };
     let needle = string(1)?;
+    let source = call.value(0)?;
+    let search = call.value(1)?;
     let replacement = if remove { None } else { string(2)? };
     let lower = array.lower();
+    let mut layouts = ArrayLayouts::from_array(call.value(0)?, array.elements.len())?;
     let mut out = Vec::with_capacity(array.elements.len());
-    for item in array.elements {
+    for (index, item) in array.elements.into_iter().enumerate() {
         let equal = match (&item, &needle) {
+            (Some(a), Some(b)) if element == Oid::RECORD => {
+                let ty = source.record_array_types().and_then(|types| types.get(index))
+                    .ok_or(Error::TypeMismatch)?;
+                let other = search.record_type().unwrap_or(call.argument_type(1)?);
+                let fields = values::record::FieldDescriptor::select(source.nested_records(), &[index]);
+                super::record::element_order((a, ty, &fields), (b, other, search.nested_records()))?.is_eq()
+            }
             (Some(a), Some(_)) if matches!(element, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8) => {
                 let declaration = element.sql_type();
                 let value = super::cast::postgres_input(a.clone(), element, -1)?;
@@ -453,17 +471,22 @@ pub(super) fn edit_elements(
             _ => item == needle,
         };
         if !equal {
+            if index != out.len() {
+                layouts.swap(index, out.len());
+            }
             out.push(item);
         } else if !remove {
+            layouts.set(index, call.value(2)?, call.argument_type(2)?);
             out.push(replacement.clone());
         }
     }
+    layouts.truncate(out.len());
     if remove {
         array = Array::vector(lower, out);
     } else {
         array.elements = out;
     }
-    Ok(text(array.to_string()))
+    Ok(layouts.finish(text(array.to_string()), None)?)
 }
 
 pub(crate) fn width_bucket_array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

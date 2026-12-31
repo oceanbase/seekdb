@@ -75,29 +75,9 @@ struct ForwardedRecord {
 
 impl ForwardedRecord {
     fn retained_bytes(&self) -> usize {
-        let mut bytes = size_of::<Self>()
+        size_of::<Self>()
             .saturating_add(self.ty.as_ref().map_or(0, SqlType::record_heap_bytes))
-            .saturating_add(size_of_val(&*self.nested));
-        for field in &self.nested {
-            bytes = bytes.saturating_add(field.path.capacity().saturating_mul(size_of::<usize>()));
-            bytes = bytes.saturating_add(2 * size_of::<usize>());
-            match &field.layout {
-                crate::record::FieldLayout::Row(descriptor) => {
-                    bytes = bytes.saturating_add(size_of_val(&*descriptor.slots));
-                    for (name, ty) in descriptor.slots.iter().flatten() {
-                        bytes = bytes.saturating_add(name.capacity())
-                            .saturating_add(ty.record_heap_bytes());
-                    }
-                }
-                crate::record::FieldLayout::Array(types) => {
-                    bytes = bytes.saturating_add(size_of_val(&**types));
-                    for ty in types.iter() {
-                        bytes = bytes.saturating_add(ty.record_heap_bytes());
-                    }
-                }
-            }
-        }
-        bytes
+            .saturating_add(crate::record::FieldDescriptor::retained_bytes(&self.nested))
     }
 }
 
@@ -413,14 +393,24 @@ impl ScalarValue {
         }
     }
 
-    pub fn nested_record_array(
-        bytes: Arc<[u8]>, layouts: Vec<SqlType>, mut nested: Vec<crate::record::FieldDescriptor>,
-    ) -> Self {
-        if nested.is_empty() {
-            return Self::record_array(bytes, layouts);
+    /// Ordinary arrays need no wrapper. Standalone record arrays only
+    /// pay for the element declarations unless a child has its own layout.
+    pub(super) fn with_array_layouts(
+        self,
+        types: Option<Vec<SqlType>>,
+        mut nested: Vec<crate::record::FieldDescriptor>,
+    ) -> Result<Self, Error> {
+        if let Some(types) = types {
+            if nested.is_empty() {
+                return Ok(Self::record_array(self.into_bytes()?, types));
+            }
+            nested.push(Self::array_descriptor(types.into()));
         }
-        nested.push(Self::array_descriptor(layouts.into()));
-        Self::record_bytes(bytes, None, nested.into_boxed_slice())
+        if nested.is_empty() {
+            Ok(self)
+        } else {
+            self.with_nested_records(nested.into_boxed_slice())
+        }
     }
 
     /// Standalone arrays, including recursive traversal keys, only retain

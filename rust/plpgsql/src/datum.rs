@@ -57,7 +57,7 @@ fn capture_layouts(
     let nested = value.record_layouts();
     let arrays = nested.iter().filter_map(record::FieldDescriptor::array);
     let types = std::iter::once(ty).chain(arrays.flatten());
-    sql_spi::RecordLayouts::capture(types, |oid| {
+    sql_spi::RecordLayouts::capture(types, |oid| resolver.function_type(oid), |oid| {
         if let Some(slots) = prior.slots(oid) {
             return Ok(slots.to_vec());
         }
@@ -87,7 +87,7 @@ impl Datum {
                 continue;
             }
             let source = layouts.field(index);
-            let saved = sql_spi::RecordLayouts::capture([&field.ty], |oid| match source.slots(oid) {
+            let saved = sql_spi::RecordLayouts::capture([&field.ty], |oid| resolver.function_type(oid), |oid| match source.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;
@@ -240,8 +240,8 @@ impl Datum {
             return Err(sql_error::unsupported());
         }
         if ty.record_element().is_some() {
-            let value = crate::text(text);
-            let saved = sql_spi::RecordLayouts::capture([ty], |oid| match layouts.slots(oid) {
+            let value = with_layouts(crate::text(text), layouts.nested())?;
+            let saved = sql_spi::RecordLayouts::capture([ty], |oid| resolver.function_type(oid), |oid| match layouts.slots(oid) {
                 Some(slots) => Ok(slots.to_vec()),
                 None => resolver.composite_slots(oid),
             })?;

@@ -214,11 +214,7 @@ fn json_field(
     text: &str, nested: &[FieldDescriptor],
 ) -> error::Result<String> {
     let ty = ty.base_type();
-    if let Some(oid) = ty.array_element_oid() {
-        let element = match ty.enum_element() {
-            Some(element) => element.clone(),
-            None => json_type(access, oid)?,
-        };
+    if let Some(element) = ty.array_element_type(|oid| json_type(access, oid))? {
         let storage = ty.builtin().or_else(|| ty.domain_array_storage()).unwrap_or(Oid::TEXT_ARRAY);
         let items = Array::parse(text, storage).ok_or_else(sql_error::invalid_row)?;
         let layouts = FieldDescriptor::array_at(nested, &[]).filter(|_| ty.oid() == Oid::RECORD_ARRAY);

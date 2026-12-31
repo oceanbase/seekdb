@@ -22,26 +22,23 @@ pub struct RecordLayouts(BTreeMap<Oid, Vec<Slot>>);
 impl RecordLayouts {
     pub fn capture<'a>(
         columns: impl IntoIterator<Item = &'a SqlType>,
+        mut resolve: impl FnMut(Oid) -> error::Result<SqlType>,
         mut slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
     ) -> error::Result<Self> {
         let mut layouts = Self::default();
         let mut pending: Vec<SqlType> = columns.into_iter().cloned().collect();
         while let Some(ty) = pending.pop() {
             let ty = ty.base_type();
-            if ty.domain_array_storage().is_some() {
+            if ty.record_element().is_some() {
+                pending.extend(ty.array_element_type(&mut resolve)?);
                 continue;
             }
             if let Some(fields) = ty.record_fields() {
                 pending.extend(fields.iter().map(|(_, ty)| ty.clone()));
                 continue;
             }
-            let Some(oid) = ty
-                .record_element()
-                .or_else(|| ty.is_composite().then(|| ty.oid()))
-            else {
-                continue;
-            };
-            if oid.is_builtin() || layouts.0.contains_key(&oid) {
+            let oid = ty.oid();
+            if !ty.is_composite() || oid.is_builtin() || layouts.0.contains_key(&oid) {
                 continue;
             }
             let layout = slots(oid)?;

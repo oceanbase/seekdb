@@ -157,9 +157,11 @@ impl Session {
     ) -> error::Result<ScalarValue> {
         let resolver = access.resolver()?;
         let result_type = &block.definition.result;
-        let result_layout = sql_spi::RecordLayouts::capture([result_type], |oid| {
-            Ok(resolver.composite_slots(oid)?)
-        })?;
+        let result_layout = sql_spi::RecordLayouts::capture(
+            [result_type],
+            |oid| Ok(resolver.function_type(oid)?),
+            |oid| Ok(resolver.composite_slots(oid)?),
+        )?;
         let mut result = ScalarValue::NULL;
         for (index, step) in commands.iter().enumerate() {
             let value = match step {
@@ -237,8 +239,11 @@ impl Session {
             .iter()
             .filter(|&&i| !args[i].is_null())
             .map(|&i| &function.args[i]);
-        let inputs =
-            sql_spi::RecordLayouts::capture(used, |oid| Ok(initial.composite_slots(oid)?))?;
+        let inputs = sql_spi::RecordLayouts::capture(
+            used,
+            |oid| Ok(initial.function_type(oid)?),
+            |oid| Ok(initial.composite_slots(oid)?),
+        )?;
         inputs.validate(|oid| Ok(current.composite_slots(oid)?))?;
         let types = slots
             .iter()

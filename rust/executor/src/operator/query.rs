@@ -1832,6 +1832,7 @@ fn execute_probe<R: StatementReader>(
     let parameters = inputs.parameters;
     let mut result = None;
     let mut elements = Vec::new();
+    let mut layouts = values::record::ArrayLayouts::default();
     let mut reservation = memory.reserve();
     instantiate(&probe.input, inputs.subquery(), reader, control, context, memory, &mut |inner| {
         if matches!(probe.kind, ProbeKind::Exists(_)) {
@@ -1869,8 +1870,9 @@ fn execute_probe<R: StatementReader>(
                         Some(member.0.to_string())
                     } else {
                         let storage = ty.base_type().builtin().unwrap_or(sql_types::Oid::TEXT);
-                        Some(physical_expr::array_item_text(&value, storage)?)
+                        Some(physical_expr::array_item_storage(&value, storage)?)
                     };
+                    reservation.grow(layouts.set(elements.len(), &value, ty))?;
                     reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;
                     elements.push(element);
                 } else if result.replace(value).is_some() {
@@ -1888,7 +1890,7 @@ fn execute_probe<R: StatementReader>(
         } else {
             ty.oid()
         };
-        physical_expr::collect_array(elements, storage)?
+        physical_expr::collect_array(elements, storage, layouts)?
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })

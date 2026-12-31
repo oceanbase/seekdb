@@ -128,6 +128,39 @@ pub struct FieldDescriptor {
 }
 
 impl FieldDescriptor {
+    /// Expanding the row requires its own layout. Deeper mismatches matter
+    /// only if the consumer reaches the corresponding non-null field.
+    pub fn check_row(fields: &[Self]) -> Result<(), Error> {
+        if fields.iter().any(|field| field.path.is_empty() && field.version_mismatch) {
+            return Err(Error::DatumVersionMismatch);
+        }
+        Ok(())
+    }
+
+    pub(super) fn retained_bytes(fields: &[Self]) -> usize {
+        let mut bytes = size_of_val(fields);
+        for field in fields {
+            bytes = bytes.saturating_add(field.path.capacity().saturating_mul(size_of::<usize>()));
+            bytes = bytes.saturating_add(2 * size_of::<usize>());
+            match &field.layout {
+                FieldLayout::Row(descriptor) => {
+                    bytes = bytes.saturating_add(size_of_val(&*descriptor.slots));
+                    for (name, ty) in descriptor.slots.iter().flatten() {
+                        bytes = bytes.saturating_add(name.capacity())
+                            .saturating_add(ty.record_heap_bytes());
+                    }
+                }
+                FieldLayout::Array(types) => {
+                    bytes = bytes.saturating_add(size_of_val(&**types));
+                    for ty in types.iter() {
+                        bytes = bytes.saturating_add(ty.record_heap_bytes());
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
     pub fn row(&self) -> Option<&Descriptor> {
         match &self.layout {
             FieldLayout::Row(row) => Some(row),
@@ -162,6 +195,138 @@ impl FieldDescriptor {
             };
             Some(Self { path, layout: field.layout.clone(), version_mismatch: field.version_mismatch })
         }).collect()
+    }
+}
+
+// Array constructors collect the text and its declarations in the same
+// order. Allocate child descriptors only for inputs that carry them.
+#[derive(Clone, Default)]
+pub struct ArrayLayouts {
+    types: Option<Vec<SqlType>>,
+    children: Vec<Vec<FieldDescriptor>>,
+}
+
+impl ArrayLayouts {
+    pub fn with_capacity(records: bool, len: usize) -> Self {
+        Self {
+            types: records.then(|| Vec::with_capacity(len)),
+            children: Vec::new(),
+        }
+    }
+
+    /// A physical operator that keeps an item must also account for its
+    /// declarations. Replacement updates one slot without disturbing siblings.
+    pub fn set(&mut self, index: usize, value: &ScalarValue, ty: &SqlType) -> usize {
+        let mut charge = 0;
+        let ty = value.record_type().unwrap_or(ty);
+        if self.types.is_some() || ty.record_fields().is_some() {
+            let types = self.types.get_or_insert_with(Vec::new);
+            let before = types.capacity();
+            if index >= types.len() {
+                types.resize(index + 1, Oid::RECORD.sql_type());
+            }
+            types[index] = ty.clone();
+            charge = (types.capacity() - before) * size_of::<SqlType>();
+        }
+        let fields = value.record_layouts();
+        if !fields.is_empty() || !self.children.is_empty() {
+            let before = self.children.capacity();
+            if index >= self.children.len() {
+                self.children.resize_with(index + 1, Vec::new);
+            }
+            self.children[index] = fields.into_owned();
+            charge += (self.children.capacity() - before) * size_of::<Vec<FieldDescriptor>>();
+            charge += FieldDescriptor::retained_bytes(&self.children[index]);
+        }
+        charge
+    }
+
+    pub fn from_array(source: &ScalarValue, len: usize) -> Result<Self, Error> {
+        let mut layouts = Self::default();
+        layouts.extend(0, source, len)?;
+        Ok(layouts)
+    }
+
+    /// Split the source's row-major paths into slots so that all array
+    /// operations can move a value and its descriptors together.
+    pub fn extend(&mut self, offset: usize, source: &ScalarValue, len: usize) -> Result<(), Error> {
+        if let Some(part) = source.record_array_types() {
+            if part.len() != len {
+                return Err(Error::InvalidRow);
+            }
+            let types = self.types.get_or_insert_with(Vec::new);
+            types.resize(offset, Oid::RECORD.sql_type());
+            types.extend_from_slice(part);
+        } else if let Some(types) = &mut self.types {
+            types.resize(offset + len, Oid::RECORD.sql_type());
+        }
+        if source.nested_records().is_empty() && self.children.is_empty() {
+            return Ok(());
+        }
+        self.children.resize_with(offset + len, Vec::new);
+        let slots = &mut self.children[offset..];
+        for field in source.nested_records() {
+            if let Some((&index, path)) = field.path.split_first() {
+                slots.get_mut(index).ok_or(Error::InvalidRow)?.push(FieldDescriptor {
+                    path: path.to_vec(),
+                    layout: field.layout.clone(),
+                    version_mismatch: field.version_mismatch,
+                });
+            } else if field.row().is_some() {
+                for slot in &mut *slots {
+                    slot.push(field.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if let Some(types) = &mut self.types {
+            types.swap(a, b);
+        }
+        if !self.children.is_empty() {
+            self.children.swap(a, b);
+        }
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        if let Some(types) = &mut self.types {
+            types.truncate(len);
+        }
+        self.children.truncate(len);
+    }
+
+    /// Nested arrays add a dimension but their elements are still numbered
+    /// in row-major order. A row instead adds a new component to each path.
+    pub fn finish(self, value: ScalarValue, width: Option<usize>) -> Result<ScalarValue, Error> {
+        let mut types = self.types;
+        let mut nested = Vec::new();
+        let count = self.children.len();
+        for (index, fields) in self.children.into_iter().enumerate() {
+            for mut field in fields {
+                if let Some(width) = width {
+                    if let Some(slot) = field.path.first_mut() {
+                        *slot += index * width;
+                    } else if let Some(part) = field.array() {
+                        if part.len() != width {
+                            return Err(Error::InvalidRow);
+                        }
+                        let types = types.get_or_insert_with(Vec::new);
+                        types.resize(index * width, Oid::RECORD.sql_type());
+                        types.extend_from_slice(part);
+                        continue;
+                    }
+                } else {
+                    field.path.insert(0, index);
+                }
+                nested.push(field);
+            }
+        }
+        if let (Some(width), Some(types)) = (width, &mut types) {
+            types.resize(count * width, Oid::RECORD.sql_type());
+        }
+        value.with_array_layouts(types, nested)
     }
 }
 

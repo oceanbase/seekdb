@@ -182,10 +182,21 @@ pub(super) fn read(
         let index = cells.next().ok_or(Error::InvalidProgram)?;
         return match array.elements.get(index).ok_or(Error::InvalidText)? {
             None => Ok(ScalarValue::NULL),
-            Some(item) => postgres::array_element(item, ty.array_element().ok_or(Error::InvalidProgram)?),
+            Some(item) => postgres::array_cell(value, index, item, ty),
         };
     }
-    let elements = cells.map(|offset| array.elements[offset].clone()).collect();
+    let mut layouts = values::record::ArrayLayouts::from_array(value, array.elements.len())?;
+    let mut elements = array.elements;
+    let mut len = 0;
+    for offset in cells {
+        // Row-major offsets are increasing, so earlier swaps cannot
+        // disturb a cell that has not yet been selected.
+        elements.swap(len, offset);
+        layouts.swap(len, offset);
+        len += 1;
+    }
+    elements.truncate(len);
+    layouts.truncate(len);
     let dimensions = spans
         .iter()
         .map(|s| ArrayDimension {
@@ -193,13 +204,8 @@ pub(super) fn read(
             len: s.len() as i32,
         })
         .collect();
-    Ok(postgres::text(
-        Array {
-            dimensions,
-            elements,
-        }
-        .to_string(),
-    ))
+    let slice = postgres::text(Array { dimensions, elements }.to_string());
+    Ok(layouts.finish(slice, None)?)
 }
 
 fn bounds_error(message: &str) -> Error {

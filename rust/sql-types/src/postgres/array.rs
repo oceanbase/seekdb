@@ -185,10 +185,14 @@ impl Array {
                 return Some(order);
             }
         }
-        Some(self.elements.len().cmp(&other.elements.len())
+        Some(self.shape_order(other))
+    }
+
+    pub fn shape_order(&self, other: &Self) -> std::cmp::Ordering {
+        self.elements.len().cmp(&other.elements.len())
             .then(self.dimensions.len().cmp(&other.dimensions.len()))
             .then_with(|| self.dimensions.iter().map(|d| d.len).cmp(other.dimensions.iter().map(|d| d.len)))
-            .then_with(|| self.dimensions.iter().map(|d| d.lower).cmp(other.dimensions.iter().map(|d| d.lower))))
+            .then_with(|| self.dimensions.iter().map(|d| d.lower).cmp(other.dimensions.iter().map(|d| d.lower)))
     }
 
     pub fn element_key(element: Oid, value: &str) -> &str {

@@ -51,121 +51,24 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     };
     let s = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let ty = ty.base_type();
-    // A composite array uses array quoting around each record. Decoding
-    // the entire array as a single composite loses that outer layer.
-    if ty.record_element().is_some() || ty.oid() == Oid::RECORD_ARRAY {
-        return Ok(postgres::text(s));
-    }
-    if ty.oid() == Oid::RECORD || ty.is_composite() {
-        parse(s.as_bytes())?;
-        return Ok(postgres::text(s));
-    }
-    if let Some(value) = values::record::enum_field(ty, &s).map_err(|_| Error::InvalidText)? {
-        return Ok(value);
-    }
-    let Some(target) = ty.builtin() else {
-        return Ok(postgres::text(s));
-    };
-    if matches!(target, Oid::VARCHAR | Oid::BPCHAR)
+    if matches!(ty.builtin(), Some(Oid::VARCHAR | Oid::BPCHAR))
         && ty.typmod() >= 4
         && s.chars().count() > (ty.typmod() - 4) as usize
     {
         return Err(Error::ValueTooLong);
     }
-    postgres::input(s, target, ty.typmod())
-}
-
-// A version check belongs to the field that is actually compared.
-// Earlier unequal fields and NULL pairs can settle the result first.
-#[derive(Default)]
-struct ComparisonLayouts<'a> {
-    left: &'a [values::record::FieldDescriptor],
-    right: &'a [values::record::FieldDescriptor],
-    path: Vec<usize>,
-}
-
-impl ComparisonLayouts<'_> {
-    fn anonymous(
-        &mut self,
-        left: &[u8],
-        right: &[u8],
-        fields: &[(String, SqlType)],
-    ) -> Result<std::cmp::Ordering, Error> {
-        compare_fields(left, right, fields.iter().map(|(_, ty)| ty), self)
+    if ty.oid() == Oid::RECORD || ty.is_composite() {
+        check_stored(s.as_bytes())?;
     }
-
-    fn check(&self, ty: &SqlType) -> Result<(), Error> {
-        let ty = ty.base_type();
-        if !ty.is_composite() && ty.record_element().is_none() && ty.oid() != Oid::RECORD_ARRAY {
-            return Ok(());
-        }
-        if self.left.iter().chain(self.right).any(|field| {
-            field.version_mismatch && field.path.starts_with(&self.path)
-        }) {
-            return Err(values::Error::DatumVersionMismatch.into());
-        }
-        Ok(())
-    }
+    Ok(sql_function::record_field_input(s, ty)?)
 }
 
-pub(super) fn anonymous_order(
-    left: &[u8],
-    right: &[u8],
-    fields: &[(String, SqlType)],
-    lhs: &[values::record::FieldDescriptor],
-    rhs: &[values::record::FieldDescriptor],
-) -> Result<std::cmp::Ordering, Error> {
-    let mut layouts = ComparisonLayouts { left: lhs, right: rhs, path: Vec::new() };
-    layouts.anonymous(left, right, fields)
-}
-
-/// Record equality and ordering use each field's SQL semantics. Within
-/// a non-null record, NULLs sort after non-NULL fields and tie each other.
 pub(super) fn field_order<'a>(
     left: &[u8],
     right: &[u8],
     types: impl ExactSizeIterator<Item = &'a SqlType>,
 ) -> Result<std::cmp::Ordering, Error> {
-    compare_fields(left, right, types, &mut ComparisonLayouts::default())
-}
-
-fn compare_fields<'a>(
-    left: &[u8],
-    right: &[u8],
-    types: impl ExactSizeIterator<Item = &'a SqlType>,
-    layouts: &mut ComparisonLayouts<'_>,
-) -> Result<std::cmp::Ordering, Error> {
-    let left = parse(left)?;
-    let right = parse(right)?;
-    if left.len() != types.len() || right.len() != types.len() {
-        return Err(Error::InvalidText);
-    }
-    let tracked = !layouts.left.is_empty() || !layouts.right.is_empty();
-    for (index, ((a, b), ty)) in left.into_iter().zip(right).zip(types).enumerate() {
-        if tracked {
-            layouts.path.push(index);
-        }
-        // Nested anonymous records carry their field types in the
-        // expression descriptor. Comparing their rendered text would
-        // lose the type's equality rules and null semantics.
-        let order = if let (Some(fields), Some(a), Some(b)) = (ty.record_fields(), &a, &b) {
-            layouts.anonymous(a, b, fields)?
-        } else {
-            if tracked && a.is_some() && b.is_some() {
-                layouts.check(ty)?;
-            }
-            let lhs = decode(a, ty.clone())?;
-            let rhs = decode(b, ty.clone())?;
-            super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?
-        };
-        if tracked {
-            layouts.path.pop();
-        }
-        if !order.is_eq() {
-            return Ok(order);
-        }
-    }
-    Ok(std::cmp::Ordering::Equal)
+    Ok(sql_function::record_order(left, right, types, &[], &[])?)
 }
 
 // Inverse of construct: only descriptors belonging to the selected
@@ -176,6 +79,7 @@ fn decode_field(
     bytes: Option<Vec<u8>>,
     ty: SqlType,
 ) -> Result<ScalarValue, Error> {
+    FieldDescriptor::check_row(parent.nested_records())?;
     let base = ty.base_type();
     if bytes.is_none() || parent.nested_records().is_empty()
         || !(matches!(base.oid(), Oid::RECORD | Oid::RECORD_ARRAY) || base.is_composite() || base.record_element().is_some())
@@ -409,7 +313,7 @@ pub(super) fn compare<'a, T>(
                 if (!lhs.is_empty() || !rhs.is_empty()) && declaration.record_fields().is_some() =>
             {
                 let fields = declaration.record_fields().ok_or(Error::InvalidProgram)?;
-                anonymous_order(x, y, fields, lhs, rhs)?
+                sql_function::record_order(x, y, fields.iter().map(|(_, ty)| ty), lhs, rhs)?
             }
             _ => {
                 left.check_record_output()?;
@@ -502,36 +406,8 @@ pub fn anonymous_array_input(text: &str) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::record_array(array.to_string().into_bytes().into(), layouts))
 }
 
-/// Compare one-dimensional arrays of anonymous records with element
-/// descriptors. A path sorts before all of its proper extensions.
 pub fn array_order(
     left: (&ScalarValue, &[SqlType]), right: (&ScalarValue, &[SqlType]),
 ) -> Result<std::cmp::Ordering, Error> {
-    use std::cmp::Ordering;
-    let elements = |(value, types): (&ScalarValue, &[SqlType])| {
-        let text = std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)
-            .map_err(|_| Error::InvalidText)?;
-        sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
-            .filter(|a| a.elements.len() == types.len() && a.dimensions.len() <= 1)
-            .map(|a| a.elements).ok_or(Error::InvalidText)
-    };
-    let a = elements(left)?;
-    let b = elements(right)?;
-    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
-        let order = match (x, y) {
-            (Some(x), Some(y)) => {
-                let fields = left.1[i].record_fields().ok_or(Error::TypeMismatch)?;
-                let others = right.1[i].record_fields().ok_or(Error::TypeMismatch)?;
-                if !fields.iter().map(|f| f.1.oid()).eq(others.iter().map(|f| f.1.oid())) {
-                    return Err(Error::TypeMismatch);
-                }
-                field_order(x.as_bytes(), y.as_bytes(), fields.iter().map(|f| &f.1))?
-            }
-            (None, None) => Ordering::Equal,
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-        };
-        if !order.is_eq() { return Ok(order); }
-    }
-    Ok(a.len().cmp(&b.len()))
+    Ok(sql_function::record_array_order(left, right, false)?)
 }

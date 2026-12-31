@@ -69,6 +69,18 @@ Warnings:
 NOTICE	00000	typed {"item":{"mood":"a,b","qty":6,"span":"[1,5)"},"mood":"ok","qty":5,"span":"[2,8)","moods":["42",null,"a,b"]}
 NOTICE	00000	typed field {"item":{"mood":"a,b","qty":6,"span":"[1,5)"},"mood":"ok","qty":5,"span":"[2,8)","moods":["42",null,"a,b"]}
 NOTICE	00000	range field "[2,8)"
+Warnings:
+NOTICE	00000	selected <NULL> [null] <NULL> f
+NOTICE	00000	fresh {"n":3} [[null],[null]]
+Warnings:
+NOTICE	00000	empty {} {}
+NOTICE	00000	projected {"item":{"n":7}} {"item":{"n":7}}
+NOTICE	00000	direct [{"item":{"n":7}}] {"item":{"n":7}} {"a":[{"n":3}]}
+NOTICE	00000	constructors {"explicit":[{"item":{"n":7}}],"sub":[{"item":{"n":7}}],"agg":[{"item":{"n":7}}]}
+NOTICE	00000	added {"explicit":[{"item":{"n":7,"tag":null}}],"sub":[{"item":{"n":7,"tag":null}}],"agg":[{"item":{"n":7,"tag":null}}]} {"a":[{"n":1,"tag":null},null],"b":[{"n":2,"tag":null}],"c":[[{"n":4,"tag":null}]]}
+NOTICE	00000	ordered {"a":[{"f1":[{"f1":{"n":2,"tag":null},"f2":2}]},{"f1":[{"f1":{"n":1,"tag":null}}]}]}
+NOTICE	00000	transformed [{"item":{"n":7,"tag":null}}]
+NOTICE	00000	dropped {"explicit":[{"item":{"tag":null}}],"sub":[{"item":{"tag":null}}],"agg":[{"item":{"tag":null}}]} {"a":[{"tag":null},null],"b":[{"tag":null}],"c":[[{"tag":null}]]}
 inside_sp
 (1,2)
 cached_v1	caller_schema

@@ -113,35 +113,36 @@ fn project_field(
     if depth >= 64 {
         return Err(sql_error::unsupported());
     }
-    if ty.domain_array_storage().is_some() {
-        return Ok(bytes);
-    }
+    let element = if ty.record_element().is_some() {
+        ty.array_element_type(|oid| resolver.function_type(oid))?
+            .filter(|element| {
+                let base = element.base_type();
+                base.is_composite() || base.record_element().is_some()
+            })
+    } else {
+        None
+    };
     let elements = if ty.oid() == Oid::RECORD_ARRAY { layouts.array_types() } else { None };
-    if ty.record_element().is_some() || elements.is_some() {
+    if element.is_some() || elements.is_some() {
         let mut array =
             sql_types::postgres::Array::parse(std::str::from_utf8(&bytes)?, Oid::TEXT_ARRAY)
                 .ok_or_else(sql_error::invalid_row)?;
         if elements.is_some_and(|types| types.len() != array.elements.len()) {
             return Err(sql_error::invalid_row());
         }
-        let element = if let Some(oid) = ty.record_element() {
-            // Even an empty, non-NULL array needs its named element type.
-            if array.elements.iter().all(Option::is_none) {
-                if layouts.slots(oid).is_some() {
-                    resolver.composite_slots(oid)?;
-                }
-                return Ok(bytes);
+        // Even an empty, non-NULL array needs its named element type.
+        if let Some(element) = element.as_ref().filter(|_| array.elements.iter().all(Option::is_none)) {
+            let oid = element.base_type().oid();
+            if layouts.slots(oid).is_some() {
+                resolver.composite_slots(oid)?;
             }
-            Some(SqlType::composite(oid).ok_or_else(sql_error::invalid_row)?)
-        } else {
-            None
-        };
+            return Ok(bytes);
+        }
         for (i, item) in array.elements.iter_mut().enumerate() {
             let Some(item) = item else { continue };
             let ty = element.as_ref().or_else(|| elements?.get(i)).ok_or_else(sql_error::invalid_row)?;
             let raw = std::mem::take(item).into_bytes();
-            let child = if elements.is_some() { &layouts.field(i) } else { layouts };
-            let projected = project_field(resolver, child, ty, raw, depth + 1, deferred.as_deref_mut())?;
+            let projected = project_field(resolver, &layouts.field(i), ty, raw, depth + 1, deferred.as_deref_mut())?;
             *item = String::from_utf8(projected).map_err(|_| sql_error::invalid_row())?;
         }
         return Ok(array.to_string().into_bytes());
@@ -164,15 +165,11 @@ fn project_field(
             let Some(deferred) = deferred.filter(|_| super::version_mismatch(&error)) else {
                 return Err(error);
             };
-            if !deferred.iter().any(|field| {
-                field.path == layouts.path && field.row().is_some_and(|row| row.oid == ty.oid())
-            }) {
-                deferred.push(record::FieldDescriptor {
-                    path: layouts.path.clone(),
-                    layout: record::FieldLayout::Row(record::Descriptor { oid: ty.oid(), slots: prior.into() }),
-                    version_mismatch: true,
-                });
-            }
+            deferred.push(record::FieldDescriptor {
+                path: layouts.path.clone(),
+                layout: record::FieldLayout::Row(record::Descriptor { oid: ty.oid(), slots: prior.into() }),
+                version_mismatch: true,
+            });
             return Ok(bytes);
         }
         (prior, catalog.as_slice())

@@ -40,6 +40,7 @@ mod range;
 mod sequence;
 
 fn unnest_values(raw: &ScalarValue, array_type: Oid) -> Result<Vec<ScalarValue>, physical_expr::Error> {
+    raw.check_record_output()?;
     let Some(raw) = raw.as_bytes()? else { return Ok(Vec::new()) };
     let raw = std::str::from_utf8(raw).map_err(|_| physical_expr::Error::InvalidText)?;
     let array = sql_types::postgres::Array::parse(raw, array_type).ok_or(physical_expr::Error::InvalidText)?;
@@ -1671,6 +1672,8 @@ impl ExecutionServices for Calls<'_> {
         -> Result<sql_function::SetRows, FunctionError> {
         if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
             if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
+                // UNNEST materializes all the rows against the current columns.
+                raw.check_record_output().map_err(|e| self.service_failure(physical_expr::Error::from(e).into()))?;
                 let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
                 let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
                     .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;

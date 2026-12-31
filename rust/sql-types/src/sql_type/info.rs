@@ -355,6 +355,22 @@ impl SqlType {
             .or_else(|| self.enum_element().map(Self::oid))
     }
 
+    /// Resolve the declared element, independently of the array storage type.
+    /// A domain can store text while its base is a named composite. Plain
+    /// records retain their OID even if only an older snapshot has the slots.
+    pub fn array_element_type<E>(
+        &self,
+        resolve: impl FnOnce(Oid) -> Result<SqlType, E>,
+    ) -> Result<Option<SqlType>, E> {
+        if let Some(element) = self.enum_element() {
+            return Ok(Some(element.clone()));
+        }
+        if let Some(oid) = self.record_element().filter(|_| self.domain_array_storage().is_none()) {
+            return Ok(Self::composite(oid));
+        }
+        self.array_element_oid().map(resolve).transpose()
+    }
+
     pub fn record_element(&self) -> Option<Oid> {
         match self.type_info() {
             Some(TypeInfo::RecordArray { element, .. }) => Some(*element),

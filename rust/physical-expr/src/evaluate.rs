@@ -95,11 +95,16 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = if let Some(fields) = left_type.record_fields() {
-                    record::anonymous_order(
+                let ordering = if let (Some(lhs), Some(rhs)) = (left.record_array_types(), right.record_array_types()) {
+                    sql_function::record_array_order(
+                        (left, lhs), (&right, rhs),
+                        matches!(operation, Comparison::Eq | Comparison::Ne | Comparison::NullSafeEq),
+                    )?
+                } else if let Some(fields) = left_type.record_fields() {
+                    sql_function::record_order(
                         left.as_bytes()?.ok_or(Error::TypeMismatch)?,
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?,
-                        fields,
+                        fields.iter().map(|(_, ty)| ty),
                         left.nested_records(),
                         right.nested_records(),
                     )?
@@ -118,8 +123,13 @@ impl PreparedComparison {
                             return Err(Error::Function(Box::new(report)));
                         }
                     }
-                    record::field_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
-                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, types.iter())?
+                    sql_function::record_order(
+                        left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        types.iter(),
+                        left.nested_records(),
+                        right.nested_records(),
+                    )?
                 } else {
                     compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?
                 };
@@ -820,14 +830,7 @@ impl PhysicalExpr {
                     }
                     if let Some(prior) = &best {
                         let order = if self.result_type().oid() == Oid::RECORD_ARRAY {
-                            record::array_order(current.record_array_key()?, prior.record_array_key()?)
-                                .map_err(|e| match e {
-                                    Error::TypeMismatch => Error::Function(Box::new(sql_error::Diagnostic::error(
-                                        sql_error::SqlState::DATATYPE_MISMATCH,
-                                        "cannot compare record arrays with incompatible element types",
-                                    ))),
-                                    other => other,
-                                })?
+                            record::array_order(current.record_array_key()?, prior.record_array_key()?)?
                         } else {
                             compare_choice(value, prior.view()?, *collation)?
                         };
@@ -842,8 +845,9 @@ impl PhysicalExpr {
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
             PhysicalExprKind::Array { inputs, element } => {
                 let target = self.result_type().oid();
-                let mut layouts = (target == Oid::RECORD_ARRAY).then(|| Vec::with_capacity(inputs.len()));
-                let mut nested = Vec::new();
+                let mut layouts = values::record::ArrayLayouts::with_capacity(
+                    target == Oid::RECORD_ARRAY && !element.is_true_array(), inputs.len(),
+                );
                 if element.is_true_array() {
                     use sql_types::postgres::{Array, ArrayDimension};
                     let mut elements = Vec::new();
@@ -861,33 +865,18 @@ impl PhysicalExpr {
                                 "multidimensional arrays must have array expressions with matching dimensions",
                             ))));
                         }
-                        if let Some(layouts) = &mut layouts {
-                            // Flatten descriptors in the same row-major order
-                            // as the data, shifting each subarray's child paths.
-                            if let Some(types) = value.record_array_types() {
-                                layouts.extend_from_slice(types);
-                            } else {
-                                layouts.resize(elements.len() + part.elements.len(), Oid::RECORD.sql_type());
-                            }
-                            for field in value.nested_records().iter().filter(|f| !f.path.is_empty()) {
-                                let mut field = field.clone();
-                                field.path[0] += elements.len();
-                                nested.push(field);
-                            }
-                        }
+                        layouts.set(i, &value, expr.result_type());
                         elements.extend(part.elements);
                     }
                     if dimensions.len() >= Array::MAX_DIMENSIONS { return Err(Error::ProgramLimit); }
                     if !elements.is_empty() {
                         dimensions.insert(0, ArrayDimension { lower: 1, len: inputs.len() as i32 });
                     }
+                    let width = elements.len().checked_div(inputs.len()).unwrap_or(0);
                     let text = Array { dimensions, elements }.to_string();
-                    if let Some(layouts) = layouts {
-                        return Ok(ScalarValue::nested_record_array(text.into_bytes().into(), layouts, nested));
-                    }
-                    return Ok(postgres::text(text));
+                    return Ok(layouts.finish(postgres::text(text), Some(width))?);
                 }
-                let elements = inputs.iter().map(|expr| {
+                let elements = inputs.iter().enumerate().map(|(index, expr)| {
                     let value = child(expr).map_err(|error| {
                         let base = expr.result_type().base_type();
                         if matches!(error, Error::StringTooLong | Error::ValueTooLong) {
@@ -900,11 +889,7 @@ impl PhysicalExpr {
                         }
                         error
                     })?;
-                    if let Some(layouts) = &mut layouts {
-                        let index = layouts.len();
-                        layouts.push(value.record_type().unwrap_or_else(|| expr.result_type()).clone());
-                        nested.extend(value.nested_records().iter().map(|field| field.under(index)));
-                    }
+                    layouts.set(index, &value, expr.result_type());
                     if value.is_null() {
                         return Ok(None);
                     }
@@ -912,7 +897,7 @@ impl PhysicalExpr {
                         // Enum arrays carry stable member OIDs through storage and comparison.
                         return Ok(Some(value.enum_member().ok_or(Error::TypeMismatch)?.0.to_string()));
                     }
-                    postgres::array_item_text(&value, *element).map(Some)
+                    postgres::array_item_storage(&value, *element).map(Some)
                 }).collect::<Result<Vec<_>, _>>()?;
                 if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                     if elements.is_empty() || elements.iter().any(Option::is_none) {
@@ -924,10 +909,7 @@ impl PhysicalExpr {
                     return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
                 }
                 let text = sql_types::postgres::Array::vector(1, elements).to_string();
-                if let Some(layouts) = layouts {
-                    return Ok(ScalarValue::nested_record_array(text.into_bytes().into(), layouts, nested));
-                }
-                Ok(postgres::text(text))
+                Ok(layouts.finish(postgres::text(text), None)?)
             }
             PhysicalExprKind::Range { inputs } => {
                 let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;

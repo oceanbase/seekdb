@@ -275,10 +275,13 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     }
     if matches!(op, ArrayConcat) {
         let rhs = Array::parse(&call.text(1)?, ty).ok_or(Error::InvalidText)?;
-        return super::arrays::concatenate(array, rhs);
+        let mut layouts = values::record::ArrayLayouts::from_array(left, array.elements.len())?;
+        layouts.extend(array.elements.len(), right, rhs.elements.len())?;
+        return Ok(layouts.finish(super::arrays::concatenate(array, rhs)?, None)?);
     }
     if matches!(op, ArrayToString) {
         if right.is_null() { return Ok(ScalarValue::NULL); }
+        left.check_record_output()?;
         let separator = call.text(1)?;
         let marker = if call.arguments().len() > 2 && !call.is_null(2)? {
             Some(call.text(2)?)

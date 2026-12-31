@@ -255,33 +255,9 @@ pub(crate) fn bind_json_rows(
     Ok(())
 }
 
-// Record arrays lose their anonymous field names once reduced to array
-// text. Serialize their elements while the input descriptor is available.
-// Preserve the original argument for DISTINCT, which compares SQL rows.
+// Keep arrays and aggregates as SQL values. Their element descriptors
+// survive execution, including for parameters and mixed record layouts.
 fn bind_json_value(tables: &crate::Scope<'_>, value: &mut Expr) -> error::Result<()> {
-    use sql_types::postgres::builtins::procedure::ARRAY_AGG;
-    match value {
-        Expr::Aggregate(agg) if !agg.distinct && agg.function.is_some_and(|f| f.oid == ARRAY_AGG)
-            && matches!(agg.return_type.as_ref().map(SqlType::oid), Some(Oid::RECORD_ARRAY)) => {
-            let [element] = agg.arguments.as_mut_slice() else { return Err(sql_error::invalid_row()) };
-            bind_json_value(tables, element)?;
-            if matches!(element, Expr::Call { function: Function::JsonRecord { .. }, .. }) {
-                agg.return_type = Some(Oid::JSON_ARRAY.sql_type());
-            }
-            return Ok(());
-        }
-        Expr::Call { function: Function::ArrayConstructor, operands, return_type, .. }
-            if return_type.oid() == Oid::RECORD_ARRAY => {
-            for field in operands.iter_mut() { bind_json_value(tables, field)?; }
-            if operands.iter().all(|v| matches!(v, Expr::Null | Expr::Call { function: Function::JsonRecord { .. }, .. })) {
-                *return_type = Oid::JSON_ARRAY.sql_type();
-            } else {
-                return Err(sql_error::unsupported());
-            }
-            return Ok(());
-        }
-        _ => {}
-    }
     let Expr::Call { function, return_type, operands, .. } = value else { return Ok(()) };
     let labels = match function {
         Function::WholeRow(id, 0) if return_type.oid() == Oid::RECORD => {

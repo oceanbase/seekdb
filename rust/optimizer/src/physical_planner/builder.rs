@@ -329,6 +329,12 @@ fn json_structured(argument: &Expr) -> bool {
         || argument.sql_type().is_some_and(|ty| ty.is_composite() || ty.oid().is_true_array())
 }
 
+// The result column keeps the catalog array identity. Use the record
+// text codec when collecting named rows, including in a window frame.
+fn array_agg_element(ty: &SqlType) -> Oid {
+    if ty.base_type().is_composite() { Oid::RECORD } else { ty.oid() }
+}
+
 fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, PlanBuildError> {
     use sql_types::postgres::builtins::procedure::*;
     use AggregateFunction::*;
@@ -1061,7 +1067,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::ArrayAgg, [argument]) => {
-                        let element = argument.sql_type().map(|t| t.oid())
+                        let element = argument.sql_type().map(|ty| array_agg_element(&ty))
                             .filter(|oid| oid.array_type().is_some() || oid.is_true_array())
                             .ok_or(PlanBuildError::Unsupported)?;
                         let mut order = Vec::new();
@@ -1383,7 +1389,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let expr = match function {
                     AggregateFunction::Count => AggregateExpr::Count(slot),
                     AggregateFunction::ArrayAgg => AggregateExpr::ArrayAgg {
-                        slot, element: column.sql_type.oid(), order: Vec::new(), filter: None, distinct: false,
+                        slot, element: array_agg_element(&column.sql_type), order: Vec::new(), filter: None, distinct: false,
                     },
                     AggregateFunction::Sum => {
                         if let Some(call) = physical_plan::AggregateCall::new(def.clone(), Some(slot)) {
@@ -1800,7 +1806,12 @@ fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuildErr
     } if matches!(operands.as_ref(), [Expr::Null])) {
         return Ok(());
     }
-    if ty.oid() == Oid::RECORD && matches!(expression, Expr::Column(_) | Expr::OuterColumn { .. }) {
+    // A record column or selected array cell can carry its concrete
+    // declaration on the value, even when the plan knows only RECORD.
+    if ty.oid() == Oid::RECORD && matches!(expression,
+        Expr::Column(_) | Expr::OuterColumn { .. }
+        | Expr::Call { function: query::Function::ArrayElement | query::Function::ArraySubscript(_), .. })
+    {
         return Ok(());
     }
     if ty.oid() == Oid::RECORD

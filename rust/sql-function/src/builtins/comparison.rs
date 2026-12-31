@@ -183,6 +183,14 @@ fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue
     }
     let a = call.argument_type(0)?.oid();
     let b = call.argument_type(1)?.oid();
+    if a == Oid::RECORD_ARRAY && b == Oid::RECORD_ARRAY {
+        let (x, y) = (call.value(0)?, call.value(1)?);
+        if let (Some(lhs), Some(rhs)) = (x.record_array_types(), y.record_array_types()) {
+            let equality = matches!(operation, Comparison::Eq | Comparison::Ne | Comparison::NullSafeEq);
+            let order = super::record::record_array_order((x, lhs), (y, rhs), equality)?;
+            return Ok(ScalarValue::boolean(operation.test(order)));
+        }
+    }
     let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
     if a != b && calendar(a) && calendar(b) {
         let zoned = a == Oid::TIMESTAMPTZ || b == Oid::TIMESTAMPTZ;

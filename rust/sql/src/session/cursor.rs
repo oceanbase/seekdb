@@ -855,6 +855,7 @@ impl Session {
         let resolver = access.resolver()?;
         let layouts = sql_spi::RecordLayouts::capture(
             columns.iter().map(|c| &c.descriptor.sql_type),
+            |oid| Ok(resolver.function_type(oid)?),
             |oid| Ok(resolver.composite_slots(oid)?),
         )?;
         let casts = pending.as_ref().map(|read| super::record::RecordCasts::capture(resolver, &read.plan, true))
