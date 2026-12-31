@@ -34,7 +34,8 @@ impl Accumulator {
     pub(super) fn push(
         &mut self,
         expr: &AggregateExpr,
-        row: &[ScalarValue],
+        value: &ScalarValue,
+        field: Option<&ScalarValue>,
         layout: &RowLayout,
         eval: EvalContext<'_>,
         memory: &mut Reservation,
@@ -42,11 +43,10 @@ impl Accumulator {
         let AggregateExpr::JsonAgg { kind, key, slot, structured, .. } = expr else {
             return Err(Error::InvalidProgram.into());
         };
-        let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
         let context = eval.functions;
         let skip = kind.strict && value.is_null();
         if let Some(key) = key {
-            let field = row.get(key.0).ok_or(Error::InvalidRow)?;
+            let field = field.ok_or(Error::InvalidRow)?;
             if field.is_null() {
                 let (state, message) = if kind.binary {
                     (SqlState::INVALID_PARAMETER_VALUE, "field name must not be null")

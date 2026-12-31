@@ -15,7 +15,7 @@
 //! Positional windows share one sorted partition. Evaluate output slots only
 //! when pulled, so a LIMIT does not evaluate later rows' offsets.
 use super::{
-    group_keys, row_bytes, same_group, ChunkCursor, ColumnPull, Columns, Error, GroupError,
+    row_bytes, ChunkCursor, ColumnPull, Columns, Error, GroupError, Source,
     InputSlot, MemoryBudget, MemoryLimit, RowLayout, ScalarValue, SortKey,
 };
 use crate::operator::memory::Reservation;
@@ -28,6 +28,48 @@ mod frame;
 use frame::Selection;
 use physical_plan::WindowFrame;
 type Row = Vec<ScalarValue>;
+
+/// Only computed slots need writable storage. Keep a slot index for fast
+/// output and condition checks without cloning or editing a replayed tuple.
+#[derive(Default)]
+pub(super) struct Changes {
+    indices: Vec<usize>,
+    values: Vec<(InputSlot, ScalarValue)>,
+}
+
+impl Changes {
+    fn new(width: usize) -> Self {
+        Self { indices: vec![usize::MAX; width], values: Vec::new() }
+    }
+
+    fn clear(&mut self) {
+        for (slot, _) in self.values.drain(..) {
+            self.indices[slot.0] = usize::MAX;
+        }
+    }
+
+    pub(super) fn set(&mut self, slot: InputSlot, value: ScalarValue) -> Result<(), Error> {
+        let index = self.indices.get_mut(slot.0).ok_or(Error::MissingInput)?;
+        if *index == usize::MAX {
+            *index = self.values.len();
+            self.values.push((slot, value));
+        } else {
+            self.values[*index].1 = value;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read<'a>(
+        &'a self,
+        source: Source<'a>,
+        slot: InputSlot,
+    ) -> Result<std::borrow::Cow<'a, ScalarValue>, Error> {
+        match self.indices.get(slot.0).and_then(|&index| self.values.get(index)) {
+            Some((_, value)) => Ok(std::borrow::Cow::Borrowed(value)),
+            None => source.value(slot),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Position {
@@ -180,10 +222,10 @@ impl Position {
     ) -> Result<(), GroupError> {
         self.peer_start = self.row;
         self.dense_rank += 1;
-        let key = group_keys(&rows[self.row], peers)?;
+        let key = Source::Stored(&rows[self.row]).retain_keys(peers)?;
         memory.resize(row_bytes(&key))?;
         self.peer_end += 1;
-        while self.peer_end < rows.len() && same_group(&key, &rows[self.peer_end], bound)? {
+        while self.peer_end < rows.len() && Source::Stored(&rows[self.peer_end]).same_group(&key, bound)? {
             self.peer_end += 1;
         }
         memory.resize(0)?;
@@ -381,7 +423,7 @@ impl WindowStream {
                         .iter()
                         .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
                 {
-                    WindowState::Streaming(super::StreamingRows::new(partition, outputs, conditions, budget)?)
+                    WindowState::Streaming(super::StreamingRows::new(outputs, budget)?)
                 } else {
                     WindowState::Partition(Box::new(Partition::new(outputs, budget)))
                 };
@@ -498,10 +540,10 @@ impl WindowStream {
                 } else {
                     &[]
                 };
+                let mut changes = Changes::new(output_layout.len());
                 if let WindowState::Streaming(rows) = state {
                     // ROW_NUMBER and LAG only replace their own columns.
                     // Preserve physical positions, including holes from a filter.
-                    let mut row = Vec::new();
                     while !filter.finished(partition) {
                         check()?;
                         if child(filter.demand(max), output)? == PullResult::End {
@@ -514,12 +556,14 @@ impl WindowStream {
                         }).collect::<Result<Vec<_>, Error>>()?;
                         let selected = output.rows().filter(physical, cache, |position| {
                             if filter.finished(partition) { return Ok::<_, GroupError>(false); }
-                            rows.advance(output, input_layout, position, &mut row, partition, &bound_keys, outputs, pass)?;
-                            if !filter.keep::<GroupError>(&row, &bound_keys, partition, conditions)? {
+                            let source = Source::Columns(output, input_layout, position);
+                            changes.clear();
+                            rows.advance(source, &mut changes, partition, &bound_keys, outputs, pass)?;
+                            if !filter.keep::<GroupError>(source, &changes, &bound_keys, partition, conditions)? {
                                 return Ok(false);
                             }
                             for (slot, writer) in &mut writers {
-                                writer.append_at(position, &row[*slot])?;
+                                writer.append_at(position, changes.read(source, InputSlot(*slot))?.as_ref())?;
                             }
                             Ok(true)
                         }).map_err(GroupError::into_operator::<E>)?;
@@ -539,15 +583,22 @@ impl WindowStream {
                     check()?;
                     let request = filter.demand(max);
                     for _ in 0..request.get() {
-                        let Some(row) = rows.next(
+                        changes.clear();
+                        let Some(index) = rows.next(
                             stats, child, input_layout, partition, peers, &bound_keys, &bound_peers,
                             layout, outputs, frame.as_deref(), pass, params, eval, check, request,
+                            &mut changes,
                         )? else { break 'partitions };
                         let remaining = rows.remaining();
-                        if filter.keep::<E>(&row, &bound_keys, partition, conditions)?
-                            && !columns.append_group(&row, (remaining + 1).min(request.get()))?
-                        {
-                            break 'partitions;
+                        let row = &rows.rows[index];
+                        let source = Source::Stored(row);
+                        if filter.keep::<E>(source, &changes, &bound_keys, partition, conditions)? {
+                            columns.limit_group((remaining + 1).min(request.get()));
+                            if !columns.append_fields(row.len(), |slot, writer| {
+                                Ok(writer.append(changes.read(source, InputSlot(slot))?.as_ref())?)
+                            })? {
+                                break 'partitions;
+                            }
                         }
                         if remaining == 0 || filter.finished(partition) { break; }
                     }
@@ -583,7 +634,9 @@ impl Lookahead {
         if self.input.remaining() == 0 {
             check()?;
         }
-        let Some(row) = self.input.next(child, layout, demand)? else {
+        let Some(row) = self.input.read(child, demand, |chunk, position| {
+            Ok(chunk.materializer(layout)?.retain(position)?)
+        })? else {
             self.end = true;
             return Ok(None);
         };
@@ -618,7 +671,7 @@ impl Aggregates {
             ordered,
             partition: None,
             partition_memory: budget.reserve(),
-            group: super::Group::new(&[], &[], expressions)?,
+            group: super::Group::new(Vec::new(), expressions),
             totals: Vec::new(),
             result_memory: budget.reserve(),
             state_memory: budget.reserve(),
@@ -683,28 +736,28 @@ impl Aggregates {
                         .next(child, input_layout, request, check, &mut self.memory)?
                 {
                     let same_partition = match &self.partition {
-                        Some(previous) => same_group(previous, &row, &bound_keys)?,
+                        Some(previous) => Source::Stored(&row).same_group(previous, &bound_keys)?,
                         None => false,
                     };
                     if let Some(previous) = &key {
-                        if !same_partition || !same_group(previous, &row, &bound_peers)? {
+                        if !same_partition || !Source::Stored(&row).same_group(previous, &bound_peers)? {
                             self.pending.first = Some(row);
                             break;
                         }
                     } else {
                         if !same_partition {
-                            let values = group_keys(&row, keys)?;
+                            let values = Source::Stored(&row).retain_keys(keys)?;
                             self.partition_memory.resize(row_bytes(&values))?;
                             self.partition = Some(values);
-                            self.group = super::Group::new(&[], &[], expressions)?;
+                            self.group = super::Group::new(Vec::new(), expressions);
                             self.state_memory.resize(self.group.bytes())?;
                         }
-                        let values = group_keys(&row, peers)?;
+                        let values = Source::Stored(&row).retain_keys(peers)?;
                         key_memory.resize(row_bytes(&values))?;
                         key = Some(values);
                     }
                     self.group.accumulate::<E>(
-                        &row,
+                        Source::Stored(&row),
                         expressions,
                         layout,
                         eval,
@@ -762,7 +815,7 @@ impl Aggregates {
                 for (total, slot) in self.totals.iter().zip(outputs) {
                     *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
                 }
-                let more = if filter.keep::<E>(&row, &bound_keys, keys, conditions)? {
+                let more = if filter.keep::<E>(Source::Stored(&row), &Changes::default(), &bound_keys, keys, conditions)? {
                     columns.append_group(&row, group.len() + 1)?
                 } else {
                     !filter.finished(keys)
@@ -838,7 +891,8 @@ impl Partition {
         eval: physical_expr::EvalContext<'_>,
         check: &dyn Fn() -> Result<(), E>,
         max: NonZeroUsize,
-    ) -> Result<Option<Row>, E> {
+        changes: &mut Changes,
+    ) -> Result<Option<usize>, E> {
         if self.position.row == self.rows.len() {
             for row in self.rows.drain(..) {
                 self.memory.release(row_bytes(&row));
@@ -854,12 +908,12 @@ impl Partition {
                     .next(child, input_layout, max, check, &mut self.memory)?
             {
                 if let Some(ref key) = partition {
-                    if !same_group(key, &row, bound_keys)? {
+                    if !Source::Stored(&row).same_group(key, bound_keys)? {
                         self.pending.first = Some(row);
                         break;
                     }
                 } else {
-                    let key = group_keys(&row, keys)?;
+                    let key = Source::Stored(&row).retain_keys(keys)?;
                     self.key_memory.resize(row_bytes(&key))?;
                     partition = Some(key);
                 }
@@ -882,9 +936,9 @@ impl Partition {
             while start < self.rows.len() {
                 check()?;
                 self.groups.push(start);
-                let key = group_keys(&self.rows[start], peers)?;
+                let key = Source::Stored(&self.rows[start]).retain_keys(peers)?;
                 start += 1;
-                while start < self.rows.len() && same_group(&key, &self.rows[start], bound_peers)? {
+                while start < self.rows.len() && Source::Stored(&self.rows[start]).same_group(&key, bound_peers)? {
                     start += 1;
                 }
             }
@@ -892,20 +946,19 @@ impl Partition {
             self.group_memory
                 .resize(self.groups.capacity() * size_of::<usize>())?;
         }
+        let index = self.position.row;
         if self.stopped {
-            let mut row = self.rows[self.position.row].clone();
-            for c in pass {
-                *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+            for condition in pass {
+                changes.set(condition.slot, ScalarValue::NULL)?;
             }
             self.position.row += 1;
-            return Ok(Some(row));
+            return Ok(Some(index));
         }
         if self.position.row == self.position.peer_end {
             self.position
                 .start_peer_group(&self.rows, peers, bound_peers, &mut self.key_memory)
                 .map_err(GroupError::into_operator::<E>)?;
         }
-        let mut row = self.rows[self.position.row].clone();
         let selected = if let Some(frame) = frame {
             self.position
                 .select(frame, &self.rows, peers, &self.groups, layout, eval)?
@@ -942,7 +995,7 @@ impl Partition {
                 {
                     // The surviving prefix has already been accumulated by
                     // each successful inverse. Other states replay it.
-                    let mut group = super::Group::new(&[],&[],&frame.expressions)?;
+                    let mut group = super::Group::new(Vec::new(), &frame.expressions);
                     retained.resize(frame.expressions.len(),false);
                     overlap_end = previous.0[0].end;
                     let mut bytes = group.bytes();
@@ -954,7 +1007,7 @@ impl Partition {
                         for index in previous.0[0].start..selected.0[0].start {
                             if index.is_multiple_of(1024) {check()?;}
                             let before=acc.bytes();
-                            if !acc.remove(program,&self.rows[index],*slot,*filter,eval)? {
+                            if !acc.remove(program,Source::Stored(&self.rows[index]),*slot,*filter,eval)? {
                                 reuse=false;
                                 break;
                             }
@@ -974,7 +1027,7 @@ impl Partition {
                 _ => {
                     // Reused groups still own their variable-length
                     // payloads. Reset the reservation only on replacement.
-                    let group = super::Group::new(&[], &[], &frame.expressions)?;
+                    let group = super::Group::new(Vec::new(), &frame.expressions);
                     self.state_memory.resize(group.bytes())?;
                     group
                 }
@@ -985,7 +1038,7 @@ impl Partition {
                 }
                 group
                     .advance_except(
-                        &self.rows[index],
+                        Source::Stored(&self.rows[index]),
                         &frame.expressions,
                         layout,
                         eval,
@@ -996,17 +1049,17 @@ impl Partition {
             }
             let values = group.window_result(&frame.expressions, eval)?;
             for (slot, value) in frame.outputs.iter().zip(values) {
-                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
+                changes.set(*slot, value)?;
             }
             self.aggregate = Some((selected.clone(), group));
         }
         for (slot, op) in outputs {
-            *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
-                self.position
-                    .evaluate(&self.rows, &selected, op, params, eval, &self.non_nulls)?;
+            let value = self.position
+                .evaluate(&self.rows, &selected, op, params, eval, &self.non_nulls)?;
+            changes.set(*slot, value)?;
         }
-        self.stopped = !super::run_condition::accepts(&row, pass)?;
+        self.stopped = !super::run_condition::accepts(Source::Stored(&self.rows[index]), changes, pass)?;
         self.position.row += 1;
-        Ok(Some(row))
+        Ok(Some(index))
     }
 }

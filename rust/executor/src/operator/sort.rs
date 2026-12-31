@@ -22,111 +22,44 @@ use physical_plan::{BoundSortKey, SortKey};
 use sql_types::{Oid, RowLayout};
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::memory::{row_bytes, MemoryBudget, Reservation};
-use crate::operator::query::columnar::{ChunkCursor, Columns};
+use crate::operator::memory::{MemoryBudget, Reservation};
+use crate::operator::query::columnar::Columns;
 use crate::operator::query::{ColumnPull, PullResult};
 use crate::operator::spill::{SortRow, Spill, SpillBudget};
 use crate::operator::MemoryLimit;
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-/// Merge two ordered inputs with one lookahead row from each child.
-/// The final source key in a set operation breaks ties in favor of
-/// the right input, so counts are complete before we emit a left row.
-pub(super) struct Merge {
-    lookahead: [Option<Vec<ScalarValue>>; 2],
-    done: [bool; 2],
-    reservations: [Reservation; 2],
-}
-
-impl Merge {
-    pub(super) fn new(memory: &MemoryBudget) -> Self {
-        Self {
-            lookahead: [None, None],
-            done: [false; 2],
-            reservations: [memory.reserve(), memory.reserve()],
-        }
-    }
-
-    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
-        &mut self,
-        keys: &[BoundSortKey<'_>],
-        max: NonZeroUsize,
-        check: Check<'_, E>,
-        mut pull: impl FnMut(usize, &mut DataChunk) -> Result<PullResult, E>,
-        child_layouts: [&RowLayout; 2],
-        output: &mut Columns<'_>,
-    ) -> Result<(), E> {
-        let Self {
-            lookahead,
-            done,
-            reservations,
-        } = self;
-        let mut cursor = ChunkCursor::default();
-        for _ in 0..max.get() {
-            check()?;
-            for (side, layout) in child_layouts.into_iter().enumerate() {
-                if done[side] || lookahead[side].is_some() {
-                    continue;
-                }
-                // A one-row pull leaves no unread input when we switch sides.
-                let Some(row) =
-                    cursor.next(&mut |_, chunk| pull(side, chunk), layout, NonZeroUsize::MIN)?
-                else {
-                    done[side] = true;
-                    continue;
-                };
-                reservations[side].resize(row_bytes(&row))?;
-                lookahead[side] = Some(row);
-            }
-            let side = match &*lookahead {
-                [None, None] => break,
-                [Some(_), None] => 0,
-                [None, Some(_)] => 1,
-                [Some(a), Some(b)] => usize::from(compare_rows(a, b, keys)?.is_gt()),
-            };
-            let row = lookahead[side].as_ref().ok_or(Error::InvalidRow)?;
-            let more = output.append(row)?;
-            lookahead[side] = None;
-            reservations[side].resize(0)?;
-            if !more {
-                break;
-            }
-        }
-        Ok(())
-    }
-}
+mod merge;
+pub(super) use merge::{Merge, MergeInput, SortEntry};
 
 /// All streams must use the operator family that sorted their inputs.
-pub(super) fn compare_rows(
-    left: &[ScalarValue],
-    right: &[ScalarValue],
-    keys: &[BoundSortKey<'_>],
+fn compare_values(
+    a: &ScalarValue,
+    b: &ScalarValue,
+    bound: &BoundSortKey<'_>,
 ) -> Result<Ordering, Error> {
-    for bound in keys {
-        let BoundSortKey { key, declaration, .. } = *bound;
-        let slot = key.slot.0;
-        let a = left.get(slot).ok_or(Error::InvalidRow)?;
-        let b = right.get(slot).ok_or(Error::InvalidRow)?;
-        if let Some(order) = bound.simple_order(a, b)? {
-            if order.is_eq() { continue; }
-            return Ok(if key.descending { order.reverse() } else { order });
-        }
-        if declaration.oid() == Oid::RECORD_ARRAY {
-            if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
-                let order = physical_expr::record::array_order((a, x), (b, y))?;
-                if order.is_eq() {
-                    continue;
-                }
-                return Ok(if key.descending { order.reverse() } else { order });
-            }
-        }
-        let order = compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)?;
-        if !order.is_eq() {
-            return Ok(order);
+    let BoundSortKey {
+        key, declaration, ..
+    } = *bound;
+    if let Some(order) = bound.simple_order(a, b)? {
+        return Ok(if key.descending {
+            order.reverse()
+        } else {
+            order
+        });
+    }
+    if declaration.oid() == Oid::RECORD_ARRAY {
+        if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
+            let order = physical_expr::record::array_order((a, x), (b, y))?;
+            return Ok(if key.descending {
+                order.reverse()
+            } else {
+                order
+            });
         }
     }
-    Ok(Ordering::Equal)
+    compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)
 }
 
 fn compare_key(
@@ -155,7 +88,18 @@ fn compare_key(
 
 pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
     if let (Some(a), Some(b)) = (left.key_columns(), right.key_columns()) {
-        return compare_rows(a, b, keys);
+        for bound in keys {
+            let slot = bound.key.slot.0;
+            let order = compare_values(
+                a.get(slot).ok_or(Error::InvalidRow)?,
+                b.get(slot).ok_or(Error::InvalidRow)?,
+                bound,
+            )?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+        }
+        return Ok(Ordering::Equal);
     }
     for &BoundSortKey { key, declaration, .. } in keys {
         let slot = key.slot.0;
@@ -323,7 +267,7 @@ impl Sort {
         self.stats.spilled = true;
         sort(rows, &context.keys, context.check)?;
         if self.runs.is_none() {
-            self.runs = Some(SortRuns::new(context.spill_budget.ok_or(MemoryLimit)?, context.layout.len())?);
+            self.runs = Some(SortRuns::new(context.spill_budget.ok_or(MemoryLimit)?)?);
         }
         self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(std::mem::take(rows), context.check)?;
         self.memory.resize(0)?;
@@ -397,42 +341,72 @@ impl Sort {
         Ok(())
     }
 
-    // Keep a max heap of the best N rows. Input ordinals break ties in
-    // exactly the same way as the unbounded sort across batch boundaries.
-    fn retain_best<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>, row: SortRow, n: usize, heap: &mut bool) -> Result<(), E> {
-        let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
-            (context.check)()?;
-            Ok(compare(a,b,&context.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
-        };
-        if !*heap {
-            // Once N rows fit, switch to the heap before growing either
-            // the vector or its payloads would force an external merge.
-            let additional = Self::extra_slots(rows.len(), rows.capacity()).saturating_mul(size_of::<SortRow>())
+    fn discard_worst(&mut self, rows: &mut Vec<SortRow>) {
+        let discarded = rows.swap_remove(0);
+        self.memory.release(discarded.retained_bytes());
+    }
+
+    fn start_top_n<E: From<Error>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        rows: &mut Vec<SortRow>,
+        bound: usize,
+    ) -> Result<(), E> {
+        for root in (0..rows.len() / 2).rev() {
+            Self::sift_best(context, rows, root)?;
+        }
+        while rows.len() > bound {
+            self.discard_worst(rows);
+            Self::sift_best(context, rows, 0)?;
+        }
+        self.stats.bounded = true;
+        Ok(())
+    }
+
+    fn retain_candidate<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        rows: &mut Vec<SortRow>,
+        row: SortRow,
+    ) -> Result<(), E> {
+        // Between N and 2N candidates, only memory pressure warrants a heap.
+        // Use the exact retained charge after releasing an exhausted batch.
+        if let Some(bound) = self
+            .bound
+            .filter(|&bound| !self.stats.bounded && self.runs.is_none() && rows.len() >= bound)
+        {
+            let additional = Self::extra_slots(rows.len(), rows.capacity())
+                .saturating_mul(size_of::<SortRow>())
                 .saturating_add(row.retained_bytes());
-            if rows.len() < n || (rows.len() < n.saturating_mul(2)
-                && !self.memory.exceeds_sort_target(additional)
-                && additional <= self.memory.remaining_bytes()) {
-                return self.retain(context, rows, row, false);
-            }
-            *heap = true;
-            self.stats.bounded = true;
-            for root in (0..rows.len()/2).rev() {
-                sift(rows,root,&mut greater)?;
-            }
-            while rows.len() > n {
-                let discarded = rows.swap_remove(0);
-                self.memory.release(discarded.retained_bytes());
-                sift(rows,0,&mut greater)?;
+            if self.memory.exceeds_sort_target(additional)
+                || additional > self.memory.remaining_bytes()
+            {
+                self.start_top_n(context, rows, bound)?;
+                if !compare(&row, &rows[0], &context.keys)?.is_lt() {
+                    return Ok(());
+                }
+                self.discard_worst(rows);
             }
         }
-        if !greater(&rows[0], &row)? {return Ok(());}
-        self.memory.release(rows[0].retained_bytes());
-        rows.swap_remove(0);
-        self.retain(context, rows, row, true)?;
-        rows.swap(0,n-1);
-        sift(rows,0,&mut |a,b| -> Result<bool,E> {
+        self.retain(context, rows, row, self.stats.bounded)?;
+        if self.stats.bounded {
+            let last = rows.len() - 1;
+            rows.swap(0, last);
+            Self::sift_best(context, rows, 0)?;
+        }
+        Ok(())
+    }
+
+    fn sift_best<E: From<Error>>(
+        context: &SortContext<'_, E>,
+        rows: &mut [SortRow],
+        root: usize,
+    ) -> Result<(), E> {
+        sift(rows, root, &mut |a, b| {
             (context.check)()?;
-            Ok(compare(a,b,&context.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+            Ok(compare(a, b, &context.keys)?
+                .then_with(|| a.ordinal.cmp(&b.ordinal))
+                .is_gt())
         })
     }
 
@@ -455,13 +429,57 @@ impl Sort {
         // sorting each prefix separately would change peer permutations.
         // Non-window scans stay demand driven for an enclosing LIMIT.
         let minimum = if self.window_order { 32 } else { 1 };
-        let mut heap = false;
         let mut ordinal = rows.len();
-        let mut cursor = ChunkCursor::default();
-        while let Some(values) = cursor.next(input, child_layout, self.input_rows)? {
-            (context.check)()?;
-            let mut next = SortRow::new(values, ordinal, context.signed)?;
-            ordinal += 1;
+        let mut batch = DataChunk::default();
+        while input(self.input_rows, &mut batch)? == PullResult::Data {
+            let count = batch.logical_len();
+            if !(1..=self.input_rows.get()).contains(&count) {
+                return Err(Error::InvalidRow.into());
+            }
+            let mut materializer = None;
+            let mut last = None;
+            for (index, position) in batch.rows().iter(batch.physical_len()).enumerate() {
+                (context.check)()?;
+                let current = ordinal;
+                ordinal += 1;
+                // Start on the first candidate beyond 2N. From then on,
+                // read only the keys of losers, including later peers.
+                if let Some(bound) = self
+                    .bound
+                    .filter(|&bound| self.runs.is_none() && rows.len() >= bound.saturating_mul(2))
+                {
+                    self.start_top_n(context, &mut rows, bound)?;
+                }
+                if self.stats.bounded {
+                    let candidate = SortEntry::Input(&batch, child_layout, position);
+                    let worst = SortEntry::Stored(&rows[0]);
+                    if !candidate.compare(worst, &context.keys)?.is_lt() {
+                        continue;
+                    }
+                    self.discard_worst(&mut rows);
+                }
+                let row = if context.signed {
+                    SortRow::read_signed(&batch, child_layout, position, current)?
+                } else {
+                    // Prepare repeated projection aliases once, only if this
+                    // batch contributes a payload to the sort.
+                    if materializer.is_none() {
+                        materializer = Some(batch.materializer(child_layout).map_err(Error::from)?);
+                    }
+                    let reader = materializer.as_ref().ok_or(Error::InvalidProgram)?;
+                    SortRow::new(reader.retain(position).map_err(Error::from)?, current)
+                };
+                if index + 1 == count {
+                    last = Some(row);
+                } else {
+                    self.retain_candidate(context, &mut rows, row)?;
+                }
+            }
+            // Release the source before charging its last retained row.
+            // Prefix sorts pull exactly one row and always take this path.
+            drop(materializer);
+            batch.clear();
+            let Some(mut next) = last else { continue };
             if self.prefix > 0
                 && rows.len() >= minimum
                 && compare(&rows[minimum - 1], &next, &context.keys[..self.prefix])?
@@ -471,18 +489,16 @@ impl Sort {
                 // the only unread row when the next group begins.
                 next.ordinal = 0;
                 if self.runs.is_some() || self.memory.grow(next.retained_bytes()).is_err() {
-                    if !self.can_merge_runs(context) { return Err(MemoryLimit.into()); }
+                    if !self.can_merge_runs(context) {
+                        return Err(MemoryLimit.into());
+                    }
                     self.flush_run(context, &mut rows)?;
                     self.memory.grow(next.retained_bytes())?;
                 }
                 self.pending = Some(next);
                 return Ok(rows);
             }
-            if let Some(n) = self.bound.filter(|_| self.runs.is_none()) {
-                self.retain_best(context, &mut rows, next, n, &mut heap)?;
-            } else {
-                self.retain(context, &mut rows, next, false)?;
-            }
+            self.retain_candidate(context, &mut rows, next)?;
         }
         Ok(rows)
     }
@@ -500,13 +516,22 @@ impl Sort {
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
             if self.runs.is_some() {
-                if !rows.is_empty() { self.flush_run(context, &mut rows)?; }
+                if !rows.is_empty() {
+                    self.flush_run(context, &mut rows)?;
+                }
                 let available = self.stats.bytes.saturating_sub(self.memory.bytes());
                 self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
-                    available, &mut self.memory, &context.keys, context.check,
+                    available,
+                    &mut self.memory,
+                    context,
                 )?;
                 self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
-            } else if self.window_order || context.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            } else if self.window_order
+                || context
+                    .keys
+                    .iter()
+                    .any(|k| k.declaration.record_fields().is_some())
+            {
                 // Equal records may have different images. DISTINCT observes
                 // which peer represents the group, just as a window can.
                 peer_sort::sort(&mut rows, &context.keys, context.check)?;
@@ -520,15 +545,21 @@ impl Sort {
         if let Some(runs) = &mut self.runs {
             while output.len() < max_rows.get() {
                 (context.check)()?;
-                if !output.is_empty() && runs.head_bytes() > self.memory.remaining_bytes() { break; }
-                let Some(row) = runs.next(&context.keys)? else { break };
+                if !output.is_empty() && runs.head_bytes() > self.memory.remaining_bytes() {
+                    break;
+                }
+                let Some(row) = runs.next(&context.keys, context.layout)? else {
+                    break;
+                };
                 let released = runs.consumed(row.retained_bytes());
-                let values = row.into_values(None, context.layout)?;
-                if !output.transfer(&values, &mut self.memory, released)? { break; }
+                if !Self::write(&row, output, &mut self.memory, released)? {
+                    break;
+                }
             }
             if runs.is_empty() {
                 self.runs = None;
-                self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+                self.memory
+                    .resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
                 self.loaded = self.pending.is_none();
             }
             return Ok(());
@@ -537,18 +568,18 @@ impl Sort {
         output.limit_group(count);
         for _ in 0..count {
             (context.check)()?;
-            if !output.is_empty() && self.sorted.as_slice()[0].restored_bytes() > self.memory.remaining_bytes() {
+            if !output.is_empty()
+                && self.sorted.as_slice()[0].restored_bytes() > self.memory.remaining_bytes()
+            {
                 break;
             }
-            let row = self.sorted.next().ok_or(Error::InvalidRow)?;
-            // Keep the source charged until the writer has copied it,
-            // including payloads restored from the spill file.
-            let retained = row.retained_bytes();
-            let values = row.into_values(self.spill.as_mut(), context.layout)?;
-            let restored = row_bytes(&values).saturating_sub(retained);
-            self.memory.grow(restored)?;
-            let more = output.transfer(&values, &mut self.memory, retained + restored)?;
-            if !more {
+            let mut row = self.sorted.next().ok_or(Error::InvalidRow)?;
+            // Reserve before reading a payload. Its descriptor remains
+            // charged until the completed row has been handed to the writer.
+            let released = row.restored_bytes();
+            self.memory.grow(released - row.retained_bytes())?;
+            row.restore_payloads(self.spill.as_mut(), context.layout)?;
+            if !Self::write(&row, output, &mut self.memory, released)? {
                 break;
             }
         }
@@ -560,5 +591,23 @@ impl Sort {
             self.spill = None;
         }
         Ok(())
+    }
+
+    fn write(
+        row: &SortRow,
+        output: &mut Columns<'_>,
+        memory: &mut Reservation,
+        released: usize,
+    ) -> Result<bool, Error> {
+        if let Some(values) = row.signed_values() {
+            let more = output.append_fields(values.len(), |slot, writer| {
+                let value = values[slot].map_or(ScalarValue::NULL, ScalarValue::bigint);
+                Ok(writer.append(&value)?)
+            })?;
+            memory.release(released);
+            Ok(more)
+        } else {
+            output.transfer(row.values()?, memory, released)
+        }
     }
 }

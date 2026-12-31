@@ -280,7 +280,7 @@ pub fn read_images<W: StatementWriter>(
             .borrowed(&|slot, declaration| Ok(row.owned_value(slot.0, declaration)?), parameters, eval)?
             .matches(&condition, |_| {})?;
         if matched {
-            rows.push(Row::materialize(W::layout(storage), &row).map_err(Error::from)?);
+            rows.push(Row::materialize(W::layout(storage), row).map_err(Error::from)?);
         }
         Ok(matched)
     };

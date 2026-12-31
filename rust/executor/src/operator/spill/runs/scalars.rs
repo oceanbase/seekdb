@@ -18,7 +18,7 @@
 //! individual value and can be observed after sorting (e.g. pg_column_size).
 
 use super::{Error, Reader, SortRow, Spill, BLOCK_BYTES, FIELD_BYTES};
-use sql_types::Oid;
+use sql_types::RowLayout;
 use std::sync::Arc;
 use values::ScalarValue;
 
@@ -153,18 +153,18 @@ impl Reader {
     pub(super) fn read_scalars(
         &mut self,
         file: &mut Spill,
-        width: usize,
+        layout: &RowLayout,
         ordinal: usize,
         max_head: usize,
     ) -> Result<SortRow, Error> {
         let mut values = Vec::new();
         values
-            .try_reserve_exact(width)
+            .try_reserve_exact(layout.len())
             .map_err(|_| Error::SpillMemory)?;
         // Even inline text fits in its ScalarValue slot. Bound both individual
         // allocations and the sum of field lengths by the original row charge.
         let mut remaining = max_head;
-        for _ in 0..width {
+        for column in layout.columns() {
             let mut field = [0; FIELD_BYTES];
             self.read_exact(file, &mut field)?;
             let value = match field[0] {
@@ -174,12 +174,14 @@ impl Reader {
                     let length = u32::from_ne_bytes(field[1..5].try_into().unwrap()) as usize;
                     remaining = remaining.checked_sub(length).ok_or(Error::InvalidRow)?;
                     let available = self.block.len() - self.position;
-                    let declaration = Oid::TEXT.sql_type();
+                    // Preserve the original character set and declaration
+                    // when a run is read back, including intermediate passes.
+                    let declaration = column.sql_type.base_type();
                     let bytes = if length <= available {
                         self.position += length;
                         let bytes = &self.block[self.position - length..self.position];
                         if field[0] == TEXT {
-                            values.push(ScalarValue::from_bytes(&declaration, bytes)?);
+                            values.push(ScalarValue::from_bytes(declaration, bytes)?);
                             continue;
                         }
                         Arc::from(bytes)
@@ -194,21 +196,16 @@ impl Reader {
                         bytes
                     };
                     if field[0] == TEXT {
-                        ScalarValue::bytes(&declaration, bytes)?
+                        ScalarValue::bytes(declaration, bytes)?
                     } else {
                         let size = u32::from_ne_bytes(field[5..].try_into().unwrap()) as usize;
-                        ScalarValue::stored_bytes(
-                            &declaration,
-                            bytes,
-                            size,
-                            field[0] == COMPRESSED,
-                        )?
+                        ScalarValue::stored_bytes(declaration, bytes, size, field[0] == COMPRESSED)?
                     }
                 }
                 _ => return Err(Error::InvalidRow),
             };
             values.push(value);
         }
-        SortRow::new(values, ordinal, false)
+        Ok(SortRow::new(values, ordinal))
     }
 }

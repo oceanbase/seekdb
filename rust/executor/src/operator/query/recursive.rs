@@ -24,7 +24,46 @@ struct WorkRow {
     probe: Option<i64>,
 }
 
-type Lookup = std::collections::BTreeMap<i64, Vec<Vec<ScalarValue>>>;
+/// The base table may have many more columns than the recursive term
+/// reads. Keep one slot map for all indexed rows and both join orders.
+struct Lookup {
+    rows: std::collections::BTreeMap<i64, Vec<Row>>,
+    base: std::ops::Range<usize>,
+    slots: Vec<usize>,
+}
+
+impl Lookup {
+    fn new(
+        base: std::ops::Range<usize>,
+        outer: usize,
+        predicates: &[Arc<PhysicalExpr>],
+        expressions: &[Arc<PhysicalExpr>],
+    ) -> Self {
+        let mut slots = Vec::new();
+        for expression in predicates.iter().chain(expressions) {
+            expression.visit_inputs(&mut |slot| {
+                if let Some(local) = slot.0.checked_sub(outer).filter(|slot| base.contains(slot)) {
+                    slots.push(local - base.start);
+                }
+            });
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        Self { rows: Default::default(), base, slots }
+    }
+
+    fn local_position(&self, slot: usize) -> Result<usize, Error> {
+        if slot < self.base.start {
+            Ok(slot)
+        } else if slot >= self.base.end {
+            Ok(slot - self.base.len() + self.slots.len())
+        } else {
+            let field = self.slots.binary_search(&(slot - self.base.start))
+                .map_err(|_| Error::MissingInput)?;
+            Ok(self.base.start + field)
+        }
+    }
+}
 
 // Keep the cursor loan and its borrowed rows local. Only owned values
 // outlive the scan and can be read by later recursive pulls.
@@ -32,6 +71,7 @@ fn build_lookup<C: Cursor>(
     mut scan: C,
     layout: &RowLayout,
     key: usize,
+    mut index: Lookup,
     check: &dyn Fn() -> Result<(), C::Error>,
     indexed: &mut crate::operator::memory::Reservation,
     mut stats: Option<&mut crate::operator::RecursiveStats>,
@@ -39,7 +79,7 @@ fn build_lookup<C: Cursor>(
 where
     C::Error: From<Error> + From<crate::operator::MemoryLimit>,
 {
-    let mut index = Lookup::new();
+    indexed.grow(index.slots.capacity().saturating_mul(size_of::<usize>()))?;
     if let Some(sample) = &mut stats {
         sample.base.loops += 1;
     }
@@ -48,16 +88,15 @@ where
         if let Some(sample) = &mut stats {
             sample.base.rows += 1;
         }
-        let row = row.into_row_values(layout).map_err(Error::from)?;
-        let value = row
-            .get(key)
-            .ok_or(Error::MissingInput)?
-            .as_i64()
-            .map_err(Error::from)?;
+        let field = layout.column(key).ok_or(Error::MissingInput)?;
+        let value = row.value(key, &field.sql_type).and_then(|value| value.as_i64()).map_err(Error::from)?;
         if let Some(k) = value {
+            let row = index.slots.iter().map(|&slot| {
+                row.owned_value(slot, &layout.columns()[slot].sql_type)
+            }).collect::<Result<Row, _>>().map_err(Error::from)?;
             indexed
                 .grow(row_bytes(&row) + size_of::<i64>() + size_of::<Vec<Vec<ScalarValue>>>())?;
-            index.entry(k).or_default().push(row);
+            index.rows.entry(k).or_default().push(row);
         }
     }
     Ok(index)
@@ -131,7 +170,6 @@ impl<E> Recursive<E> {
         let width = expressions.len();
         let mut key = Vec::new();
         let outer = eval.outer.unwrap_or_default();
-        let mut inputs = outer.to_vec();
         loop {
             check()?;
             let mut parent = Vec::new();
@@ -141,7 +179,10 @@ impl<E> Recursive<E> {
                 if !output.is_empty() && self.anchor.remaining() == 0 {
                     return Ok(());
                 }
-                let Some(row) = self.anchor.next(anchor, anchor_layout, max)? else {
+                // The anchor joins the work queue and can outlive this batch.
+                let Some(row) = self.anchor.read(anchor, max, |chunk, position| {
+                    Ok(chunk.materializer(anchor_layout)?.retain(position)?)
+                })? else {
                     // LIMIT can stop on the anchor without ever entering this scan.
                     if let Some(sample) = &mut stats {
                         sample.work.loops += 1;
@@ -151,8 +192,8 @@ impl<E> Recursive<E> {
                 };
                 row
             } else {
-                inputs.truncate(outer.len());
-                if let Some((position, table)) = joined {
+                let scanned;
+                let (left, right) = if let Some((position, table)) = joined {
                     // Resume the same scan across pulls. The current work
                     // row stays charged until every match has been consumed.
                     if self.current.is_empty() {
@@ -163,10 +204,14 @@ impl<E> Recursive<E> {
                             if self.index.is_none() {
                                 let base = reader.prepare(table)?;
                                 let scan = reader.scan(&base, ScanBounds::Full)?;
+                                let layout = R::layout(&base);
+                                let start = if *position == 0 { 0 } else { width };
+                                let fields = Lookup::new(start..start + layout.len(), outer.len(), predicates, expressions);
                                 self.index = Some(build_lookup(
                                     scan,
-                                    R::layout(&base),
+                                    layout,
                                     key,
+                                    fields,
                                     check,
                                     &mut self.indexed,
                                     stats.as_deref_mut(),
@@ -206,16 +251,17 @@ impl<E> Recursive<E> {
                         let entries = self.index.as_ref().ok_or(Error::MissingInput)?;
                         let item = self
                             .matches
-                            .and_then(|k| entries.get(&k))
+                            .and_then(|k| entries.rows.get(&k))
                             .and_then(|rows| rows.get(self.next_match));
                         self.next_match += 1;
-                        item.cloned()
+                        item
                     } else {
-                        self.cursor
+                        scanned = self.cursor
                             .as_mut()
                             .ok_or(Error::MissingInput)?
                             .next()
-                            .transpose()?
+                            .transpose()?;
+                        scanned.as_ref()
                     };
                     let Some(values) = values else {
                         self.cursor = None;
@@ -229,11 +275,9 @@ impl<E> Recursive<E> {
                         }
                     }
                     if *position == 0 {
-                        inputs.extend(values);
-                        inputs.extend_from_slice(&self.current[..width]);
+                        (values.as_slice(), &self.current[..width])
                     } else {
-                        inputs.extend_from_slice(&self.current[..width]);
-                        inputs.extend(values);
+                        (&self.current[..width], values.as_slice())
                     }
                 } else {
                     let Some(WorkRow {
@@ -246,11 +290,24 @@ impl<E> Recursive<E> {
                     if let Some(sample) = &mut stats {
                         sample.work.rows += 1;
                     }
-                    self.queued.release(row_bytes(&row));
-                    inputs.extend_from_slice(&row[..width]);
                     parent = row;
-                }
-                let evaluation = ColumnEvaluation::values(&inputs, params, eval);
+                    (&parent[..width], &[][..])
+                };
+                let read = |slot: physical_expr::InputSlot, _: &sql_types::SqlType| {
+                    let Some(local) = slot.0.checked_sub(outer.len()) else {
+                        return outer.value(slot.0);
+                    };
+                    let local = match &self.index {
+                        Some(index) => index.local_position(local)?,
+                        None => local,
+                    };
+                    let value = match local.checked_sub(left.len()) {
+                        Some(index) => right.get(index),
+                        None => left.get(local),
+                    };
+                    value.cloned().ok_or(Error::MissingInput)
+                };
+                let evaluation = ColumnEvaluation::borrowed(&read, params, eval);
                 let keep = evaluation.matches(predicates, |_| {})?;
                 if let Some(sample) = &mut stats {
                     if keep {
@@ -260,6 +317,7 @@ impl<E> Recursive<E> {
                     }
                 }
                 if !keep {
+                    if joined.is_none() { self.queued.release(row_bytes(&parent)); }
                     continue;
                 }
                 expressions
@@ -279,6 +337,10 @@ impl<E> Recursive<E> {
                     &self.current[width..]
                 };
                 state.extend(&mut row, parent, self.depth)?;
+            }
+            if !self.seeding && joined.is_none() {
+                self.queued.release(row_bytes(&parent));
+                drop(parent);
             }
             if distinct {
                 key.clear();

@@ -14,7 +14,7 @@
 
 //! Resolve correlated search arguments once when opening an index cursor.
 use super::*;
-use physical_expr::{with_standalone_context, ColumnEvaluation};
+use physical_expr::{with_standalone_context, ColumnEvaluation, OuterBindings};
 
 pub(super) fn nested<T, I>(join: &IndexNestedLoopJoin<T, I>, value: ScalarValue) -> IndexSearch {
     match join.suffix {
@@ -33,15 +33,13 @@ pub(super) fn endpoint<R: IndexReader>(
     storage: &R::Storage,
     probe: &R::Probe,
     bounds: &physical_plan::IndexEndpoint,
-    outer: Option<&[ScalarValue]>,
+    outer: Option<OuterBindings<'_>>,
     control: ExecContext<'_>,
 ) -> Result<Option<Row>, R::Error> {
     control.check()?;
     let mut resolved;
     let bounds = if let Some((slot, op)) = bounds.parameter {
-        let value = outer
-            .and_then(|row| row.get(slot.0))
-            .ok_or(Error::MissingInput)?;
+        let value = outer.ok_or(Error::MissingInput)?.value(slot.0)?;
         let Some(value) = value.as_i64().map_err(Error::from)? else {
             return Ok(None);
         };
@@ -61,14 +59,14 @@ pub(super) fn endpoint<R: IndexReader>(
 
 pub(super) fn keys(
     slots: &[physical_expr::InputSlot],
-    outer: Option<&[ScalarValue]>,
+    outer: Option<OuterBindings<'_>>,
 ) -> Result<std::collections::BTreeSet<i64>, Error> {
     let row = outer.ok_or(Error::MissingInput)?;
     // Each non-null key contributes its whole equal range once.
     // Equal outer values must not duplicate an inner tuple.
     let mut keys = std::collections::BTreeSet::new();
     for slot in slots {
-        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        let value = row.value(slot.0)?;
         if let Some(value) = value.as_i64().map_err(Error::from)? {
             keys.insert(value);
         }
@@ -91,7 +89,7 @@ pub(super) fn member(value: i64) -> physical_plan::TupleSearch {
 
 pub(super) fn resolve<'a>(
     key: &'a IndexSearch,
-    outer: Option<&[ScalarValue]>,
+    outer: Option<OuterBindings<'_>>,
     resolved: &'a mut Option<IndexSearch>,
     skipped: impl FnOnce(),
 ) -> Result<Option<&'a IndexSearch>, Error> {
@@ -99,11 +97,11 @@ pub(super) fn resolve<'a>(
         let row = outer.ok_or(Error::MissingInput)?;
         let mut values = Vec::with_capacity(slots.len());
         for slot in slots {
-            let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+            let value = row.value(slot.0)?;
             if value.is_null() {
                 return Ok(None);
             }
-            values.push(value.clone());
+            values.push(value);
         }
         resolved.insert(IndexSearch::Tuple(physical_plan::TupleSearch {
             bound: values,
@@ -119,9 +117,9 @@ pub(super) fn resolve<'a>(
         let row = outer.ok_or(Error::MissingInput)?;
         let mut value = None;
         for slot in slots {
-            let candidate = row.get(slot.0).ok_or(Error::MissingInput)?;
+            let candidate = row.value(slot.0)?;
             if !candidate.is_null() {
-                value = Some(candidate.clone());
+                value = Some(candidate);
                 break;
             }
         }
@@ -131,9 +129,9 @@ pub(super) fn resolve<'a>(
         let row = outer.ok_or(Error::MissingInput)?;
         let mut values = Vec::with_capacity(slots.len());
         for slot in slots {
-            let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-            if !value.is_null() && !values.contains(value) {
-                values.push(value.clone());
+            let value = row.value(slot.0)?;
+            if !value.is_null() && !values.contains(&value) {
+                values.push(value);
             }
         }
         // Record an observed skip even if no execution of this scan
@@ -149,24 +147,20 @@ pub(super) fn resolve<'a>(
             bitmap: true,
         }))
     } else if let IndexSearch::OuterBitmap(slot) = key {
-        let value = outer
-            .and_then(|row| row.get(slot.0))
-            .ok_or(Error::MissingInput)?;
+        let value = outer.ok_or(Error::MissingInput)?.value(slot.0)?;
         if value.is_null() {
             skipped();
             return Ok(None);
         }
         resolved.insert(IndexSearch::Tuple(physical_plan::TupleSearch {
             heap: Some(physical_plan::HeapFetch::BitmapPoints),
-            bound: vec![value.clone()],
+            bound: vec![value],
             comparison: sql_types::postgres::Comparison::Eq,
             bitmap: true,
         }))
     } else if let IndexSearch::OuterSigned { slot, comparison } = key {
         use sql_types::postgres::Comparison::*;
-        let value = outer
-            .and_then(|row| row.get(slot.0))
-            .ok_or(Error::MissingInput)?;
+        let value = outer.ok_or(Error::MissingInput)?.value(slot.0)?;
         let Some(n) = value.as_i64().map_err(Error::from)? else {
             return Ok(None);
         };
@@ -182,9 +176,7 @@ pub(super) fn resolve<'a>(
         };
         resolved.insert(IndexSearch::SignedRange { lower, upper })
     } else if let IndexSearch::OuterRange { slot, comparison } = key {
-        let value = outer
-            .and_then(|row| row.get(slot.0))
-            .ok_or(Error::MissingInput)?;
+        let value = outer.ok_or(Error::MissingInput)?.value(slot.0)?;
         if value.is_null() {
             return Ok(None);
         }
@@ -203,7 +195,7 @@ pub(super) fn resolve<'a>(
                 ScalarValue::bigint(next),
             )
         } else {
-            (*comparison, value.clone())
+            (*comparison, value)
         };
         resolved.insert(IndexSearch::Tuple(physical_plan::TupleSearch {
             heap: Some(physical_plan::HeapFetch::CoveredPrefix),
@@ -217,21 +209,19 @@ pub(super) fn resolve<'a>(
         covered,
     } = key
     {
-        let value = outer
-            .and_then(|row| row.get(slot.0))
-            .ok_or(Error::MissingInput)?;
+        let value = outer.ok_or(Error::MissingInput)?.value(slot.0)?;
         if value.is_null() {
             return Ok(None);
         }
         resolved.insert(if *position == 0 && !covered {
-            IndexSearch::Point(value.clone())
+            IndexSearch::Point(value)
         } else {
             IndexSearch::Tuple(physical_plan::TupleSearch {
                 heap: Some(physical_plan::HeapFetch::Member {
                     position: *position,
                     covered: *covered,
                 }),
-                bound: vec![value.clone()],
+                bound: vec![value],
                 comparison: sql_types::postgres::Comparison::Eq,
                 bitmap: false,
             })
@@ -249,7 +239,7 @@ pub(super) fn bitmap<'a, R: IndexReader>(
     reader: &R,
     base: &R::Storage,
     access: &'a ScanAccess<R::Index>,
-    outer: Option<&[ScalarValue]>,
+    outer: Option<OuterBindings<'_>>,
     bound: &'a mut Vec<physical_plan::TupleSearch>,
 ) -> Result<Vec<(R::Probe, &'a physical_plan::TupleSearch)>, R::Error> {
     use physical_plan::{HeapFetch, TupleSearch};
@@ -260,7 +250,8 @@ pub(super) fn bitmap<'a, R: IndexReader>(
         } => {
             let row = outer.ok_or(Error::MissingInput)?;
             with_standalone_context(|context| -> Result<(), Error> {
-                let evaluation = ColumnEvaluation::values(row, &[], context);
+                let read = |slot: physical_expr::InputSlot, _: &sql_types::SqlType| row.value(slot.0);
+                let evaluation = ColumnEvaluation::borrowed(&read, &[], context);
                 for (i, (_, expr)) in paths.iter().enumerate() {
                     let value = evaluation.value(expr)?;
                     let heap = if *intersection && i > 0 {

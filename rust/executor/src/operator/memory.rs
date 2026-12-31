@@ -237,7 +237,8 @@ impl Reservation {
         Ok(())
     }
 
-    pub(super) fn release(&mut self, bytes: usize) {
+    pub fn release(&mut self, bytes: usize) {
+        assert!(bytes <= self.bytes);
         if bytes != 0 {
             self.bytes -= bytes;
             self.budget.used.fetch_sub(bytes, Ordering::Relaxed);

@@ -12,11 +12,15 @@ explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.
 explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,case when d.k<0 then (d.k,d.b) in(select i.k,i.v from lk i) end from dr d;
 explain (analyze,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) from dr d limit 1;
 set local work_mem='64kB';
+-- The two integer columns fit in the materialized batches.
 insert into lk select n,n+10 from generate_series(5,1024) n;
 explain (analyze,verbose,buffers off,timing off,summary off,costs off) select d.k,d.b,(d.k,d.b) in(select i.k,i.v from lk i) from dr d;
 create temp sequence row_test_seq;
 create temp table row_test_outer(k text, v text);
 insert into row_test_outer values ('1', repeat('x', 70000)), ('1', repeat('x', 70000));
+-- A single text value exceeds the same budget. Reopen the scan for each probe.
+explain (analyze,buffers off,timing off,summary off,costs off)
+  select (d.k,d.v) in(select i.k,i.v from row_test_outer i) from row_test_outer d;
 select (k, v) in (select nextval('row_test_seq')::text, repeat('x', 70000)) as matched from row_test_outer;
 select currval('row_test_seq') as calls;
 rollback;

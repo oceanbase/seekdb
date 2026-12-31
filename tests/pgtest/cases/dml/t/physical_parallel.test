@@ -18,6 +18,12 @@ explain (analyze,format json) select distinct k from shard_groups;
 explain (analyze, timing off, costs off, summary off, buffers off) select distinct k from shard_groups;
 explain (analyze,format json) select distinct k from shard_groups where k=12;
 select distinct k from shard_groups;
+-- Resume Gather Merge with a smaller request and finish across a peer group.
+declare merge_progress no scroll cursor for select distinct k from shard_groups;
+fetch 2 from merge_progress;
+fetch 1 from merge_progress;
+fetch all from merge_progress;
+close merge_progress;
 set debug_parallel_query = on;
 explain (costs off) select k from shard_groups limit 2;
 explain (analyze,format json) select k from shard_groups limit 2;

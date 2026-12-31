@@ -92,6 +92,61 @@ impl Constants {
     }
 }
 
+/// Only complete results can be replayed. The column buffers own their
+/// storage charges, while this directory owns the extra chunk metadata.
+struct TestRows {
+    chunks: Vec<DataChunk>,
+    held: Reservation,
+}
+
+impl TestRows {
+    fn build<R: StatementReader>(
+        input: &Operator<R::Table, R::Index>,
+        inputs: Inputs<'_>,
+        ctx: &Context<'_, R>,
+    ) -> Result<Option<Self>, R::Error> {
+        // The planner also materializes a single projected row with
+        // potentially volatile expressions. Never re-execute that case.
+        let can_rescan = matches!(&input.kind, OperatorKind::Projection { input, .. }
+            if matches!(input.kind, OperatorKind::Scan { .. }));
+        let request = inner::build_request(input, NonZeroUsize::new(64).unwrap());
+        let mut rows = Self { chunks: Vec::new(), held: ctx.memory.reserve() };
+        let mut occupied = 0usize;
+        let mut read = 0usize;
+        let mut complete = false;
+        instantiate(input, inputs.subquery(), ctx.reader, ctx.control, ctx.eval, ctx.memory, &mut |pull| {
+            loop {
+                let mut batch = DataChunk::default();
+                if pull(request, &mut batch)? == PullResult::End {
+                    complete = true;
+                    return Ok(());
+                }
+                ctx.control.check()?;
+                read += batch.logical_len();
+                let metadata = batch.retained_metadata_bytes(rows.chunks.last());
+                if can_rescan {
+                    if let Some(limit) = ctx.memory.sort_target {
+                        occupied = occupied.saturating_add(size_of::<DataChunk>())
+                            .saturating_add(metadata).saturating_add(batch.array_bytes());
+                        if occupied > limit { return Ok(()); }
+                    }
+                }
+                if let Err(error) = rows.held.reserve_slot(&mut rows.chunks)
+                    .and_then(|_| rows.held.grow(metadata))
+                {
+                    if !can_rescan { return Err(error.into()); }
+                    return Ok(());
+                }
+                rows.chunks.push(batch);
+            }
+        })?;
+        if let Some(metrics) = ctx.control.metrics {
+            metrics.record_build(input, read as u64, complete.then_some(read));
+        }
+        Ok(complete.then_some(rows))
+    }
+}
+
 pub(super) struct Cache {
     filters: physical_expr::ExpressionGroup,
     filter_workspace: physical_expr::ExpressionWorkspace,
@@ -102,10 +157,10 @@ pub(super) struct Cache {
     shared: Option<Vec<usize>>,
     memberships: Vec<OnceCell<Option<inner::NumericKeys>>>,
     lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
-    buffered_tests: Vec<OnceCell<Option<(Vec<Row>, Reservation)>>>,
+    buffered_tests: Vec<OnceCell<Option<TestRows>>>,
     constants: Vec<Slot>,
     rescans: Constants,
-    buffered: std::collections::VecDeque<Row>,
+    buffered: inner::SemiReplay,
     joined: Option<usize>,
     reservation: Reservation,
     build: Option<(usize, physical_expr::InputSlot, physical_expr::InputSlot)>,
@@ -247,14 +302,14 @@ impl Cache {
                 inner,
                 control,
                 reservation,
+                inputs.cache,
             )?;
             *buffered = rows;
             if complete {
                 *joined = Some(i);
             }
         }
-        // Keep the outer batch and its next logical position across short
-        // output. Only the current scalar probe needs a row representation.
+        // Keep the outer batch through the last lazy slot and output write.
         // Evaluate a potentially expanding target before pulling its next
         // input. Two wide values on different rows need not coexist, and
         // a one-row result must not reserve a full set of offset buffers.
@@ -263,12 +318,15 @@ impl Cache {
                 physical_plan::ProjectionItem::Compute { expr, .. } if expr.produces_payload())));
         let max = if expands { NonZeroUsize::MIN } else { max };
         let mut columns = columnar::Columns::new(&node.output, inputs.cache, max.get());
-        let mut left = Vec::new();
+        let layout = &application.outer.output;
+        let prefix = physical_plan::Projection::Prefix(layout.len() + probes.len());
+        let project = projection.unwrap_or(&prefix);
         let mut remaining = max.get();
         while let Some(demand) = NonZeroUsize::new(remaining) {
             control.check()?;
-            if let Some(row) = buffered.pop_front() {
-                left = row;
+            let replay = buffered.current();
+            let (batch, physical) = if let Some(row) = replay {
+                row
             } else if joined.is_some() {
                 break;
             } else {
@@ -286,23 +344,19 @@ impl Cache {
                     .rows()
                     .position(*position, input.physical_len())
                     .ok_or(Error::InvalidRow)?;
-                input
-                    .row(&application.outer.output, physical, &mut left)
-                    .map_err(Error::from)?;
-                *position += 1;
-                if *position == input.logical_len() {
-                    *position = 0;
-                    input.clear();
-                }
-            }
+                (&*input, physical)
+            };
+            let eval = eval.at(physical, inputs.cache);
+            let read = |slot| Ok(batch.value(layout, physical, slot)?);
+            let parent = physical_expr::OuterBindings::new(layout.len(), &read);
             // Treat each subquery as a lazy slot. CASE and COALESCE
             // must not evaluate a branch the expression never reads.
             let slots: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-            let get = |slot: usize| -> Result<&ScalarValue, Error> {
-                if let Some(value) = left.get(slot) {
-                    return Ok(value);
+            let get = |slot: usize| -> Result<ScalarValue, Error> {
+                if slot < parent.len() {
+                    return parent.value(slot);
                 }
-                let index = slot - left.len();
+                let index = slot - parent.len();
                 let index = shared
                     .as_ref()
                     .and_then(|map| map.get(index))
@@ -310,10 +364,9 @@ impl Cache {
                     .unwrap_or(index);
                 let cell = slots.get(index).ok_or(physical_expr::Error::MissingInput)?;
                 if let Some((value, _)) = constants[index].get() {
-                    return Ok(value);
+                    return Ok(value.clone());
                 }
                 let value = cell.get_or_init(|| {
-                    let parent = left.as_slice();
                     if let physical_plan::ProbeKind::IntegerLookup {
                         key,
                         inner,
@@ -330,7 +383,7 @@ impl Cache {
                             reader,
                             scan,
                             || {
-                                physical_expr::ColumnEvaluation::values(parent, params, eval)
+                                ColumnEvaluation::borrowed(&|slot, _| parent.value(slot.0), params, eval)
                                     .value(key)
                             },
                             *inner,
@@ -376,7 +429,7 @@ impl Cache {
                             reader,
                             &probes[index].input,
                             inputs,
-                            parent.get(outer.0),
+                            &parent.value(outer.0)?,
                             inner,
                             control,
                             eval,
@@ -400,7 +453,6 @@ impl Cache {
                         ..eval
                     };
                     if let physical_plan::ProbeKind::RowTest {
-                        comparison,
                         any,
                         materialize: true,
                         ..
@@ -408,88 +460,26 @@ impl Cache {
                     {
                         let cache = &buffered_tests[index];
                         if cache.get().is_none() {
-                            // The planner also materializes a single projected row,
-                            // which can contain volatile expressions. Only the
-                            // direct scan variant may be evaluated a second time.
-                            let can_rescan = matches!(
-                                &probes[index].input.kind,
-                                OperatorKind::Projection { input, .. }
-                                    if matches!(input.kind, OperatorKind::Scan { .. })
-                            );
-                            let mut rows = Vec::new();
-                            let mut held = memory.reserve();
-                            let mut complete = true;
-                            let mut occupied = 0usize;
-                            instantiate(
+                            let rows = TestRows::build(
                                 &probes[index].input,
-                                inputs.rescanned(rescans).subquery(),
-                                reader,
-                                control,
-                                eval,
-                                memory,
-                                &mut |pull| {
-                                    let mut cursor = columnar::ChunkCursor::default();
-                                    let layout = &probes[index].input.output;
-                                    while let Some(row) =
-                                        cursor.next(pull, layout, NonZeroUsize::MIN)?
-                                    {
-                                        let bytes = row_bytes(&row);
-                                        // work_mem bounds the rows in this cache. The
-                                        // shared statement budget also charges spare slots.
-                                        occupied = occupied
-                                            .saturating_add(size_of::<Row>())
-                                            .saturating_add(bytes);
-                                        if can_rescan
-                                            && memory
-                                                .sort_target
-                                                .is_some_and(|target| occupied > target)
-                                        {
-                                            complete = false;
-                                            return Ok(());
-                                        }
-                                        if let Err(error) = held
-                                            .reserve_slot(&mut rows)
-                                            .and_then(|_| held.grow(bytes))
-                                        {
-                                            if !can_rescan {
-                                                return Err(error.into());
-                                            }
-                                            complete = false;
-                                            return Ok(());
-                                        }
-                                        rows.push(row);
-                                    }
-                                    Ok(())
-                                },
+                                inputs.rescanned(rescans),
+                                ctx,
                             )?;
-                            // If it does not fit, discard the prefix and stream
-                            // on demand for this and all following outer rows.
-                            if let Some(metrics) = control.metrics {
-                                // A rejected row has already been read from the producer.
-                                let read = rows.len() as u64 + u64::from(!complete);
-                                metrics.record_build(
-                                    &probes[index].input,
-                                    read,
-                                    complete.then_some(rows.len()),
-                                );
-                            }
-                            cache.get_or_init(|| complete.then_some((rows, held)));
+                            cache.get_or_init(|| rows);
                         }
-                        if let Some(Some((rows, _))) = cache.get() {
-                            let mut answer = ScalarValue::bigint(i64::from(!*any));
-                            let mut remaining = rows.iter();
-                            for row in remaining.by_ref() {
-                                control.check()?;
-                                let truth = compare_probe_row(comparison, row, params, context)?
-                                    .truth()
-                                    .map_err(Error::from)?;
-                                match truth {
-                                    values::Truth::Unknown => answer = ScalarValue::NULL,
-                                    t if (t == values::Truth::True) == *any => {
-                                        answer = ScalarValue::bigint(i64::from(*any));
-                                        break;
+                        if let Some(Some(rows)) = cache.get() {
+                            let mut answer = None;
+                            let mut read = 0;
+                            let probe = &probes[index];
+                            'compare: for right in &rows.chunks {
+                                for position in right.rows().iter(right.physical_len()) {
+                                    control.check()?;
+                                    read += 1;
+                                    if compare_probe_row(&probe.kind, right, &probe.input.output,
+                                        position, params, context, &mut answer)?
+                                    {
+                                        break 'compare;
                                     }
-                                    _ => {}
                                 }
                             }
                             if let Some(metrics) = control.metrics {
@@ -497,11 +487,11 @@ impl Cache {
                                     &probes[index].input,
                                     crate::operator::ProbeStats {
                                         loops: 1,
-                                        rows: (rows.len() - remaining.len()) as u64,
+                                        rows: read,
                                     },
                                 );
                             }
-                            return Ok(answer);
+                            return Ok(answer.unwrap_or_else(|| ScalarValue::bigint(i64::from(!*any))));
                         }
                     }
                     let probe = &probes[index];
@@ -520,11 +510,11 @@ impl Cache {
                         memory,
                     )
                 });
-                value.as_ref().map_err(|_| Error::InvalidRow)
+                value.as_ref().cloned().map_err(|_| Error::InvalidRow)
             };
             let row = (|| -> Result<_, Error> {
                 if !filter_workspace
-                    .borrowed(&|slot, _| get(slot.0).cloned(), params, eval)?
+                    .borrowed(&|slot, _| get(slot.0), params, eval)?
                     .matches(filters, |_| {})?
                 {
                     if let Some(count) = rejected {
@@ -532,20 +522,9 @@ impl Cache {
                     }
                     return Ok(None);
                 }
-                match &projection {
-                    Some(project) => crate::operator::projection::project_slots(
-                        project,
-                        get,
-                        params,
-                        eval,
-                        projection_workspace,
-                    )
-                    .map(Some),
-                    None => (0..left.len() + probes.len())
-                        .map(|slot| get(slot).cloned())
-                        .collect::<Result<Vec<_>, _>>()
-                        .map(Some),
-                }
+                crate::operator::projection::project_slots(
+                    project, batch, physical, get, params, eval, projection_workspace, &mut columns,
+                ).map(Some)
             })();
             // The borrowed input interface can only carry scalar errors.
             // Return the original storage or SQL error at this boundary.
@@ -556,9 +535,19 @@ impl Cache {
                     }
                 }
             }
-            if let Some(row) = row? {
+            let more = row?;
+            if replay.is_some() {
+                buffered.consume(reservation);
+            } else {
+                *position += 1;
+                if *position == input.logical_len() {
+                    *position = 0;
+                    input.clear();
+                }
+            }
+            if let Some(more) = more {
                 remaining -= 1;
-                if !columns.append(&row)? {
+                if !more {
                     break;
                 }
             }

@@ -14,17 +14,16 @@
 
 //! Apply proven monotone bounds to a sorted window stream. Once the bound
 //! fails, stop pulling an unpartitioned stream, or resume at a changed key.
-use super::{group_keys, row_bytes, same_group, Error, MemoryBudget, MemoryLimit, SortKey};
+use super::{row_bytes, window::Changes, Error, MemoryBudget, MemoryLimit, SortKey, Source};
 use physical_plan::{WindowCondition, WindowConditions};
 
 pub(super) fn accepts(
-    row: &[values::ScalarValue],
+    source: Source<'_>,
+    changes: &Changes,
     conditions: &[WindowCondition],
 ) -> Result<bool, Error> {
     for condition in conditions {
-        let Some(value) = row
-            .get(condition.slot.0)
-            .ok_or(Error::MissingInput)?
+        let Some(value) = changes.read(source, condition.slot)?
             .as_i64()
             .map_err(Error::from)?
         else {
@@ -93,7 +92,8 @@ impl Conditions {
 
     pub(super) fn keep<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        row: &[values::ScalarValue],
+        source: Source<'_>,
+        changes: &Changes,
         keys: &[physical_plan::BoundSortKey<'_>],
         partition: &[SortKey],
         conditions: &WindowConditions,
@@ -105,19 +105,19 @@ impl Conditions {
             *left = left.saturating_sub(1).max(1);
         }
         if let Some(key) = &self.stopped {
-            if same_group(key, row, keys)? {
+            if source.same_group(key, keys)? {
                 return Ok(false);
             }
             self.stopped = None;
             self.memory.resize(0)?;
         }
-        if !accepts(row, &conditions.stop)? {
-            let key = group_keys(row, partition)?;
+        if !accepts(source, changes, &conditions.stop)? {
+            let key = source.retain_keys(partition)?;
             self.memory.resize(row_bytes(&key))?;
             self.stopped = Some(key);
             return Ok(false);
         }
-        if !accepts(row, &conditions.recheck)? {
+        if !accepts(source, changes, &conditions.recheck)? {
             self.removed += 1;
             return Ok(false);
         }

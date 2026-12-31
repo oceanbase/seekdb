@@ -14,7 +14,7 @@
 
 //! Hash grouping of SQL keys. Keep the original tuple for output and a
 //! length-delimited equality key for comparing colliding entries.
-use super::{Error, MemoryBudget, MemoryLimit, Oid, RowLayout, ScalarValue, SortKey};
+use super::{Error, MemoryBudget, MemoryLimit, Oid, RowLayout, ScalarValue, SortKey, Source};
 use crate::operator::memory::Reservation;
 use sql_types::postgres::{hash_bytes_extended, hash_integer_extended, Array};
 
@@ -53,7 +53,7 @@ fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
 }
 
 fn tuple_hash(
-    row: &[ScalarValue],
+    source: Source<'_>,
     layout: &RowLayout,
     keys: &[SortKey],
     equality: &mut Vec<u8>,
@@ -63,7 +63,14 @@ fn tuple_hash(
     for key in keys {
         let slot = key.slot.0;
         let ty = &layout.column(slot).ok_or(Error::MissingInput)?.sql_type;
-        let value = row.get(slot).ok_or(Error::MissingInput)?;
+        if ty.builtin() == Some(Oid::TEXT) {
+            let bytes = source.bytes(key.slot)?;
+            super::append_bytes_key(equality, bytes);
+            hash = hash.rotate_left(1) ^ bytes.map_or(0, |bytes| hash_bytes_extended(bytes, 0) as u32);
+            continue;
+        }
+        let value = source.value(key.slot)?;
+        let value = value.as_ref();
         let component = if let Some(fields) = ty.record_fields().filter(|_| !value.is_null()) {
             // A record's text retains scale and quoting. SQL equality is on
             // the typed fields, so both the hash and collision key must be too.
@@ -157,12 +164,12 @@ impl<V> Table<V> {
 
     pub(super) fn get_or_insert<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
         layout: &RowLayout,
         keys: &[SortKey],
         create: impl FnOnce() -> Result<(V, usize), Error>,
     ) -> Result<&mut V, E> {
-        let hash = tuple_hash(row, layout, keys, &mut self.key)?;
+        let hash = tuple_hash(source, layout, keys, &mut self.key)?;
         if self.members >= self.slots.len() * 9 / 10 {
             let size = (self.slots.len() * 2).max(2);
             // Under pressure, avoid doubling the table for another row

@@ -14,7 +14,7 @@
 
 //! Each group owns the transition state of its built-in aggregate calls.
 
-use super::{Error, GroupError, ScalarValue};
+use super::{Error, GroupError, ScalarValue, Source};
 use crate::operator::memory::Reservation;
 use physical_plan::AggregateCall;
 use sql_function::{AggregateState, FunctionContext};
@@ -26,10 +26,24 @@ impl Accumulator {
     pub(super) fn advance(
         &mut self,
         call: &AggregateCall,
-        row: &[ScalarValue],
+        source: Source<'_>,
         context: &FunctionContext<'_>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
+        let function = call.function();
+        let (first, second) = if function.uses_only_validity() {
+            // The child has already evaluated expressions and FILTER. Only
+            // their validity is needed to decide whether to count this row.
+            for slot in call.inputs() {
+                if source.is_null(slot)? {
+                    return Ok(());
+                }
+            }
+            (None, None)
+        } else {
+            let mut inputs = call.inputs().map(|slot| source.value(slot));
+            (inputs.next().transpose()?, inputs.next().transpose()?)
+        };
         // A heap-backed initial value belongs to the plan. Only a state
         // saved by an earlier advance has charged this group.
         let (previous, charged) = match self.0.take() {
@@ -37,16 +51,10 @@ impl Accumulator {
                 let bytes = state.retained_bytes();
                 (state, bytes)
             }
-            None => (call.function().initial.clone(), 0),
+            None => (function.initial.clone(), 0),
         };
-        let mut inputs = call
-            .inputs()
-            .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
-        let first = inputs.next().transpose()?;
-        let second = inputs.next().transpose()?;
-        let next = call
-            .function()
-            .advance_inputs(previous, first, second, Some(context))
+        let next = function
+            .advance_inputs(previous, first.as_deref(), second.as_deref(), Some(context))
             .map_err(Error::from)?;
         let retained = next.retained_bytes();
         if retained > charged {

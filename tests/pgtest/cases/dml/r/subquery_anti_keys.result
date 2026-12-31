@@ -74,3 +74,15 @@ x	y	absent
 1	3	NULL
 3	4	t
 4	3	NULL
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=3.00 loops=1)
+        Filter: (ALL (anti_l.k <> anti_r.k))
+        ->  Seq Scan on anti_l (actual rows=3.00 loops=1)
+        SubPlan all_1
+          ->  Hash (actual rows=4096.00 loops=1)
+                ->  Seq Scan on anti_r (actual rows=4096.00 loops=1)
+count
+2
+count
+0

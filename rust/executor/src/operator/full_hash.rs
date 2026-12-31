@@ -14,9 +14,10 @@
 
 //! Outer joins must keep a match bit per build row, including duplicate keys.
 //! Preserve logical output positions independently of the physical build side.
-use crate::operator::memory::{row_bytes, MemoryBudget};
+use crate::operator::memory::MemoryBudget;
+use crate::operator::nested_loop::{Pair, Side};
 use crate::operator::query::columnar::{ChunkCursor, Columns};
-use crate::operator::query::{ColumnPull, PullResult};
+use crate::operator::query::{ColumnPull, Payload, PullResult};
 use crate::operator::{ExecContext, MemoryLimit, ReadInterruption};
 use column_batch::DataChunk;
 use physical_expr::{Error, InputSlot};
@@ -24,8 +25,7 @@ use sql_types::RowLayout;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
-type Row = Vec<ScalarValue>;
-type BuildRow = (Option<i32>, Row, bool);
+type BuildRow = (Option<i32>, Payload, bool);
 
 /// Integer bucket chains shared by SELECT and MERGE. NULL keys cannot be
 /// probed and are visited in input order after draining non-NULL buckets.
@@ -112,14 +112,14 @@ impl IntChains {
 // A chain entry holds only a bucket fingerprint. The join keys can
 // have more bits than the fingerprint, even for one integer column.
 fn key(
-    row: &[ScalarValue],
+    row: Side<'_>,
     slots: &[(InputSlot, InputSlot)],
     left: bool,
 ) -> Result<Option<i32>, Error> {
     let mut hash = 0i32;
     for &(l, r) in slots {
         let slot = if left { l } else { r };
-        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        let value = row.value(slot.0)?;
         let folded = match value.as_i64() {
             Ok(None) => return Ok(None),
             Ok(Some(n)) => {
@@ -150,10 +150,10 @@ fn key(
     Ok(Some(hash))
 }
 
-pub(super) fn equal_keys(left: &[ScalarValue], right: &[ScalarValue], slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
+pub(super) fn equal_keys(Pair(left, right): Pair<'_>, slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
     for &(l, r) in slots {
-        let a = left.get(l.0).ok_or(Error::MissingInput)?;
-        let b = right.get(r.0).ok_or(Error::MissingInput)?;
+        let a = left.value(l.0)?;
+        let b = right.value(r.0)?;
         let same = match a.as_i64() {
             Ok(None) => false,
             Ok(Some(n)) => b.as_i64()? == Some(n),
@@ -177,7 +177,7 @@ pub(super) struct ProbeState {
     chains: IntChains,
     saved: crate::operator::memory::Reservation,
     held: crate::operator::memory::Reservation,
-    current: Option<(Option<i32>, Row)>,
+    current: Option<(Option<i32>, Payload)>,
     link: Option<usize>,
     matched: bool,
     draining: bool,
@@ -192,7 +192,7 @@ impl ProbeState {
     }
 
     pub(super) fn build<E>(
-        mut build: impl FnMut() -> Result<Option<Row>, E>,
+        mut build: impl FnMut() -> Result<Option<Payload>, E>,
         slots: &[(InputSlot, InputSlot)],
         build_left: bool,
         control: ExecContext<'_>,
@@ -208,8 +208,8 @@ impl ProbeState {
             let old = rows.capacity();
             rows.try_reserve(1).map_err(|_| MemoryLimit)?;
             saved.grow((rows.capacity() - old) * size_of::<BuildRow>())?;
-            saved.grow(row_bytes(&row))?;
-            rows.push((key(&row, slots, build_left)?, row, false));
+            saved.grow(row.bytes())?;
+            rows.push((key(row.side(), slots, build_left)?, row, false));
         }
         // The bucket directory is optional space. Rows, match bits and
         // links must survive until the probe and unmatched drain finish.
@@ -237,7 +237,7 @@ impl ProbeState {
 
     pub(super) fn pull<E>(
         &mut self,
-        mut probe_next: impl FnMut() -> Result<Option<Row>, E>,
+        mut probe_next: impl FnMut() -> Result<Option<Payload>, E>,
         slots: &[(InputSlot, InputSlot)],
         widths: (usize, usize),
         build_left: bool,
@@ -246,7 +246,7 @@ impl ProbeState {
         emit_build_once: bool,
         control: ExecContext<'_>,
         limit: NonZeroUsize,
-        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+        mut accept: impl FnMut(Pair<'_>) -> Result<bool, E>,
         columns: &mut Columns<'_>,
     ) -> Result<(), E>
     where
@@ -276,27 +276,6 @@ impl ProbeState {
         } else {
             (preserve_right, preserve_left)
         };
-        let combine = |out: &mut Row, build: Option<&Row>, probe: Option<&Row>| {
-            let (l, r) = if build_left {
-                (build, probe)
-            } else {
-                (probe, build)
-            };
-
-            if let Some(l) = l {
-                out.extend_from_slice(l);
-            } else {
-                out.resize(widths.0, ScalarValue::NULL);
-            }
-            if let Some(r) = r {
-                out.extend_from_slice(r);
-            } else {
-                out.resize(widths.0 + widths.1, ScalarValue::NULL);
-            }
-        };
-        // Only the predicate needs a contiguous candidate. Retire the
-        // payload as soon as the column writers have copied the last use.
-        let mut pair = Vec::new();
         while columns.len() < limit.get() {
             control.check()?;
             if *draining {
@@ -314,14 +293,13 @@ impl ProbeState {
                 let more = if rows[i].2 {
                     true
                 } else if exclude {
-                    columns.append(&build)?
+                    build.side().append(columns)?
+                } else if build_left {
+                    Pair(build.side(), Side::Nulls(widths.1)).append(columns)?
                 } else {
-                    combine(&mut pair, Some(&build), None);
-                    let more = columns.append(&pair)?;
-                    pair.clear();
-                    more
+                    Pair(Side::Nulls(widths.0), build.side()).append(columns)?
                 };
-                saved.release(row_bytes(&build));
+                saved.release(build.bytes());
                 if !more {
                     break;
                 }
@@ -335,8 +313,8 @@ impl ProbeState {
                     *draining = true;
                     continue;
                 };
-                held.resize(row_bytes(&row))?;
-                let k = key(&row, slots, !build_left)?;
+                held.resize(row.bytes())?;
+                let k = key(row.side(), slots, !build_left)?;
                 *link = k.and_then(|n| chains.first(n));
                 *current = Some((k, row));
                 *matched = false;
@@ -351,29 +329,29 @@ impl ProbeState {
                 }
                 // Derived equality paths need not retain a redundant ON
                 // expression. Verify every key before accepting a match.
-                let (left, right) = if build_left {
-                    (&*build, probe)
+                let pair = if build_left {
+                    Pair(build.side(), probe.side())
                 } else {
-                    (probe, &*build)
+                    Pair(probe.side(), build.side())
                 };
-                if !equal_keys(left, right, slots)? {
-                    continue;
-                }
-                combine(&mut pair, Some(build), Some(probe));
-                if accept(&pair)? {
+                if equal_keys(pair, slots)? && accept(pair)? {
                     *seen = true;
                     *matched = true;
-                    if !exclude {
-                        more = columns.append(if emit_build_once { build } else { &pair })?;
+                    if emit_build_once {
+                        more = build.side().append(columns)?;
+                    } else if !exclude {
+                        more = pair.append(columns)?;
                     }
                 }
-                pair.clear();
             }
             if link.is_none() {
                 if preserve_probe && !*matched {
-                    combine(&mut pair, None, Some(probe));
-                    more = columns.append(&pair)?;
-                    pair.clear();
+                    let pair = if build_left {
+                        Pair(Side::Nulls(widths.0), probe.side())
+                    } else {
+                        Pair(probe.side(), Side::Nulls(widths.1))
+                    };
+                    more = pair.append(columns)?;
                 }
                 *current = None;
                 held.resize(0)?;

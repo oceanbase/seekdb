@@ -40,7 +40,9 @@ impl Sample {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Self, Error> {
-        let evaluation = ColumnEvaluation::values(eval.outer.unwrap_or_default(), params, eval);
+        let outer = eval.outer.unwrap_or_default();
+        let read = |slot: physical_expr::InputSlot, _: &sql_types::SqlType| outer.value(slot.0);
+        let evaluation = ColumnEvaluation::borrowed(&read, params, eval);
         let percent = evaluation.value(percent)?.as_float()?.ok_or_else(|| {
             invalid(
                 SqlState::INVALID_TABLESAMPLE_ARGUMENT,

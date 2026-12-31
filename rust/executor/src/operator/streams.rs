@@ -15,9 +15,10 @@
 //! A worker may produce only in response to positive demand. The
 //! receiver's account owns all buffers crossing this execution scope.
 
-use super::memory::{row_bytes, MemoryBudget};
+use super::memory::MemoryBudget;
 use super::query::{columnar::Columns, ColumnRun, PullResult};
-use super::{ExecContext, MemoryLimit, ReadInterruption, Reservation};
+use super::sort::{MergeInput, SortEntry};
+use super::{ExecContext, MemoryLimit, ReadInterruption};
 use column_batch::{DataChunk, RowSet, VectorCache};
 use physical_expr::Error;
 use sql_types::RowLayout;
@@ -27,11 +28,8 @@ use std::sync::{
     mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender},
     Arc, Mutex,
 };
-use values::ScalarValue;
 
-type Row = Vec<ScalarValue>;
-pub(super) type Compare<'a> =
-    dyn Fn(&[ScalarValue], &[ScalarValue]) -> Result<Ordering, Error> + 'a;
+pub(super) type Compare<'a> = dyn Fn(SortEntry<'_>, SortEntry<'_>) -> Result<Ordering, Error> + 'a;
 
 pub(super) fn with_context<T>(
     control: ExecContext<'_>,
@@ -65,10 +63,7 @@ pub(super) struct Stream<E> {
     demand: SyncSender<NonZeroUsize>,
     replies: Receiver<Reply>,
     failure: Failure<E>,
-    batch: DataChunk,
-    position: usize,
-    head: Row,
-    retained: Reservation,
+    input: MergeInput,
 }
 
 pub(super) fn channel<E>(memory: &MemoryBudget, failure: &Failure<E>) -> (Worker<E>, Stream<E>) {
@@ -84,10 +79,7 @@ pub(super) fn channel<E>(memory: &MemoryBudget, failure: &Failure<E>) -> (Worker
             demand,
             replies,
             failure: failure.clone(),
-            batch: DataChunk::default(),
-            position: 0,
-            head: Vec::new(),
-            retained: memory.reserve(),
+            input: MergeInput::new(memory),
         },
     )
 }
@@ -154,8 +146,8 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Stream<E> {
                 .recv_timeout(std::time::Duration::from_millis(20))
             {
                 Ok(Reply::Data(batch)) => {
-                    self.batch = batch;
-                    self.position = 0;
+                    self.input.batch = batch;
+                    self.input.offset = 0;
                     return Ok(true);
                 }
                 Ok(Reply::End) => return Ok(false),
@@ -171,31 +163,6 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Stream<E> {
             }
         }
     }
-
-    fn decode(&mut self, layout: &RowLayout) -> Result<(), E> {
-        decode_head(&mut self.batch, &mut self.position, layout, &mut self.head, &mut self.retained)
-    }
-}
-
-// Both live workers and suspended cursors merge one head per input. A
-// decoded head owns its values, so release the source batch immediately
-// after its last row rather than pinning both copies until it wins.
-pub(super) fn decode_head<E: From<Error> + From<MemoryLimit>>(
-    batch: &mut DataChunk,
-    offset: &mut usize,
-    layout: &RowLayout,
-    head: &mut Row,
-    retained: &mut Reservation,
-) -> Result<(), E> {
-    let position = batch.rows().position(*offset, batch.physical_len()).ok_or(Error::InvalidRow)?;
-    batch.row(layout, position, head).map_err(Error::from)?;
-    *offset += 1;
-    if *offset == batch.logical_len() {
-        batch.clear();
-        *offset = 0;
-    }
-    retained.resize(row_bytes(head))?;
-    Ok(())
 }
 
 struct Merge<'a, E> {
@@ -231,7 +198,10 @@ pub(super) fn sift(
 impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Merge<'_, E> {
     fn sift(&mut self, root: usize) -> Result<(), Error> {
         sift(&mut self.heap, root, |left, right| {
-            (self.compare)(&self.streams[left].head, &self.streams[right].head)
+            (self.compare)(
+                self.streams[left].input.head(self.layout)?,
+                self.streams[right].input.head(self.layout)?,
+            )
         })
     }
 
@@ -242,7 +212,7 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Merge<'_, E> {
         }
         for (slot, stream) in self.streams.iter_mut().enumerate() {
             if stream.receive(self.control, self.unavailable)? {
-                stream.decode(self.layout)?;
+                stream.input.loaded::<E>(max)?;
                 self.heap.push(slot);
             }
         }
@@ -256,14 +226,14 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> Merge<'_, E> {
     fn advance(&mut self, max: NonZeroUsize) -> Result<(), E> {
         if let Some(&winner) = self.heap.first() {
             let stream = &mut self.streams[winner];
-            if stream.batch.logical_len() == 0 {
+            if stream.input.batch.logical_len() == 0 {
                 stream.request(max);
                 if !stream.receive(self.control, self.unavailable)? {
                     self.heap.swap_remove(0);
                     return self.sift(0).map_err(E::from);
                 }
+                stream.input.loaded::<E>(max)?;
             }
-            stream.decode(self.layout)?;
             self.sift(0)?;
         }
         Ok(())
@@ -313,31 +283,32 @@ pub(super) fn unordered<E: From<Error> + From<MemoryLimit> + From<ReadInterrupti
                 }
             }
             let stream = &mut streams[next];
-            if stream.batch.logical_len() == 0 && !stream.receive(control, unavailable)? {
+            if stream.input.batch.logical_len() == 0 && !stream.receive(control, unavailable)? {
                 streams.remove(next);
                 pending -= 1;
                 continue;
             }
-            let end = stream
+            let input = &mut stream.input;
+            let end = input
                 .batch
                 .physical_len()
-                .min(stream.position.saturating_add(max.get()));
-            if stream.position == 0 && end == stream.batch.physical_len() {
-                std::mem::swap(output, &mut stream.batch);
+                .min(input.offset.saturating_add(max.get()));
+            if input.offset == 0 && end == input.batch.physical_len() {
+                std::mem::swap(output, &mut input.batch);
             } else {
                 output
                     .replace(
                         layout,
-                        stream.batch.physical_len(),
-                        stream.batch.columns().iter().cloned(),
-                        RowSet::Range(stream.position..end),
+                        input.batch.physical_len(),
+                        input.batch.columns().iter().cloned(),
+                        RowSet::Range(input.offset..end),
                     )
                     .map_err(Error::from)?;
-                stream.position = end;
-                if end < stream.batch.physical_len() {
+                input.offset = end;
+                if end < input.batch.physical_len() {
                     return Ok(PullResult::Data);
                 }
-                stream.batch.clear();
+                input.batch.clear();
             }
             next += 1;
             pending -= 1;
@@ -385,11 +356,7 @@ pub(super) fn combine<E: From<Error> + From<MemoryLimit> + From<ReadInterruption
             let Some(&winner) = merge.heap.first() else {
                 break;
             };
-            let stream = &mut merge.streams[winner];
-            let bytes = stream.retained.bytes();
-            let more = columns.transfer(&stream.head, &mut stream.retained, bytes)?;
-            stream.head.clear();
-            if !more {
+            if !merge.streams[winner].input.emit::<E>(&mut columns)? {
                 break;
             }
         }

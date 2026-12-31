@@ -60,11 +60,17 @@ Result (actual rows=6.00 loops=1)
   ->  Seq Scan on pg_temp.dr d (actual rows=6.00 loops=1)
         Output: d.k, d.b
   SubPlan any_1
-    ->  Materialize
+    ->  Materialize (actual rows=683.33 loops=6)
           Output: i.k, i.v
-          SubPlan Build Fallbacks: 1 (rescan)
-          ->  Seq Scan on pg_temp.lk i (actual rows=715.86 loops=7)
+          ->  Seq Scan on pg_temp.lk i (actual rows=1024.00 loops=1)
                 Output: i.k, i.v
+QUERY PLAN
+Result (actual rows=2.00 loops=1)
+  ->  Seq Scan on row_test_outer d (actual rows=2.00 loops=1)
+  SubPlan any_1
+    ->  Materialize
+          SubPlan Build Fallbacks: 1 (rescan)
+          ->  Seq Scan on row_test_outer i (actual rows=1.33 loops=3)
 matched
 t
 t

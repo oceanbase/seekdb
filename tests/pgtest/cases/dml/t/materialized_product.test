@@ -15,4 +15,11 @@ SELECT x.id, count(p.id) AS matches, max(length(p.a) + length(p.b)+length(p.c)+l
 FROM (VALUES(1),(2),(3)) AS x(id)
 LEFT JOIN (SELECT id, v a, v b, v c, v d FROM retained_inputs WHERE id%5<>0 OFFSET 0) p ON x.id=p.id
 GROUP BY x.id ORDER BY x.id;
+-- A single wide match must forward its four aliases, even with a
+-- second, unmatched row. Four copies plus the input would exceed 64 MiB.
+INSERT INTO retained_inputs VALUES (161,repeat('x',13631488));
+SELECT x.id,count(p.id) AS matches,max(length(p.a)+length(p.b)+length(p.c)+length(p.d)) AS width
+FROM (VALUES(161),(162)) AS x(id)
+LEFT JOIN (SELECT id,v a,v b,v c,v d FROM retained_inputs WHERE id=161 OFFSET 0) p ON x.id=p.id
+GROUP BY x.id ORDER BY x.id;
 DROP TABLE retained_inputs;

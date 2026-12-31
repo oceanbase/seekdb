@@ -54,58 +54,11 @@ pub(super) fn comparison_layout<'a, 'k>(
     })
 }
 
-pub(super) fn same_group(
-    previous: &[ScalarValue],
-    row: &[ScalarValue],
-    keys: &[BoundSortKey<'_>],
-) -> Result<bool, Error> {
-    for (value, bound) in previous.iter().zip(keys) {
-        let next = row.get(bound.key.slot.0).ok_or(Error::MissingInput)?;
-        if let Some(order) = bound.simple_order(value, next)? {
-            if !order.is_eq() { return Ok(false); }
-            continue;
-        }
-        let declaration = bound.declaration;
-        let next = next.view(declaration)?;
-        if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
-    keys.iter()
-        .map(|key| row.get(key.slot.0).cloned().ok_or(Error::MissingInput))
-        .collect()
-}
+mod input;
+use input::Source;
 
 mod stream;
 pub(super) use stream::GroupStream;
-
-/// Bind the fields a state transition reads. Preserve slot numbers so
-/// existing comparison and transition code can use its original bindings.
-struct Fields(Vec<usize>);
-
-impl Fields {
-    fn new(slots: impl Iterator<Item = InputSlot>) -> Self {
-        let mut slots: Vec<_> = slots.map(|slot| slot.0).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        Self(slots)
-    }
-
-    fn read(&self, chunk: &DataChunk, layout: &RowLayout, position: usize, row: &mut Vec<ScalarValue>) -> Result<(), Error> {
-        if let Some(last) = self.0.last() {
-            if *last >= layout.len() { return Err(Error::MissingInput); }
-            row.resize(last + 1, ScalarValue::NULL);
-        }
-        for &slot in &self.0 {
-            row[slot] = chunk.value(layout, position, slot)?;
-        }
-        Ok(())
-    }
-}
 
 pub(super) struct Distinct {
     previous: Option<Vec<ScalarValue>>,
@@ -126,16 +79,14 @@ impl Distinct {
         cache: &VectorCache,
     ) -> Result<bool, E> {
         let bound_keys = SortKey::bind_all(keys, layout)?;
-        let fields = Fields::new(keys.iter().map(|key| key.slot));
-        let mut row = Vec::new();
         let rows = chunk.rows().filter(chunk.physical_len(), cache, |position| {
-            fields.read(chunk, input_layout, position, &mut row)?;
+            let source = Source::Columns(chunk, input_layout, position);
             if let Some(prior) = &self.previous {
-                if same_group(prior, &row, &bound_keys)? {
+                if source.same_group(prior, &bound_keys)? {
                     return Ok::<_, GroupError>(false);
                 }
             }
-            let key = group_keys(&row, keys)?;
+            let key = source.retain_keys(keys)?;
             self.memory.resize(row_bytes(&key))?;
             self.previous = Some(key);
             Ok(true)
@@ -150,7 +101,6 @@ pub(super) use window::WindowStream;
 
 // Kept across successive pulls, including suspended cursor fetches.
 struct StreamingRows {
-    fields: Fields,
     number: i64,
     stopped: bool,
     prior: Vec<ScalarValue>,
@@ -161,23 +111,13 @@ struct StreamingRows {
 
 impl StreamingRows {
     fn new(
-        partition: &[SortKey],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
-        conditions: &physical_plan::WindowConditions,
         budget: &MemoryBudget,
     ) -> Result<Self, MemoryLimit> {
-        let fields = Fields::new(partition.iter().map(|key| key.slot)
-            .chain(outputs.iter().map(|(slot, _)| *slot))
-            .chain(outputs.iter().filter_map(|(_, op)| match op {
-                physical_plan::WindowValue::Lag(source) => Some(*source),
-                _ => None,
-            }))
-            .chain(conditions.stop.iter().chain(&conditions.recheck).map(|condition| condition.slot)));
         let prior = vec![ScalarValue::NULL; outputs.len()];
         let mut retained = budget.reserve();
         retained.resize(row_bytes(&prior))?;
         Ok(Self {
-            fields,
             number: 0,
             stopped: false,
             prior,
@@ -189,26 +129,22 @@ impl StreamingRows {
 
     fn advance(
         &mut self,
-        chunk: &DataChunk,
-        layout: &RowLayout,
-        position: usize,
-        row: &mut Vec<ScalarValue>,
+        source: Source<'_>,
+        changes: &mut window::Changes,
         keys: &[SortKey],
         bound_keys: &[BoundSortKey<'_>],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
         pass: &[physical_plan::WindowCondition],
     ) -> Result<(), GroupError> {
         use physical_plan::WindowValue;
-        self.fields.read(chunk, layout, position, row)?;
-        let Self { number, stopped, prior, retained, previous, memory, .. } = self;
+        let Self { number, stopped, prior, retained, previous, memory } = self;
         if !keys.is_empty()
-            && !previous
-                .as_deref()
-                .map(|prior| same_group(prior, row, bound_keys))
+            && !previous.as_deref()
+                .map(|prior| source.same_group(prior, bound_keys))
                 .transpose()?
                 .unwrap_or(false)
         {
-            let key = group_keys(row, keys)?;
+            let key = source.retain_keys(keys)?;
             memory.resize(row_bytes(&key))?;
             *previous = Some(key);
             *number = 0;
@@ -216,26 +152,24 @@ impl StreamingRows {
             prior.fill(ScalarValue::NULL);
         }
         if *stopped {
-            for c in pass {
-                *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+            for condition in pass {
+                changes.set(condition.slot, ScalarValue::NULL)?;
             }
             return Ok(());
         }
-        *number = number
-            .checked_add(1)
-            .ok_or(Error::IntegerDomainOutOfRange)?;
+        *number = number.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?;
         for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
             let value = match operation {
                 WindowValue::RowNumber => ScalarValue::bigint(*number),
-                WindowValue::Lag(source) => {
-                    let current = row.get(source.0).ok_or(Error::MissingInput)?;
-                    std::mem::replace(previous_value, current.clone())
+                WindowValue::Lag(slot) => {
+                    let current = changes.read(source, *slot)?.into_owned();
+                    std::mem::replace(previous_value, current)
                 }
                 _ => return Err(Error::InvalidProgram.into()),
             };
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
+            changes.set(*output, value)?;
         }
-        *stopped = !run_condition::accepts(row, pass)?;
+        *stopped = !run_condition::accepts(source, changes, pass)?;
         retained.resize(row_bytes(prior))?;
         Ok(())
     }
@@ -296,12 +230,11 @@ struct Group {
 }
 
 impl Group {
-    fn new(row: &[ScalarValue], keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Self, Error> {
-        let key = group_keys(row, keys)?;
-        Ok(Self {
+    fn new(key: Vec<ScalarValue>, expressions: &[AggregateExpr]) -> Self {
+        Self {
             key,
             states: std::iter::repeat_with(State::default).take(expressions.len()).collect(),
-        })
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -314,19 +247,19 @@ impl Group {
 
     fn accumulate<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
-        self.advance_except(row, expressions, layout, eval, memory, &[])
+        self.advance_except(source, expressions, layout, eval, memory, &[])
             .map_err(GroupError::into_operator)
     }
 
     fn advance_except(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: physical_expr::EvalContext<'_>,
@@ -338,29 +271,24 @@ impl Group {
             let value = match expr {
                 AggregateExpr::SharedFinal { .. } => continue,
                 AggregateExpr::OrderedSet(call) => {
-                    if let Some(test) = call.filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
-                            continue;
-                        }
+                    if !source.passes(call.filter)?
+                        || (!call.kind.hypothetical() && source.is_null(call.start)?)
+                    {
+                        continue;
                     }
-                    let tuple = row.get(call.start.0..call.start.0 + call.order.len()).ok_or(Error::InvalidRow)?;
-                    if !call.kind.hypothetical() && tuple[0].is_null() { continue; }
+                    let tuple = source.retain(call.start, call.order.len())?;
                     if matches!(state, State::Empty) { *state = State::Ordered(transition::Ordered::default()); }
                     let State::Ordered(buffer) = state else { return Err(Error::InvalidProgram.into()) };
                     buffer.store(tuple, memory)?;
                     continue;
                 }
                 AggregateExpr::Ordered {start, filter, layout, ..} => {
-                    if let Some(test) = filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
-                            continue;
-                        }
-                    }
+                    if !source.passes(*filter)? { continue; }
                     if matches!(state, State::Empty) {
                         *state = State::Ordered(transition::Ordered::default());
                     }
                     let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
-                    let tuple = row.get(start.0..start.0 + layout.len()).ok_or(Error::InvalidRow)?;
+                    let tuple = source.retain(*start, layout.len())?;
                     buffer.store(tuple, memory)?;
                     continue;
                 }
@@ -370,7 +298,7 @@ impl Group {
                             *state = State::Ordered(transition::Ordered::default());
                         }
                         let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
-                        buffer.push(program, row, *slot, *filter, order, memory)?;
+                        buffer.push(program, source, *slot, *filter, order, memory)?;
                         continue;
                     }
                     let mut acc = match std::mem::take(state) {
@@ -379,9 +307,9 @@ impl Group {
                         _ => return Err(Error::InvalidProgram.into()),
                     };
                     if *presorted && *distinct {
-                        acc.advance_distinct(program, row, *slot, *filter, order, layout, eval)?;
+                        acc.advance_distinct(program, source, *slot, *filter, order, layout, eval)?;
                     } else {
-                        acc.advance(program,row,*slot,*filter,eval)?;
+                        acc.advance(program,source,*slot,*filter,eval)?;
                     }
                     memory.grow(acc.bytes())?;
                     *state = State::User(acc);
@@ -389,32 +317,29 @@ impl Group {
                 }
                 AggregateExpr::Dependent(slot) => {
                     if matches!(state, State::Empty) {
-                        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                        let value = source.value(*slot)?.into_owned();
                         memory.grow(value.retained_payload_bytes())?;
-                        *state = State::Value(value.clone());
+                        *state = State::Value(value);
                     }
                     continue;
                 }
-                AggregateExpr::Extremum { slot, maximum, .. }=>{
-                    let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    if value.is_null(){continue;}
-                    if let State::Value(prev)=state {
-                        let ty=&layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                        let order = physical_expr::compare_for_ordering(value.view(ty).map_err(Error::from)?,
-                            prev.view(ty).map_err(Error::from)?, values::NullOrder::Last)?;
-                        if !(if *maximum {order.is_gt()}else{order.is_lt()}) {continue;}
+                AggregateExpr::Extremum { slot, maximum, .. } => {
+                    if source.is_null(*slot)? { continue; }
+                    if let State::Value(prev) = state {
+                        let declaration = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                        let order = source.compare(*slot, prev, declaration)?;
+                        if !(if *maximum { order.is_gt() } else { order.is_lt() }) { continue; }
                         memory.release(prev.retained_payload_bytes());
                     }
+                    let value = source.value(*slot)?.into_owned();
                     memory.grow(value.retained_payload_bytes())?;
-                    *state=State::Value(value.clone());continue;
+                    *state = State::Value(value);
+                    continue;
                 }
                 AggregateExpr::JsonAgg { slot, filter, distinct, .. }
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
-                    if let Some(test) = filter {
-                        let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
-                        if accepted != values::Truth::True { continue; }
-                    }
-                    let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    if !source.passes(*filter)? { continue; }
+                    let value = source.value(*slot)?;
                     let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
                     if matches!(state, State::Empty) {
                         *state = match expr {
@@ -422,9 +347,12 @@ impl Group {
                             _ => State::Array { array: Default::default(), last: None },
                         };
                     }
+                    let key = match expr {
+                        AggregateExpr::JsonAgg { key: Some(key), .. } => Some(source.value(*key)?),
+                        _ => None,
+                    };
                     if *distinct && !matches!(expr, AggregateExpr::ArrayAgg {order,..} if !order.is_empty()) {
-                        if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }) = (expr, &mut *state) {
-                            let current = row.get(key.0).ok_or(Error::InvalidRow)?;
+                        if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }, Some(current)) = (expr, &mut *state, key.as_deref()) {
                             let ty = &layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type;
                             if let Some(previous) = data.last_key.as_ref() {
                                 if physical_expr::compare_for_ordering(current.view(ty).map_err(Error::from)?,
@@ -452,30 +380,30 @@ impl Group {
                             memory.release(previous.retained_payload_bytes());
                         }
                         memory.grow(value.retained_payload_bytes())?;
-                        *last = Some(value.clone());
+                        *last = Some(value.as_ref().clone());
                     }
                     if let State::Json { data, .. } = state {
-                        data.push(expr, row, layout, eval, memory)?;
+                        data.push(expr, &value, key.as_deref(), layout, eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
-                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(value, *element)).transpose()?;
-                    array.push(item, row, order, memory)?;
+                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(&value, *element)).transpose()?;
+                    array.push(item, source, order, memory)?;
                     continue;
                 }
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. } => {
-                    partial::advance(expr, state, row, memory)?;
+                    partial::advance(expr, state, source, memory)?;
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
-                    let Some(bytes)=row.get(slot.0).ok_or(Error::InvalidRow)?.as_bytes().map_err(Error::from)? else{continue};
+                    let Some(bytes)=source.bytes(*slot)? else{continue};
                     memory.grow(bytes.len())?;
                     match state {
                       State::Empty=>*state=State::Text(bytes.to_vec()),
                       State::Text(dst)=>{
-                        if let Some(separator)=row.get(delimiter.0).ok_or(Error::InvalidRow)?.as_bytes().map_err(Error::from)? {memory.grow(separator.len())?;dst.extend_from_slice(separator);}
+                        if let Some(separator)=source.bytes(*delimiter)? {memory.grow(separator.len())?;dst.extend_from_slice(separator);}
                         dst.extend_from_slice(bytes);
                       }
                       _=>return Err(Error::InvalidProgram.into()),
@@ -483,26 +411,21 @@ impl Group {
                 }
                 AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_) => continue,
                 AggregateExpr::CountDistinct(slot) => {
-                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                    if value.is_null() { continue; }
+                    if source.is_null(*slot)? { continue; }
                     let previous = match state {
                         State::Empty => 0,
                         State::DistinctCount { last, count } => {
-                            let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                            let order = physical_expr::compare_for_ordering(
-                                value.view(ty).map_err(Error::from)?,
-                                last.view(ty).map_err(Error::from)?,
-                                NullOrder::Last,
-                            )?;
-                            if order == Ordering::Equal { continue; }
+                            let declaration = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                            if source.compare(*slot, last, declaration)?.is_eq() { continue; }
                             memory.release(last.retained_payload_bytes());
                             *count
                         }
                         _ => return Err(Error::InvalidProgram.into()),
                     };
+                    let value = source.value(*slot)?.into_owned();
                     memory.grow(value.retained_payload_bytes())?;
                     *state = State::DistinctCount {
-                        last: value.clone(),
+                        last: value,
                         count: previous.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?,
                     };
                     continue;
@@ -516,23 +439,23 @@ impl Group {
                         Some(_) => eval,
                         None => eval.at(0, eval.column_cache()),
                     };
-                    accumulator.advance(call, row, &eval.functions, memory)?;
+                    accumulator.advance(call, source, &eval.functions, memory)?;
                     continue;
                 }
                 AggregateExpr::CountAll => 1,
                 AggregateExpr::Count(slot) => {
-                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                    if source.is_null(*slot)? {
                         continue;
                     }
                     1
                 }
                 AggregateExpr::NumericSum(slot) => {
-                    let input = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    let input = source.value(*slot)?;
                     let Some(value) = input.as_decimal().map_err(Error::from)? else {
                         continue;
                     };
                     let next = match state {
-                        State::Empty => input.clone(),
+                        State::Empty => input.into_owned(),
                         State::NumericSum(prior) => {
                             let sum = prior.as_decimal().map_err(Error::from)?.ok_or(Error::InvalidProgram)?;
                             let next = sum.add(value, &Oid::NUMERIC.sql_type()).map_err(Error::Decimal)?;
@@ -546,7 +469,7 @@ impl Group {
                     continue;
                 }
                 AggregateExpr::Sum { slot, .. } => {
-                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? else {
+                    let Some(value) = source.value(*slot)?.as_i64().map_err(Error::from)? else {
                         continue;
                     };
                     i128::from(value)
@@ -567,7 +490,8 @@ impl Group {
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         check: &dyn Fn() -> Result<(), E>,
-    ) -> Result<Vec<ScalarValue>, E> {
+        columns: &mut Columns<'_>,
+    ) -> Result<bool, E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             if let AggregateExpr::OrderedSet(call) = expr {
                 let data = match std::mem::take(state) {
@@ -588,9 +512,9 @@ impl Group {
             if let AggregateExpr::Ordered {call, start, keys, distinct, presorted, layout: tuple, ..} = expr {
                 if let State::Ordered(buffer) = state {
                     let calls = std::slice::from_ref(call.as_ref());
-                    let mut group = Group::new(&[], &[], calls)?;
+                    let mut group = Group::new(Vec::new(), calls);
                     buffer.visit(*start, keys, *distinct, *presorted, layout, memory, check, |values, memory| {
-                        group.accumulate(values, calls, tuple, eval, memory)
+                        group.accumulate(Source::Stored(values), calls, tuple, eval, memory)
                     })?;
                     *state = group.states.pop().ok_or(Error::InvalidProgram)?;
                 }
@@ -601,7 +525,7 @@ impl Group {
                 }
             }
         }
-        Ok(self.emit_with_context(keys, expressions,Some(eval))?)
+        Ok(self.emit(keys, expressions, Some(eval), columns)?)
     }
 
     /// Read the cumulative frame without consuming its transition values.
@@ -634,13 +558,17 @@ impl Group {
         }).collect()
     }
 
-    fn emit(self, keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
-        self.emit_with_context(keys,expressions,None)
-    }
-
-    fn emit_with_context(mut self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<physical_expr::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
-        let mut row = Vec::with_capacity(expressions.len());
-        for (index, expr) in expressions.iter().enumerate() {
+    fn emit(
+        mut self,
+        keys: &[SortKey],
+        expressions: &[AggregateExpr],
+        eval: Option<physical_expr::EvalContext<'_>>,
+        columns: &mut Columns<'_>,
+    ) -> Result<bool, Error> {
+        // Shared finals borrow an earlier transition. Consume all other
+        // states directly into the output column in expression order.
+        columns.append_fields(expressions.len(), |index, writer| {
+            let expr = &expressions[index];
             let expr = match expr {
                 AggregateExpr::Ordered {call, ..} => call.as_ref(),
                 other => other,
@@ -657,8 +585,7 @@ impl Group {
                     Some(State::Empty) => transition::Accumulator::new(program).finish(program, eval)?,
                     _ => return Err(Error::InvalidProgram),
                 };
-                row.push(value);
-                continue;
+                return Ok(writer.append(&value)?);
             }
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
@@ -667,25 +594,22 @@ impl Group {
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };
-                row.push(accumulator.finish(call)?);
-                continue;
+                return Ok(writer.append(&accumulator.finish(call)?)?);
             }
             let state=match state {
                 State::Call(_) | State::User(_) | State::Ordered(_) => return Err(Error::InvalidProgram),
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
-                State::Number(n)=>Some(n),State::Empty=>None,
-                State::Value(value) | State::NumericSum(value) => { row.push(value); continue; },
-                State::Json { data, .. } => {
-                    row.push(data.finish(expr)?);
-                    continue;
-                }
+                State::Number(n) => Some(n),
+                State::Empty => None,
+                State::Value(value) | State::NumericSum(value) => return Ok(writer.append(&value)?),
+                State::Json { data, .. } => return Ok(writer.append(&data.finish(expr)?)?),
                 State::Array { array, .. } => {
                     let (AggregateExpr::ArrayAgg { element, .. } | AggregateExpr::CombineArray { element, .. }) = expr
                         else { return Err(Error::InvalidProgram) };
-                    row.push(physical_expr::collect_array(array.items, *element)?);
-                    continue;
+                    let value = physical_expr::collect_array(array.items, *element)?;
+                    return Ok(writer.append(&value)?);
                 }
-                State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
+                State::Text(bytes) => return Ok(writer.append(&ScalarValue::binary(bytes.into()))?),
             };
             let value = match expr {
                 AggregateExpr::Call(_) | AggregateExpr::OrderedSet(_) | AggregateExpr::SharedFinal {..} | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
@@ -703,9 +627,8 @@ impl Group {
                 }
                 _ => number_result(expr, state)?,
             };
-            row.push(value);
-        }
-        Ok(row)
+            Ok(writer.append(&value)?)
+        })
     }
 }
 
@@ -772,13 +695,28 @@ fn append_decimal_key(key: &mut Vec<u8>, value: &Decimal) {
 
 /// Each component is self-delimiting. NULL belongs to one group and is
 /// distinct from both an empty string and a zero integer.
-fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result<(), Error> {
+fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], source: Source<'_>, layout: &RowLayout) -> Result<(), Error> {
     key.clear();
     for field in keys {
-        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
-        append_field_key(key, value)?;
+        let declaration = &layout.column(field.slot.0).ok_or(Error::MissingInput)?.sql_type;
+        if matches!(declaration.builtin(), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA)) {
+            append_bytes_key(key, source.bytes(field.slot)?);
+        } else {
+            append_field_key(key, source.value(field.slot)?.as_ref())?;
+        }
     }
     Ok(())
+}
+
+fn append_bytes_key(key: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        None => key.push(0),
+        Some(bytes) => {
+            key.push(2);
+            key.extend_from_slice(&bytes.len().to_ne_bytes());
+            key.extend_from_slice(bytes);
+        }
+    }
 }
 
 pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
@@ -797,10 +735,7 @@ pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result
         key.push(5);
         key.extend_from_slice(&i64::from(member).to_ne_bytes());
     } else {
-        let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
-        key.push(2);
-        key.extend_from_slice(&bytes.len().to_ne_bytes());
-        key.extend_from_slice(bytes);
+        append_bytes_key(key, value.as_bytes()?);
     }
     Ok(())
 }

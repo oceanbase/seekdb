@@ -1268,16 +1268,28 @@ impl<T, I> Operator<T, I> {
 // Only the projection nearest the scan and filters below it name table slots.
 // A blocking operator or join in between needs the complete input layout.
 pub fn scan_slots<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
-    selected_slots(node, false)
+    selected_slots(node, SlotSource::Scan)
 }
 
 /// Only used to select Arrow writers after binding. Never change the
 /// reader's row layout based on these indices.
 pub fn projected_columns<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
-    selected_slots(node, true)
+    selected_slots(node, SlotSource::BoundScan)
 }
 
-fn selected_slots<T, I>(mut node: &crate::Operator<T, I>, bound: bool) -> Option<Vec<usize>> {
+/// The outer prefix consumed by the projection and filters directly
+/// above a binding. Other consumers still see the complete binding.
+pub fn projected_outer_columns<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
+    selected_slots(node, SlotSource::Outer)
+}
+
+enum SlotSource {
+    Scan,
+    BoundScan,
+    Outer,
+}
+
+fn selected_slots<T, I>(mut node: &crate::Operator<T, I>, source: SlotSource) -> Option<Vec<usize>> {
     let mut selected = None;
     loop {
         match node {
@@ -1306,10 +1318,17 @@ fn selected_slots<T, I>(mut node: &crate::Operator<T, I>, bound: bool) -> Option
                     }
                 }
             }
-            Operator { kind: OperatorKind::BindOuter { input }, .. } if bound => {
+            Operator { kind: OperatorKind::BindOuter { input }, .. } if !matches!(source, SlotSource::Scan) => {
                 // The binding prepends outer constants. The underlying
                 // table uses only the suffix, numbered from zero.
                 let prefix = node.output.len().checked_sub(input.output.len())?;
+                if matches!(source, SlotSource::Outer) {
+                    let mut slots = selected?;
+                    slots.retain(|&slot| slot < prefix);
+                    slots.sort_unstable();
+                    slots.dedup();
+                    return Some(slots);
+                }
                 if let Some(slots) = &mut selected {
                     slots.retain_mut(|slot| {
                         if *slot < prefix { return false; }

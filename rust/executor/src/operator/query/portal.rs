@@ -39,10 +39,10 @@ pub struct QueryExecution<T, I, E> {
 }
 
 impl<
-        T,
-        I,
-        E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
-    > QueryExecution<T, I, E>
+    T,
+    I,
+    E: Send + From<Error> + From<ReadInterruption> + From<crate::operator::MemoryLimit> + 'static,
+> QueryExecution<T, I, E>
 {
     pub fn start(
         plan: PhysicalPlan<T, I>,
@@ -122,8 +122,26 @@ impl<
         &self.plan.output
     }
 
-    /// A suspended execution borrows services only during this call. The
-    /// caller can keep the returned compact batch across cursor movements.
+    /// Copy a sparse result only if the caller will keep it past delivery.
+    /// Streaming FETCH and retained cursors both accept selected positions.
+    pub fn prepare_retention(
+        &self,
+        control: ExecContext<'_>,
+        batch: &mut DataChunk,
+    ) -> Result<(), E> {
+        if super::sparse_for_retention(batch) {
+            let (dense, copied) = batch
+                .copy_to(&self.plan.output, &self.cache)
+                .map_err(Error::from)?;
+            if let Some(metrics) = control.metrics {
+                metrics.record_copy(&self.plan.root, copied);
+            }
+            *batch = dense;
+        }
+        Ok(())
+    }
+
+    /// A suspended execution borrows services only during this call.
     pub fn next<R: StatementReader<Table = T, Index = I, Error = E>>(
         &mut self,
         reader: &R,
@@ -194,13 +212,6 @@ impl<
             control.check()?;
             if pulled == PullResult::End {
                 return Ok(false);
-            }
-            if !matches!(output.rows(), column_batch::RowSet::All) {
-                *output = if !self.emitting && super::sparse_for_retention(output) {
-                    output.copy_to(&self.plan.output, &self.cache)
-                } else {
-                    output.compact(&self.plan.output, &self.cache)
-                }.map_err(Error::from)?;
             }
             Ok(true)
         })();

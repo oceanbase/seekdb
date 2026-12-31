@@ -129,8 +129,16 @@ impl Project {
             return Ok(());
         };
 
-        if self.independent
-            && (!self.expanding || (input.logical_len() == 1 && self.completed.is_empty()))
+        // For a single physical position, evaluating each target in order
+        // already yields the final vector, even for volatile calls.
+        let singleton = physical_len == 1
+            && items.iter().all(|item| match item {
+                ProjectionItem::Compute { expr, result_type } => expr.result_type() == result_type,
+                _ => true,
+            });
+        if singleton
+            || self.independent
+                && (!self.expanding || (input.logical_len() == 1 && self.completed.is_empty()))
         {
             let evaluation = workspace.batch(input, params, eval, cache)?;
             let columns = items
@@ -151,11 +159,14 @@ impl Project {
 
         if self.independent && self.completed.is_empty() {
             let batch = workspace.batch(input, params, eval, cache)?;
-            // Complete eligible guest calls on the original domain, including
-            // any SQL roots that they evaluated for the same selected rows.
+            // A variable-width sibling may split delivery. Evaluate guests
+            // and independent fixed-width roots once on the input domain.
             for (slot, item) in items.iter().enumerate() {
                 if let ProjectionItem::Compute { expr, .. } = item {
-                    if aliases[slot].is_none() && expr.calls_wasm() {
+                    if aliases[slot].is_none()
+                        && (expr.calls_wasm()
+                            || !expr.produces_payload() && !expr.has_expanding_operand())
+                    {
                         if self.completed.is_empty() {
                             self.completed.resize(items.len(), None);
                         }
@@ -237,14 +248,21 @@ impl Project {
         let mut count = 0;
         for index in rows.iter(physical_len).take(max) {
             eval.check_iteration(index)?;
-            let mut emit = |slot: usize, source, target, value| -> Result<(), Error> {
-                if source != target {
-                    validate_projection_result(&value, source, target)?;
+            let mut emit = |slot: usize, source, target, vector: Vector| -> Result<(), Error> {
+                let writer = writers[slot].as_mut().ok_or(Error::InvalidProgram)?;
+                if source == target
+                    && vector.buffer_bytes() <= ctx.control.memory_budget_bytes() / 2
+                {
+                    writer.append_from_at(index, &vector, 0)?;
+                } else {
+                    // Release an oversized temporary before growing the destination.
+                    let value = vector.read(source, 0)?;
+                    drop(vector);
+                    if source != target {
+                        validate_projection_result(&value, source, target)?;
+                    }
+                    writer.append_at(index, &value)?;
                 }
-                writers[slot]
-                    .as_mut()
-                    .ok_or(Error::InvalidProgram)?
-                    .append_at(index, &value)?;
                 Ok(())
             };
             // Complete effects in target order. Release an unshared root
@@ -254,14 +272,12 @@ impl Project {
                 if expr.projection_slot().is_some() {
                     shared.push((slot, expr.result_type(), target, frame.evaluate(expr)?));
                 } else {
-                    emit(slot, expr.result_type(), target, frame.value(expr)?)?;
+                    emit(slot, expr.result_type(), target, frame.evaluate(expr)?)?;
                 }
             }
             drop(frame);
             for (slot, source, target, vector) in shared.drain(..) {
-                let value = vector.read(source, 0)?;
-                drop(vector);
-                emit(slot, source, target, value)?;
+                emit(slot, source, target, vector)?;
             }
             count += 1;
             if writers

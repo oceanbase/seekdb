@@ -14,7 +14,7 @@
 
 //! Per-group state for a catalog transition program. An empty state and a
 //! NULL returned by a strict function have different first-input behavior.
-use super::{Error, InputSlot, ScalarValue};
+use super::{Error, InputSlot, ScalarValue, Source};
 use physical_plan::Transition;
 use physical_expr::{ColumnEvaluation, EvalContext};
 
@@ -43,17 +43,17 @@ impl Accumulator {
     pub(super) fn advance_distinct(
         &mut self,
         program: &Transition,
-        row: &[ScalarValue],
+        source: Source<'_>,
         slot: InputSlot,
         filter: Option<InputSlot>,
         order: &[SortKey],
         layout: &RowLayout,
         eval: EvalContext<'_>,
     ) -> Result<(), Error> {
-        if Self::input(program, row, slot, filter)?.is_none() {
+        if !Self::accepts(program, source, slot, filter)? {
             return Ok(());
         }
-        let next = SortRow::new(super::group_keys(row, order)?, 0, false)?;
+        let next = SortRow::new(source.retain_keys(order)?, 0);
         if let Some(previous) = &self.previous {
             let mut keys = SortKey::bind_all(order, layout)?;
             for (index, key) in keys.iter_mut().enumerate() {
@@ -64,53 +64,75 @@ impl Accumulator {
             }
         }
         self.previous = Some(next);
-        self.advance(program, row, slot, None, eval)
+        self.step(program, source, slot, eval)
     }
 
-    fn input<'a>(
+    fn accepts(
         program: &Transition,
-        row: &'a [ScalarValue],
+        source: Source<'_>,
         slot: InputSlot,
         filter: Option<InputSlot>,
-    ) -> Result<Option<&'a [ScalarValue]>, Error> {
-        if let Some(filter) = filter {
-            if row.get(filter.0).ok_or(Error::InvalidRow)?.truth()? != values::Truth::True {
-                return Ok(None);
+    ) -> Result<bool, Error> {
+        if !source.passes(filter)? { return Ok(false); }
+        if program.strict {
+            for argument in 0..program.arity {
+                if source.is_null(InputSlot(slot.0 + argument))? { return Ok(false); }
             }
         }
-        let args = row
-            .get(slot.0..)
-            .and_then(|tail| tail.get(..program.arity))
-            .ok_or(Error::InvalidRow)?;
-        Ok((!program.strict || !args.iter().any(ScalarValue::is_null)).then_some(args))
+        Ok(true)
     }
 
-    fn arguments(&self, inputs: &[ScalarValue]) -> Vec<ScalarValue> {
-        let mut args = Vec::with_capacity(inputs.len() + 1);
-        args.push(self.value.clone());
-        args.extend_from_slice(inputs);
-        args
+    // Slot zero is the state. Read each argument from its original position
+    // only when evaluation of the transition actually reaches that input.
+    fn evaluate(
+        &self,
+        program: &Transition,
+        source: Source<'_>,
+        slot: InputSlot,
+        expression: &physical_expr::PhysicalExpr,
+        eval: EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        let read = |argument: InputSlot, _: &sql_types::SqlType| {
+            match argument.0 {
+                0 => Ok(self.value.clone()),
+                index if index <= program.arity =>
+                    Ok(source.value(InputSlot(slot.0 + index - 1))?.into_owned()),
+                _ => Err(Error::MissingInput),
+            }
+        };
+        let evaluation = ColumnEvaluation::borrowed(&read, &[], eval);
+        evaluation.value(expression)
     }
 
     pub(super) fn advance(
         &mut self,
         program: &Transition,
-        row: &[ScalarValue],
+        source: Source<'_>,
         slot: InputSlot,
         filter: Option<InputSlot>,
         eval: EvalContext<'_>,
     ) -> Result<(), Error> {
-        let Some(value) = Self::input(program, row, slot, filter)? else {
+        if !Self::accepts(program, source, slot, filter)? {
             return Ok(());
-        };
+        }
+        self.step(program, source, slot, eval)
+    }
+
+    fn step(
+        &mut self,
+        program: &Transition,
+        source: Source<'_>,
+        slot: InputSlot,
+        eval: EvalContext<'_>,
+    ) -> Result<(), Error> {
         if program.strict && self.value.is_null() {
             if self.count > 0 {
                 return Ok(());
             }
-            self.value = value.first().ok_or(Error::InvalidProgram)?.clone();
+            if program.arity == 0 { return Err(Error::InvalidProgram); }
+            self.value = source.value(slot)?.into_owned();
         } else {
-            self.value = ColumnEvaluation::values(&self.arguments(value), &[], eval)
-                .value(&program.step)?;
+            self.value = self.evaluate(program, source, slot, &program.step, eval)?;
             if self.value.is_null() && program.inverse.is_some() {
                 return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
                     sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
@@ -127,14 +149,14 @@ impl Accumulator {
     pub(super) fn remove(
         &mut self,
         program: &Transition,
-        row: &[ScalarValue],
+        source: Source<'_>,
         slot: InputSlot,
         filter: Option<InputSlot>,
         eval: EvalContext<'_>,
     ) -> Result<bool, Error> {
-        let Some(value) = Self::input(program, row, slot, filter)? else {
+        if !Self::accepts(program, source, slot, filter)? {
             return Ok(true);
-        };
+        }
         if self.count == 1 {
             *self = Self::new(program);
             return Ok(true);
@@ -145,7 +167,7 @@ impl Accumulator {
         if self.count == 0 {
             return Err(Error::InvalidProgram);
         }
-        let next = ColumnEvaluation::values(&self.arguments(value), &[], eval).value(inverse)?;
+        let next = self.evaluate(program, source, slot, inverse, eval)?;
         if next.is_null() {
             return Ok(false);
         }
@@ -183,28 +205,28 @@ impl Ordered {
     pub(super) fn push(
         &mut self,
         program: &Transition,
-        row: &[ScalarValue],
+        source: Source<'_>,
         slot: InputSlot,
         filter: Option<InputSlot>,
         order: &[SortKey],
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        if Accumulator::input(program, row, slot, filter)?.is_none() {
+        if !Accumulator::accepts(program, source, slot, filter)? {
             return Ok(());
         }
         let end = order
             .iter()
             .map(|key| key.slot.0 + 1)
             .fold(slot.0 + program.arity, usize::max);
-        self.store(row.get(slot.0..end).ok_or(Error::InvalidRow)?, memory)
+        self.store(source.retain(slot, end - slot.0)?, memory)
     }
 
     pub(super) fn store(
         &mut self,
-        tuple: &[ScalarValue],
+        tuple: Vec<ScalarValue>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        let entry = SortRow::new(tuple.to_vec(), self.rows.len(), false)?;
+        let entry = SortRow::new(tuple, self.rows.len());
         memory.grow(entry.retained_bytes())?;
         super::array::reserve(&mut self.rows, memory)?;
         self.rows.push(entry);
@@ -234,7 +256,7 @@ impl Ordered {
             check,
             |values, memory| {
                 memory.release(acc.bytes());
-                acc.advance(program, values, InputSlot(0), None, eval)?;
+                acc.advance(program, Source::Stored(values), InputSlot(0), None, eval)?;
                 memory.grow(acc.bytes())?;
                 Ok(())
             },

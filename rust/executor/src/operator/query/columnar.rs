@@ -47,8 +47,7 @@ pub(super) fn initial_rows<T, I>(node: &Operator<T, I>) -> usize {
     }
 }
 
-/// A stateful kernel may stop halfway through its input. Keep the selected
-/// columns alive and decode only the current record, never the whole batch.
+/// Keep the child batch until the consumer has finished with its current position.
 #[derive(Default)]
 pub(in crate::operator) struct ChunkCursor {
     chunk: DataChunk,
@@ -65,13 +64,19 @@ impl ChunkCursor {
         self.position = 0;
     }
 
-    pub(in crate::operator) fn read<E: From<Error>, T>(
+    pub(in crate::operator) fn chunk(&self) -> &DataChunk {
+        &self.chunk
+    }
+
+    /// Advancing again may release the previous batch. A suspended consumer
+    /// can keep the returned position without borrowing across calls.
+    pub(in crate::operator) fn advance<E: From<Error>>(
         &mut self,
         child: &mut ColumnPull<'_, E>,
         max: NonZeroUsize,
-        read: impl FnOnce(&DataChunk, usize) -> Result<T, Error>,
-    ) -> Result<Option<T>, E> {
+    ) -> Result<Option<usize>, E> {
         if self.remaining() == 0 {
+            self.clear();
             if child(max, &mut self.chunk)? == PullResult::End {
                 return Ok(None);
             }
@@ -79,30 +84,24 @@ impl ChunkCursor {
                 return Err(Error::InvalidRow.into());
             }
         }
-        let position = self
-            .chunk
-            .rows()
-            .position(self.position, self.chunk.physical_len())
+        let position = self.chunk.rows().position(self.position, self.chunk.physical_len())
             .ok_or(Error::InvalidRow)?;
-        let value = read(&self.chunk, position)?;
         self.position += 1;
+        Ok(Some(position))
+    }
+
+    pub(in crate::operator) fn read<E: From<Error>, T>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        max: NonZeroUsize,
+        read: impl FnOnce(&DataChunk, usize) -> Result<T, Error>,
+    ) -> Result<Option<T>, E> {
+        let Some(position) = self.advance(child, max)? else { return Ok(None) };
+        let result = read(&self.chunk, position);
         if self.remaining() == 0 {
             self.clear();
         }
-        Ok(Some(value))
-    }
-
-    pub(in crate::operator) fn next<E: From<Error>>(
-        &mut self,
-        child: &mut ColumnPull<'_, E>,
-        layout: &RowLayout,
-        max: NonZeroUsize,
-    ) -> Result<Option<Vec<ScalarValue>>, E> {
-        self.read(child, max, |chunk, position| {
-            let mut row = Vec::with_capacity(layout.len());
-            chunk.row(layout, position, &mut row)?;
-            Ok(row)
-        })
+        Ok(Some(result?))
     }
 
     pub(in crate::operator) fn next_value<E: From<Error>>(
@@ -177,18 +176,26 @@ impl<'a> Columns<'a> {
     pub(in crate::operator) fn transfer(
         &mut self, row: &[ScalarValue], held: &mut crate::Reservation, bytes: usize,
     ) -> Result<bool, Error> {
-        if self.is_empty() && self.slots.is_none() && row.len() == self.layout.len()
+        self.transfer_prefix_nulls(0, row, held, bytes)
+    }
+
+    pub(in crate::operator) fn transfer_prefix_nulls(
+        &mut self, left_width: usize, row: &[ScalarValue],
+        held: &mut crate::Reservation, bytes: usize,
+    ) -> Result<bool, Error> {
+        let width = left_width + row.len();
+        let value = |slot: usize| slot.checked_sub(left_width)
+            .map_or(&ScalarValue::NULL, |index| &row[index]);
+        if self.is_empty() && self.slots.is_none() && width == self.layout.len()
             && row.iter().any(|v| v.retained_payload_bytes() >= SCAN_BYTES)
         {
             held.release(bytes);
-            let vectors = self.layout.columns().iter().zip(row)
-                .map(|(column, value)| ColumnWriter::singleton(&column.sql_type, value, self.cache))
+            let vectors = self.layout.columns().iter().enumerate()
+                .map(|(slot, column)| ColumnWriter::singleton(&column.sql_type, value(slot), self.cache))
                 .collect::<Result<_, _>>()?;
-            self.singleton = Some(vectors);
-            self.count = 1;
-            return Ok(false);
+            return self.forward(vectors);
         }
-        let more = self.append(row)?;
+        let more = self.append_fields(width, |slot, writer| Ok(writer.append(value(slot))?))?;
         held.release(bytes);
         Ok(more)
     }
@@ -197,7 +204,41 @@ impl<'a> Columns<'a> {
         self.append_fields(row.len(), |slot, writer| Ok(writer.append(&row[slot])?))
     }
 
-    fn append_fields(
+    pub(in crate::operator) fn wide_position(chunk: &DataChunk, position: usize) -> bool {
+        let (visible, total) = chunk.position_bytes(position);
+        visible >= SCAN_BYTES && visible >= total / 2
+    }
+
+    pub(in crate::operator) fn forward(&mut self, fields: Vec<Vector>) -> Result<bool, Error> {
+        if !self.is_empty() || self.slots.is_some() || fields.len() != self.layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        self.singleton = Some(fields);
+        self.count = 1;
+        Ok(false)
+    }
+
+    pub(in crate::operator) fn append_position(
+        &mut self, chunk: &DataChunk, position: usize,
+    ) -> Result<bool, Error> {
+        let columns = chunk.columns();
+        // A narrow result should not keep a large batch alive.
+        if self.is_empty() && self.slots.is_none()
+            && (chunk.physical_len() == 1 && self.capacity == 1 || Self::wide_position(chunk, position))
+        {
+            let mut fields = Vec::with_capacity(columns.len());
+            chunk.share_position(position, &mut fields)?;
+            return self.forward(fields);
+        }
+        if !chunk.rows().contains(position, chunk.physical_len()) {
+            return Err(Error::InvalidRow);
+        }
+        self.append_fields(columns.len(), |slot, writer| {
+            Ok(writer.append_from(&columns[slot], position)?)
+        })
+    }
+
+    pub(in crate::operator) fn append_fields(
         &mut self,
         width: usize,
         mut write: impl FnMut(usize, &mut ColumnWriter<'_>) -> Result<(), Error>,
@@ -327,21 +368,29 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
         else {
             return Err(R::invalid_row());
         };
-        let arguments = match (child.take(), input) {
-            (Some(mut child), Some(plan)) => Some(
-                ChunkCursor::default()
-                    .next(
-                        &mut |max, chunk| child.next(plan, ctx, measurements, stream, max, chunk),
-                        &plan.output,
-                        NonZeroUsize::MIN,
-                    )?
-                    .ok_or(Error::MissingInput)?,
-            ),
+        let mut arguments = DataChunk::default();
+        let binding = match (child.take(), input) {
+            (Some(mut child), Some(plan)) => {
+                if child.next(plan, ctx, measurements, stream, NonZeroUsize::MIN, &mut arguments)?
+                    == PullResult::End
+                {
+                    return Err(Error::MissingInput.into());
+                }
+                let position = arguments.rows().position(0, arguments.physical_len())
+                    .ok_or(Error::MissingInput)?;
+                Some((&plan.output, position))
+            }
             (None, None) => None,
             _ => return Err(R::invalid_row()),
         };
+        let read = |slot| {
+            let (layout, position) = binding.ok_or(Error::MissingInput)?;
+            Ok(arguments.value(layout, position, slot)?)
+        };
         let context = physical_expr::EvalContext {
-            outer: arguments.as_deref().or(ctx.eval.outer),
+            outer: binding
+                .map(|(layout, _)| physical_expr::OuterBindings::new(layout.len(), &read))
+                .or(ctx.eval.outer),
             ..ctx.eval
         };
         function_rows(
@@ -533,7 +582,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                         let evaluation = physical_expr::ColumnEvaluation::borrowed(&read, params, context);
                         let expansion = project_set::Expansion::new(&evaluation, targets, context, ctx.memory)?;
                         let mut charge = ctx.memory.reserve();
-                        charge.grow(input.retained_metadata_bytes())?;
+                        charge.grow(input.retained_metadata_bytes(None))?;
                         *active = Some((expansion, charge));
                     }
                     let (expansion, _) = active.as_mut().ok_or(Error::InvalidProgram)?;
@@ -600,7 +649,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 columns.finish(output).map_err(E::from)
             }
             (
-                Self::Bind(child, input),
+                Self::Bind(child, input, slots),
                 Operator {
                     kind: OperatorKind::BindOuter { input: plan },
                     ..
@@ -610,11 +659,20 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                 if child.next(plan, ctx, measurements, stream, limit, input)? == PullResult::End {
                     return Ok(false);
                 }
-                let columns = outer
-                    .iter()
-                    .cloned()
-                    .map(Vector::Constant)
-                    .chain(input.columns().iter().cloned());
+                // Keep the original slot numbers, including unused prefix
+                // slots. Explicit OuterInput and index keys use eval directly.
+                let mut prefix = vec![Vector::Constant(ScalarValue::NULL); outer.len()];
+                if let Some(slots) = slots {
+                    for &slot in slots.iter() {
+                        *prefix.get_mut(slot).ok_or(Error::MissingInput)? =
+                            Vector::Constant(outer.value(slot)?);
+                    }
+                } else {
+                    for (slot, vector) in prefix.iter_mut().enumerate() {
+                        *vector = Vector::Constant(outer.value(slot)?);
+                    }
+                }
+                let columns = prefix.into_iter().chain(input.columns().iter().cloned());
                 output
                     .replace(layout, input.physical_len(), columns, input.rows().clone())
                     .map_err(Error::from)?;

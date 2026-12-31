@@ -19,16 +19,18 @@ use super::{
     state::{Measurements, OperatorState},
     *,
 };
-use crate::operator::{memory::Reservation, parallel, sort, streams, MemoryLimit};
+use crate::operator::{
+    memory::Reservation,
+    parallel,
+    sort::{MergeInput, SortEntry},
+    streams, MemoryLimit,
+};
 use physical_plan::{GatherMode, SortKey};
 
 struct Branch<E> {
     root: Box<OperatorState<E>>,
     range: Option<(i64, i64)>,
-    batch: DataChunk,
-    offset: usize,
-    head: Row,
-    held: Reservation,
+    input: MergeInput,
 }
 
 pub(super) struct Gather<E> {
@@ -106,10 +108,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
             self.branches.push(Branch {
                 root,
                 range,
-                batch: DataChunk::default(),
-                offset: 0,
-                head: Vec::new(),
-                held: memory.reserve(),
+                input: MergeInput::new(memory),
             });
         }
         Ok(())
@@ -180,13 +179,12 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
             (_, GatherMode::Ranges) => None,
             _ => return Err(Error::InvalidProgram.into()),
         };
-        let compare = |a: &Row, b: &Row| match &bound {
-            Some(keys) => sort::compare_rows(a, b, keys),
+        let compare = |a: SortEntry<'_>, b: SortEntry<'_>| match &bound {
+            Some(keys) => a.compare(b, keys),
             None => parallel::compare_ranges(a, b, keys),
         };
         let mut refill = |id: usize, branch: &mut Branch<E>, demand| -> Result<bool, E> {
-            if branch.offset == branch.batch.logical_len() {
-                branch.batch.clear();
+            if branch.input.batch.logical_len() == 0 {
                 let child = context(id, branch.range);
                 if branch.root.next(
                     input,
@@ -194,17 +192,14 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
                     measurements,
                     &mut None,
                     demand,
-                    &mut branch.batch,
+                    &mut branch.input.batch,
                 )? == PullResult::End
                 {
                     *branch.root = OperatorState::Empty;
                     return Ok(false);
                 }
-                branch.offset = 0;
+                branch.input.loaded::<E>(demand)?;
             }
-            streams::decode_head::<E>(
-                &mut branch.batch, &mut branch.offset, &input.output, &mut branch.head, &mut branch.held,
-            )?;
             Ok(true)
         };
         let mut columns = Columns::new(&node.output, ctx.inputs.cache, limit.get());
@@ -218,7 +213,10 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
                 }
                 for root in (0..self.heap.len() / 2).rev() {
                     streams::sift(&mut self.heap, root, |a, b| {
-                        compare(&self.branches[a].head, &self.branches[b].head)
+                        compare(
+                            self.branches[a].input.head(&input.output)?,
+                            self.branches[b].input.head(&input.output)?,
+                        )
                     })?;
                 }
                 self.started = true;
@@ -231,17 +229,16 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<MemoryLimit> + 'stati
                     self.heap.swap_remove(0);
                 }
                 streams::sift(&mut self.heap, 0, |a, b| {
-                    compare(&self.branches[a].head, &self.branches[b].head)
+                    compare(
+                        self.branches[a].input.head(&input.output)?,
+                        self.branches[b].input.head(&input.output)?,
+                    )
                 })?;
             }
             let Some(&winner) = self.heap.first() else {
                 break;
             };
-            let branch = &mut self.branches[winner];
-            let bytes = branch.held.bytes();
-            let more = columns.transfer(&branch.head, &mut branch.held, bytes)?;
-            branch.head.clear();
-            if !more {
+            if !self.branches[winner].input.emit::<E>(&mut columns)? {
                 break;
             }
         }

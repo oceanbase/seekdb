@@ -25,7 +25,7 @@ pub(super) fn rescan<R: StatementReader>(
     outer: InputSlot,
     child: &mut ColumnPull<'_, R::Error>,
     layout: &RowLayout,
-    active: &mut crate::operator::nested_loop::JoinState<ScanRows<R::Error>>,
+    active: &mut crate::operator::nested_loop::JoinState<inner::ProbeScan<R::Error>>,
     ctx: &Context<'_, R>,
     max: NonZeroUsize,
     columns: &mut columnar::Columns<'_>,
@@ -54,23 +54,24 @@ pub(super) fn rescan<R: StatementReader>(
             ctx.reader
                 .resume_scan(ctx.memory, table, None, None, ScanBounds::Full, None)
                 .map(ScanRows::Visible)
+                .map(inner::ProbeScan::Storage)
         },
-        |rows, left| {
-            let probe = left
-                .get(outer.0)
-                .ok_or(Error::MissingInput)?
-                .as_i64()
-                .map_err(Error::from)?;
+        |rows, left, visit| {
+            let inner::ProbeScan::Storage(rows) = rows else {
+                return Err(Error::InvalidProgram.into());
+            };
+            let probe = left.value(outer.0)?.as_i64().map_err(Error::from)?;
             while let Some(row) = rows.next_row(ctx.control)? {
                 let key = row.get(key_slot).ok_or(Error::MissingInput)?;
                 if key.as_i64().map_err(Error::from)? != probe {
                     continue;
                 }
-                let mut partial = Vec::with_capacity(1 + calls.len());
-                partial.push(key.clone());
-                for expression in calls {
-                    let AggregateExpr::Call(call) = expression else {
-                        return Err(Error::InvalidProgram.into());
+                let partial = |slot: usize| -> Result<ScalarValue, Error> {
+                    let Some(slot) = slot.checked_sub(1) else {
+                        return Ok(key.clone());
+                    };
+                    let Some(AggregateExpr::Call(call)) = calls.get(slot) else {
+                        return Err(Error::InvalidProgram);
                     };
                     // Preserve the distinction between COUNT(*) and a NULL input.
                     let argument = call
@@ -84,11 +85,15 @@ pub(super) fn rescan<R: StatementReader>(
                     let state = function
                         .advance(function.initial.clone(), argument)
                         .map_err(Error::from)?;
-                    partial.push(function.finish(state).map_err(Error::from)?);
-                }
-                return Ok(Some(partial));
+                    function.finish(state).map_err(Error::from)
+                };
+                visit(crate::operator::nested_loop::Side::Partial(
+                    1 + calls.len(),
+                    &partial,
+                ))?;
+                return Ok(true);
             }
-            Ok(None)
+            Ok(false)
         },
         JoinOutput::Matches,
         |_| Ok(true),

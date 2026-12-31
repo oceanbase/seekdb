@@ -84,7 +84,7 @@ impl JoinState {
 }
 
 pub(super) struct Join<E> {
-    active: crate::operator::nested_loop::JoinState<ScanRows<E>>,
+    active: crate::operator::nested_loop::JoinState<inner::ProbeScan<E>>,
     inner: Option<inner::Suspended>,
     prefiltered: bool,
     first: Option<DataChunk>,
@@ -92,7 +92,7 @@ pub(super) struct Join<E> {
 }
 
 pub(super) struct HashProbe<E> {
-    outer: columnar::ChunkCursor,
+    outer: inner::PayloadCursor,
     inner: Option<inner::JoinInput<E>>,
     state: Option<crate::operator::full_hash::ProbeState>,
     tests: Option<JoinState>,
@@ -125,16 +125,17 @@ impl FilterState {
         if let (Some(slot), Some(row)) = (node.comparison_slot(), eval.outer) {
             if slot.0 < row.len() {
                 check()?;
-                let value = ColumnEvaluation::values(row, params, eval).value(&predicates[0])?;
+                let value = ColumnEvaluation::borrowed(&|slot, _| row.value(slot.0), params, eval)
+                    .value(&predicates[0])?;
                 return Ok(gate(
                     value.truth().map_err(Error::from)? == values::Truth::True,
                 ));
             }
         }
         if let Some((slot, negated)) = node.outer_null_test() {
-            if let Some(value) = eval.outer.and_then(|row| row.get(slot.0)) {
+            if let Some(row) = eval.outer.filter(|row| slot.0 < row.len()) {
                 check()?;
-                return Ok(gate(value.is_null() != negated));
+                return Ok(gate(row.value(slot.0)?.is_null() != negated));
             }
         }
         if let [predicate] = predicates.as_slice() {
@@ -158,7 +159,8 @@ impl FilterState {
         if let (Some(row), Some(last)) = (eval.outer, node.parameter_comparison()) {
             if last.0 < row.len() {
                 check()?;
-                let value = ColumnEvaluation::values(row, params, eval).value(&predicates[0])?;
+                let value = ColumnEvaluation::borrowed(&|slot, _| row.value(slot.0), params, eval)
+                    .value(&predicates[0])?;
                 if value.truth().map_err(Error::from)? != values::Truth::True {
                     return Ok(Self::Reject);
                 }
@@ -215,7 +217,7 @@ pub(super) enum OperatorState<E> {
         active: Option<Box<Self>>,
         current: usize,
     },
-    Bind(Box<Self>, DataChunk),
+    Bind(Box<Self>, DataChunk, Option<Vec<usize>>),
     Apply(Box<Self>, Option<Box<apply::Cache>>),
     Project(Box<Self>, Box<project::Project>),
     Sample(Box<Self>, Option<sample::Sample>),
@@ -374,7 +376,7 @@ impl<
             N { kind: OperatorKind::BindOuter { input }, .. } => {
                 ctx.eval.outer.ok_or(Error::MissingInput)?;
                 ctx.control = ctx.control.with_sort_bound(None);
-                Self::Bind(child(input, ctx)?, DataChunk::default())
+                Self::Bind(child(input, ctx)?, DataChunk::default(), None)
             }
             N { kind: OperatorKind::ScalarSubquery { input, .. }, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
@@ -549,9 +551,12 @@ impl<
                     let mut reads = crate::operator::ProbeStats::default();
                     let mut samples = control.metrics.map(|_| Default::default());
                     let request = inner::build_request(outer, NonZeroUsize::new(64).unwrap());
+                    let mut cursor = inner::PayloadCursor::default();
                     let join = merge_join::Merge::build(
-                        &mut |max, batch| child.next(outer, ctx, measurements, stream, max.min(request), batch),
-                        &outer.output,
+                        || cursor.next(
+                            &mut |max, batch| child.next(outer, ctx, measurements, stream, max, batch),
+                            outer, request, ctx,
+                        ),
                         || {
                             let row = input.next(inner, ctx, &mut right)?;
                             reads.loops = 1;
@@ -625,9 +630,10 @@ impl<
                         // speculative reservation permits a rescan.
                         let (build, exhausted) = memory.for_inner_build();
                         let result = instantiate(&plan.root, ctx.inputs.subquery(), reader, control, eval, &build, &mut |right| {
-                            let mut cursor = columnar::ChunkCursor::default();
+                            let mut cursor = inner::PayloadCursor::default();
+                            let build_ctx = Context { memory: &build, ..*ctx };
                             state.state = Some(crate::operator::full_hash::ProbeState::build(
-                                || cursor.next(right, &plan.output, NonZeroUsize::MIN),
+                                || cursor.next(right, &plan.root, NonZeroUsize::MIN, &build_ctx),
                                 keys, false, control, &build,
                             )?);
                             Ok(())
@@ -653,7 +659,7 @@ impl<
                             let row = if build_left {
                                 state.outer.next(
                                     &mut |max, batch| child.next(outer, ctx, measurements, stream, max, batch),
-                                    &outer.output, request,
+                                    outer, request, ctx,
                                 )?
                             } else {
                                 input.next(inner, ctx, measurements)?
@@ -707,7 +713,7 @@ impl<
                 if !state.as_ref().unwrap().empty() { child.open_outer(input, ctx, measurements, stream)?; }
             }
             (Self::Project(child, _), Projection { input, .. })
-            | (Self::Bind(child, _), BindOuter { input })
+            | (Self::Bind(child, ..), BindOuter { input })
             | (Self::Scalar(child, _), ScalarSubquery { input, .. })
             | (Self::Expand { child, .. }, ProjectSet { input, .. }) => child.open_outer(input, ctx, measurements, stream)?,
             _ => {}
@@ -743,7 +749,14 @@ impl<
         // Only the projection directly above filters and bindings owns
         // the table slot mapping. Other operators may need the full row.
         let mut input = child.as_mut();
-        while let Self::Filter(inner, ..) | Self::Bind(inner, _) = input {
+        while let Self::Filter(inner, ..) = input {
+            input = inner.as_mut();
+        }
+        if let Self::Bind(inner, _, slots) = input {
+            *slots = physical_plan::projected_outer_columns(node);
+            input = inner.as_mut();
+        }
+        while let Self::Filter(inner, ..) | Self::Bind(inner, ..) = input {
             input = inner.as_mut();
         }
         if let Self::Scan { slots, .. } = input {
@@ -807,7 +820,7 @@ impl<
             }, .. } => Self::Hash(
                 child(outer),
                 Box::new(HashProbe {
-                    outer: columnar::ChunkCursor::default(),
+                    outer: inner::PayloadCursor::default(),
                     inner: None,
                     state: None,
                     tests: None,
@@ -841,7 +854,7 @@ impl<
                 active: None,
                 current: 0,
             },
-            N { kind: OperatorKind::BindOuter { input }, .. } => Self::Bind(child(input), DataChunk::default()),
+            N { kind: OperatorKind::BindOuter { input }, .. } => Self::Bind(child(input), DataChunk::default(), None),
             N { kind: OperatorKind::Filter { input, .. }, .. } => Self::Filter(child(input), None, DataChunk::default()),
             N { kind: OperatorKind::Sample { input, .. }, .. } => Self::Sample(child(input), None),
             N { kind: OperatorKind::LockRows { input, .. }, .. } => Self::Lock(child(input), false),
@@ -895,14 +908,16 @@ impl<
             Some(sample) => sample.pull(pull, |count| *count),
             None => pull(),
         };
+        // A suspended execution borrows metrics for this pull only.
+        // Counting its batch does not require a live timing invocation.
+        if let (Some(metrics), Ok(count)) = (ctx.control.metrics.filter(|_| measured), &result) {
+            metrics.record_batch(node, max, count.map(|_| &*output));
+        }
         if let (Some(sample), Some(samples)) = (sample, measurements) {
-            if let Ok(count) = &result {
-                samples.metrics.record_batch(node, max, count.map(|_| &mut *output));
-            }
             samples.active.insert(std::ptr::from_ref(node).addr(), sample);
         }
         match self {
-            Self::Bind(_, input) | Self::Filter(_, _, input) => input.clear(),
+            Self::Bind(_, input, _) | Self::Filter(_, _, input) => input.clear(),
             _ => (),
         }
         if !matches!(result, Ok(Some(_))) {
@@ -1068,7 +1083,7 @@ impl<
                 let mut next = || {
                     check()?;
                     if !build_left {
-                        hash.outer.next(pull!(child, outer), &outer.output, NonZeroUsize::MIN)
+                        hash.outer.next(pull!(child, outer), outer, NonZeroUsize::MIN, ctx)
                     } else {
                         let row = hash.inner.as_mut().ok_or_else(R::invalid_row)?.next(inner, ctx, measurements)?;
                         if let Some(sample) = &mut probes {
@@ -1122,7 +1137,7 @@ impl<
                     probes.as_mut(),
                     |_, key| {
                         check()?;
-                        let search = search::nested(join, key.ok_or_else(R::invalid_row)?.clone());
+                        let search = search::nested(join, key.ok_or_else(R::invalid_row)?);
                         let (base, probe) = match &mut prepared {
                             Some(pair) => pair,
                             None => {
@@ -1132,8 +1147,9 @@ impl<
                             }
                         };
                         reader.resume_index(memory, base, probe, &search, None, None, &mut || check())
+                            .map(inner::ProbeScan::Storage)
                     },
-                    |rows, _| rows.next_row(control),
+                    |rows, _, visit| rows.visit(control, visit),
                     join.condition.output,
                     |row| {
                         qualify(
@@ -1206,12 +1222,12 @@ impl<
                             let physical_plan::Inner::Query(plan) = source else { return Err(R::invalid_row()) };
                             let (functions, ordinality) = plan.root.parameterized_function().ok_or_else(R::invalid_row)?;
                             let rows = inner::generated(functions, ordinality, memory, saved, left, ctx.inputs.parameters, eval)?;
-                            return Ok(ScanRows::Visible(Box::new(rows.map(|row| row.map_err(E::from)))));
+                            return Ok(inner::ProbeScan::Storage(ScanRows::Visible(Box::new(rows.map(|row| row.map_err(E::from))))));
                         }
                         let owner = control.metrics.map(|metrics| metrics.scan_owner(node));
-                        inner.probe(reader, table, bounds, memory, left, slots, owner).map(ScanRows::Visible)
+                        inner.probe(reader, table, bounds, memory, left, slots, owner)
                     },
-                    |rows, _| rows.next_row(control),
+                    |rows, _, visit| rows.visit(control, visit),
                     condition.output,
                     |row| {
                         if state.prefiltered { return Ok(true); }
@@ -1221,7 +1237,7 @@ impl<
                         if let JoinMethod::Hash { outer: keys, inner: key } = method {
                             if condition.predicates.is_empty() && !matches!(inner, inner::Suspended::Lookup { .. }) {
                                 let value = |index: usize| -> Result<Option<i64>, E> {
-                                    Ok(row.get(index).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)?)
+                                    Ok(row.value(index)?.as_i64().map_err(Error::from)?)
                                 };
                                 let Some(right) = value(outer.output.len() + key.0)? else { return Ok(false) };
                                 let mut matched = false;

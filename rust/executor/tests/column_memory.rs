@@ -658,8 +658,7 @@ fn retained_short_batches_release_unused_fixed_capacity() {
     }
     assert!(cache.stats().active_bytes < 16 * 1024);
     for (group, chunk) in retained.iter().enumerate() {
-        let mut row = Vec::new();
-        chunk.row(&layout, 0, &mut row).unwrap();
+        let row = chunk.materializer(&layout).unwrap().retain(0).unwrap();
         assert_eq!(row[63], ScalarValue::bigint((group * 32 + 31) as i64));
     }
 }

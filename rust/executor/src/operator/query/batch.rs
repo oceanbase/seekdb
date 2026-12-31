@@ -43,21 +43,7 @@ pub(super) struct Order {
 }
 
 fn symbolic(oid: sql_types::Oid) -> bool {
-    use sql_types::Oid;
-    matches!(
-        oid,
-        Oid::REGCLASS
-            | Oid::REGPROC
-            | Oid::REGPROCEDURE
-            | Oid::REGTYPE
-            | Oid::REGOPERATOR
-            | Oid::REGCLASS_ARRAY
-            | Oid::REGTYPE_ARRAY
-            | Oid::REGOPER
-            | Oid::REGCOLLATION
-            | Oid::REGCONFIG
-            | Oid::REGDICTIONARY
-    )
+    oid.array_element().unwrap_or(oid).is_reg_type()
 }
 
 // A NULL needs no catalog lookup. Preserve the original batch boundary
@@ -222,13 +208,18 @@ pub(super) fn collect_ordered<E: From<Error>>(
         .get()
         .min(column_batch::MAX_ROWS)
         .min((target / bytes.max(1)).max(1));
+    // This delivery always has one selected row. A contiguous Arrow
+    // slice normalizes its coordinates without copying any payload.
+    let dense = |chunk: DataChunk| -> Result<DataChunk, E> {
+        if matches!(chunk.rows(), column_batch::RowSet::All) {
+            return Ok(chunk);
+        }
+        let (slice, copied) = chunk.compact(layout, cache).map_err(Error::from)?;
+        debug_assert_eq!(copied, 0);
+        Ok(slice)
+    };
     if capacity == 1 || labels && needs_display(layout, &chunk)? {
-        *output = if matches!(chunk.rows(), column_batch::RowSet::All) {
-            chunk
-        } else {
-            chunk.compact(layout, cache).map_err(Error::from)?
-        };
-
+        *output = dense(chunk)?;
         return Ok(true);
     }
     let mut columns = column_batch::RowCollector::new(layout, cache, capacity);
@@ -237,12 +228,7 @@ pub(super) fn collect_ordered<E: From<Error>>(
             break;
         }
         if offset != 0 && columns.append_bytes(&chunk) >= target {
-            let row = if matches!(chunk.rows(), column_batch::RowSet::All) {
-                chunk
-            } else {
-                chunk.compact(layout, cache).map_err(Error::from)?
-            };
-            *pending = Some(Box::new(row));
+            *pending = Some(Box::new(dense(chunk)?));
             break;
         }
         let display = labels && offset != 0 && needs_display(layout, &chunk)?;

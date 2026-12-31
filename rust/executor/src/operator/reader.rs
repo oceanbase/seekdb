@@ -336,29 +336,23 @@ impl PlanMetrics {
     }
 
     pub(crate) fn record_batch<T, I>(&self, node: &physical_plan::Operator<T, I>,
-        requested: std::num::NonZeroUsize, batch: Option<&mut column_batch::DataChunk>) {
-        self.record_delivery(node, requested, batch.map(|batch| {
-            (batch.physical_len(), batch.logical_len(), batch.take_copied_bytes())
-        }));
-    }
-
-    pub(crate) fn record_delivery<T, I>(&self, node: &physical_plan::Operator<T, I>,
-        requested: std::num::NonZeroUsize, delivery: Option<(usize, usize, usize)>) {
+        requested: std::num::NonZeroUsize, batch: Option<&column_batch::DataChunk>) {
         self.update(node, |stats| {
             let totals = &mut stats.batches;
             totals.pulls += 1;
             totals.requested += requested.get() as u64;
-            if let Some((physical, logical, copied)) = delivery {
+            if let Some(batch) = batch {
                 totals.delivered += 1;
-                totals.physical_rows += physical as u64;
-                totals.logical_rows += logical as u64;
-                totals.copied_bytes += copied as u64;
+                totals.physical_rows += batch.physical_len() as u64;
+                totals.logical_rows += batch.logical_len() as u64;
             }
         });
     }
 
     pub(crate) fn record_copy<T, I>(&self, node: &physical_plan::Operator<T, I>, bytes: usize) {
-        self.update(node, |stats| stats.batches.copied_bytes += bytes as u64);
+        if bytes > 0 {
+            self.update(node, |stats| stats.batches.copied_bytes += bytes as u64);
+        }
     }
 
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {

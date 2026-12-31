@@ -122,12 +122,12 @@ fn reuse_inner<R: StatementReader>(
     let storage = match condition.reuse {
         InnerReuse::Materialize | InnerReuse::Filtered { .. } if !reusable => storage,
         InnerReuse::Filtered { outer_width } => {
-            storage.reuse(reader, InnerReuse::Materialize, control, memory, |row| {
+            storage.reuse(reader, InnerReuse::Materialize, control, memory, |read| {
                 for predicate in &condition.predicates {
                     let value = ColumnEvaluation::borrowed(
-                        &|slot, _| {
+                        &|slot, declaration| {
                             let index = slot.0.checked_sub(outer_width).ok_or(Error::MissingInput)?;
-                            row.get(index).cloned().ok_or(Error::MissingInput)
+                            read(physical_expr::InputSlot(index), declaration)
                         }, params, eval,
                     ).value(predicate)?;
                     if value.truth()? != values::Truth::True {
@@ -144,7 +144,7 @@ fn reuse_inner<R: StatementReader>(
 }
 
 fn qualify<'a, R: StatementReader>(
-    row: &[ScalarValue],
+    pair: crate::operator::nested_loop::Pair<'_>,
     condition: &physical_plan::JoinCondition<R::Table, R::Index>,
     inputs: Inputs<'_>,
     eval: EvalContext<'_>,
@@ -154,31 +154,32 @@ fn qualify<'a, R: StatementReader>(
     state: &mut JoinState,
 ) -> Result<bool, R::Error> {
     let parameters = inputs.parameters;
-    let parent = eval.outer.unwrap_or_default()
-        .get(..condition.parent_width).ok_or(Error::MissingInput)?;
+    let parent = eval.outer.unwrap_or_default();
+    if parent.len() < condition.parent_width {
+        return Err(Error::MissingInput.into());
+    }
+    // ON and any lazily opened subquery share the same logical bindings.
+    // An unused probe never reads either side of the pair.
+    let read = |slot: usize| {
+        if slot < condition.parent_width {
+            parent.value(slot)
+        } else {
+            pair.value(slot - condition.parent_width)
+        }
+    };
+    let bindings = physical_expr::OuterBindings::new(condition.parent_width + pair.len(), &read);
     let slots: Vec<std::cell::OnceCell<Result<ScalarValue, R::Error>>> =
         condition.on_probes.iter().map(|_| std::cell::OnceCell::new()).collect();
     let result = state.workspace.borrowed(
         &|slot, _| {
-            if let Some(input) = parent.get(slot.0) {
-                return Ok(input.clone());
+            if slot.0 < bindings.len() {
+                return bindings.value(slot.0);
             }
-            let local = slot.0 - parent.len();
-            if let Some(input) = row.get(local) {
-                return Ok(input.clone());
-            }
-            let index = local - row.len();
+            let index = slot.0 - bindings.len();
             let cell = slots.get(index).ok_or(Error::MissingInput)?;
             let value = cell.get_or_init(|| {
                 let probe = &condition.on_probes[index];
-                let prefixed;
-                let pair = if parent.is_empty() {
-                    row
-                } else {
-                    prefixed = [parent, row].concat();
-                    &prefixed
-                };
-                let context = EvalContext { outer: Some(pair), ..eval };
+                let context = EvalContext { outer: Some(bindings), ..eval };
                 evaluate_probe(probe, inputs.rescanned(&state.rescans), None, reader, control, context, memory)
             });
             value.as_ref().cloned().map_err(|_| Error::InvalidRow)
@@ -339,7 +340,7 @@ fn instantiate_scoped<R: StatementReader>(
                 let status = pull(max, out)?;
                 Ok::<_, R::Error>((status == PullResult::Data).then_some(out.logical_len()))
             }, |count| *count)?;
-            metrics.record_batch(node, max, count.map(|_| &mut *out));
+            metrics.record_batch(node, max, count.map(|_| &*out));
             Ok(if count.is_some() { PullResult::Data } else { PullResult::End })
         })
     })
@@ -461,11 +462,12 @@ pub(super) fn run_worker<R: StatementReader>(
                     }
                 }
                 // Only the compact reply belongs to the receiving account.
-                *output = batch.copy_to(&input.output, cache).map_err(Error::from)?;
+                let (reply, copied) = batch.copy_to(&input.output, cache).map_err(Error::from)?;
+                *output = reply;
                 if let Some(metrics) = control.metrics {
                     // A merge may consume and rebuild this reply before the
                     // receiving edge can observe the original copy.
-                    metrics.record_copy(input, output.take_copied_bytes());
+                    metrics.record_copy(input, copied);
                 }
                 batch.clear();
                 return Ok(PullResult::Data);
@@ -487,6 +489,7 @@ impl Drop for StopWorkers<'_> {
 
 mod eager;
 mod inner;
+pub(super) use inner::Payload;
 mod partition_workers;
 mod partitions;
 mod single_copy;
@@ -498,19 +501,36 @@ mod memoize;
 mod project_set;
 
 fn compare_probe_row(
-    comparison: &physical_expr::PhysicalExpr,
-    right: &[ScalarValue],
+    test: &physical_plan::ProbeKind,
+    right: &DataChunk,
+    layout: &RowLayout,
+    position: usize,
     parameters: &[ScalarValue],
     context: EvalContext<'_>,
-) -> Result<ScalarValue, Error> {
+    answer: &mut Option<ScalarValue>,
+) -> Result<bool, Error> {
+    let physical_plan::ProbeKind::RowTest { comparison, any, .. } = test else {
+        return Err(Error::InvalidProgram);
+    };
     let left = context.outer.ok_or(Error::MissingInput)?;
-    ColumnEvaluation::borrowed(&|slot, _| {
-        if let Some(value) = left.get(slot.0) {
-            Ok(value.clone())
+    let value = ColumnEvaluation::borrowed(&|slot, _| {
+        if slot.0 < left.len() {
+            left.value(slot.0)
         } else {
-            right.get(slot.0 - left.len()).cloned().ok_or(Error::MissingInput)
+            Ok(right.value(layout, position, slot.0 - left.len())?)
         }
-    }, parameters, context).value(comparison)
+    }, parameters, context).value(comparison)?;
+    // Both streamed and cached comparisons keep UNKNOWN until a
+    // decisive TRUE for ANY or FALSE for ALL short-circuits the probe.
+    match value.truth()? {
+        values::Truth::Unknown => *answer = Some(ScalarValue::NULL),
+        truth if (truth == values::Truth::True) == *any => {
+            *answer = Some(ScalarValue::bigint(i64::from(*any)));
+            return Ok(true);
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 fn evaluate_probe<R: StatementReader>(
@@ -554,31 +574,29 @@ fn execute_probe<R: StatementReader>(
             result = Some(ScalarValue::bigint((inner(NonZeroUsize::MIN, &mut batch)? == PullResult::Data).into()));
             return Ok(());
         }
+        let layout = &probe.input.output;
         while inner(NonZeroUsize::MIN, &mut batch)? == PullResult::Data {
             for position in batch.rows().iter(batch.physical_len()) {
-                let mut right = Vec::new();
-                batch.row(&probe.input.output, position, &mut right).map_err(Error::from)?;
                 control.check()?;
-                if let ProbeKind::RowTest { comparison, any, .. } = &probe.kind {
-                    let truth = compare_probe_row(comparison, &right, parameters, context)?
-                        .truth().map_err(Error::from)?;
-                    match truth {
-                        values::Truth::Unknown => result=Some(ScalarValue::NULL),
-                        t if (t==values::Truth::True)==*any => {
-                            result=Some(ScalarValue::bigint(i64::from(*any)));
-                            return Ok(());
-                        }
-                        _=>{}
+                if matches!(probe.kind, ProbeKind::RowTest { .. }) {
+                    if compare_probe_row(&probe.kind, &batch, layout, position, parameters, context, &mut result)? {
+                        return Ok(());
                     }
                     continue;
                 }
+                // Cardinality depends on the presence of a second row.
+                // Its fields never contribute to the result.
+                if result.is_some() {
+                    return Err(physical_expr::Error::SubqueryCardinality.into());
+                }
                 let value = if let ProbeKind::Row(types) = &probe.kind {
-                    if types.len() != right.len() {
+                    if types.len() != layout.len() {
                         return Err(physical_expr::Error::InvalidRow.into());
                     }
-                    physical_expr::record::construct(right, types)?
+                    physical_expr::record::construct(batch.materializer(layout).and_then(|input| input.retain(position)).map_err(Error::from)?, types)?
                 } else {
-                    right.pop().ok_or(physical_expr::Error::InvalidRow)?
+                    let slot = layout.len().checked_sub(1).ok_or(Error::InvalidRow)?;
+                    batch.value(layout, position, slot).map_err(Error::from)?
                 };
                 if let ProbeKind::Array { element: ty, .. } = &probe.kind {
                     let element = if value.is_null() {
@@ -591,8 +609,8 @@ fn execute_probe<R: StatementReader>(
                     };
                     reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;
                     elements.push(element);
-                } else if result.replace(value).is_some() {
-                    return Err(physical_expr::Error::SubqueryCardinality.into());
+                } else {
+                    result = Some(value);
                 }
             }
         }
@@ -619,8 +637,9 @@ fn function_rows(
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
 ) -> Result<physical_expr::SetRows, physical_expr::Error> {
+    let outer = eval.outer.unwrap_or_default();
     open_function_rows(functions, ordinality, |_, function| {
-        ColumnEvaluation::values(eval.outer.unwrap_or_default(), parameters, eval)
+        ColumnEvaluation::borrowed(&|slot, _| outer.value(slot.0), parameters, eval)
             .set(&function.expression, memory)
     })
 }

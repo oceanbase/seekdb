@@ -15,7 +15,6 @@
 //! A suspended group retains its state and the unread input selection.
 //! Descriptors, parameters and the input stream are rebound for every pull.
 use super::*;
-use crate::operator::memory::retained_bytes;
 use crate::operator::spill::SortRow;
 use crate::Reservation;
 use physical_plan::{GroupingSet, OperatorKind};
@@ -27,32 +26,6 @@ type Row = Vec<ScalarValue>;
 pub(in crate::operator) struct GroupStream {
     phase: Phase,
     pending: ChunkCursor,
-    fields: Option<Fields>,
-}
-
-// Bind the simple transitions once. Sort-based grouping sets retain full
-// tuples for replay, as do transitions with variable argument layouts.
-fn aggregate_fields<T, I>(kind: &OperatorKind<T, I>, phase: &Phase) -> Option<Fields> {
-    use AggregateExpr::*;
-    let OperatorKind::Aggregate { keys, sets, expressions, input_layout, .. } = kind else {
-        return None;
-    };
-    if matches!(phase, Phase::Grouping(_)) { return None; }
-    let mut inputs: Vec<_> = keys.iter().map(|key| key.slot).collect();
-    for set in sets {
-        inputs.extend(set.order.iter().map(|key| key.slot));
-    }
-    for expression in expressions {
-        match expression {
-            CountAll | Grouping(_) | GroupKey(_) => {}
-            Count(slot) | CountDistinct(slot) | Dependent(slot) | NumericSum(slot)
-            | Extremum { slot, .. } | Sum { slot, .. } => inputs.push(*slot),
-            Call(call) => inputs.extend(call.inputs()),
-            _ => return None,
-        }
-    }
-    let fields = Fields::new(inputs.into_iter());
-    (fields.0.len() < input_layout.len()).then_some(fields)
 }
 
 /// Decode with the child's own descriptor. A comparison layout can substitute
@@ -60,38 +33,25 @@ fn aggregate_fields<T, I>(kind: &OperatorKind<T, I>, phase: &Phase) -> Option<Fi
 struct Input<'a, 'stream, E> {
     child: &'a mut ColumnPull<'stream, E>,
     layout: &'a RowLayout,
-    fields: Option<&'a Fields>,
     demand: NonZeroUsize,
 }
 
 impl<E: From<Error>> Input<'_, '_, E> {
     /// Blocking strategies consume the input before writing the first group.
-    /// Reuse one scratch tuple unless a grouping set retains it for sorting.
     fn drain(
         self,
         check: &dyn Fn() -> Result<(), E>,
-        mut visit: impl FnMut(&mut Row) -> Result<(), E>,
+        mut visit: impl FnMut(Source<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut chunk = DataChunk::default();
-        let mut row = Vec::new();
         while (self.child)(self.demand, &mut chunk)? == PullResult::Data {
             for position in chunk.rows().iter(chunk.physical_len()) {
                 check()?;
-                decode(self.fields, &chunk, self.layout, position, &mut row)?;
-                visit(&mut row)?;
+                visit(Source::Columns(&chunk, self.layout, position))?;
             }
             chunk.clear();
         }
         Ok(())
-    }
-}
-
-fn decode(
-    fields: Option<&Fields>, chunk: &DataChunk, layout: &RowLayout, position: usize, row: &mut Row,
-) -> Result<(), Error> {
-    match fields {
-        Some(fields) => fields.read(chunk, layout, position, row),
-        None => Ok(chunk.row(layout, position, row)?),
     }
 }
 
@@ -137,7 +97,6 @@ impl GroupStream {
             _ => return Err(Error::InvalidProgram),
         };
         Ok(Self {
-            fields: aggregate_fields(kind, &phase),
             phase,
             pending: ChunkCursor::default(),
         })
@@ -166,37 +125,46 @@ impl GroupStream {
                 let records = bound
                     .iter()
                     .any(|key| key.declaration.record_fields().is_some());
-                let mut row = Vec::with_capacity(input_layout.len());
+                let width = input_layout.len().checked_sub(1).ok_or(Error::MissingInput)?;
                 while columns.is_empty() || self.pending.remaining() != 0 {
                     if self.pending.remaining() == 0 {
                         check()?;
                     }
-                    if self.pending.read(child, max, |chunk, position| {
-                        Ok(chunk.row(input_layout, position, &mut row)?)
-                    })?.is_none() {
-                        break;
-                    }
-                    let probe = row
-                        .pop()
-                        .ok_or(Error::MissingInput)?
-                        .truth()
-                        .map_err(Error::from)?
+                    let Some(position) = self.pending.advance(child, max)? else { break };
+                    let chunk = self.pending.chunk();
+                    let source = Source::Columns(chunk, input_layout, position);
+                    let probe = source.value(InputSlot(width))?.truth().map_err(Error::from)?
                         == values::Truth::True;
-                    let keep = match &mut self.phase {
-                        Phase::SortedSet(state) => state
-                            .probe(&row, &bound, probe, *operator)
-                            .map_err(GroupError::into_operator::<E>)?
-                            .then_some(row.as_slice()),
+                    let hit = match &mut self.phase {
+                        Phase::SortedSet(state) => {
+                            if state.probe(source, keys, &bound, probe, *operator)
+                                .map_err(GroupError::into_operator::<E>)? {
+                                SetHit::Current
+                            } else {
+                                SetHit::Skip
+                            }
+                        }
                         Phase::HashSet(state) => {
-                            state.probe::<E>(&row, keys, &layout, probe, *operator, records)?
+                            state.probe::<E>(source, keys, &layout, probe, *operator, records)?
                         }
                         _ => return Err(Error::InvalidProgram.into()),
                     };
-                    if let Some(values) = keep {
-                        if !columns.append_group(values, self.pending.remaining() + 1)? {
-                            break;
+                    let left = self.pending.remaining() + 1;
+                    let more = match hit {
+                        SetHit::Skip => true,
+                        SetHit::Representative(values) => columns.append_group(values, left)?,
+                        SetHit::Current => {
+                            // Leave the private side flag behind. No result tuple
+                            // is needed between the input and the column writers.
+                            columns.limit_group(left);
+                            columns.append_fields(width, |slot, writer| {
+                                let vector = chunk.columns().get(slot).ok_or(Error::MissingInput)?;
+                                Ok(writer.append_from(vector, position)?)
+                            })?
                         }
-                    }
+                    };
+                    if self.pending.remaining() == 0 { self.pending.clear(); }
+                    if !more { break; }
                 }
                 Ok(())
             }
@@ -220,7 +188,6 @@ impl GroupStream {
                 let source = Input {
                     child,
                     layout: input_layout,
-                    fields: self.fields.as_ref(),
                     demand: if consume_all { INPUT_BATCH } else { max },
                 };
                 let layout = comparison_layout(input_layout, keys, eval)?;
@@ -295,17 +262,19 @@ impl SortedSet {
     }
     fn probe(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
+        keys: &[SortKey],
         bound: &[BoundSortKey<'_>],
         left: bool,
         operator: SetOperator,
     ) -> Result<bool, GroupError> {
         if !match &self.previous {
-            Some(key) => same_group(key, row, bound)?,
+            Some(key) => source.same_group(key, bound)?,
             None => false,
         } {
-            self.memory.resize(retained_bytes(row, row.len()))?;
-            self.previous = Some(row.to_vec());
+            let key = source.retain_keys(keys)?;
+            self.memory.resize(row_bytes(&key))?;
+            self.previous = Some(key);
             self.right = 0;
             self.seen_left = false;
         }
@@ -326,6 +295,12 @@ impl SortedSet {
     }
 }
 
+enum SetHit<'a> {
+    Skip,
+    Current,
+    Representative(&'a [ScalarValue]),
+}
+
 struct HashedSet {
     groups: tuple_hash::Table<(usize, Option<Row>)>,
     retained: Reservation,
@@ -343,40 +318,41 @@ impl HashedSet {
     }
     fn probe<'a, E: From<Error> + From<MemoryLimit>>(
         &'a mut self,
-        row: &'a [ScalarValue],
+        source: Source<'_>,
         keys: &[SortKey],
         layout: &RowLayout,
         probe: bool,
         operator: SetOperator,
         records: bool,
-    ) -> Result<Option<&'a [ScalarValue]>, E> {
+    ) -> Result<SetHit<'a>, E> {
         if records {
             // Record images retain the first left-side representative, including ALL.
             let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
             let (count, representative) =
                 self.groups
-                    .get_or_insert::<E>(row, layout, keys, || Ok(((0usize, None), 0)))?;
+                    .get_or_insert::<E>(source, layout, keys, || Ok(((0usize, None), 0)))?;
             if probe != intersect && representative.is_none() {
-                self.retained.grow(retained_bytes(row, row.len()))?;
-                *representative = Some(row.to_vec());
+                let values = source.retain(InputSlot(0), layout.len() - 1)?;
+                self.retained.grow(row_bytes(&values))?;
+                *representative = Some(values);
             }
             if !probe {
                 *count += 1;
-                return Ok(None);
+                return Ok(SetHit::Skip);
             }
             return if probe_set_count(count, operator)? {
-                Ok(Some(
+                Ok(SetHit::Representative(
                     representative.as_deref().ok_or(Error::InvalidProgram)?,
                 ))
             } else {
-                Ok(None)
+                Ok(SetHit::Skip)
             };
         }
-        tuple_key(&mut self.key, keys, row)?;
+        tuple_key(&mut self.key, keys, source, layout)?;
         let keep = if let Some(count) = self.counts.get_mut(&self.key) {
             if !probe {
                 *count += 1;
-                return Ok(None);
+                return Ok(SetHit::Skip);
             }
             probe_set_count(count, operator)?
         } else {
@@ -387,7 +363,7 @@ impl HashedSet {
             }
             probe && matches!(operator, SetOperator::Except | SetOperator::ExceptAll)
         };
-        Ok(keep.then_some(row))
+        Ok(if keep { SetHit::Current } else { SetHit::Skip })
     }
 }
 
@@ -417,39 +393,36 @@ impl Ordered {
         columns: &mut Columns<'_>,
     ) -> Result<(), E> {
         let bound_keys = SortKey::bind_all(keys, layout)?;
-        let mut row = Vec::new();
         while !self.end {
             if pending.remaining() == 0 {
                 check()?;
             }
-            if pending.read(input.child, input.demand, |chunk, position| {
-                decode(input.fields, chunk, input.layout, position, &mut row)
-            })?.is_none() {
+            let Some(position) = pending.advance(input.child, input.demand)? else {
                 self.end = true;
                 if self.group.is_none() && keys.is_empty() {
-                    self.group = Some(Group::new(&[], &[], exprs)?);
+                    self.group = Some(Group::new(Vec::new(), exprs));
                 }
                 if let Some(last) = self.group.take() {
-                    let result =
-                        last.finish(&mut self.memory, params, eval, keys, exprs, layout, check)?;
-                    columns.append_group(&result, 1)?;
+                    columns.limit_group(1);
+                    last.finish(&mut self.memory, params, eval, keys, exprs, layout, check, columns)?;
                 }
                 self.memory.resize(0)?;
                 break;
-            }
+            };
+            let source = Source::Columns(pending.chunk(), input.layout, position);
             let mut more = true;
             if !self
                 .group
                 .as_ref()
-                .map(|group| same_group(&group.key, &row, &bound_keys))
+                .map(|group| source.same_group(&group.key, &bound_keys))
                 .transpose()?
                 .unwrap_or(false)
             {
-                let new = Group::new(&row, keys, exprs)?;
+                let new = Group::new(source.retain_keys(keys)?, exprs);
                 if let Some(old) = self.group.take() {
-                    let result =
-                        old.finish(&mut self.memory, params, eval, keys, exprs, layout, check)?;
-                    more = columns.append(&result)?;
+                    more = old.finish(
+                        &mut self.memory, params, eval, keys, exprs, layout, check, columns,
+                    )?;
                 }
                 self.memory.resize(new.bytes())?;
                 self.group = Some(new);
@@ -459,7 +432,8 @@ impl Ordered {
             self.group
                 .as_mut()
                 .ok_or(Error::InvalidProgram)?
-                .accumulate::<E>(&row, exprs, layout, eval, &mut self.memory)?;
+                .accumulate::<E>(source, exprs, layout, eval, &mut self.memory)?;
+            if pending.remaining() == 0 { pending.clear(); }
             if !more {
                 break;
             }
@@ -506,7 +480,7 @@ impl Hashed {
             }
             for (index, set) in sets.iter().enumerate() {
                 if set.key_count == 0 {
-                    let group = Group::new(&[], &[], exprs)?;
+                    let group = Group::new(Vec::new(), exprs);
                     self.payload.grow(group.bytes())?;
                     totals.push((Some(index), group));
                 } else {
@@ -514,18 +488,18 @@ impl Hashed {
                 }
             }
             self.payload.grow(size_of_val(tables.as_slice()) + size_of_val(totals.as_slice()))?;
-            input.drain(check, |row| {
+            input.drain(check, |source| {
                 for (index, table) in &mut tables {
                     let keys = group_keys(*index);
-                    let group = table.get_or_insert::<E>(row, layout, keys, || {
-                        let group = Group::new(row, keys, exprs)?;
+                    let group = table.get_or_insert::<E>(source, layout, keys, || {
+                        let group = Group::new(source.retain_keys(keys)?, exprs);
                         let bytes = group.bytes();
                         Ok((group, bytes))
                     })?;
-                    group.accumulate::<E>(row, exprs, layout, eval, &mut self.payload)?;
+                    group.accumulate::<E>(source, exprs, layout, eval, &mut self.payload)?;
                 }
                 for (_, group) in &mut totals {
-                    group.accumulate::<E>(row, exprs, layout, eval, &mut self.payload)?;
+                    group.accumulate::<E>(source, exprs, layout, eval, &mut self.payload)?;
                 }
                 Ok(())
             })?;
@@ -536,8 +510,11 @@ impl Hashed {
         }
         for (index, group) in self.pending.as_mut().ok_or(Error::InvalidProgram)? {
             check()?;
-            let result = group.finish(&mut self.payload, params, eval, group_keys(index), exprs, layout, check)?;
-            if !columns.append(&result)? { break; }
+            if !group.finish(
+                &mut self.payload, params, eval, group_keys(index), exprs, layout, check, columns,
+            )? {
+                break;
+            }
         }
         Ok(())
     }
@@ -559,9 +536,9 @@ impl SingleKeys {
     ) -> Result<(), E> {
         if self.pending.is_none() {
             let mut groups = tuple_hash::Table::new(budget);
-            input.drain(check, |row| {
-                groups.get_or_insert::<E>(row, layout, keys, || {
-                    let values = group_keys(row, keys)?;
+            input.drain(check, |source| {
+                groups.get_or_insert::<E>(source, layout, keys, || {
+                    let values = source.retain_keys(keys)?;
                     let bytes = row_bytes(&values);
                     Ok((values, bytes))
                 })?;
@@ -571,13 +548,8 @@ impl SingleKeys {
         }
         for key in self.pending.as_mut().ok_or(Error::InvalidProgram)? {
             check()?;
-            let group = Group {
-                key,
-                states: std::iter::repeat_with(State::default)
-                    .take(exprs.len())
-                    .collect(),
-            };
-            if !columns.append(&group.emit(keys, exprs)?)? {
+            let group = Group::new(key, exprs);
+            if !group.emit(keys, exprs, None, columns)? {
                 break;
             }
         }
@@ -616,18 +588,18 @@ impl MultipleKeys {
             .chain(sets.iter().filter(|s| s.key_count != 0))
             .collect();
         if !self.loaded {
-            input.drain(check, |row| {
+            input.drain(check, |source| {
                 for (map, set) in self.groups.iter_mut().zip(&sets) {
                     if set.key_count == 0 {
                         continue;
                     }
-                    let value = row.get(set.order[0].slot.0).ok_or(Error::MissingInput)?;
+                    let value = source.value(set.order[0].slot)?;
                     if let std::collections::hash_map::Entry::Vacant(entry) =
                         map.entry(value.as_i64().map_err(Error::from)?)
                     {
                         self.retained
                             .grow(4 * size_of::<(Option<i64>, ScalarValue)>())?;
-                        entry.insert(value.clone());
+                        entry.insert(value.into_owned());
                     }
                 }
                 Ok(())
@@ -639,9 +611,9 @@ impl MultipleKeys {
             if set.key_count == 0 {
                 // An empty grouping set has exactly one group, even on
                 // empty input. No keys from another set can be forwarded.
-                let group = Group::new(&[], &[], exprs)?;
+                let group = Group::new(Vec::new(), exprs);
                 self.set += 1;
-                if !columns.append(&group.emit(&[], exprs)?)? {
+                if !group.emit(&[], exprs, None, columns)? {
                     break;
                 }
                 continue;
@@ -659,13 +631,8 @@ impl MultipleKeys {
                 });
             }
             while let Some((_, value)) = self.pending.pop() {
-                let group = Group {
-                    key: vec![value],
-                    states: std::iter::repeat_with(State::default)
-                        .take(exprs.len())
-                        .collect(),
-                };
-                if !columns.append(&group.emit(&[key], exprs)?)? {
+                let group = Group::new(vec![value], exprs);
+                if !group.emit(&[key], exprs, None, columns)? {
                     if self.pending.is_empty() {
                         self.set += 1;
                     }
@@ -709,8 +676,11 @@ impl Grouping {
         columns: &mut Columns<'_>,
     ) -> Result<(), E> {
         if !self.loaded {
-            input.drain(check, |row| {
-                let row = SortRow::new(std::mem::take(row), self.rows.len(), false)?;
+            input.drain(check, |source| {
+                // This strategy sorts the same tuples under multiple key
+                // orders, so the input must survive the end of the child.
+                let values = source.retain(InputSlot(0), layout.len())?;
+                let row = SortRow::new(values, self.rows.len());
                 self.retained.reserve_slot(&mut self.rows)?;
                 self.retained.grow(row.retained_bytes())?;
                 self.rows.push(row);
@@ -737,22 +707,22 @@ impl Grouping {
                     .map(SortRow::values)
                     .transpose()?
                     .unwrap_or_default();
-                let mut group = Group::new(first, keys, exprs)?;
+                let mut group = Group::new(Source::Stored(first).retain_keys(keys)?, exprs);
                 self.memory.resize(group.bytes())?;
                 while let Some(row) = self.rows.get(self.cursor) {
                     if self.cursor.is_multiple_of(1024) {
                         check()?;
                     }
-                    let values = row.values()?;
-                    if !same_group(&group.key, values, &bound[..keys.len()])? {
+                    let source = Source::Stored(row.values()?);
+                    if !source.same_group(&group.key, &bound[..keys.len()])? {
                         break;
                     }
-                    group.accumulate::<E>(values, exprs, layout, eval, &mut self.memory)?;
+                    group.accumulate::<E>(source, exprs, layout, eval, &mut self.memory)?;
                     self.cursor += 1;
                 }
-                let result =
-                    group.finish(&mut self.memory, params, eval, keys, exprs, layout, check)?;
-                more = columns.append(&result)?;
+                more = group.finish(
+                    &mut self.memory, params, eval, keys, exprs, layout, check, columns,
+                )?;
                 self.memory.resize(0)?;
             }
             if self.cursor == self.rows.len() {

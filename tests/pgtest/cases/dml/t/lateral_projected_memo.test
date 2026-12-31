@@ -65,3 +65,14 @@ select count(*), avg(t2.x) as mean from items t1 left join lateral
  (select t1.k as x, * from items t2 where t2.id < 4 offset 0) t2
  on t1.k = t2.k where t1.id < 10;
 reset enable_memoize;
+
+-- Stop at the first match before evaluating the division by zero.
+BEGIN;
+CREATE TEMP TABLE left_driver(k int);
+INSERT INTO left_driver SELECT 1 FROM generate_series(1,100);
+ANALYZE left_driver;
+CREATE TEMP TABLE right_source(v int);
+INSERT INTO right_source VALUES(1),(0);
+SELECT count(*) FROM left_driver d LEFT JOIN LATERAL
+ (SELECT d.k AS arg, 1/r.v AS x FROM right_source r OFFSET 0) s ON d.k+0=s.x WHERE s.x IS NULL;
+ROLLBACK;

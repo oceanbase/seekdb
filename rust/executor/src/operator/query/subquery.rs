@@ -133,10 +133,10 @@ impl Index {
     }
 }
 
-// A borrowed storage handle cannot outlive a FETCH. A prepared query
-// already owns its input rows, while a table can reopen on the snapshot.
+// A borrowed storage handle cannot outlive a FETCH. Only a plan with
+// materialization enabled may retain query batches across probes.
 enum Input {
-    Deferred,
+    Reopen,
     Table,
     Buffered(inner::Materialized),
     Query(inner::Materialized),
@@ -159,15 +159,6 @@ impl Input {
         ctx: &Context<'_, R>,
     ) -> Result<inner::Prepared<R::Storage>, R::Error> {
         Ok(match (std::mem::replace(self, Self::Table), inner) {
-            (Self::Deferred, Inner::Query(_)) => inner::prepare(
-                inner,
-                ctx.inputs,
-                ctx.reader,
-                ctx.control,
-                ctx.eval,
-                ctx.memory,
-                node,
-            )?,
             (Self::Table, Inner::Table(table)) => inner::Prepared::Table(
                 ctx.reader.prepare(table)?,
                 ctx.control.metrics.map(|metrics| metrics.scan_owner(node)),
@@ -177,6 +168,11 @@ impl Input {
             _ => return Err(R::invalid_row()),
         })
     }
+}
+
+enum Probe<'a, R: StatementReader> {
+    Stored(&'a inner::Prepared<R::Storage>),
+    Reopen(&'a PhysicalPlan<R::Table, R::Index>),
 }
 
 pub(super) struct Filter<E> {
@@ -213,13 +209,13 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         } = *ctx;
         let params = inputs.parameters;
         if !*materialize && matches!(inner, Inner::Query(_)) {
-            // Do not build the membership relation for an empty outer scan.
+            // The planner permits reopening only a repeatable input.
             return Ok(Self {
                 pairs: None,
-                input: Input::Deferred,
+                input: Input::Reopen,
                 reusable: true,
                 ordered: crate::operator::order::ordered_probe(outer, predicates, test),
-                index: None,
+                index: (!test.builds_keys()).then_some(Index::Scan),
                 workspace: ExpressionWorkspace::default(),
                 decision: None,
             });
@@ -251,18 +247,18 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                 physical_plan::InnerReuse::Materialize,
                 control,
                 memory,
-                |row| {
+                |read| {
                     if let Some(read) = &mut build_rows {
                         *read += 1;
                     }
                     for &i in local {
                         let value = ColumnEvaluation::borrowed(
-                            &|slot, _| {
+                            &|slot, declaration| {
                                 let index = slot
                                     .0
                                     .checked_sub(*outer_width)
                                     .ok_or(Error::MissingInput)?;
-                                row.get(index).cloned().ok_or(Error::MissingInput)
+                                read(InputSlot(index), declaration)
                             },
                             params,
                             eval,
@@ -363,7 +359,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
     }
 
     fn probe<R: StatementReader>(
-        storage: &inner::Prepared<R::Storage>,
+        source: Probe<'_, R>,
         ctx: &Context<'_, R>,
         predicates: &physical_expr::ExpressionGroup,
         test: &SubqueryTest,
@@ -373,13 +369,13 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         workspace: &ExpressionWorkspace,
         probes: &mut Option<crate::operator::ProbeStats>,
     ) -> Result<bool, R::Error> {
-        let mut rows = storage.scan(ctx.reader)?;
-        if let SubqueryTest::Quantified {
+        if let (Probe::Stored(storage), SubqueryTest::Quantified {
             numeric_probe: Some((expr, slot)),
             any,
             ..
-        } = test
+        }) = (&source, test)
         {
+            let mut rows = storage.scan(ctx.reader)?;
             let column = storage
                 .layout::<R>()?
                 .column(slot.0)
@@ -421,14 +417,13 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         if let Some(p) = probes.as_mut() {
             p.loops += 1;
         }
-        Ok('probe: loop {
-            ctx.control.check()?;
-            let Some(right) = rows.advance()? else {
-                break match test {
-                    SubqueryTest::Exists { negated, .. } => *negated,
-                    SubqueryTest::Quantified { any, .. } => !*any,
-                };
-            };
+        let empty = match test {
+            SubqueryTest::Exists { negated, .. } => *negated,
+            SubqueryTest::Quantified { any, .. } => !*any,
+        };
+        let buffered = matches!(source, Probe::Stored(inner::Prepared::Buffered(_)));
+        let mut compare = |right: &dyn Fn(usize, &sql_types::SqlType) -> Result<ScalarValue, values::Error>|
+            -> Result<Option<bool>, Error> {
             if let Some(p) = probes.as_mut() {
                 p.rows += 1;
             }
@@ -438,7 +433,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                         if slot.0 < layout.len() {
                             Ok(left.value(layout, position, slot.0)?)
                         } else {
-                            Ok(right.owned_value(slot.0 - layout.len(), declaration)?)
+                            Ok(right(slot.0 - layout.len(), declaration)?)
                         }
                     },
                     ctx.inputs.parameters,
@@ -448,29 +443,61 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                 Ok(value.truth()? == values::Truth::True)
             };
             for (index, predicate) in predicates.iter().enumerate() {
-                if matches!(storage, inner::Prepared::Buffered(_))
+                if buffered
                     && matches!(test, SubqueryTest::Exists { local, .. } if local.contains(&index))
                 {
                     continue;
                 }
                 if !matches(predicate)? {
-                    continue 'probe;
+                    return Ok(None);
                 }
             }
             match test {
-                SubqueryTest::Exists { negated, .. } => break !*negated,
+                SubqueryTest::Exists { negated, .. } => Ok(Some(!*negated)),
                 SubqueryTest::Quantified {
                     comparison, any, ..
                 } => {
                     // WHERE treats UNKNOWN as a failed test. ANY continues,
                     // whereas ALL can already reject the outer row.
                     let pass = matches(comparison)?;
-                    if pass == *any {
-                        break pass;
+                    Ok((pass == *any).then_some(pass))
+                }
+            }
+        };
+        match source {
+            Probe::Stored(storage) => {
+                let mut rows = storage.scan(ctx.reader)?;
+                loop {
+                    ctx.control.check()?;
+                    let Some(right) = rows.advance()? else { return Ok(empty) };
+                    if let Some(pass) = compare(&|slot, declaration| right.owned_value(slot, declaration))? {
+                        return Ok(pass);
                     }
                 }
             }
-        })
+            Probe::Reopen(plan) => {
+                // Consume only through the decisive comparison. No query
+                // results or execution state survive this outer position.
+                let mut answer = empty;
+                instantiate(
+                    &plan.root, ctx.inputs.subquery(), ctx.reader, ctx.control, ctx.eval, ctx.memory,
+                    &mut |input| {
+                        let mut batch = DataChunk::default();
+                        while input(NonZeroUsize::MIN, &mut batch)? == PullResult::Data {
+                            ctx.control.check()?;
+                            for row in batch.rows().iter(batch.physical_len()) {
+                                if let Some(pass) = compare(&|slot, _| batch.value(&plan.output, row, slot))? {
+                                    answer = pass;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(answer)
+            }
+        }
     }
 
     fn probe_query<R: StatementReader<Error = E>>(
@@ -503,7 +530,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                     };
                     found |= value == key;
                     if let Some((keys, held)) = &mut saved {
-                        if !inner::insert_key(keys, held, value) {
+                        if !inner::insert_key(keys, held, value, ctx.memory.hash_target) {
                             saved = None;
                         }
                     }
@@ -528,7 +555,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
             }
         }
         self.index = Some(saved.map_or(Index::Scan, |(keys, held)| {
-            Index::Integer(inner::NumericKeys::non_null(keys, held))
+            Index::Integer(inner::NumericKeys::new(keys, false, held))
         }));
         Ok(found)
     }
@@ -560,9 +587,13 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         // For a repeatable single-key subquery, build during the first
         // probe. If the set overflows, finish this probe on the same stream
         // and rescan for subsequent rows without retaining the inner result.
-        let stream = match (inner, test, &self.input) {
+        let reopen = match (inner, &self.input) {
+            (Inner::Query(plan), Input::Reopen) => Some(plan.as_ref()),
+            _ => None,
+        };
+        let stream = match (reopen, test) {
             (
-                Inner::Query(plan),
+                Some(plan),
                 SubqueryTest::Quantified {
                     any: true,
                     membership: Some((slot, InputSlot(0))),
@@ -571,7 +602,6 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                     pair: None,
                     ..
                 },
-                Input::Deferred,
             ) if predicates.is_empty() && plan.output.len() == 1 => Some((plan, *slot)),
             _ => None,
         };
@@ -580,7 +610,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         let result = (|| {
             while child(request, output)? == PullResult::Data {
                 if self.decision.is_none()
-                    && stream.is_none()
+                    && reopen.is_none()
                     && storage.is_none()
                     && matches!(self.index, None | Some(Index::Scan))
                 {
@@ -669,9 +699,12 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                         }
                         self.pairs = None;
                     }
-                    let storage = storage.as_ref().ok_or_else(R::invalid_row)?;
+                    let source = match reopen {
+                        Some(plan) => Probe::Reopen(plan),
+                        None => Probe::Stored(storage.as_ref().ok_or_else(R::invalid_row)?),
+                    };
                     let accept = Self::probe(
-                        storage, ctx, predicates, test, position, output, child_layout,
+                        source, ctx, predicates, test, position, output, child_layout,
                         &self.workspace, &mut probes,
                     )?;
                     if matches!(test, SubqueryTest::Exists { .. }) {

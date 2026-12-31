@@ -15,6 +15,7 @@
 //! Run disjoint ranges of a pinned statement snapshot through Gather.
 use super::memory::{MemoryBudget, Reservation};
 use super::query::{column_cache, run_worker, ColumnRun, StopWorkers, Worker};
+use super::sort::SortEntry;
 use super::{streams, ExecContext, MemoryLimit, ScanBounds, StatementReader};
 use column_batch::{DataChunk, VectorCache};
 use physical_expr::Error;
@@ -48,13 +49,13 @@ pub(super) fn worker_ranges(
 
 // Range plans only admit ascending signed keys with NULLS LAST.
 pub(super) fn compare_ranges(
-    left: &[ScalarValue],
-    right: &[ScalarValue],
+    left: SortEntry<'_>,
+    right: SortEntry<'_>,
     keys: &[SortKey],
 ) -> Result<std::cmp::Ordering, Error> {
     for key in keys {
-        let value = |row: &[ScalarValue]| -> Result<_, Error> {
-            let v = row.get(key.slot.0).ok_or(Error::MissingInput)?.as_i64()?;
+        let value = |row: SortEntry<'_>| -> Result<_, Error> {
+            let v = row.value(key.slot.0)?.as_i64()?;
             Ok((v.is_none(), v))
         };
         let order = value(left)?.cmp(&value(right)?);
@@ -235,7 +236,7 @@ pub(super) fn gather<R: StatementReader>(
                 )
             });
         }
-        let compare = |a: &[ScalarValue], b: &[ScalarValue]| compare_ranges(a, b, keys);
+        let compare = |a: SortEntry<'_>, b: SortEntry<'_>| compare_ranges(a, b, keys);
         streams::combine(
             streams,
             &input.output,

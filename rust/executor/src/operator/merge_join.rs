@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::operator::memory::{row_bytes, MemoryBudget, Reservation};
+use crate::operator::memory::{MemoryBudget, Reservation};
+use crate::operator::nested_loop::{Binding, Pair, Probe, Side};
 use crate::operator::query::columnar::{ChunkCursor, Columns};
-use crate::operator::query::ColumnPull;
+use crate::operator::query::{ColumnPull, Payload};
 use crate::operator::{ExecContext, MemoryLimit, ReadInterruption};
 use physical_expr::{Error, InputSlot};
 use physical_plan::{JoinMethod, JoinOutput};
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
-use values::ScalarValue;
 
-type Row = Vec<ScalarValue>;
 // Keep the frequent single integer key inline. A NULL in any
 // component makes an equality key ineligible to match.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +43,7 @@ fn key_bytes((first, rest): &Key) -> usize {
             })
             .sum::<usize>()
 }
-type Entry = (Option<Key>, usize, Row);
+type Entry = (Option<Key>, usize, Payload);
 type Slots = (InputSlot, InputSlot);
 
 fn sort_input(rows: &mut [Entry], descending: bool) -> bool {
@@ -64,9 +63,9 @@ fn sort_input(rows: &mut [Entry], descending: bool) -> bool {
     true
 }
 
-fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<Key>, Error> {
+fn extract(row: Side<'_>, keys: &JoinMethod, left: bool) -> Result<Option<Key>, Error> {
     let field = |slot: &InputSlot| {
-        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        let value = row.value(slot.0)?;
         match value.as_i64() {
             Ok(n) => Ok(n.map(Component::Integer)),
             Err(_) => value
@@ -82,13 +81,13 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
     } = keys
     {
         let slot = if left { a } else { b };
-        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        let value = row.value(slot.0)?;
         // A null record cannot match. Null fields in two present records
         // compare equal, and sort after non-null fields of the same type.
         if value.is_null() {
             return Ok(None);
         }
-        let mut parts = physical_expr::record::expand(value, fields.clone())?
+        let mut parts = physical_expr::record::expand(&value, fields.clone())?
             .into_iter()
             .map(|v| Ok(v.as_i64()?.map_or(Component::NullField, Component::Integer)));
         let first = parts.next().ok_or(Error::MissingInput)??;
@@ -130,17 +129,17 @@ fn push<E: From<Error> + From<MemoryLimit>>(
     rows: &mut Vec<Entry>,
     keys: &JoinMethod,
     left: bool,
-    row: Row,
+    row: Payload,
     reservation: &mut Reservation,
 ) -> Result<(), E> {
-    let key = extract(&row, keys, left)?;
+    let key = extract(row.side(), keys, left)?;
     if let Some(k) = &key {
         reservation.grow(key_bytes(k))?;
     }
     let previous = rows.capacity();
     rows.try_reserve(1).map_err(|_| MemoryLimit)?;
     reservation.grow((rows.capacity() - previous) * size_of::<Entry>())?;
-    reservation.grow(row_bytes(&row))?;
+    reservation.grow(row.bytes())?;
     rows.push((key, rows.len(), row));
     Ok(())
 }
@@ -149,11 +148,10 @@ fn push<E: From<Error> + From<MemoryLimit>>(
 /// group. A false qualification drains that group before the unmatched
 /// left tuples, avoiding a quadratic search and per-tuple match flags.
 pub(super) struct ConstantFull {
-    outer: ChunkCursor,
-    group: Vec<Row>,
+    outer: Binding,
+    group: Vec<Payload>,
     _saved: Reservation,
-    current: Reservation,
-    left: Option<Row>,
+    left: Option<usize>,
     seen_left: bool,
     drain: bool,
     done: bool,
@@ -162,7 +160,7 @@ pub(super) struct ConstantFull {
 
 impl ConstantFull {
     pub(super) fn build<E>(
-        mut next_inner: impl FnMut() -> Result<Option<Row>, E>,
+        mut next_inner: impl FnMut() -> Result<Option<Payload>, E>,
         matches: bool,
         control: ExecContext<'_>,
         budget: &MemoryBudget,
@@ -175,14 +173,13 @@ impl ConstantFull {
         while let Some(row) = next_inner()? {
             control.check()?;
             saved.reserve_slot(&mut group)?;
-            saved.grow(row_bytes(&row))?;
+            saved.grow(row.bytes())?;
             group.push(row);
         }
         Ok(Self {
-            outer: ChunkCursor::default(),
+            outer: Binding::new(budget),
             group,
             _saved: saved,
-            current: budget.reserve(),
             left: None,
             seen_left: false,
             drain: !matches,
@@ -205,9 +202,10 @@ impl ConstantFull {
     where
         E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
     {
-        let mut pair = Vec::new();
+        if layout.len() != left_width {
+            return Err(Error::InvalidRow.into());
+        }
         while columns.len() < limit.get() {
-            pair.clear();
             control.check()?;
             if self.drain {
                 if let Some(s) = &mut replay {
@@ -215,10 +213,8 @@ impl ConstantFull {
                     s.rows += u64::from(self.cursor < self.group.len());
                 }
                 if let Some(row) = self.group.get(self.cursor) {
-                    pair.resize(left_width, ScalarValue::NULL);
-                    pair.extend_from_slice(row);
                     self.cursor += 1;
-                    if !columns.append(&pair)? {
+                    if !Pair(Side::Nulls(left_width), row.side()).append(columns)? {
                         break;
                     }
                     continue;
@@ -229,39 +225,35 @@ impl ConstantFull {
                 break;
             }
             if self.left.is_none() {
-                let Some(row) = self.outer.next(outer, layout, NonZeroUsize::MIN)? else {
+                let Some(position) = self.outer.advance(outer)? else {
                     self.done = true;
                     self.drain = matches && !self.seen_left;
                     continue;
                 };
-                if row.len() != left_width {
-                    return Err(Error::InvalidRow.into());
-                }
                 if matches {
                     if let Some(s) = &mut replay {
                         s.loops += 1;
                     }
                 }
                 self.seen_left = true;
-                self.current.resize(row_bytes(&row))?;
-                self.left = Some(row);
+                self.left = Some(position);
                 self.cursor = 0;
             }
-            pair.extend_from_slice(self.left.as_ref().ok_or(Error::InvalidRow)?);
-            if matches && !self.group.is_empty() {
+            let left = self.outer.side(self.left.ok_or(Error::InvalidRow)?, layout);
+            let right = if matches && !self.group.is_empty() {
                 if let Some(s) = &mut replay {
                     s.rows += 1;
                 }
-                pair.extend_from_slice(&self.group[self.cursor]);
+                let right = self.group[self.cursor].side();
                 self.cursor += 1;
+                right
             } else {
-                pair.resize(left_width + right_width, ScalarValue::NULL);
-            }
-            let more = columns.append(&pair)?;
+                Side::Nulls(right_width)
+            };
+            let more = Pair(left, right).append(columns)?;
             if !matches || self.cursor == self.group.len() {
-                pair.clear();
                 self.left = None;
-                self.current.resize(0)?;
+                self.outer.clear();
             }
             if !more {
                 break;
@@ -282,7 +274,8 @@ enum Inputs {
         sorted: std::vec::IntoIter<Entry>,
         rhs: Vec<Entry>,
         group: std::ops::Range<usize>,
-        active: crate::operator::nested_loop::Probe<std::ops::Range<usize>>,
+        active: Option<(Payload, Probe<std::ops::Range<usize>>)>,
+        reserved: Reservation,
     },
     Preserved(Preserved),
 }
@@ -290,9 +283,8 @@ enum Inputs {
 impl Merge {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build<E>(
-        outer: &mut ColumnPull<'_, E>,
-        layout: &RowLayout,
-        mut next_inner: impl FnMut() -> Result<Option<Row>, E>,
+        mut outer: impl FnMut() -> Result<Option<Payload>, E>,
+        mut next_inner: impl FnMut() -> Result<Option<Payload>, E>,
         keys: &JoinMethod,
         mut samples: Option<&mut [crate::operator::MergeInputStats; 2]>,
         control: ExecContext<'_>,
@@ -305,8 +297,7 @@ impl Merge {
     {
         let mut reserved = budget.reserve();
         let mut lhs = Vec::new();
-        let mut input = ChunkCursor::default();
-        while let Some(row) = input.next(outer, layout, NonZeroUsize::new(64).unwrap())? {
+        while let Some(row) = outer()? {
             control.check()?;
             push::<E>(&mut lhs, keys, true, row, &mut reserved)?;
         }
@@ -370,7 +361,8 @@ impl Merge {
             sorted: lhs.into_iter(),
             rhs,
             group: 0..0,
-            active: crate::operator::nested_loop::Probe::new(reserved),
+            active: None,
+            reserved,
         }))
     }
 
@@ -400,7 +392,7 @@ impl Merge {
         keys: &JoinMethod,
         control: ExecContext<'_>,
         output: JoinOutput,
-        accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+        mut accept: impl FnMut(Pair<'_>) -> Result<bool, E>,
         limit: NonZeroUsize,
         columns: &mut Columns<'_>,
     ) -> Result<(), E>
@@ -415,31 +407,44 @@ impl Merge {
                 rhs,
                 group,
                 active,
+                reserved,
             } => {
                 let descending = matches!(keys, JoinMethod::MergeDescending { .. });
-                active.pull(
-                    |reserved| {
+                loop {
+                    if active.is_none() {
                         control.check()?;
-                        let Some((key, _, row)) = sorted.next() else {
-                            return Ok(None);
-                        };
-                        let Some(key) = key else {
-                            return Ok(Some((row, None)));
-                        };
-                        let range = matching_group(rhs, group, &key, descending);
-                        reserved.release(key_bytes(&key));
-                        Ok(Some((row, Some(range))))
-                    },
-                    None,
-                    |range, _| {
-                        control.check()?;
-                        Ok(range.next().map(|index| rhs[index].2.iter().cloned()))
-                    },
-                    output,
-                    accept,
-                    limit,
-                    columns,
-                )
+                        let Some((key, _, row)) = sorted.next() else { return Ok(()) };
+                        let range = key.map(|key| {
+                            let range = matching_group(rhs, group, &key, descending);
+                            reserved.release(key_bytes(&key));
+                            range
+                        });
+                        *active = Some((row, Probe::new(range)));
+                    }
+                    let (left, probe) = active.as_mut().ok_or(Error::InvalidRow)?;
+                    let done = probe.pull(
+                        left.side(),
+                        None,
+                        |range, _, visit| {
+                            control.check()?;
+                            let Some(index) = range.next() else { return Ok(false) };
+                            visit(rhs[index].2.side())?;
+                            Ok(true)
+                        },
+                        output,
+                        &mut accept,
+                        limit,
+                        columns,
+                    )?;
+                    if !done {
+                        return Ok(());
+                    }
+                    reserved.release(left.bytes());
+                    *active = None;
+                    if !columns.is_empty() {
+                        return Ok(());
+                    }
+                }
             }
         }
     }
@@ -492,7 +497,7 @@ impl Preserved {
         &mut self,
         keys: &JoinMethod,
         control: ExecContext<'_>,
-        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+        mut accept: impl FnMut(Pair<'_>) -> Result<bool, E>,
         limit: NonZeroUsize,
         columns: &mut Columns<'_>,
     ) -> Result<(), E>
@@ -512,15 +517,12 @@ impl Preserved {
             JoinOutput::Matches => None,
             _ => return Err(Error::InvalidRow.into()),
         };
-        // Physical order may be the reverse of the SQL column order.
-        let restore = |row: &mut Row| {
-            if reversed.is_some() {
-                row.rotate_left(left_width);
-            }
+        // Restore SQL order before ON, including a reversed merge with
+        // unequal input widths. Unmatched sides follow the same mapping.
+        let pair = |left, right| {
+            if reversed.is_some() { Pair(right, left) } else { Pair(left, right) }
         };
-        let mut pair = Vec::new();
         while columns.len() < limit.get() {
-            pair.clear();
             control.check()?;
             let order = match (left.get(self.left_pos), right.get(self.right_pos)) {
                 (None, None) => break,
@@ -556,10 +558,7 @@ impl Preserved {
                 self.right_pos += 1;
                 self.probe = self.right_pos;
                 if !self.seen[index] {
-                    pair.resize(left_width, ScalarValue::NULL);
-                    pair.extend_from_slice(&right[index].2);
-                    restore(&mut pair);
-                    if !columns.append(&pair)? {
+                    if !pair(Side::Nulls(left_width), right[index].2.side()).append(columns)? {
                         break;
                     }
                 }
@@ -572,13 +571,11 @@ impl Preserved {
             {
                 let index = self.probe;
                 self.probe += 1;
-                pair.extend_from_slice(&left[self.left_pos].2);
-                pair.extend_from_slice(&right[index].2);
-                restore(&mut pair);
-                if accept(&pair)? {
+                let candidate = pair(left[self.left_pos].2.side(), right[index].2.side());
+                if accept(candidate)? {
                     self.matched = true;
                     self.seen[index] = true;
-                    if !columns.append(&pair)? {
+                    if !candidate.append(columns)? {
                         break;
                     }
                 }
@@ -590,10 +587,7 @@ impl Preserved {
             self.matched = false;
             self.probe = self.right_pos;
             if let Some(width) = padding {
-                pair.extend_from_slice(&left[index].2);
-                pair.resize(pair.len() + width, ScalarValue::NULL);
-                restore(&mut pair);
-                if !columns.append(&pair)? {
+                if !pair(left[index].2.side(), Side::Nulls(width)).append(columns)? {
                     break;
                 }
             }
@@ -617,7 +611,7 @@ impl RightAnti {
         &mut self,
         exclusions: &mut ColumnPull<'_, E>,
         layout: &RowLayout,
-        mut next: impl FnMut() -> Result<Option<Row>, E>,
+        mut next: impl FnMut() -> Result<Option<Payload>, E>,
         exclusion: InputSlot,
         candidate: InputSlot,
         control: ExecContext<'_>,
@@ -630,7 +624,7 @@ impl RightAnti {
         while columns.len() < limit.get() {
             control.check()?;
             let Some(row) = next()? else { break };
-            let key = row.get(candidate.0).ok_or(Error::MissingInput)?;
+            let key = row.side().value(candidate.0)?;
             if let Some(want) = key.as_i64().map_err(Error::from)? {
                 while !self.exhausted && self.current.is_none_or(|n| n < want) {
                     control.check()?;
@@ -650,7 +644,7 @@ impl RightAnti {
                     continue;
                 }
             }
-            if !columns.append(&row)? {
+            if !row.side().append(columns)? {
                 break;
             }
         }

@@ -32,6 +32,21 @@ FROM (
 SELECT id FROM mixed_sort
 ORDER BY k, label DESC NULLS LAST, tag NULLS FIRST LIMIT 4 OFFSET 14;
 
+-- OFFSET keeps twenty candidates, spilling non-key payloads at 64kB.
+-- More than one input batch competes for the last place in the heap.
+CREATE TEMP TABLE packed_sort(id int, payload text);
+ALTER TABLE packed_sort SET (toast_tuple_target = 128);
+ALTER TABLE packed_sort ALTER payload SET STORAGE MAIN;
+INSERT INTO packed_sort SELECT i, repeat('1234', 1024) FROM generate_series(1, 128) i;
+SELECT id, pg_column_compression(payload) AS method, pg_column_size(payload) AS packed,
+       length(payload) AS chars
+FROM (SELECT id, payload FROM packed_sort ORDER BY id % 4 DESC, id LIMIT 1 OFFSET 19) s;
+
+-- The variable-length sort key itself must retain the storage width.
+SELECT id, pg_column_compression(payload) AS method, pg_column_size(payload) AS packed,
+       length(payload) AS chars
+FROM (SELECT id, payload FROM packed_sort ORDER BY payload, id LIMIT 1 OFFSET 19) s;
+
 -- One oversized key fits the query budget, in either input order.
 SELECT i FROM generate_series(1, 2) i
 ORDER BY repeat('a', CASE WHEN i = 1 THEN 18000000 ELSE 1 END);

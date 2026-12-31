@@ -14,7 +14,7 @@
 
 //! Transfer collection states across Gather without exposing internal framing
 //! to SQL casts or interpreting binary strings as text.
-use super::{AggregateExpr, Error, GroupError, ScalarValue, State};
+use super::{AggregateExpr, Error, GroupError, Source, State};
 use crate::operator::memory::Reservation;
 
 fn buffer(state: &mut State) -> Result<&mut Vec<u8>, Error> {
@@ -36,17 +36,15 @@ fn length(input: &mut &[u8]) -> Result<u64, Error> {
 pub(super) fn advance(
     expr: &AggregateExpr,
     state: &mut State,
-    row: &[ScalarValue],
+    source: Source<'_>,
     memory: &mut Reservation,
 ) -> Result<(), GroupError> {
-    let get = |slot: physical_expr::InputSlot| row.get(slot.0).ok_or(Error::InvalidRow);
-    let bytes = |slot| get(slot)?.as_bytes().map_err(Error::from);
     match *expr {
         AggregateExpr::PartialString { slot, delimiter } => {
-            let Some(value) = bytes(slot)? else {
+            let Some(value) = source.bytes(slot)? else {
                 return Ok(());
             };
-            let sep = bytes(delimiter)?.unwrap_or_default();
+            let sep = source.bytes(delimiter)?.unwrap_or_default();
             let out = buffer(state)?;
             if out.is_empty() {
                 // The first delimiter is discarded only by the first nonempty
@@ -59,7 +57,7 @@ pub(super) fn advance(
             out.extend_from_slice(value);
         }
         AggregateExpr::CombineString(slot) => {
-            let Some(mut value) = bytes(slot)? else {
+            let Some(mut value) = source.bytes(slot)? else {
                 return Ok(());
             };
             let skip = usize::try_from(length(&mut value)?).map_err(|_| Error::InvalidRow)?;
@@ -72,9 +70,9 @@ pub(super) fn advance(
         AggregateExpr::PartialArray { slot, element } => {
             // Frame individual inputs so the final transition checks array
             // dimensions and lower bounds across worker boundaries as well.
-            let value = get(slot)?;
+            let value = source.value(slot)?;
             let item = (!value.is_null())
-                .then(|| physical_expr::postgres_text(value, element))
+                .then(|| physical_expr::postgres_text(&value, element))
                 .transpose()?;
             let out = buffer(state)?;
             memory.grow(8)?;
@@ -90,7 +88,7 @@ pub(super) fn advance(
             }
         }
         AggregateExpr::CombineArray { slot, .. } => {
-            let Some(mut input) = bytes(slot)? else {
+            let Some(mut input) = source.bytes(slot)? else {
                 return Ok(());
             };
             if matches!(state, State::Empty) {
@@ -116,7 +114,7 @@ pub(super) fn advance(
                         )
                     }
                 };
-                array.push(item, &[], &[], memory)?;
+                array.push(item, Source::Stored(&[]), &[], memory)?;
             }
         }
         _ => return Err(Error::InvalidProgram.into()),

@@ -15,17 +15,17 @@
 //! Bounded multi-pass merge. Each pass holds only its current readers and
 //! one head per run, even when a small work_mem produces thousands of runs.
 
-use super::{compare, sift};
+use super::{compare, sift, SortContext};
 use crate::operator::spill::{RunFile, RunReader, SortRow, SpillBudget};
 use crate::{MemoryLimit, Reservation};
 use physical_expr::Error;
 use physical_plan::BoundSortKey;
+use sql_types::RowLayout;
 
 const MAX_FAN_IN: usize = 512;
 
 pub(super) struct SortRuns {
     file: RunFile,
-    width: usize,
     readers: Vec<RunReader>,
     heads: Vec<SortRow>,
     remaining: usize,
@@ -33,10 +33,9 @@ pub(super) struct SortRuns {
 }
 
 impl SortRuns {
-    pub(super) fn new(budget: &SpillBudget, width: usize) -> Result<Self, Error> {
+    pub(super) fn new(budget: &SpillBudget) -> Result<Self, Error> {
         Ok(Self {
             file: RunFile::new(budget)?,
-            width,
             readers: Vec::new(),
             heads: Vec::new(),
             remaining: 0,
@@ -56,16 +55,18 @@ impl SortRuns {
         &mut self,
         peak: usize,
         memory: &mut Reservation,
-        keys: &[BoundSortKey<'_>],
-        check: &dyn Fn() -> Result<(), E>,
+        context: &SortContext<'_, E>,
     ) -> Result<(), E> {
-        if self.width == 0 {
+        let input = context.layout;
+        let keys = &context.keys;
+        let check = context.check;
+        if input.is_empty() {
             return Err(Error::InvalidRow.into());
         }
         // The heads and the replacement row all come from distinct input
         // rows. Charge the largest once and the second largest per reader,
         // including when two rows tie for the maximum.
-        let layout = self.file.layout(self.width)?;
+        let layout = self.file.layout(input.len())?;
         let replacement = layout.replacement;
         let overhead = size_of::<RunReader>() + size_of::<SortRow>();
         let head = layout.retained.saturating_add(overhead);
@@ -95,12 +96,12 @@ impl SortRuns {
             for start in (0..self.file.count()).step_by(fan_in) {
                 check()?;
                 let runs = (self.file.count() - start).min(fan_in);
-                let length = self.open(&mut offset, runs, block, keys)?;
-                output.write_run(length, check, || self.next(keys).map_err(E::from))?;
+                let length = self.open(&mut offset, runs, block, keys, input)?;
+                output.write_run(length, check, || self.next(keys, input).map_err(E::from))?;
             }
             self.file = output;
         }
-        self.open(&mut 0, self.file.count(), block, keys)?;
+        self.open(&mut 0, self.file.count(), block, keys, input)?;
         self.remaining = layout.total;
         self.reserved = rows;
         Ok(())
@@ -112,6 +113,7 @@ impl SortRuns {
         count: usize,
         block: usize,
         keys: &[BoundSortKey<'_>],
+        input: &RowLayout,
     ) -> Result<u64, Error> {
         self.readers.clear();
         let mut total = 0u64;
@@ -120,7 +122,7 @@ impl SortRuns {
             total = total.checked_add(length).ok_or(Error::InvalidRow)?;
             self.heads.push(
                 reader
-                    .next(&mut self.file, self.width, ordinal)?
+                    .next(&mut self.file, input, ordinal)?
                     .ok_or(Error::InvalidRow)?,
             );
             self.readers.push(reader);
@@ -150,16 +152,19 @@ impl SortRuns {
         self.heads.first().map_or(0, SortRow::restored_bytes)
     }
 
-    pub(super) fn next(&mut self, keys: &[BoundSortKey<'_>]) -> Result<Option<SortRow>, Error> {
+    pub(super) fn next(
+        &mut self,
+        keys: &[BoundSortKey<'_>],
+        input: &RowLayout,
+    ) -> Result<Option<SortRow>, Error> {
         let Some(first) = self.heads.first_mut() else {
             return Ok(None);
         };
         let ordinal = first.ordinal;
-        let row =
-            match self.readers[ordinal].next(&mut self.file, self.width, ordinal)? {
-                Some(next) => std::mem::replace(first, next),
-                None => self.heads.swap_remove(0),
-            };
+        let row = match self.readers[ordinal].next(&mut self.file, input, ordinal)? {
+            Some(next) => std::mem::replace(first, next),
+            None => self.heads.swap_remove(0),
+        };
         // Long stretches of peers often come from one run. Avoid walking the
         // whole heap when that run remains the first.
         if self.heads.len() > 1

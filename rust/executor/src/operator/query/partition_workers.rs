@@ -15,7 +15,7 @@
 //! Run partition branches on worker-local readers of the statement snapshot.
 //! Bounded channels let the leader stop before draining all worker results.
 use super::*;
-use crate::operator::streams;
+use crate::operator::{sort::SortEntry, streams};
 use physical_plan::OperatorKind;
 use physical_plan::SortKey;
 
@@ -32,9 +32,7 @@ pub(super) fn gather<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut ColumnRun<'_, R::Error>,
 ) -> Result<bool, R::Error> {
-    if workers == 0 {
-        return Err(Error::InvalidProgram.into());
-    }
+    let participants = NonZeroUsize::new(workers).ok_or(Error::InvalidProgram)?;
     let private_count = matches!(&input.kind, OperatorKind::Aggregate { input, keys, sets, .. }
         if keys.is_empty() && sets.is_empty() && matches!(input.unary_input().map(|op| &op.kind),
             Some(OperatorKind::Join { method: physical_plan::JoinMethod::CountedHash { .. }, .. })));
@@ -94,15 +92,14 @@ pub(super) fn gather<R: StatementReader>(
         if let Some(metrics) = control.metrics {
             metrics.record_workers(owner, streams.len());
         }
-        let compare = |a: &[ScalarValue], b: &[ScalarValue]| {
-            crate::operator::sort::compare_rows(a, b, &bound)
-        };
+        let compare = |a: SortEntry<'_>, b: SortEntry<'_>| a.compare(b, &bound);
         // Retain partial counts until all workers finish so a serial
         // retry cannot return the same count twice.
+        // Request all partial counts together so workers can start in parallel.
         let mut collect = |pull: &mut ColumnPull<'_, R::Error>| {
             loop {
                 let mut chunk = DataChunk::default();
-                if pull(NonZeroUsize::MIN, &mut chunk)? == PullResult::End { return Ok(()); }
+                if pull(participants, &mut chunk)? == PullResult::End { return Ok(()); }
                 partials.push(chunk);
             }
         };

@@ -92,9 +92,10 @@ impl Page {
                             params.get(*slot).ok_or(Error::MissingInput)?.as_i64()?
                         }
                         RowBound::Expression(expr) => {
-                            ColumnEvaluation::values(eval.outer.unwrap_or_default(), params, eval)
-                                .value(expr)?
-                                .as_i64()?
+                            let outer = eval.outer.unwrap_or_default();
+                            let value = ColumnEvaluation::borrowed(&|slot, _| outer.value(slot.0), params, eval)
+                                .value(expr)?;
+                            value.as_i64()?
                         }
                     };
                     match value {
