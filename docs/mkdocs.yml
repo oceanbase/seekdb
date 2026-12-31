@@ -27,6 +27,8 @@ nav:
       - iOS: ios.md
       - WebAssembly: webassembly.md
       - Homebrew optimization: homebrew.md
+  - SQL behavior:
+      - PL/pgSQL expression indexes: plpgsql-expression-indexes.md
   - Contributing: contributing.md
 
 markdown_extensions:

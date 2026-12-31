@@ -37,7 +37,8 @@ pub(crate) fn bind_row(
         _ => resolver,
     };
     let context = runtime.binding(name.schema);
-    let lookup = binding::state::Binder::simple(resolver);
+    let lookup = binding::state::Binder::simple(resolver)
+        .with_index_routines(|oid| runtime.check_index_routine(oid));
     binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)
 }
 

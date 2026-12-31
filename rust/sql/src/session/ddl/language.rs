@@ -16,6 +16,7 @@
 mod cursor;
 mod host;
 mod statement;
+mod stored;
 mod transaction;
 mod trigger;
 mod types;

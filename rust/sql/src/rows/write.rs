@@ -230,7 +230,8 @@ impl Writer<'_> {
             details: Default::default(),
             date_style: self.date_style,
             sequences: self.sequences,
-            rows: row_store::RowWriter::new(self.engine.statement_writes(self.tx, self.statement)),
+            rows: row_store::RowWriter::new(self.engine.statement_writes(self.tx, self.statement))
+                .with_calls(Box::new(self.session.index_calls(self.tx, Some(self.snapshot)))),
             engine: self.engine,
             tx: self.tx,
             statement: self.statement,
@@ -320,7 +321,7 @@ impl Writer<'_> {
                             "",
                             row,
                             Some(self.notice),
-                            &|function, args| {
+                            &|_, function, args| {
                                 Ok(context
                                     .functions
                                     .services
@@ -553,7 +554,7 @@ impl StatementRows<'_, '_> {
         let Some((_, context)) = self.statement_checks else {
             return leaf.check_row(row, self.writer.notice, None);
         };
-        leaf.check_row(row, self.writer.notice, Some(&|function, args| {
+        leaf.check_row(row, self.writer.notice, Some(&|_, function, args| {
             Ok(context.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
         }))
     }

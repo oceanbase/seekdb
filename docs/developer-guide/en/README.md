@@ -19,7 +19,13 @@ This section helps you set up the development environment and get OceanBase seek
 4. [Build for WebAssembly](webassembly.md) - Compile seekdb with Emscripten into a WebAssembly engine and browser SQL shell
 5. [Homebrew optimization](homebrew.md) - Configure mirrors when Homebrew downloads are slow
 
-### 2. Contribute to OceanBase seekdb
+### 2. SQL behavior
+
+These documents define the supported forms and limits of individual SQL features:
+
+1. [PL/pgSQL functions in expression indexes](plpgsql-expression-indexes.md) - Eligible functions, remaining restrictions and the effect of replacing a function
+
+### 3. Contribute to OceanBase seekdb
 
 Ready to contribute? This guide will help you get involved in the OceanBase community:
 

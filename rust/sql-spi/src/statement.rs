@@ -105,6 +105,14 @@ pub trait Statements {
         bind: Bind<'_>,
         purpose: Purpose,
     ) -> Result<Box<dyn Plan + '_>>;
+    /// Check that index maintenance can evaluate a scalar expression, including
+    /// its assignment to the destination. Return the type before assignment.
+    fn check_stored(
+        &self,
+        source: &[u8],
+        bind: Bind<'_>,
+        destination: Option<sql_types::Oid>,
+    ) -> Result<SqlType>;
     /// The session classifies and binds SQL once. Read demand never limits
     /// the number of rows modified by a write.
     fn execute(

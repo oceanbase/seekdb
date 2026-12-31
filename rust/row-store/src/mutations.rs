@@ -21,6 +21,7 @@ use values::ScalarValue;
 /// All base and index changes, including rewrites, share the caller's statement.
 pub struct RowWriter<'a, W> {
     actor: Option<&'a str>,
+    calls: Option<Box<crate::RowCall<'a>>>,
     writes: W,
     preserve_locator: bool,
     // An unconsumed suffix belongs to this statement. Never clone a lease.
@@ -57,6 +58,7 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
         Self {
             writes,
             actor: None,
+            calls: None,
             preserve_locator: false,
             reserved: std::cell::Cell::default(),
         }
@@ -71,6 +73,16 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
     pub fn as_role(mut self, actor: &'a str) -> Self {
         self.actor = Some(actor);
         self
+    }
+
+    /// An index can evaluate a routine that needs the statement's session.
+    pub fn with_calls(mut self, calls: Box<crate::RowCall<'a>>) -> Self {
+        self.calls = Some(calls);
+        self
+    }
+
+    pub fn context<'s>(&'s self, notice: Option<&'s dyn Fn(String)>) -> crate::RowContext<'s> {
+        crate::RowContext { notice, actor: self.actor, calls: self.calls.as_deref() }
     }
 
     pub fn statement(&self) -> &W {
@@ -187,12 +199,11 @@ fn write_error(tablet: TabletId, error: WriteFailure) -> Error {
 
 fn index_keys<'a>(
     writes: &'a impl StatementWrite,
-    actor: Option<&'a str>,
+    context: crate::RowContext<'a>,
     table: &'a LeafStorage,
     primary: &'a [u8],
     before: Option<&'a [ScalarValue]>,
     after: Option<&'a [ScalarValue]>,
-    notice: Option<&'a dyn Fn(String)>,
     arbiters: &'a [TabletId],
     assigned: Option<&'a [u64]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
@@ -220,7 +231,7 @@ fn index_keys<'a>(
             crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
         })
     }).map(move |(index, write_only)| {
-        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
+        let encode = |row, old| match index.entries_in(&table.codec, primary, row, context) {
             // A bad historical row may itself be the reason for REINDEX.
             // Allow deletes and repairs even if the old key cannot be computed.
             Err(_) if write_only && (old || writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
@@ -248,7 +259,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            let entries = index.entries(&table.codec, &primary, row)?;
+            let entries = index.entries_in(&table.codec, &primary, row, self.context(None))?;
             self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
             for entry in entries {
                 let value = entry.value_or(&primary);
@@ -325,7 +336,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(&self.writes, self.actor, table, &key, None, Some(row), notice, arbiters, None),
+            index_keys(&self.writes, self.context(notice), table, &key, None, Some(row), arbiters, None),
         )?;
         Ok(key)
     }
@@ -339,7 +350,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(&self.writes, self.actor, table, &key, Some(row), None, None, &[], None),
+            index_keys(&self.writes, self.context(None), table, &key, Some(row), None, &[], None),
         )
     }
 
@@ -372,7 +383,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(&self.writes, self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
+            index_keys(&self.writes, self.context(None), table, &key, Some(before), Some(after), &[], Some(assigned)),
         )?;
         Ok(key)
     }

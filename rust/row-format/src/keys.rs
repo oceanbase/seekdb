@@ -189,35 +189,28 @@ impl IndexTarget {
         primary: &[u8],
         row: &[ScalarValue],
     ) -> Result<storage_row::IndexRows, Error> {
-        self.entries_with_notice(codec, primary, row, None)
+        self.entries_in(codec, primary, row, Default::default())
     }
 
-    pub fn entries_with_notice(
-        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+    pub fn entries_in(
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], context: crate::RowContext<'_>,
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, None)
+        self.project_entries(codec, primary, row, false, context)
     }
 
     /// Compare logical values without the row locator that distinguishes
     /// physical entries while a deferrable constraint is outstanding.
     pub fn constraint_key(
-        &self, codec: &RowCodec, row: &[ScalarValue],
+        &self, codec: &RowCodec, row: &[ScalarValue], context: crate::RowContext<'_>,
     ) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.project_entries(codec, &[], row, true, None, None)?.pop().map(|entry| entry.key))
-    }
-
-    pub fn entries_as(
-        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue],
-        notice: Option<&dyn Fn(String)>, actor: Option<&str>,
-    ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, actor)
+        Ok(self.project_entries(codec, &[], row, true, context)?.pop().map(|entry| entry.key))
     }
 
     fn project_entries(
-        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool, notice: Option<&dyn Fn(String)>, actor: Option<&str>,
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool, context: crate::RowContext<'_>,
     ) -> Result<storage_row::IndexRows, Error> {
         if let Some(predicate) = &self.predicate {
-            match predicate.evaluate_as(row, notice, actor).map_err(Error::Engine)?.as_i64() {
+            match predicate.evaluate_in(row, context).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(Default::default()),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
@@ -241,7 +234,7 @@ impl IndexTarget {
                 let field = match part {
                     KeyPart::Column(slot, ..) => row.get(*slot).ok_or(Error::InvalidRow)?,
                     KeyPart::Expression(eval, ..) => {
-                        computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                        computed = eval.evaluate_in(row, context).map_err(Error::Engine)?;
                         &computed
                     }
                     _ => return Err(Error::InvalidRow),
@@ -269,7 +262,7 @@ impl IndexTarget {
             let field = match self.parts.as_slice() {
                 [KeyPart::Column(slot, ..)] => row.get(*slot).ok_or(Error::InvalidRow)?,
                 [KeyPart::Expression(eval, ..)] => {
-                    computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    computed = eval.evaluate_in(row, context).map_err(Error::Engine)?;
                     &computed
                 }
                 _ => return Err(Error::InvalidRow),
@@ -367,7 +360,7 @@ impl IndexTarget {
                 }
                 KeyPart::Record(eval, layout, order) => {
                     let start = key.len();
-                    let record = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    let record = eval.evaluate_in(row, context).map_err(Error::Engine)?;
                     if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
                         layout.append(&mut key, text)?;
@@ -379,7 +372,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Expression(eval, format) => {
-                    value = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    value = eval.evaluate_in(row, context).map_err(Error::Engine)?;
                     (&value, format)
                 }
             };

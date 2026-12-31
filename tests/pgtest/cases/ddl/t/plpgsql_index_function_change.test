@@ -1,0 +1,151 @@
+--disable_query_log
+-- Replacing or altering a PL/pgSQL function keeps the indexes that call it usable.
+CREATE TABLE ledger(n int);
+INSERT INTO ledger SELECT g FROM generate_series(1, 20) g;
+INSERT INTO ledger VALUES (NULL);
+--delimiter //
+CREATE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 10; END $$//
+CREATE INDEX ledger_bucket ON ledger (bucket(n))//
+SET enable_seqscan = off//
+EXPLAIN SELECT n FROM ledger WHERE bucket(n) = 3//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+
+-- A new body.
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 5; END $$//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+INSERT INTO ledger VALUES (23)//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+
+-- A body that is a single expression, and a different language.
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN n % 10; END $$//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n % 5'//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 10; END $$//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+
+-- The transaction that replaces the function reads its own index.
+BEGIN//
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n % 5; END $$//
+INSERT INTO ledger VALUES (28)//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+ROLLBACK//
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n//
+
+-- Definitions that index maintenance cannot use leave everything unchanged.
+--error 0A000
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int; BEGIN SELECT max(l.n) INTO r FROM ledger l; RETURN r; END $$//
+--error 42P17
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int STABLE LANGUAGE plpgsql AS $$
+BEGIN IF n IS NULL THEN RETURN -1; END IF; RETURN n; END $$//
+--error 22012
+CREATE OR REPLACE FUNCTION bucket(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN 100 / (n - 7); END $$//
+--delimiter ;
+--error 42P17
+ALTER FUNCTION bucket(int) VOLATILE;
+--error 42P17
+ALTER FUNCTION bucket(int) STABLE;
+--error 0A000
+ALTER FUNCTION bucket(int) SECURITY DEFINER;
+--error 0A000
+ALTER FUNCTION bucket(int) SET search_path = public;
+SELECT provolatile, prosecdef, proconfig FROM pg_proc WHERE oid = 'bucket(int)'::regprocedure;
+SELECT n FROM ledger WHERE bucket(n) = 3 ORDER BY n;
+
+-- STRICT changes the key of a NULL argument.
+SELECT count(*) AS minus_one FROM ledger WHERE bucket(n) = -1;
+ALTER FUNCTION bucket(int) STRICT;
+SELECT count(*) AS minus_one FROM ledger WHERE bucket(n) = -1;
+SELECT count(*) AS no_key FROM ledger WHERE bucket(n) IS NULL;
+ALTER FUNCTION bucket(int) CALLED ON NULL INPUT;
+SELECT count(*) AS minus_one FROM ledger WHERE bucket(n) = -1;
+
+-- Other attributes and the name do not affect the key.
+ALTER FUNCTION bucket(int) COST 7;
+ALTER FUNCTION bucket(int) RENAME TO slot;
+SELECT pg_get_indexdef('ledger_bucket'::regclass);
+INSERT INTO ledger VALUES (33);
+SELECT n FROM ledger WHERE slot(n) = 3 ORDER BY n;
+
+-- The function cannot disappear without its index.
+--error 2BP01
+DROP FUNCTION slot(int);
+DROP FUNCTION slot(int) CASCADE;
+SELECT count(*) AS indexes FROM pg_index WHERE indrelid = 'ledger'::regclass;
+INSERT INTO ledger VALUES (43);
+
+-- A unique index rejects a body that maps two rows to one key.
+--delimiter //
+CREATE FUNCTION ident(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n; END $$//
+CREATE UNIQUE INDEX ledger_ident ON ledger (ident(n))//
+--error 23505
+CREATE OR REPLACE FUNCTION ident(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN 0; END $$//
+SELECT ident(5)//
+DROP INDEX ledger_ident//
+
+-- A default value reaches the index through the function that declares it.
+CREATE FUNCTION step() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN RETURN 2; END $$//
+CREATE FUNCTION scaled(n int, factor int DEFAULT step()) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n * factor; END $$//
+CREATE INDEX ledger_scaled ON ledger (scaled(n))//
+SELECT n FROM ledger WHERE scaled(n) = 12//
+CREATE OR REPLACE FUNCTION step() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN RETURN 3; END $$//
+SELECT n FROM ledger WHERE scaled(n) = 12//
+--error 0A000
+CREATE OR REPLACE FUNCTION step() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN 4; END $$//
+SELECT n FROM ledger WHERE scaled(n) = 12//
+DROP INDEX ledger_scaled//
+
+-- The replacement must fit every key and predicate that calls the function.
+CREATE FUNCTION inner_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN RETURN n + 1; END $$//
+CREATE INDEX ledger_part ON ledger ((inner_key(n) * 2))//
+--error 0A000
+CREATE OR REPLACE FUNCTION inner_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n; END $$//
+DROP INDEX ledger_part//
+CREATE INDEX ledger_part ON ledger (n) WHERE inner_key(n) > 3//
+--error 0A000
+CREATE OR REPLACE FUNCTION inner_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN PERFORM 1; RETURN n; END $$//
+--delimiter ;
+DROP TABLE ledger;
+
+-- A trigger cannot replace the function while its statement writes the index.
+CREATE TABLE ledger(n int);
+CREATE INDEX ledger_ident ON ledger (ident(n));
+--delimiter //
+CREATE FUNCTION swap_ident() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  CREATE OR REPLACE FUNCTION ident(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS 'BEGIN PERFORM 1; RETURN -n; END';
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER swap BEFORE INSERT ON ledger FOR EACH ROW EXECUTE FUNCTION swap_ident();
+--error 55006
+INSERT INTO ledger VALUES (1);
+DROP TABLE ledger;
+
+-- The writer needs EXECUTE. The index does not lend the rights of its owner.
+CREATE ROLE index_writer;
+CREATE TABLE ledger(n int);
+CREATE INDEX ledger_ident ON ledger (ident(n));
+GRANT INSERT, SELECT ON ledger TO index_writer;
+REVOKE EXECUTE ON FUNCTION ident(int) FROM PUBLIC;
+SET ROLE index_writer;
+--error 42501
+INSERT INTO ledger VALUES (1);
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION ident(int) TO index_writer;
+SET ROLE index_writer;
+INSERT INTO ledger VALUES (1);
+RESET ROLE;
+SELECT n FROM ledger WHERE ident(n) = 1;
+DROP TABLE ledger;
+DROP FUNCTION ident(int), swap_ident(), scaled(int, int), step(), inner_key(int);
+DROP ROLE index_writer;
+RESET enable_seqscan;

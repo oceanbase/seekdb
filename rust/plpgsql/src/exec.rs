@@ -219,6 +219,23 @@ pub(super) fn sql_context(host: &dyn Host, error: error::Error, source: &[u8]) -
     })
 }
 
+/// Report positions in the expression as written in the function body.
+pub(super) fn expression_context(host: &dyn Host, expr: &Expression, error: error::Error) -> error::Error {
+    annotate(host, error, |report| {
+        let prefix = "SELECT ".len();
+        let source = String::from_utf8_lossy(&expr.sql[prefix..]);
+        let lhs = expr.assignment.as_deref().unwrap_or("");
+        if let Some(position) = report.position.take() {
+            report.internal_query = Some(Box::new(sql_error::InternalQuery {
+                sql: format!("{lhs}{source}"),
+                position: position.saturating_sub(prefix).max(1) + lhs.chars().count(),
+            }));
+        } else if report.state == SqlState::CARDINALITY_VIOLATION && report.context.is_none() {
+            add_context(report, format!("query: {lhs}{source}"));
+        }
+    })
+}
+
 pub(super) use sql_spi::add_context;
 
 enum Flow {
@@ -228,7 +245,7 @@ enum Flow {
 }
 
 impl Action {
-    fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &'static str {
         match self {
             Self::Transaction { commit: true, .. } => "COMMIT",
             Self::Transaction { commit: false, .. } => "ROLLBACK",
@@ -584,23 +601,7 @@ impl Execution<'_> {
                 })
             },
         )
-        .map_err(|error| {
-            annotate(self.host, error, |report| {
-                let prefix = "SELECT ".len();
-                let source = String::from_utf8_lossy(&expr.sql[prefix..]);
-                let lhs = expr.assignment.as_deref().unwrap_or("");
-                if let Some(position) = report.position.take() {
-                    report.internal_query = Some(Box::new(sql_error::InternalQuery {
-                        sql: format!("{lhs}{source}"),
-                        position: position.saturating_sub(prefix).max(1) + lhs.chars().count(),
-                    }));
-                } else if report.state == SqlState::CARDINALITY_VIOLATION
-                    && report.context.is_none()
-                {
-                    add_context(report, format!("query: {lhs}{source}"));
-                }
-            })
-        })
+        .map_err(|error| expression_context(self.host, expr, error))
     }
 
     fn dynamic_query(

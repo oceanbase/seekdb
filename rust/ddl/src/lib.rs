@@ -62,6 +62,7 @@ pub trait RelationUse {
 pub struct Ddl<'a, S> {
     usage: Option<&'a dyn RelationUse>,
     notice: Option<&'a dyn Fn(String)>,
+    calls: Option<Box<row_store::RowCall<'a>>>,
     storage: S,
     catalog: DatabaseCatalog<'a>,
     actor: catalog::Oid,
@@ -76,7 +77,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         actor: catalog::Oid,
         path: catalog::SearchPath<'a>,
     ) -> Self {
-        Self { storage, catalog, usage: None, notice: None, actor, path }
+        Self { storage, catalog, usage: None, notice: None, calls: None, actor, path }
     }
 
     // Only namespace cleanup and unlogged recovery run without a user statement.
@@ -105,6 +106,18 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
     pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
         self.notice = Some(notice);
         self
+    }
+
+    /// Index builds and rewrites evaluate stored routines through the session.
+    pub fn with_calls(mut self, calls: impl Fn(Option<&str>, sql_types::postgres::routines::SessionFunction, &[values::ScalarValue])
+        -> error::Result<values::ScalarValue> + 'a) -> Self {
+        self.calls = Some(Box::new(calls));
+        self
+    }
+
+    /// Without an actor, each index expression runs as the table owner.
+    pub(crate) fn row_context(&self) -> row_store::RowContext<'_> {
+        row_store::RowContext { notice: self.notice, actor: None, calls: self.calls.as_deref() }
     }
 
     fn check_inactive(&self, id: catalog::Oid, name: &str, operation: &'static str) -> error::Result<()> {

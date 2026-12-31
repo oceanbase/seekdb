@@ -142,7 +142,7 @@ impl CatalogEdit<'_> {
         &self,
         edit: &mut MaintenanceTarget,
         sample: StatisticsSample,
-        notice: Option<&dyn Fn(String)>,
+        context: row_store::RowContext<'_>,
     ) -> error::Result<()> {
         let w = self.writer();
         // Use the same predicate and key projection as the index build.
@@ -153,7 +153,7 @@ impl CatalogEdit<'_> {
             let mut matches = 0u64;
             for row in &sample.rows {
                 let primary = row_store::row_key(codec, row)?;
-                let entries = target.entries_with_notice(codec, &primary, row, notice)?;
+                let entries = target.entries_in(codec, &primary, row, context)?;
                 matches += u64::from(!entries.is_empty());
             }
             let old = w.read.require::<Class>(*id)?;
@@ -199,7 +199,7 @@ impl CatalogEdit<'_> {
             w.invalidate_relation(oid)?;
         }
         for (definition, target) in &sample.definitions {
-            let mut data = definition.analyze(w.read, &sample, *target, notice)?;
+            let mut data = definition.analyze(w.read, &sample, *target, context.notice)?;
             if sample.relation.is_partitioned() {
                 data._key = StatisticsData::key_for(definition.oid, true);
                 data.stxdinherit = 1;
@@ -209,7 +209,8 @@ impl CatalogEdit<'_> {
                 w.change(prior.as_ref(), Some(&data))?;
             }
         }
-        edit.ranges = Some(sample.integer_ranges()?);
+        // The key statistics already reported the notices of each row.
+        edit.ranges = Some(sample.integer_ranges(row_store::RowContext { notice: None, ..context })?);
         Ok(())
     }
 }
@@ -217,7 +218,7 @@ impl CatalogEdit<'_> {
 impl StatisticsSample {
     // Positive keys are storage column IDs. Negative keys identify expression
     // indexes by OID, never by a column number or by their current name.
-    fn integer_ranges(&self) -> error::Result<Vec<u8>> {
+    fn integer_ranges(&self, context: row_store::RowContext<'_>) -> error::Result<Vec<u8>> {
         let mut bounds = std::collections::BTreeMap::new();
         let mut observe = |key: i64, value: &ScalarValue| {
             if let Ok(Some(n)) = value.as_i64() {
@@ -234,7 +235,7 @@ impl StatisticsSample {
         for index in self.relation.indexes().iter().filter(|i| !i.partial) {
             let target = self.relation.index_target(index.oid)?;
             if let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() {
-                for row in &self.rows { observe(-i64::from(index.oid), &expr.evaluate(row)?); }
+                for row in &self.rows { observe(-i64::from(index.oid), &expr.evaluate_in(row, context)?); }
             }
         }
         serde_json::to_vec(&bounds).map_err(|_| Error::InvalidCatalog.into())

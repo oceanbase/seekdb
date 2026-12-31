@@ -146,6 +146,12 @@ impl Input {
         Self { order: DateOrder::from_style(style), clock: StatementClock(zone.clone()), transaction }
     }
 
+    /// Input conventions of a session with the given date order and UTC offset.
+    pub(crate) fn fixed(order: DateOrder, east: i32) -> Self {
+        let zone = variables::TimeZone::Fixed { east, name: Default::default() };
+        Self { order, clock: StatementClock(zone), transaction: 0 }
+    }
+
     pub(crate) fn parse(&self, text: &str, target: &sql_types::SqlType)
         -> Result<values::ScalarValue, sql_function::FunctionError>
     {

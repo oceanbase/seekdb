@@ -11,8 +11,8 @@ END $$//
 CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
 CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
 
---error 0A000
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
+DROP INDEX ledger_ix;
 --error 0A000
 CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
 --error 0A000

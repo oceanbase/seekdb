@@ -1319,7 +1319,11 @@ impl Reader<'_> {
             return Ok(());
         }
         let descriptor = table.clone().into_descriptor()?;
-        for index in table.indexes.iter().filter(|i| i.valid) {
+        // Recovery has no session to run a procedural key. Reads compare those
+        // indexes with a table scan in the recovery scenarios instead.
+        let procedural = |index: &Index| index.parts.iter()
+            .any(|part| matches!(part, crate::IndexPart::Expression(expr, ..) if expr.value.requires_session_routine()));
+        for index in table.indexes.iter().filter(|i| i.valid && !procedural(i)) {
             let mut keys = BTreeMap::new();
             records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor

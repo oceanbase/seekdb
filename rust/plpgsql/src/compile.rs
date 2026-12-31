@@ -41,6 +41,8 @@ pub(super) struct Namespace {
     pub cursors: std::collections::BTreeMap<usize, cursor::Definition>,
     pub constants: BTreeSet<usize>,
     pub(super) declared: std::collections::BTreeMap<usize, SqlType>,
+    /// A variable takes its type from a table column, which can change later.
+    pub(super) column_types: bool,
     pub(super) layouts: std::collections::BTreeMap<Oid, Vec<Option<(String, SqlType)>>>,
     has_aliases: bool,
     pub(super) shadows: Vec<(String, usize)>,

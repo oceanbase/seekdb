@@ -1,0 +1,102 @@
+QUERY PLAN
+Index Scan using ledger_key on ledger
+  Index Cond: (checked_key(n) = 7)
+QUERY PLAN
+Insert on ledger
+  ->  Index Scan using ledger_key on ledger
+        Index Cond: (checked_key(n) = 7)
+id
+7
+17
+27
+37
+QUERY PLAN
+Seq Scan on ledger
+  Filter: (checked_key(n) = 7)
+id
+7
+17
+27
+37
+by_index	by_table	differing
+294	294	0
+by_index	by_table	differing
+295	295	0
+by_index	by_table	differing
+295	295	0
+by_index	by_table	differing
+295	295	0
+by_index	by_table	differing
+295	295	0
+by_index	by_table	differing
+253	253	0
+by_index	by_table	differing
+264	264	0
+by_index	by_table	differing
+266	266	0
+by_index	by_table	differing
+183	183	0
+by_index	by_table	differing
+267	267	0
+by_index	by_table	differing
+267	267	0
+lost
+0
+by_index	by_table	differing
+267	267	0
+left_behind
+0
+by_index	by_table	differing
+267	267	0
+by_index	by_table	differing
+267	267	0
+by_index	by_table	differing
+267	267	0
+by_index	by_table	differing
+267	267	0
+pg_get_indexdef
+CREATE INDEX ledger_key ON public.ledger USING btree (checked_key((n)::integer) DESC, id)
+by_index	by_table	differing
+267	267	0
+by_index	by_table	differing
+1	1	0
+id	s
+4	NULL
+5	NULL
+6	Ann
+QUERY PLAN
+Index Scan using ledger_high_checked_key_idx on ledger_high
+  Index Cond: (checked_key(n) = 7)
+by_index	by_table	differing
+266	266	0
+count
+266
+spelled
+0.3333333333333333
+QUERY PLAN
+Index Scan using readings_spelled on readings
+  Index Cond: (spelled(v) = '0.3333333333333333'::text)
+default_text
+1
+caller_text
+0
+QUERY PLAN
+Seq Scan on readings
+  Filter: (spelled(v) = '0.3333333333333333'::text)
+default_text
+1
+caller_text
+0
+described
+00ff41/33/true/true/4
+00ff41/33/true/true/4
+QUERY PLAN
+Index Scan using samples_described on samples
+  Index Cond: (described(b, d, at, i) = '00ff41/33/true/true/4'::text)
+by_index
+2
+QUERY PLAN
+Seq Scan on samples
+  Filter: (described(b, d, at, i) = '00ff41/33/true/true/4'::text)
+by_table
+2

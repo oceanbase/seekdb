@@ -1,0 +1,225 @@
+--disable_query_log
+-- An index key can be one call of an IMMUTABLE PL/pgSQL scalar function.
+CREATE TABLE ledger(id int PRIMARY KEY, n int, note text);
+INSERT INTO ledger SELECT g, CASE WHEN g % 50 <> 0 THEN g END, 'loaded' FROM generate_series(1, 300) g;
+--delimiter //
+CREATE FUNCTION checked_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  bucket int := n % 10;
+BEGIN
+  PERFORM n + 1;
+  IF n = 13000 THEN
+    RAISE EXCEPTION 'unlucky key %', n USING ERRCODE = '22023';
+  END IF;
+  RETURN bucket;
+END $$//
+
+-- Read every row that has a key through the index and then through the table.
+CREATE FUNCTION compare_scans(tables text[] DEFAULT '{ledger}', OUT by_index bigint, OUT by_table bigint, OUT differing bigint)
+LANGUAGE plpgsql AS $$
+DECLARE
+  name text;
+BEGIN
+  CREATE TEMP TABLE seen(source text, key int, id int);
+  PERFORM set_config('enable_seqscan', 'off', true);
+  FOREACH name IN ARRAY tables LOOP
+    FOR key IN 0..9 LOOP
+      EXECUTE format('INSERT INTO seen SELECT ''index'', %s, id FROM %I WHERE checked_key(n) = %s', key, name, key);
+    END LOOP;
+  END LOOP;
+  PERFORM set_config('enable_seqscan', 'on', true), set_config('enable_indexscan', 'off', true);
+  FOREACH name IN ARRAY tables LOOP
+    EXECUTE format('INSERT INTO seen SELECT ''table'', checked_key(n), id FROM %I WHERE checked_key(n) IS NOT NULL', name);
+  END LOOP;
+  SELECT count(*) FILTER (WHERE s.source = 'index'), count(*) FILTER (WHERE s.source = 'table')
+    INTO by_index, by_table FROM seen s;
+  SELECT count(*) INTO differing FROM (
+    SELECT s.key, s.id FROM seen s GROUP BY s.key, s.id
+    HAVING count(*) FILTER (WHERE s.source = 'index') <> 1 OR count(*) FILTER (WHERE s.source = 'table') <> 1) d;
+  DROP TABLE seen;
+END $$//
+--delimiter ;
+
+CREATE INDEX ledger_key ON ledger (checked_key(n));
+SET enable_seqscan = off;
+EXPLAIN SELECT id FROM ledger WHERE checked_key(n) = 7;
+EXPLAIN INSERT INTO ledger SELECT id FROM ledger WHERE checked_key(n) = 7;
+SELECT id FROM ledger WHERE checked_key(n) = 7 AND id < 40 ORDER BY id;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+EXPLAIN SELECT id FROM ledger WHERE checked_key(n) = 7;
+SELECT id FROM ledger WHERE checked_key(n) = 7 AND id < 40 ORDER BY id;
+RESET enable_indexscan;
+SELECT * FROM compare_scans();
+
+-- Later writes keep the key in step with the row.
+INSERT INTO ledger VALUES (301, 7, 'new'), (302, NULL, 'new');
+SELECT * FROM compare_scans();
+UPDATE ledger SET n = n + 1 WHERE id % 3 = 0;
+SELECT * FROM compare_scans();
+UPDATE ledger SET note = 'read' WHERE id % 5 = 0;
+SELECT * FROM compare_scans();
+UPDATE ledger SET n = CASE WHEN n IS NULL THEN 4 END WHERE id % 25 = 0;
+SELECT * FROM compare_scans();
+DELETE FROM ledger WHERE id % 7 = 0;
+SELECT * FROM compare_scans();
+INSERT INTO ledger SELECT g, g + 5, 'upsert' FROM generate_series(290, 310) g
+  ON CONFLICT (id) DO UPDATE SET n = excluded.n;
+INSERT INTO ledger VALUES (1, 99, 'skipped') ON CONFLICT DO NOTHING;
+SELECT * FROM compare_scans();
+PREPARE add_row(int, int) AS INSERT INTO ledger VALUES ($1, $2, 'prepared');
+EXECUTE add_row(3101, 41);
+EXECUTE add_row(3102, 42);
+SELECT * FROM compare_scans();
+BEGIN;
+INSERT INTO ledger VALUES (3201, 7, 'kept');
+SAVEPOINT s;
+UPDATE ledger SET n = 1 WHERE id < 100;
+DELETE FROM ledger WHERE id BETWEEN 100 AND 200;
+SELECT * FROM compare_scans();
+ROLLBACK TO s;
+SELECT * FROM compare_scans();
+COMMIT;
+BEGIN;
+DELETE FROM ledger;
+ROLLBACK;
+SELECT * FROM compare_scans();
+
+-- An error raised by the function undoes the whole statement.
+--error 22023
+INSERT INTO ledger VALUES (4001, 1, 'lost'), (4002, 13000, 'bad');
+--error 22023
+UPDATE ledger SET n = 13000 WHERE id IN (1, 2);
+SELECT count(*) AS lost FROM ledger WHERE id > 4000 OR n = 13000;
+SELECT * FROM compare_scans();
+DROP INDEX ledger_key;
+INSERT INTO ledger VALUES (4002, 13000, 'bad');
+--error 22023
+CREATE INDEX ledger_key ON ledger (checked_key(n));
+SELECT count(*) AS left_behind FROM pg_class WHERE relname = 'ledger_key';
+DELETE FROM ledger WHERE id = 4002;
+
+-- Rebuilds, and a key that has other columns and an order.
+CREATE INDEX CONCURRENTLY ledger_key ON ledger (checked_key(n) DESC, id);
+SELECT * FROM compare_scans();
+REINDEX INDEX ledger_key;
+SELECT * FROM compare_scans();
+VACUUM FULL ledger;
+SELECT * FROM compare_scans();
+ANALYZE ledger;
+SELECT * FROM compare_scans();
+ALTER TABLE ledger ALTER COLUMN n TYPE smallint;
+SELECT pg_get_indexdef('ledger_key'::regclass);
+SELECT * FROM compare_scans();
+TRUNCATE ledger;
+INSERT INTO ledger VALUES (1, 7, 'refilled'), (2, NULL, 'refilled');
+SELECT * FROM compare_scans();
+DROP TABLE ledger;
+
+-- Unique keys treat NULL results like any other NULL.
+--delimiter //
+CREATE FUNCTION tidy(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  IF s IS NULL THEN
+    RETURN NULL;
+  END IF;
+  RETURN lower(btrim(s));
+END $$//
+--delimiter ;
+CREATE TABLE names(id int, s text);
+INSERT INTO names VALUES (1, 'Ann'), (2, ' ann ');
+--error 23505
+CREATE UNIQUE INDEX names_tidy ON names (tidy(s));
+DELETE FROM names WHERE id = 2;
+CREATE UNIQUE INDEX names_tidy ON names (tidy(s));
+--error 23505
+INSERT INTO names VALUES (3, 'ANN');
+INSERT INTO names VALUES (4, NULL), (5, NULL);
+INSERT INTO names VALUES (6, 'aNN') ON CONFLICT (tidy(s)) DO UPDATE SET id = excluded.id;
+INSERT INTO names VALUES (7, 'ann ') ON CONFLICT (tidy(s)) DO NOTHING;
+SELECT id, s FROM names ORDER BY id;
+--error 23505
+CREATE UNIQUE INDEX names_distinct ON names (tidy(s)) NULLS NOT DISTINCT;
+DROP TABLE names;
+
+-- Every partition, including one that is attached later, uses the function.
+CREATE TABLE ledger(id int, n int) PARTITION BY RANGE (id);
+CREATE TABLE ledger_low PARTITION OF ledger FOR VALUES FROM (0) TO (100);
+INSERT INTO ledger SELECT g, g FROM generate_series(0, 99) g;
+CREATE INDEX ledger_key ON ledger (checked_key(n));
+CREATE TABLE ledger_mid PARTITION OF ledger FOR VALUES FROM (100) TO (200);
+CREATE TABLE ledger_high(id int, n int);
+INSERT INTO ledger_high SELECT g, g FROM generate_series(200, 299) g;
+ALTER TABLE ledger ATTACH PARTITION ledger_high FOR VALUES FROM (200) TO (300);
+INSERT INTO ledger SELECT g, g FROM generate_series(100, 199) g;
+UPDATE ledger SET id = (id + 100) % 300, n = n + 1 WHERE id % 4 = 0;
+DELETE FROM ledger WHERE id % 9 = 0;
+SET enable_seqscan = off;
+EXPLAIN SELECT id FROM ledger_high WHERE checked_key(n) = 7;
+RESET enable_seqscan;
+SELECT * FROM compare_scans('{ledger_low,ledger_mid,ledger_high}');
+SELECT count(*) FROM ledger WHERE checked_key(n) IS NOT NULL;
+DROP TABLE ledger;
+
+-- Neither the stored key nor a query depends on the settings of the session.
+--delimiter //
+CREATE FUNCTION spelled(v float8) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  digits text;
+BEGIN
+  digits := v::text;
+  RETURN digits;
+END $$//
+--delimiter ;
+CREATE TABLE readings(v float8);
+CREATE INDEX readings_spelled ON readings (spelled(v));
+SET extra_float_digits = -10;
+INSERT INTO readings VALUES (1.0::float8 / 3);
+-- Read with the setting of the writer still in effect.
+SELECT spelled(v) FROM readings;
+SET enable_seqscan = off;
+EXPLAIN SELECT v FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS default_text FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS caller_text FROM readings WHERE spelled(v) = '0.33333'::text;
+SET enable_indexscan = off;
+SET enable_seqscan = on;
+EXPLAIN SELECT v FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS default_text FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS caller_text FROM readings WHERE spelled(v) = '0.33333'::text;
+RESET extra_float_digits;
+RESET enable_seqscan;
+RESET enable_indexscan;
+DROP TABLE readings;
+
+-- An accepted function returns the same value under every setting that formats
+-- or reads values, so both plans find the row.
+--delimiter //
+CREATE FUNCTION described(b bytea, d date, at timestamptz, i interval) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  since date := '2024-01-01';
+BEGIN
+  RETURN encode(b, 'hex') || '/' || (d - since)::text || '/' || (at > '2024-02-01 05:00+00')::text
+    || '/' || (i = '-1 day -02:03')::text || '/' || length('a\nb')::text;
+END $$//
+--delimiter ;
+CREATE TABLE samples(b bytea, d date, at timestamptz, i interval);
+INSERT INTO samples VALUES ('\x00ff41', '2024-02-03', '2024-02-01 06:00+00', '-1 day -02:03');
+CREATE INDEX samples_described ON samples (described(b, d, at, i));
+SET bytea_output = 'escape';
+SET DateStyle = 'SQL, DMY';
+SET IntervalStyle = 'sql_standard';
+SET TimeZone = 'Pacific/Kiritimati';
+SET extra_float_digits = -10;
+INSERT INTO samples SELECT * FROM samples;
+SELECT described(b, d, at, i) FROM samples;
+SET enable_seqscan = off;
+EXPLAIN SELECT 1 FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SELECT count(*) AS by_index FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SET enable_indexscan = off;
+SET enable_seqscan = on;
+EXPLAIN SELECT 1 FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SELECT count(*) AS by_table FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+RESET ALL;
+DROP TABLE samples;
+
+DROP FUNCTION compare_scans(text[]), checked_key(int), tidy(text), spelled(float8), described(bytea, date, timestamptz, interval);

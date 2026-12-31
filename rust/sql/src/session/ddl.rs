@@ -147,7 +147,7 @@ impl Session {
             self.instance.engine().catalog_transaction(tx),
             catalog::Oid(settings.current_role()),
             self.path_for(settings),
-        ).with_relation_use(&self.activity))
+        ).with_relation_use(&self.activity).with_calls(self.index_calls(tx, None)))
     }
 
     /// Keep the next registration set private until commit succeeds. A

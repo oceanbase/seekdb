@@ -72,6 +72,9 @@ pub trait Execution {
         run: impl FnOnce(&dyn Maintenance) -> error::Result<()>,
     ) -> error::Result<()>;
 
+    /// Check that builds and writes can compute an index key with this routine.
+    fn check_index_routine(&self, oid: catalog::Oid) -> error::Result<()>;
+
     fn binding<'a>(&'a self, schema: &'a str) -> binding::BindingContext<'a>;
     fn access(&self) -> error::Result<impl StatementAccess<Output = Self::Output> + '_>;
 

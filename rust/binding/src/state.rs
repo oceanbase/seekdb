@@ -42,6 +42,7 @@ impl<'a> Parameters<'a> {
 pub struct Binder<'a> {
     temporal: Option<&'a dyn crate::TemporalConverter>,
     language_errors: Option<Box<dyn Fn(RoutineCall, &str, Oid) -> error::Error + 'a>>,
+    index_routines: Option<Box<dyn Fn(Oid) -> error::Result<()> + 'a>>,
     resolver: ::catalog::Resolver<'a, 'a>,
     inference: ParameterInference,
     parameters: Parameters<'a>,
@@ -80,12 +81,23 @@ impl<'a> Binder<'a> {
         self
     }
 
+    /// Decide whether an index can call a routine that needs a session. The
+    /// binder rejects every such routine unless its caller supplies this check.
+    pub fn with_index_routines(mut self, check: impl Fn(Oid) -> error::Result<()> + 'a) -> Self {
+        self.index_routines = Some(Box::new(check));
+        self
+    }
+
+    pub(crate) fn check_index_routine(&self, oid: Oid) -> error::Result<()> {
+        self.index_routines.as_ref().map_or_else(|| Err(::catalog::Error::UnsupportedConstraint.into()), |check| check(oid))
+    }
+
     pub fn simple(resolver: ::catalog::Resolver<'a, 'a>) -> Self {
         Self::new(resolver, Parameters::Simple)
     }
 
     pub fn new(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
-        Self { resolver, parameters, temporal: None, language_errors: None, inference: ParameterInference::default() }
+        Self { resolver, parameters, temporal: None, language_errors: None, index_routines: None, inference: ParameterInference::default() }
     }
 }
 

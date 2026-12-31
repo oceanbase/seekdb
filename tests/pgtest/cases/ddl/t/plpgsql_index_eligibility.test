@@ -1,0 +1,267 @@
+--disable_query_log
+-- Index maintenance runs only functions that compute a key from their arguments.
+CREATE TABLE ledger(n int, s text, d date, a int[], at timestamptz, b bytea, v varchar);
+INSERT INTO ledger VALUES (2, 'two', '2024-02-02', '{2}', '2024-02-02 00:00:00+00');
+--delimiter //
+
+-- Supported statements.
+CREATE FUNCTION digits(n int, base int DEFAULT 10) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  rest int := abs(n);
+  result text := '';
+BEGIN
+  ASSERT base > 1, 'base is too small';
+  <<outer_loop>>
+  LOOP
+    result := (rest % base)::text || result;
+    rest := rest / base;
+    EXIT outer_loop WHEN rest = 0;
+  END LOOP;
+  WHILE length(result) < 3 LOOP
+    result := '0' || result;
+  END LOOP;
+  FOR i IN 1..2 LOOP
+    CONTINUE WHEN i = 1;
+    DECLARE
+      suffix text := '.';
+    BEGIN
+      result := result || suffix;
+    END;
+  END LOOP;
+  CASE
+    WHEN n < 0 THEN result := '-' || result;
+    ELSE NULL;
+  END CASE;
+  IF length(result) > 20 THEN
+    RAISE EXCEPTION 'key % is too long', result;
+  END IF;
+  RETURN result;
+END $$//
+CREATE INDEX digits_key ON ledger (digits(n))//
+CREATE INDEX argument_key ON ledger (digits(length(s) + n, 2))//
+SELECT digits(-7), digits(5, 2)//
+SELECT pg_get_indexdef('argument_key'::regclass)//
+
+-- Statements that read data or depend on more than the arguments.
+CREATE FUNCTION f_query(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int; BEGIN SELECT max(l.n) INTO r FROM ledger l; RETURN r; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_query(n))//
+CREATE FUNCTION f_subquery(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int; BEGIN r := (SELECT max(l.n) FROM ledger l); RETURN r; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_subquery(n))//
+CREATE FUNCTION f_perform(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1 FROM ledger; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_perform(n))//
+CREATE FUNCTION f_write(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN DELETE FROM ledger; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_write(n))//
+CREATE FUNCTION f_dynamic(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN EXECUTE 'SELECT 1'; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_dynamic(n))//
+CREATE FUNCTION f_rows(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r int; BEGIN FOR r IN SELECT l.n FROM ledger l LOOP NULL; END LOOP; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_rows(n))//
+CREATE FUNCTION f_handler(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN 1 / n; EXCEPTION WHEN division_by_zero THEN RETURN 0; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_handler(n))//
+CREATE FUNCTION f_unreached(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF false THEN COMMIT; END IF; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_unreached(n))//
+CREATE FUNCTION f_nested(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN public.digits(n); END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_nested(n))//
+
+-- Declarations that are not plain scalar functions.
+CREATE FUNCTION f_definer(n int) RETURNS int IMMUTABLE SECURITY DEFINER LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_definer(n))//
+CREATE FUNCTION f_setting(n int) RETURNS int IMMUTABLE SET search_path = public LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_setting(n))//
+CREATE FUNCTION f_out(n int, OUT r int) IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN r := n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_out(n))//
+CREATE FUNCTION f_set(n int) RETURNS SETOF int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN RETURN NEXT n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_set(n))//
+CREATE FUNCTION f_any(n anyelement) RETURNS anyelement IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_any(n))//
+CREATE FUNCTION f_array(a int[]) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN a[1]; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_array(a))//
+CREATE FUNCTION f_record(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r record; BEGIN r := ROW(n); RETURN n; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_record(n))//
+-- A change of the column type would change the keys.
+CREATE FUNCTION f_column_type(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE v public.ledger.n%TYPE := n; BEGIN RETURN v; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_column_type(n))//
+CREATE FUNCTION f_row_text(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN ROW(d)::text; END $$//
+--error 0A000
+CREATE INDEX ix ON ledger (f_row_text(d))//
+
+-- The declared volatility and that of every expression must be IMMUTABLE.
+CREATE FUNCTION f_stable(n int) RETURNS int STABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_stable(n))//
+CREATE FUNCTION f_volatile(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_volatile(n))//
+CREATE FUNCTION f_clock(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN IF now() IS NULL THEN RETURN 0; END IF; RETURN n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_clock(n))//
+CREATE FUNCTION f_random(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r float := random(); BEGIN RETURN n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_random(n))//
+CREATE FUNCTION f_date_style(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r text; BEGIN r := d; RETURN r; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_style(d))//
+CREATE FUNCTION f_array_style(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN ARRAY[d]::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_array_style(d))//
+-- Constants are allowed unless they name a time relative to the call.
+CREATE FUNCTION f_today(d date) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d < 'today'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_today(d))//
+CREATE FUNCTION f_epoch(d date) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d - '2024-01-01'::date; END $$//
+CREATE INDEX epoch_key ON ledger (f_epoch(d))//
+CREATE FUNCTION f_time_zone(at timestamptz) RETURNS date IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN at::date; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_time_zone(at))//
+-- A query calls the function with the settings of its session. A form whose
+-- value depends on a setting would make an index scan lose rows.
+-- bytea_output
+CREATE FUNCTION f_bytea_cast(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN b::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_cast(b))//
+CREATE FUNCTION f_bytea_return(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN b; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_return(b))//
+CREATE FUNCTION f_bytea_assign(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r text; BEGIN r := b; RETURN r; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_assign(b))//
+CREATE FUNCTION f_bytea_array(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN (ARRAY[b]::text[])[1]; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_array(b))//
+CREATE FUNCTION f_bytea_case(b bytea) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN CASE b::text WHEN '\x41' THEN RETURN 1; ELSE RETURN 0; END CASE; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_case(b))//
+CREATE FUNCTION f_bytea_constant(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '\x41'::bytea::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_constant(n))//
+-- DateStyle
+CREATE FUNCTION f_date_order(d date) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d = '01/02/2024'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_order(d))//
+CREATE FUNCTION f_date_declared(n int) RETURNS date IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r date := '05-05-03'; BEGIN RETURN r + n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_declared(n))//
+CREATE FUNCTION f_date_elements(d date) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d = ANY ('{01/02/2024}'::date[]); END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_elements(d))//
+CREATE FUNCTION f_date_text(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '2024-02-01'::date::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_text(n))//
+-- IntervalStyle
+CREATE FUNCTION f_interval_text(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '1 day'::interval::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_interval_text(n))//
+CREATE FUNCTION f_interval_sign(d timestamp) RETURNS timestamp IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d + '-1 02:03:04'::interval; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_interval_sign(d))//
+-- TimeZone
+CREATE FUNCTION f_zone_constant(at timestamptz) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN at > '2024-02-01 05:00'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_constant(at))//
+CREATE FUNCTION f_zone_name(at timestamptz) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN at > '2024-02-01 05:00 EST'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_name(at))//
+CREATE FUNCTION f_zone_time(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '10:00'::timetz::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_time(n))//
+-- search_path
+CREATE FUNCTION f_object_name(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || 'upper(text)'::regprocedure::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_object_name(n))//
+CREATE SCHEMA hiding//
+CREATE FUNCTION hiding.upper(varchar) RETURNS text IMMUTABLE LANGUAGE sql AS 'SELECT ''hidden''::text'//
+CREATE FUNCTION f_hidden(v varchar) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN upper(v); END $$//
+SET search_path = public, hiding//
+--error 0A000
+CREATE INDEX ix ON ledger (f_hidden(v))//
+RESET search_path//
+CREATE INDEX hidden_key ON ledger (f_hidden(v))//
+SET search_path = public, hiding//
+--error 0A000
+CREATE OR REPLACE FUNCTION f_hidden(v varchar) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 2; RETURN upper(v); END $$//
+RESET search_path//
+--delimiter ;
+
+-- The call must be the whole key.
+--error 0A000
+CREATE INDEX ix ON ledger ((digits(n) || 'x'));
+--error 0A000
+CREATE INDEX ix ON ledger (digits(length(digits(n))));
+--error 0A000
+CREATE INDEX ix ON ledger (n) WHERE digits(n) = '002.';
+--error 0A000
+CREATE TABLE excluded(n int, EXCLUDE USING gist (int4range(length(digits(n)), 9) WITH &&));
+
+SELECT indexrelid::regclass AS created FROM pg_index WHERE indrelid = 'ledger'::regclass ORDER BY indexrelid::regclass::text;
+SELECT n FROM ledger WHERE digits(n) = '002.'::text;
+DROP TABLE ledger;
+DROP FUNCTION digits(int, int), f_query(int), f_subquery(int), f_perform(int), f_write(int), f_dynamic(int), f_rows(int),
+  f_handler(int), f_unreached(int), f_nested(int), f_definer(int), f_setting(int), f_out(int), f_set(int),
+  f_any(anyelement), f_array(int[]), f_record(int), f_column_type(int), f_row_text(date), f_stable(int), f_volatile(int), f_clock(int), f_random(int),
+  f_date_style(date), f_array_style(date), f_today(date), f_epoch(date), f_time_zone(timestamptz),
+  f_bytea_cast(bytea), f_bytea_return(bytea), f_bytea_assign(bytea), f_bytea_array(bytea), f_bytea_case(bytea),
+  f_bytea_constant(int), f_date_order(date), f_date_declared(int), f_date_elements(date), f_date_text(int),
+  f_interval_text(int), f_interval_sign(timestamp), f_zone_constant(timestamptz), f_zone_name(timestamptz),
+  f_zone_time(int), f_object_name(int), f_hidden(varchar);
+DROP SCHEMA hiding CASCADE;

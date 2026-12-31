@@ -1,0 +1,15 @@
+QUERY PLAN
+Index Scan using ledger_bucket on ledger
+  Index Cond: (bucket(n) = 7)
+count	sum
+21	21042
+id
+2002
+count	sum
+21	21042
+id
+2002
+count	sum
+41	45175
+count	sum
+41	45175

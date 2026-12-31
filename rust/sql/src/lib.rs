@@ -29,13 +29,13 @@ fn compile_row_expression(
         let failure = std::cell::RefCell::new(None);
         let dispatch = |function, args: &[values::ScalarValue]| {
             let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;
-            call(function, args).map_err(|err| {
+            call(owner, function, args).map_err(|err| {
                 failure.replace(Some(err));
                 sql_function::FunctionError::Service
             })
         };
         let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
-            let stored = session::StoredCalls(owner);
+            let stored = session::StoredCalls { owner, calls: &dispatch };
             let functions = sql_function::FunctionContext {
                 services: if owner.is_some() { &stored } else { functions.services },
                 ..functions

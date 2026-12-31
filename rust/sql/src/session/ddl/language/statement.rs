@@ -204,7 +204,7 @@ impl Plan for Prepared<'_, '_, '_> {
 impl Invocation<'_, '_> {
     // Catalog lookups may see newer DDL, but query rows obey the caller's
     // isolation level. Stable functions keep the invoking statement's view.
-    fn query_access<'a>(&self, env: &'a Environment<'_>) -> error::Result<Access<'a>> {
+    pub(super) fn query_access<'a>(&self, env: &'a Environment<'_>) -> error::Result<Access<'a>> {
         let snapshot = match (self.caller_snapshot, &self.session.worker) {
             (Some(snapshot), _) => snapshot.clone(),
             (None, Some(worker)) => worker.snapshot.clone(),
@@ -296,7 +296,7 @@ impl Invocation<'_, '_> {
         spi::prepare(access, parsed, command, mode(args), purpose)
     }
 
-    fn bind<'a>(
+    pub(super) fn bind<'a>(
         &self,
         access: &Access<'_>,
         source: &'a [u8],
@@ -523,6 +523,10 @@ impl Statements for Invocation<'_, '_> {
             args,
             constant,
         }))
+    }
+
+    fn check_stored(&self, source: &[u8], bind: Bind<'_>, destination: Option<Oid>) -> error::Result<SqlType> {
+        self.check_expression(source, bind, destination)
     }
 
     fn execute(

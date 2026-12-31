@@ -102,7 +102,7 @@ impl<'sql> Command<'sql> {
             })?,
             CommentFunction(reference, text) => ddl.resolve(|resolver| {
                 let oid = routine::grant_function(resolver, reference, parser::RoutineTarget::Function)?;
-                ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
+                ddl.describe_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 Ok("COMMENT")
             })?,
             CommentDomain(target, constraint, text) => ddl.resolve(|resolver| {

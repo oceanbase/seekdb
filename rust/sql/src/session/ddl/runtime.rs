@@ -92,6 +92,10 @@ impl Execution for Runtime<'_, '_> {
         })
     }
 
+    fn check_index_routine(&self, oid: catalog::Oid) -> error::Result<()> {
+        self.env.session.check_index_routine(self.env.transaction(), oid)
+    }
+
     fn binding<'a>(&'a self, schema: &'a str) -> binding::BindingContext<'a> {
         self.input.binding(Session::compile_settings_for(self.env.settings()), schema.as_bytes())
     }

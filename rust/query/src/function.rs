@@ -458,6 +458,17 @@ impl crate::Expr {
         self.any_child(Self::requires_session_routine)
     }
 
+    /// The routine called by this expression, if a procedural language runs its
+    /// body and the arguments need no session.
+    pub fn procedural_call(&self) -> Option<Oid> {
+        match self {
+            Self::Call { sql: Some(def), operands, .. }
+                if def.language.is_procedural() && matches!(def.body, FunctionBody::Block { .. })
+                    && !operands.iter().any(Self::requires_session_routine) => Some(def.oid),
+            _ => None,
+        }
+    }
+
     pub fn contains_set_returning_call(&self) -> bool {
         self.returns_set() || self.any_child(Self::contains_set_returning_call)
     }
