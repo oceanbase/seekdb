@@ -14,7 +14,7 @@
 
 //! Bounded, session-local sources. Statement counters survive LRU eviction.
 
-use crate::{Key, PlanStatistics, PlanTemplate, PreparedQuery, TemplateCost};
+use crate::{Key, PlanStatistics};
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -22,19 +22,18 @@ use std::{
 
 const MAX_SOURCES: usize = 16;
 
-struct Entry<D, Q, P> {
+struct Entry<S> {
     key: Key,
-    dependency: D,
-    query: PreparedQuery<Q, P>,
+    statement: S,
 }
 
 /// The caller owns the dependency format and validates it on the current
 /// snapshot. The store only controls entry lifetime and recency.
-pub struct PlanStore<D, Q, P> {
-    entries: VecDeque<Entry<D, Q, P>>,
+pub struct PlanStore<S> {
+    entries: VecDeque<Entry<S>>,
 }
 
-impl<D, Q, P> Default for PlanStore<D, Q, P> {
+impl<S> Default for PlanStore<S> {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
@@ -42,9 +41,9 @@ impl<D, Q, P> Default for PlanStore<D, Q, P> {
     }
 }
 
-impl<D, Q, P> PlanStore<D, Q, P> {
-    pub fn keys(&self) -> impl Iterator<Item = &Key> {
-        self.entries.iter().rev().map(|entry| &entry.key)
+impl<S> PlanStore<S> {
+    pub fn entries(&self) -> impl Iterator<Item = (&Key, &S)> {
+        self.entries.iter().rev().map(|entry| (&entry.key, &entry.statement))
     }
 
     pub fn forget(&mut self, usage: &Arc<PlanStatistics>) {
@@ -58,26 +57,7 @@ impl<D, Q, P> PlanStore<D, Q, P> {
         self.entries.is_empty()
     }
 
-    pub fn insert_analyzed(&mut self, key: Key, dependency: D, query: Arc<Q>) {
-        self.insert(key, dependency, PreparedQuery::Analyzed(query));
-    }
-
-    /// The first execution shares the same immutable plan as later hits.
-    pub fn insert_template(
-        &mut self,
-        key: Key,
-        dependency: D,
-        analyzed: Option<Arc<Q>>,
-        plan: P,
-        cost: TemplateCost,
-    ) -> Arc<P> {
-        let plan = Arc::new(plan);
-        let template = PlanTemplate { executable: plan.clone(), cost };
-        self.insert(key, dependency, PreparedQuery::Planned { analyzed, template });
-        plan
-    }
-
-    fn insert(&mut self, key: Key, dependency: D, query: PreparedQuery<Q, P>) {
+    pub fn insert(&mut self, key: Key, statement: S) {
         self.entries.retain(|entry| match (&entry.key, &key) {
             (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
                 owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)
@@ -88,25 +68,21 @@ impl<D, Q, P> PlanStore<D, Q, P> {
         if self.entries.len() == MAX_SOURCES {
             self.entries.pop_front();
         }
-        self.entries.push_back(Entry {
-            key,
-            dependency,
-            query,
-        });
+        self.entries.push_back(Entry { key, statement });
     }
 
-    /// The caller validates dependencies before accepting either artifact.
-    /// A failed validation removes both without affecting other statements.
+    /// The caller validates dependencies before accepting an entry.
+    /// A failed validation removes it without affecting other statements.
     pub fn lookup<T, E>(
         &mut self,
         matches: impl Fn(&Key) -> bool,
-        validate: impl FnOnce(&D, &PreparedQuery<Q, P>) -> Result<Option<T>, E>,
+        validate: impl FnOnce(&S) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let Some(index) = self.entries.iter().rposition(|entry| matches(&entry.key)) else {
             return Ok(None);
         };
         let entry = &self.entries[index];
-        let hit = validate(&entry.dependency, &entry.query)?;
+        let hit = validate(&entry.statement)?;
         if hit.is_none() {
             self.entries.remove(index);
         } else if index + 1 != self.entries.len() {

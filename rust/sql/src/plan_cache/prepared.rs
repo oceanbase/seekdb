@@ -18,7 +18,7 @@
 use super::{
     admission::{parameterized_key, Admission, Entry},
     shape::{candidate, Candidate},
-    planner, PlanCache, ReadExecution, ReadPlans,
+    planner, PlanCache, ReadExecution, CachedStatement, StatementPlans,
 };
 use crate::{
     rows::Access, select::{AnalyzedSelect, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource,
@@ -68,10 +68,11 @@ enum Hit<'a, 'db> {
 }
 
 fn lookup<'a, 'db>(
-    plans: &mut ReadPlans, access: &'a Access<'db>, sql: &[u8],
+    plans: &mut StatementPlans, access: &'a Access<'db>, sql: &[u8],
     settings: CompileSettings, metadata: &PreparedMetadata,
 ) -> error::Result<Option<Hit<'a, 'db>>> {
-    plans.lookup(|key| key.matches(&metadata.usage, sql), |dependency, prepared| {
+    plans.lookup(|key| key.matches(&metadata.usage, sql), |statement| {
+        let CachedStatement::Read { dependency, prepared } = statement else { return Ok(None) };
         metadata.validate_records(access.resolver()?)?;
         if let Some(template) = prepared.template() {
             let mut decision = planner::decision(access, metadata)?;
@@ -129,11 +130,12 @@ impl PlanCache {
             let key = || Key::statement(&metadata.usage, request.sql);
             match admission.entry(access, &plan, cost) {
                 Some(Entry::Template(dependency, analyzed, cost)) => {
-                    let plan = store.insert_template(key(), dependency, analyzed, plan, cost);
+                    let plan = CachedStatement::store_read(store, key(), dependency, analyzed, plan, cost);
                     return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
                 }
                 Some(Entry::Analyzed(dependency, query)) => {
-                    store.insert_analyzed(key(), dependency, query);
+                    let prepared = ::plan_cache::PreparedQuery::Analyzed(query);
+                    store.insert(key(), CachedStatement::Read { dependency, prepared });
                 }
                 None => {}
             }

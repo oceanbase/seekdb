@@ -1385,8 +1385,6 @@ impl Session {
             }
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                let positioned = self.positioned_write(write.node)?;
-                let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
                 self.write(write, prepared, None, &mut emit).map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
             }
@@ -1455,7 +1453,6 @@ impl Session {
             }
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
                 self.write(write, Some((&statement.metadata, &values)), None, emit)
                     .map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))

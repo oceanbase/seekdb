@@ -21,6 +21,7 @@ use crate::{
     StatementContext,
 };
 
+#[derive(Clone, Copy)]
 pub enum WriteKind {
     Insert,
     Update,

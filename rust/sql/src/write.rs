@@ -26,6 +26,9 @@ pub(crate) use view::{ViewCommand, WriteView, ViewCheck, WriteInput};
 pub use binding::WriteKind;
 pub use plan_builder::{ColumnDefault, WriteColumn};
 
+mod template;
+pub(crate) use template::WriteTemplate;
+
 /// Only a stored destination owns a scan binding. A view with an
 /// INSTEAD OF trigger owns its output layout and its trigger descriptors.
 pub(crate) enum ModifyTarget<T> {

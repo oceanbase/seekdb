@@ -22,6 +22,7 @@ use variables::Key;
 
 use super::{compile_write, explain::{BufferReads, PlanOutput, Summary}, Reply, Session};
 use crate::rows::{Access, Writer};
+use crate::plan_cache::WriteAttempt;
 
 use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
@@ -704,7 +705,7 @@ impl WritePlan {
             plan.merging = true;
             return Ok(plan);
         }
-        let mut plan = Self::compile_action(access, write, types, None, ranges)?;
+        let mut plan = Self::compile_action(access, write, types, None, ranges, None)?;
         if let (Some(options), ModifyTarget::View(view), None) =
             (write.settings.explain_write, &plan.target.table, &plan.source)
         {
@@ -734,7 +735,7 @@ impl WritePlan {
 
     fn compile_action(
         access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
-        capture: Option<&mut merge::Capture>, ranges: &[String],
+        capture: Option<&mut merge::Capture>, ranges: &[String], cache: Option<&mut WriteAttempt<'_>>,
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
             let mut aliases = [None, None];
@@ -764,7 +765,10 @@ impl WritePlan {
             if mutation.node.insert_select().is_some() && mutation.node.is_merge_action() {
                 return Self::insert_query(access, mutation, types, Some(query), capture);
             }
-            let mut plan = Self::compile(access, mutation, types)?;
+            let mut plan = match cache {
+                Some(cache) => Self::compile_action(access, mutation, types, None, &[], Some(cache))?,
+                None => Self::compile(access, mutation, types)?,
+            };
             plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false, ranges)
                 .map_err(|error| {
                     // Let RETURNING bind first so a real relation or image
@@ -796,7 +800,18 @@ impl WritePlan {
                 .map_err(|err| crate::write::locate_target(target.source, err))?;
             if target.source.only && table.views.is_empty() { family.clear(); }
             let resolver = access.resolver()?;
+            let cache = cache.filter(|_| family.is_empty() && !target.source.only);
+            let mut reuse = match cache {
+                Some(cache) => cache.target(access, &table)?,
+                None => None,
+            };
+            if let Some(template) = &mut reuse {
+                if let Some(root) = template.lookup(target.kind)? {
+                    return Self::single(access, root, Vec::new());
+                }
+            }
             let bound = crate::write::bind_action(resolver, write, types, &target, &table)?;
+            let reuse = reuse.filter(|_| WriteAttempt::reusable(&bound));
             if let query::BoundWrite::Insert(query::InsertValues { rows, .. }) = &bound {
                 if rows.iter().flatten().any(|a| a.value.expressions().into_iter()
                     .any(query::Expr::contains_set_returning_call))
@@ -814,6 +829,7 @@ impl WritePlan {
             };
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
             root.scan_slots = scan_slots;
+            if let Some(cache) = reuse { cache.insert(&root); }
             if let Some(terms) = &mut root.terms {
                 if !matches!(root.kind, crate::WriteKind::Insert) {
                     terms.alias = target.source.alias.map(|name| std::str::from_utf8(name.as_text()))
@@ -833,10 +849,15 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            let target_version = Self::version(access, &root.table)?;
-            return Ok(Self { target_version, merging: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Self::single(access, root, children);
         }
         Self::insert_query(access, write, types, None, capture)
+    }
+
+    fn single(access: &Access<'_>, root: crate::write::CompiledWrite<crate::rows::BindingId>, children: Vec<crate::CompiledWrite<crate::rows::BindingId>>) -> error::Result<Self> {
+        let target_version = Self::version(access, &root.table)?;
+        Ok(Self { target_version, merging: false, startup: Vec::new(), target: root, conflict: None, returning: None,
+            actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children })
     }
 
     fn partition_scan_slots(
@@ -1439,17 +1460,25 @@ impl Session {
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
-        let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
+        let positioned = if output.is_none() { self.positioned_write(write.node)? } else { None };
+        let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
+        let mut cache = std::mem::take(&mut self.plan_cache);
+        let outcome = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let mut attempt = prepared.filter(|_| output.is_none()).map(|(metadata, _)|
+                cache.write_attempt(access, write, metadata, positioned.is_some())).transpose()?;
             let (result, notices) = session.execute_write(
                 access, writer, control, pending, write, super::execution_parameters(prepared), super::write_targets(prepared),
-                output.map(|output| (output, None)),
+                output.map(|output| (output, None)), attempt.as_mut(),
             )?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
             }
             let labels = returning_labels(access, result.returned.as_ref())?;
-            Ok((result, labels, notices))
-        })?;
+            Ok((result, labels, notices, attempt.map(WriteAttempt::decision)))
+        });
+        self.plan_cache = cache;
+        let (result, labels, notices, decision) = outcome?;
+        if let Some(choice) = decision { choice.record(); }
         self.publish_settings(result.settings)?;
         if let Some((columns, rows)) = result.returned {
             emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
@@ -1495,7 +1524,7 @@ impl Session {
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
         let expected = explain.and_then(|(_, named)| named)
             .map_or(&[][..], |plan| plan.metadata.write_targets.as_slice());
-        let (result, _) = self.execute_write(access, writer, control, pending, write, params, expected, explain)?;
+        let (result, _) = self.execute_write(access, writer, control, pending, write, params, expected, explain, None)?;
         let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
             return Err(sql_error::unsupported());
         };
@@ -1554,12 +1583,13 @@ impl Session {
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
         expected: &[catalog::RelationVersion],
         explain: Option<(PlanOutput, Option<&NamedWrite<'_>>)>,
+        attempt: Option<&mut WriteAttempt<'_>>,
     ) -> error::Result<(WriteResult, usize)> {
         let mut after = AfterQueue::default();
         if let Some((output, named)) = explain {
             return self.analyze_write(access, writer, control, pending, write, params, expected, output, named);
         }
-        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, expected)?;
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, expected, attempt)?;
         // COPY streams RETURNING rows between the two sets of trigger notices.
         let notices = self.notices.borrow().len();
         after.finish(access, writer, pending)?;
@@ -1755,6 +1785,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
         expected: &[catalog::RelationVersion],
+        attempt: Option<&mut WriteAttempt<'_>>,
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
@@ -1771,9 +1802,14 @@ impl Session {
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
-                crate::WriteSource { node: &body, ..write }, params, expected);
+                crate::WriteSource { node: &body, ..write }, params, expected, None);
         }
-        let mut plan = self.bind_mutation(access, writer, write, types, &[])?;
+        let mut plan = if let Some(attempt) = attempt.filter(|a| a.enabled()) {
+            let plan = WritePlan::compile_action(access, write, types, None, &[], Some(attempt));
+            self.check_mutation(access, writer, write, plan)?
+        } else {
+            self.bind_mutation(access, writer, write, types, &[])?
+        };
         WritePlan::check_targets(expected, [plan.target_version()])?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         self.run_mutation(access, writer, control, pending, after, &mut plan,
@@ -1849,6 +1885,12 @@ impl Session {
         ranges: &[String],
     ) -> error::Result<WritePlan> {
         let plan = WritePlan::compile_scoped(access, write, types, ranges);
+        self.check_mutation(access, writer, write, plan)
+    }
+
+    fn check_mutation(
+        &self, access: &Access<'_>, writer: &Writer<'_>, write: crate::WriteSource<'_>, plan: error::Result<WritePlan>,
+    ) -> error::Result<WritePlan> {
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if writer.can_rebind && access.needs_rebind(&plan)? {
             return Err(TxFailure::StaleWrite.into());

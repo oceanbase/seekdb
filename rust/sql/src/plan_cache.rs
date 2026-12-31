@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session-local read planning. Start at `PlanCache::prepared` for EXECUTE
+//! Session-local statement planning. Start at `PlanCache::prepared` for EXECUTE
 //! and Bind, or `PlanCache::literal` for integer point reads.
 //!
 //! `scope` owns the store. `shape` classifies SQL before binding, `snapshot`
@@ -28,6 +28,9 @@ mod prepared;
 mod scope;
 mod shape;
 mod snapshot;
+mod mutation;
+
+pub(crate) use mutation::WriteAttempt;
 
 pub(crate) use literal::Literal;
 pub(crate) use planner::plan;
@@ -38,7 +41,7 @@ pub(crate) use scope::PlanCache;
 use crate::{rows::Access, select::{self, ReadPlan}, PreparedMetadata, QuerySource};
 use shape::{candidate, Candidate};
 use std::sync::Arc;
-use scope::ReadPlans;
+use scope::{CachedStatement, StatementPlans};
 use values::ScalarValue;
 
 pub(crate) fn mode(settings: &variables::SessionSettings) -> Mode {
@@ -91,10 +94,11 @@ impl ReadExecution {
 }
 
 // Protocol statements outside the prepared read path count their use at
-// dispatch. Prepared reads count only the chosen plan after any retries.
+// dispatch. Prepared reads and writes count only the chosen plan after any retries.
 pub(crate) fn record_dispatch(
     statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
 ) {
+    if matches!(statement, crate::Statement::Write(_)) { return; }
     if matches!(statement, crate::Statement::Select { query, explain: None } if !query.node.requires_cte_materialization() && candidate(*query, metadata) != Candidate::Bypass) {
         return;
     }

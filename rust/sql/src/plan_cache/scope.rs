@@ -17,9 +17,28 @@
 
 use super::{dependency::ReadDependency, snapshot::CachedRead};
 use crate::{rows::Access, select::ReadPlan, CompileSettings, PreparedMetadata};
-use ::plan_cache::{Key, PlanStore};
+use ::plan_cache::{Key, PlanStore, PlanTemplate, PreparedQuery, TemplateCost};
+use std::sync::Arc;
 
-pub(super) type ReadPlans = PlanStore<ReadDependency, CachedRead, ReadPlan>;
+pub(super) type StatementPlans = PlanStore<CachedStatement>;
+
+pub(super) enum CachedStatement {
+    Read { dependency: ReadDependency, prepared: PreparedQuery<CachedRead, ReadPlan> },
+    Write(Box<crate::write::WriteTemplate>),
+}
+
+impl CachedStatement {
+    pub(super) fn store_read(
+        plans: &mut StatementPlans, key: Key, dependency: ReadDependency, analyzed: Option<Arc<CachedRead>>,
+        plan: ReadPlan, cost: TemplateCost,
+    ) -> Arc<ReadPlan> {
+        let plan = Arc::new(plan);
+        let template = PlanTemplate { executable: plan.clone(), cost };
+        let prepared = PreparedQuery::Planned { analyzed, template };
+        plans.insert(key, Self::Read { dependency, prepared });
+        plan
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlanCache {
@@ -28,7 +47,7 @@ pub(crate) struct PlanCache {
 
 // All entries use the same settings. Keep one lazy copy per session.
 struct Scope {
-    plans: ReadPlans,
+    plans: StatementPlans,
     generation: u64,
     role: u32,
     random_page_cost: f64,
@@ -43,7 +62,10 @@ impl PlanCache {
 
     pub(super) fn keys(&self, settings: CompileSettings) -> Option<impl Iterator<Item = &Key>> {
         let scope = self.scope.as_ref()?;
-        (scope.settings == settings).then(|| scope.plans.keys())
+        (scope.settings == settings).then(|| {
+            scope.plans.entries().filter_map(|(key, statement)|
+                matches!(statement, CachedStatement::Read { .. }).then_some(key))
+        })
     }
 
     pub(crate) fn forget(&mut self, metadata: &PreparedMetadata) {
@@ -52,7 +74,7 @@ impl PlanCache {
         if scope.plans.is_empty() { self.clear(); }
     }
 
-    pub(super) fn open(&mut self, access: &Access<'_>, settings: CompileSettings) -> Option<&mut ReadPlans> {
+    pub(super) fn open(&mut self, access: &Access<'_>, settings: CompileSettings) -> Option<&mut StatementPlans> {
         // Changes to functions and operators need not change the table version.
         // Never publish or import bindings from private or old snapshots.
         let generation = access.snapshot.catalog_generation()?;
@@ -68,7 +90,7 @@ impl PlanCache {
             && scope.random_page_cost == random_page_cost)
         {
             self.scope = Some(Box::new(Scope {
-                generation, role, random_page_cost, path: path.to_vec(), settings, plans: ReadPlans::default(),
+                generation, role, random_page_cost, path: path.to_vec(), settings, plans: StatementPlans::default(),
             }));
         }
         Some(&mut self.scope.as_mut()?.plans)

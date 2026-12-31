@@ -169,6 +169,7 @@ pub enum ScanAccess<I> {
 }
 
 /// A component of a typed equality probe, in declared key order.
+#[derive(Clone)]
 pub enum KeyArgument {
     Value(values::ScalarValue),
     Parameter(usize),

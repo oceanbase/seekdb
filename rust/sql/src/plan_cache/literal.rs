@@ -105,7 +105,7 @@ impl PlanCache {
         let Some((key, dependency)) = literal.admission(access, &plan) else {
             return Ok(ReadExecution::Ordinary(plan, values));
         };
-        let plan = plans.insert_template(key, dependency, None, plan, TemplateCost::Stable);
+        let plan = super::CachedStatement::store_read(plans, key, dependency, None, plan, TemplateCost::Stable);
         Ok(ReadExecution::Cached(plan, values, None))
     }
 }
@@ -123,13 +123,14 @@ impl Literal<'_> {
         Some((key, ReadDependency::direct(&table, false)))
     }
 
-    fn lookup(self, access: &Access<'_>, plans: &mut super::ReadPlans) -> error::Result<Option<ReadExecution>> {
+    fn lookup(self, access: &Access<'_>, plans: &mut super::StatementPlans) -> error::Result<Option<ReadExecution>> {
         let Literal { prefix, suffix, value } = self;
         let oid = query::Expr::signed_integer_type(value).oid().0;
         let plan = plans.lookup(|key| {
             matches!(key, Key::Literal { prefix: p, suffix: s, parameter_oid, max }
                 if *parameter_oid == oid && p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
-        }, |dependency, prepared| -> error::Result<_> {
+        }, |statement| -> error::Result<_> {
+            let super::CachedStatement::Read { dependency, prepared } = statement else { return Ok(None) };
             let Some(plan) = prepared.template() else { return Ok(None) };
             Ok(dependency.rebind(access, false)?.then(|| plan.executable.clone()))
         })?;

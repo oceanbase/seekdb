@@ -122,9 +122,13 @@ impl PlanDecision {
         matches!(self.selection, Selection::Generic(_))
     }
 
+    pub fn allows(&self, cost: TemplateCost) -> bool {
+        self.is_generic() || self.mode.try_generic(&self.usage, cost)
+    }
+
     /// Cached templates and newly planned paths use the same comparison.
     pub fn consider(&mut self, cost: TemplateCost) -> bool {
-        if !self.is_generic() && !self.mode.try_generic(&self.usage, cost) {
+        if !self.allows(cost) {
             return false;
         }
         self.selection = Selection::Generic(Some(cost));

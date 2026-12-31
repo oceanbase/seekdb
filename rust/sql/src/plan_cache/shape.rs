@@ -58,15 +58,16 @@ pub(super) enum Candidate {
     Block,
 }
 
-pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> Candidate {
-    // Bound retained projection metadata even for SELECT * on very wide tables.
-    if source.source.len() > MAX_STATEMENT_BYTES || metadata.columns.len() > MAX_COLUMNS
-        || metadata.parameters.len() > MAX_PARAMETERS
-        || !metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
+// Bound retained metadata even for SELECT * and RETURNING *.
+pub(super) fn bounded(sql: &[u8], metadata: &PreparedMetadata) -> bool {
+    sql.len() <= MAX_STATEMENT_BYTES && metadata.columns.len() <= MAX_COLUMNS
+        && metadata.parameters.len() <= MAX_PARAMETERS
+        && metadata.parameters.iter().all(|ty| ty.as_ref().is_some_and(|t|
             matches!(t.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)))
-    {
-        return Candidate::Bypass;
-    }
+}
+
+pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) -> Candidate {
+    if !bounded(source.source, metadata) { return Candidate::Bypass; }
     let Some(query) = source.node.as_query() else { return Candidate::Bypass };
     if query.has_write_target() || !query.hints().is_empty()
         || source.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {

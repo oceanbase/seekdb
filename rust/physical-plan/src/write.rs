@@ -62,12 +62,14 @@ impl Assignment {
     }
 }
 
+#[derive(Clone)]
 pub struct WriteRows {
     pub point: Option<Vec<super::KeyArgument>>,
     pub selection: PrimaryKeySelection,
     pub condition: ExpressionGroup,
 }
 
+#[derive(Clone)]
 pub enum WriteOperation {
     Insert {
         rows: Vec<Vec<Assignment>>,
