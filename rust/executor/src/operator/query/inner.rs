@@ -858,7 +858,7 @@ impl<'m, S> Prepared<'m, S> {
         &'a self,
         reader: &'a R,
         bounds: ScanBounds,
-        outer: Option<(&[ScalarValue], &[ScalarValue], EvalContext<'_>)>,
+        outer: Option<(&[ScalarValue], &'a [ScalarValue], EvalContext<'a>)>,
     ) -> Result<Rows<'a, R::Cursor<'a>>, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
@@ -900,16 +900,29 @@ impl<'m, S> Prepared<'m, S> {
                 let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
                 // Bound slots start with the enclosing query, then preceding
                 // local FROM entries. Only correlated scans need both.
-                let combined;
                 let left = if let Some(parent) = eval.outer {
-                    combined = [parent, left].concat();
-                    &combined[..]
+                    std::borrow::Cow::Owned([parent, left].concat())
                 } else {
-                    left
+                    std::borrow::Cow::Borrowed(left)
                 };
                 let mut reserved = memory.reserve();
+                // A correlated scan belongs to this probe. Keep its input
+                // slots alive across pulls, without caching the expanded rows.
+                if let ([member], false, [None]) = (functions.as_ref(), *ordinality, saved.as_slice()) {
+                    let context = EvalContext { outer: Some(&left), ..eval };
+                    if let Some(mut table) = member.expression.stream_json_table(parameters, context)? {
+                        let slots = left.into_owned();
+                        reserved.grow(size_of_val(slots.as_slice()))
+                            .map_err(|_| physical_expr::Error::SpillMemory)?;
+                        let rows = std::iter::from_fn(move || {
+                            let context = EvalContext { outer: Some(&slots), ..eval };
+                            table.next_row(parameters, context).transpose()
+                        });
+                        return Ok(Rows::Generated(layout, Box::new(rows), None, reserved));
+                    }
+                }
                 let eval = EvalContext {
-                    outer: Some(left),
+                    outer: Some(&left),
                     ..eval
                 };
                 let rows = super::open_function_rows(functions, *ordinality, |i, function| {
@@ -957,11 +970,13 @@ impl<'m, S> Prepared<'m, S> {
     }
 }
 
+type GeneratedRows<'a> = Box<dyn Iterator<Item = Result<Row, physical_expr::Error>> + 'a>;
+
 pub(super) enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
+    Generated(&'a RowLayout, GeneratedRows<'a>, Option<Row>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 

@@ -20,3 +20,15 @@ SELECT * FROM JSON_TABLE('[1,"invalid"]', '$[*]' COLUMNS (n int PATH '$' ERROR O
 SELECT * FROM JSON_TABLE('[1]','$[*]' AS p COLUMNS (i int, NESTED '$' AS p COLUMNS (v int))) t;
 --error 42601
 SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS (i FOR ORDINALITY, j FOR ORDINALITY)) t;
+CREATE TABLE jt_inputs (id int, doc jsonb);
+INSERT INTO jt_inputs VALUES (1,'[1,2,3]'),(2,'[]'),(3,'[4,5]'),(4,NULL);
+SELECT id, ord, n FROM jt_inputs LEFT JOIN LATERAL
+ JSON_TABLE(doc, '$[*]?(@ > $min)' PASSING id AS min
+ COLUMNS (ord FOR ORDINALITY, n int PATH '$')) jt ON true ORDER BY id, ord;
+SELECT id, n FROM jt_inputs, LATERAL
+ JSON_TABLE(doc, '$[*]' COLUMNS (n int PATH '$')) jt WHERE id = 1 LIMIT 1;
+INSERT INTO jt_inputs VALUES (5,'[1,"bad"]');
+--error 22P02
+SELECT n FROM jt_inputs, LATERAL
+ JSON_TABLE(doc, '$[*]' COLUMNS (n int PATH '$' ERROR ON ERROR)) jt WHERE id = 5 LIMIT 1;
+DROP TABLE jt_inputs;
