@@ -279,8 +279,15 @@ impl IndexTarget {
                 let document = field.json_storage(sql_types::Oid::JSONB).map_err(|_| Error::InvalidRow)?;
                 return class.entries(&document).map_err(|_| Error::InvalidRow)?
                     .into_iter().map(|entry| {
+                        use json::postgres::gin::Key;
                         let mut key = Vec::with_capacity(16 + primary.len());
-                        append(&mut key, &ScalarValue::from_json_index_key(entry))?;
+                        // All GIN terms are non-null. Encode the borrowed token
+                        // directly, avoiding a temporary shared scalar per posting.
+                        key.push(0);
+                        match entry {
+                            Key::Token(bytes) => append_bytes(&mut key, &bytes),
+                            Key::Hash(hash) => key.extend_from_slice(&super::key(i64::from(hash))),
+                        }
                         key.extend_from_slice(primary);
                         Ok(codec.posting(key, primary))
                     }).collect();

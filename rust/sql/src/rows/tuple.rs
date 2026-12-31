@@ -1278,11 +1278,12 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
 
 impl PathProbe<'_> {
     fn postings(&self, class: json::postgres::gin::Class) -> Option<physical_plan::PostingQuery> {
-        use json::postgres::gin::Query;
+        use json::postgres::gin::{Key, Query};
         use physical_plan::PostingQuery;
         fn lower(query: Query) -> PostingQuery {
             match query {
-                Query::Term(key) => PostingQuery::Term(ScalarValue::from_json_index_key(key)),
+                Query::Term(Key::Token(bytes)) => PostingQuery::Term(ScalarValue::binary(bytes.into())),
+                Query::Term(Key::Hash(hash)) => PostingQuery::Term(ScalarValue::integer(hash)),
                 Query::All(items) => PostingQuery::All(items.into_iter().map(lower).collect()),
                 Query::Any(items) => PostingQuery::Any(items.into_iter().map(lower).collect()),
             }
@@ -1307,7 +1308,12 @@ fn jsonb_probe(
     encoding: row_store::IndexEncoding,
     predicates: &[Predicate],
 ) -> error::Result<Option<(usize, physical_plan::PostingQuery)>> {
-    let Some(class) = encoding.jsonb_class() else { return Ok(None) };
+    use json::postgres::gin::Class;
+    let class = match encoding {
+        row_store::IndexEncoding::JsonbOps => Class::Ops,
+        row_store::IndexEncoding::JsonbPath => Class::Path,
+        _ => return Ok(None),
+    };
     for (slot, predicate) in predicates.iter().enumerate() {
         let Some(probe) = path_probe(predicate) else { continue };
         let matches = match probe.field {

@@ -64,14 +64,6 @@ impl Packed {
 }
 
 impl ScalarValue {
-    pub fn from_json_index_key(key: json::postgres::gin::Key) -> Self {
-        use json::postgres::gin::Key;
-        match key {
-            Key::Token(bytes) => Self::binary(bytes.into()),
-            Key::Hash(value) => Self::integer(value),
-        }
-    }
-
     pub fn from_json_storage(oid: Oid, data: Vec<u8>) -> Result<Self, Error> {
         match oid {
             Oid::JSONB => {
