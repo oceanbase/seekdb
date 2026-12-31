@@ -14,3 +14,11 @@ SELECT repeat('[', 10000)::json;
 SELECT repeat('{"a":',10000)::jsonb;
 RESET max_stack_depth;
 SHOW max_stack_depth;
+CREATE TABLE deep_json (j json, b jsonb);
+INSERT INTO deep_json
+SELECT (repeat('[',512)||'1'||repeat(']',512))::json,
+       (repeat('{"a":',512)||'1'||repeat('}',512))::jsonb;
+SELECT length(j::text) AS raw_len, length(b::text) AS jsonb_len,
+       length((b->'a')::text) AS child_len FROM deep_json;
+DROP TABLE deep_json;
+SELECT length((repeat('[',101)||'1'||repeat(']',101))::jsonb::text) AS array_len;

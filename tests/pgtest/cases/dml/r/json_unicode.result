@@ -10,3 +10,7 @@ message	detail	hint	sql_error_code
 invalid input syntax for type json	"\u" must be followed by four hexadecimal digits.	NULL	22P02
 raw	decoded
 [1,  2]	一
+decoded_keys
+{"a": 2, "😀": 3}
+nested
+{"x": {"k": true}, "y": []}
