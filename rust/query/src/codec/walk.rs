@@ -836,7 +836,28 @@ impl<C: Catalog> Context<'_, C> {
                 return Ok(&mut operands[..supplied]);
             }
             Function::Procedure(proc) => {
-                let routine = self.catalog.resolve_procedure(proc).map_err(Error::Catalog)?;
+                let routine = if let Some(signature) = self.extension_body.take() {
+                    let [Slot::Arguments(args)] = self.scope(0)?.slots.as_slice() else {
+                        return Err(Error::InvalidDefinition);
+                    };
+                    let routine = signature.routine().ok_or(Error::InvalidDefinition)?;
+                    if !routine.executable || proc != ProcedureRef::from(routine)
+                        || args.iter().map(SqlType::oid).ne(routine.args.iter().copied())
+                        || operands.len() != args.len()
+                        || operands.iter().enumerate().any(|(index, expr)| {
+                            let identity = match self.direction {
+                                Direction::Store => ColumnIdentity::Catalog(CatalogColumnId(index as u64 + 1)),
+                                Direction::Load => ColumnIdentity::Output(OutputOrdinal(index)),
+                            };
+                            !matches!(expr, Expr::Column(ColumnRef::Column(var)) if var.identity == identity)
+                        })
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    routine
+                } else {
+                    self.catalog.resolve_procedure(proc).map_err(Error::Catalog)?
+                };
                 if let Some(oid) = proc.operator.filter(|id| *id >= TypeOid::FIRST_USER) {
                     self.references.operators.insert(oid);
                 }

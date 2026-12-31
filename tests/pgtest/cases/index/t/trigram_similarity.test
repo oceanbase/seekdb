@@ -1,0 +1,305 @@
+--disable_query_log
+SET search_path TO public;
+CREATE SCHEMA trig;
+
+SELECT count(*) AS visible FROM pg_proc
+WHERE proname='similarity' OR oid=16382;
+SELECT 16382::regproc AS raw_oid;
+
+--error 42883
+SELECT similarity('ocean','ocean');
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+--error 42883
+SELECT pg_catalog.similarity('ocean','ocean');
+
+BEGIN;
+CREATE EXTENSION pg_trgm;
+SELECT similarity('ocean','ocean') AS default_score;
+ROLLBACK;
+
+SELECT count(*) AS installed FROM pg_extension
+WHERE extname='pg_trgm';
+
+CREATE FUNCTION trig.similarity(text,text)
+RETURNS real LANGUAGE SQL AS 'SELECT 0.25::real';
+
+--error 42723
+CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+
+SELECT count(*) AS installed FROM pg_extension
+WHERE extname='pg_trgm';
+SELECT count(*) AS classes FROM pg_opclass
+WHERE opcname='gin_trgm_ops';
+SELECT count(*) AS families FROM pg_opfamily
+WHERE opfname='gin_trgm_ops';
+SELECT trig.similarity('a','b') AS original;
+
+DROP FUNCTION trig.similarity(text,text);
+CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+
+--error 42710
+CREATE EXTENSION pg_trgm;
+
+--error 42883
+SELECT similarity('ocean','ocean');
+--error 42883
+SELECT pg_catalog.similarity('ocean','ocean');
+
+SELECT trig.similarity('ocean','ocean') AS qualified,
+       pg_typeof(trig.similarity('ocean','ocean')) AS kind;
+
+SELECT count(*) AS private_rows FROM pg_proc WHERE oid=16382;
+SELECT 16382::regproc AS raw_oid;
+
+SELECT n.nspname,p.proname,p.proargtypes,p.prorettype,
+       p.proisstrict,p.provolatile,p.proparallel,d.deptype
+FROM pg_extension e
+JOIN pg_namespace n ON n.oid=e.extnamespace
+JOIN pg_depend d ON d.refclassid='pg_extension'::regclass
+                AND d.refobjid=e.oid
+JOIN pg_proc p ON d.classid='pg_proc'::regclass
+              AND d.objid=p.oid
+WHERE e.extname='pg_trgm' AND p.proname='similarity';
+
+SELECT pg_get_functiondef('trig.similarity(text,text)'::regprocedure);
+
+--error 2BP01
+DROP FUNCTION trig.similarity(text,text);
+--error 2BP01
+CREATE OR REPLACE FUNCTION trig.similarity(text,text)
+RETURNS real LANGUAGE SQL AS 'SELECT 0.5::real';
+
+SET search_path TO trig,public;
+SET extra_float_digits=1;
+
+SELECT similarity('ocean', 'ocean');
+SELECT similarity('Ocean Base', 'ocean-base');
+SELECT similarity('café', 'caffè');
+SELECT similarity('', ''), similarity(NULL::text, 'ocean');
+
+SELECT similarity(NULL::text,'ocean') AS left_null,
+       similarity('ocean',NULL::text) AS right_null,
+       similarity(NULL::text,NULL::text) AS both_null;
+
+SELECT similarity(NULL,'ocean') AS left_null,
+       similarity('ocean',NULL) AS right_null,
+       similarity(NULL,NULL) AS both_null;
+
+SELECT similarity('Ocean'::varchar(10),'ocean'::text) AS varchar_score,
+       similarity('abc'::char(6),'abc'::text) AS char_score;
+
+SELECT similarity('9','a') AS digit_letter,
+       similarity('z0','Z0') AS edge_symbols;
+
+SELECT similarity(repeat('a',100000),'aaa') AS repeated_letters,
+       similarity(repeat('-',100000),'abc') AS no_words,
+       similarity(repeat('ocean ',10000),'ocean') AS repeated_words;
+
+CREATE TABLE public.trgm_pairs(
+    id int PRIMARY KEY,
+    a text,
+    b text
+);
+
+INSERT INTO public.trgm_pairs VALUES
+(1,'ocean','ocean'),
+(2,'Ocean Base','ocean-base'),
+(3,'café','caffè'),
+(4,'',''),
+(5,'','ocean'),
+(6,'   ','   '),
+(7,'---','####---'),
+(8,'---','---'),
+(9,'ocean','xyz'),
+(10,'aaaa','aaa'),
+(11,'a a','a'),
+(12,'a b c','c b a'),
+(13,'  a   b--c! ','a b c'),
+(14,'a b C0*%^','a b c0'),
+(15,'Ocean Base','ocean_base'),
+(16,'a','ab'),
+(17,'ab','abc'),
+(18,'ab','a b'),
+(19,'word','two words'),
+(20,'wow','WOWa '),
+(21,'wow',' WOW '),
+(22,'qwertyu0988','qwertyu0980'),
+(23,'Szczecin','Warsaw'),
+(24,'CAFÉ','café'),
+(25,'café','cafe'),
+(26,'café','caf'),
+(27,'海星数据库','海星数据'),
+(28,'海星','海洋'),
+(29,'😀','😀'),
+(30,'ocean😀base','ocean base'),
+(31,'ΟΣ','ος'),
+(32,'café','café'),
+(33,'a01','a02'),
+(34,'ocean','oceans'),
+(35,'cafe','caff'),
+(36,'ocean','ocea'),
+(37,'海星','海星'),
+(38,'abc','xbc'),
+(39,'aaaa','aa'),
+(40,'a a','a b');
+
+SELECT id,similarity(a,b) AS forward_score,
+       similarity(b,a) AS reverse_score
+FROM public.trgm_pairs ORDER BY id;
+
+SELECT count(*) AS bad_scores
+FROM public.trgm_pairs
+WHERE similarity(a,b) IS NULL
+   OR similarity(a,b)<0
+   OR similarity(a,b)>1
+   OR similarity(a,b)<>similarity(b,a);
+
+SELECT id,similarity(a,b) AS score
+FROM public.trgm_pairs
+WHERE similarity(a,b)>0 AND similarity(a,b)<1
+ORDER BY score DESC,id;
+
+SET extra_float_digits=0;
+SELECT similarity('cafe','caff') AS three_sevenths,
+       similarity('ocean','ocea') AS four_sevenths,
+       similarity('qwertyu0988','qwertyu0980') AS five_sevenths,
+       similarity('word','two words') AS four_elevenths;
+RESET extra_float_digits;
+
+PREPARE trgm_score(text,text) AS
+SELECT similarity($1,$2) AS prepared_score;
+EXECUTE trgm_score('ocean','oceans');
+EXECUTE trgm_score(NULL,'ocean');
+DEALLOCATE PREPARE trgm_score;
+
+SELECT * FROM similarity('ocean','oceans') AS s;
+
+RESET search_path;
+
+CREATE ROLE trgm_reader LOGIN;
+GRANT USAGE ON SCHEMA trig TO trgm_reader;
+SET ROLE trgm_reader;
+SELECT trig.similarity('ocean','ocean') AS permitted;
+RESET ROLE;
+
+REVOKE EXECUTE ON FUNCTION trig.similarity(text,text) FROM PUBLIC;
+SET ROLE trgm_reader;
+--error 42501
+SELECT trig.similarity('ocean','ocean');
+RESET ROLE;
+
+GRANT EXECUTE ON FUNCTION trig.similarity(text,text) TO PUBLIC;
+SET ROLE trgm_reader;
+SELECT trig.similarity('ocean','oceans') AS restored;
+RESET ROLE;
+REVOKE USAGE ON SCHEMA trig FROM trgm_reader;
+DROP ROLE trgm_reader;
+
+ALTER FUNCTION trig.similarity(text,text) CALLED ON NULL INPUT;
+SELECT trig.similarity(NULL::text,'ocean') AS called_on_null;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT trig.similarity(a,b) FROM public.trgm_pairs;
+ALTER FUNCTION trig.similarity(text,text) STRICT;
+ALTER FUNCTION trig.similarity(text,text) COST 2;
+SELECT trig.similarity('ocean','oceans') AS altered;
+
+CREATE VIEW public.trgm_scores AS
+SELECT id,trig.similarity(a,b) AS score
+FROM public.trgm_pairs;
+
+SELECT id,score FROM public.trgm_scores
+WHERE id IN (1,3,4,19,22,27)
+ORDER BY id;
+
+CREATE SCHEMA trgm_moved;
+ALTER FUNCTION trig.similarity(text,text) RENAME TO trgm_score;
+ALTER FUNCTION trig.trgm_score(text,text) SET SCHEMA trgm_moved;
+
+--kill
+--start
+
+SELECT trgm_moved.trgm_score('ocean','oceans') AS moved;
+ALTER FUNCTION trgm_moved.trgm_score(text,text) SET SCHEMA trig;
+ALTER FUNCTION trig.trgm_score(text,text) RENAME TO similarity;
+DROP SCHEMA trgm_moved;
+
+CREATE TABLE public.trgm_shops(
+    id int PRIMARY KEY,
+    name text,
+    score real GENERATED ALWAYS AS (trig.similarity(name,'ocean base')) STORED
+);
+CREATE INDEX trgm_shops_score ON public.trgm_shops ((trig.similarity(name,'oceanbase')));
+INSERT INTO public.trgm_shops(id,name) VALUES
+(1,'Ocean Base'),(2,'ocaen base'),(3,'seekdb'),(4,NULL),(5,'oceanbase');
+
+SELECT id,score FROM public.trgm_shops ORDER BY id;
+SELECT id FROM public.trgm_shops
+WHERE trig.similarity(name,'oceanbase')=1 ORDER BY id;
+
+SELECT id,trig.similarity(name,'ocaen') AS s FROM public.trgm_shops
+ORDER BY trig.similarity(name,'ocaen') DESC NULLS LAST,id LIMIT 3;
+SELECT trig.similarity(a,b) AS score,count(*) AS pairs
+FROM public.trgm_pairs GROUP BY trig.similarity(a,b)
+ORDER BY score DESC LIMIT 3;
+SELECT DISTINCT trig.similarity(a,b) AS score FROM public.trgm_pairs
+ORDER BY trig.similarity(a,b) LIMIT 3;
+SELECT trig.similarity('Ocean海洋Base' COLLATE pg_unicode_fast,'ocean base') AS collated;
+
+ALTER FUNCTION trig.similarity(text,text) VOLATILE;
+--error 42P17
+CREATE INDEX trgm_shops_volatile ON public.trgm_shops ((trig.similarity(name,'x')));
+--error 42P17
+ALTER TABLE public.trgm_shops ADD COLUMN v real
+GENERATED ALWAYS AS (trig.similarity(name,'x')) STORED;
+ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
+
+--kill
+--start
+
+SELECT trig.similarity('ocean','oceans') AS recovered;
+SELECT id,score FROM public.trgm_scores
+WHERE id IN (1,3,4,19,22,27)
+ORDER BY id;
+INSERT INTO public.trgm_shops(id,name) VALUES (6,'Ocean-Base');
+SELECT id,score FROM public.trgm_shops ORDER BY id;
+SELECT id FROM public.trgm_shops
+WHERE trig.similarity(name,'oceanbase')=1 ORDER BY id;
+
+--error 2BP01
+DROP EXTENSION pg_trgm;
+
+SELECT trig.similarity('a','ab') AS retained;
+
+DROP EXTENSION pg_trgm CASCADE;
+
+--error 42P01
+SELECT * FROM public.trgm_scores;
+SELECT * FROM public.trgm_shops ORDER BY id;
+SELECT count(*) AS indexes FROM pg_indexes WHERE indexname='trgm_shops_score';
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+--error 42883
+SELECT similarity('ocean','ocean');
+
+SELECT count(*) AS remaining FROM pg_proc
+WHERE proname='similarity' OR oid=16382;
+SELECT 16382::regproc AS raw_oid;
+SELECT count(*) AS remaining FROM pg_extension
+WHERE extname='pg_trgm';
+SELECT count(*) AS classes FROM pg_opclass
+WHERE opcname='gin_trgm_ops';
+SELECT count(*) AS families FROM pg_opfamily
+WHERE opfname='gin_trgm_ops';
+
+--shutdown
+--start
+
+SELECT count(*) AS remaining FROM pg_extension
+WHERE extname='pg_trgm';
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+
+DROP TABLE public.trgm_shops;
+DROP TABLE public.trgm_pairs;
+DROP SCHEMA trig;
