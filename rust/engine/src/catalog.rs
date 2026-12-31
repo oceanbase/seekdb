@@ -453,7 +453,7 @@ impl NewIndex for StagedTablet<'_> {
         };
         visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
             for entry in project(primary, row)? {
-                if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
+                if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique, online.is_none()) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
                         return duplicate(self.id(), primary, row, error);
