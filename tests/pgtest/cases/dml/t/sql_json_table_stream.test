@@ -44,3 +44,10 @@ SELECT * FROM JSON_TABLE('[{"id":1,"a":{"v":2.00}},{"id":"-3","a":{"v":null}},{"
 SELECT * FROM JSON_TABLE('[{"a":[{"x":1},{"x":2}],"b":[{"y":"a"}]},{"a":[]},{"b":[{"y":"b"}]},{"a":{"x":3}}]'::jsonb, '$[*]'
  COLUMNS (i FOR ORDINALITY, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY, x int),
  NESTED '$.b[*]' COLUMNS (y text))) jt;
+--error 22023
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '[]', true) AS p(v);
+--error 22023
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '42', false) AS p(v);
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$.items[*]', '{"items":[9]}', true) AS p(v);
+SELECT * FROM jsonb_path_query('{"items":[1,2]}', '$v[*]', '{"v":[3,4]}', true) AS p(v);
+SELECT JSON_VALUE('{"v":1}', '$.v' PASSING 2 AS v RETURNING int) AS doc, JSON_VALUE('{"v":1}', '$v' PASSING 2 AS v RETURNING int) AS var;
