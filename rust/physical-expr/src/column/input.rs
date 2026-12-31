@@ -28,6 +28,7 @@ pub(super) enum Source<'a> {
     Position(&'a DataChunk, usize),
     Values(&'a [ScalarValue]),
     Borrowed(&'a BorrowedInput<'a>),
+    Columns(&'a dyn Fn(InputSlot) -> Result<Vector, Error>),
 }
 
 impl ExpressionWorkspace {
@@ -138,6 +139,16 @@ impl<'a> ColumnEvaluation<'a> {
         )
     }
 
+    /// A joined position may combine constants with single-row Arrow
+    /// slices. Resolve only the slots read by the current expression.
+    pub fn borrowed_columns(
+        input: &'a dyn Fn(InputSlot) -> Result<Vector, Error>,
+        parameters: &'a [ScalarValue],
+        context: EvalContext<'a>,
+    ) -> Self {
+        Self::new(Source::Columns(input), parameters, context, context.column_cache().clone())
+    }
+
     pub(super) fn length(&self) -> usize {
         match self.input {
             Source::Chunk(chunk) => chunk.physical_len(),
@@ -221,6 +232,7 @@ impl<'a> ColumnEvaluation<'a> {
                 .map(Vector::Constant)
                 .ok_or(Error::MissingInput),
             Source::Borrowed(read) => read(slot, declaration).map(Vector::Constant),
+            Source::Columns(read) => read(slot),
         }
     }
 

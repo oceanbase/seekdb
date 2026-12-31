@@ -98,18 +98,31 @@ impl SourceInput {
 
 /// The binder lays out the two input ranges followed by any scalar probes.
 /// Keep them separate until an accepted action actually needs a field.
-fn joined_inputs<'a, const N: usize>(
-    ranges: [&'a [ScalarValue]; N],
-) -> impl Fn(physical_expr::InputSlot, &sql_types::SqlType) -> std::result::Result<ScalarValue, physical_expr::Error> + 'a {
-    move |slot, _| {
-        let mut index = slot.0;
-        for range in ranges {
-            if let Some(value) = range.get(index) {
-                return Ok(value.clone());
-            }
-            index -= range.len();
+fn joined_inputs<'a>(
+    target: &'a [ScalarValue],
+    source: Option<&'a Keyed>,
+    source_width: usize,
+    probes: &'a [ScalarValue],
+) -> impl Fn(physical_expr::InputSlot) -> std::result::Result<column_batch::Vector, physical_expr::Error> + 'a {
+    use column_batch::Vector;
+    use physical_expr::Error::MissingInput;
+    move |slot| {
+        if let Some(value) = target.get(slot.0) {
+            return Ok(Vector::Constant(value.clone()));
         }
-        Err(physical_expr::Error::MissingInput)
+        let index = slot.0 - target.len();
+        if index >= source_width {
+            return probes.get(index - source_width).cloned().map(Vector::Constant).ok_or(MissingInput);
+        }
+        match source.map(|input| &input.row) {
+            None => Ok(Vector::Constant(ScalarValue::NULL)),
+            Some(InputRow::Stored(values)) => values.get(index).cloned().map(Vector::Constant).ok_or(MissingInput),
+            Some(InputRow::Position(chunk, position)) => {
+                // A validity check only needs the bitmap, even when a wide
+                // source field is tested against many target candidates.
+                Ok(chunk.columns().get(index).ok_or(MissingInput)?.slice(*position, 1))
+            }
+        }
     }
 }
 
@@ -747,8 +760,12 @@ impl PairJoin {
         control: ExecContext<'_>,
         params: &[ScalarValue],
         eval: physical_expr::EvalContext<'_>,
-    ) -> Result<Vec<Candidate>> {
-        let mut retained = 0;
+    ) -> Result<(Vec<Candidate>, executor::Reservation)> {
+        // The read plan charges shared Arrow owners directly. Reserve
+        // directories and owned fields against the same execution budget.
+        let budget = access.memory.for_execution(control);
+        let mut retained = budget.reserve();
+        let mut output = budget.reserve();
         let mut times = self.stats.as_mut().and_then(|s| s.times.take());
         let mut join = times.as_ref().map(|_| Interval::start());
         let mut scan = |index: usize| -> Result<Vec<Keyed>> {
@@ -756,11 +773,11 @@ impl PairJoin {
                 match &self.source {
                     SourceInput::Scan(side) => side,
                     SourceInput::Query { plan, key } => {
-                        let start = retained;
+                        let start = retained.remaining_bytes();
                         let context = self.stats.as_ref().map_or(control, |s| control.with_metrics(&s.read));
                         let rows = plan.scan(*key, access, context, params, eval, &mut retained)?;
                         if let Some(stats) = &mut self.stats {
-                            stats.inputs[index] = Some((rows.len(), retained - start));
+                            stats.inputs[index] = Some((rows.len(), start.saturating_sub(retained.remaining_bytes())));
                         }
                         return Ok(rows);
                     }
@@ -768,7 +785,7 @@ impl PairJoin {
             } else {
                 &self.target
             };
-            let start = retained;
+            let start = retained.remaining_bytes();
             let mut input = Vec::new();
             let leaves = side.table.leaves();
             let mut projection = times.as_ref().filter(|_| !side.projection.is_empty()).map(|_| Interval::start());
@@ -820,11 +837,11 @@ impl PairJoin {
                             .map(|expr| evaluation.value(expr))
                             .collect::<std::result::Result<Vec<_>, _>>()?
                     };
-                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
-                    control.account_bytes(&mut retained, std::mem::size_of::<Keyed>())?;
+                    retained.retain_row(&row)?;
+                    retained.reserve_slot(&mut input)?;
                     input.push(Keyed {
                         key,
-                        row,
+                        row: InputRow::Stored(row),
                         leaf: leaf.oid(),
                     });
                     Ok(())
@@ -858,7 +875,7 @@ impl PairJoin {
                 times.projection[index] = projection.map(Interval::finish);
             }
             if let Some(stats) = &mut self.stats {
-                stats.inputs[index] = Some((input.len(), retained - start));
+                stats.inputs[index] = Some((input.len(), start.saturating_sub(retained.remaining_bytes())));
             }
             Ok(input)
         };
@@ -870,12 +887,9 @@ impl PairJoin {
         };
         let mut out = Vec::new();
         let null_target = vec![ScalarValue::NULL; self.target.table.codec().columns().len()];
-        let null_source = vec![ScalarValue::NULL; self.source.width()];
+        let source_width = self.source.width();
         if self.hash {
-            control.account_bytes(
-                &mut retained,
-                executor::IntChains::bytes(right.len()) + right.len() * size_of::<bool>(),
-            )?;
+            retained.grow(executor::IntChains::bytes(right.len()) + right.len() * size_of::<bool>())?;
         }
         let mut joined = self.stats.as_ref().map(|_| 0);
         let mut observations = self.stats.as_ref().map(|_| {
@@ -908,10 +922,13 @@ impl PairJoin {
                 (_, None) => Category::TargetOnly,
                 _ => Category::Matched,
             };
-            let t = target.map_or(&null_target, |r| &r.row);
-            let s = source.map_or(&null_source, |r| &r.row);
-            let pair = joined_inputs([t, s]);
-            let guard = physical_expr::ColumnEvaluation::borrowed(&pair, params, eval);
+            let t = match target.map(|item| &item.row) {
+                Some(InputRow::Stored(values)) => values,
+                Some(InputRow::Position(..)) => return Err(sql_error::invalid_row()),
+                None => &null_target,
+            };
+            let pair = joined_inputs(t, source, source_width, &[]);
+            let guard = physical_expr::ColumnEvaluation::borrowed_columns(&pair, params, eval);
             for (action, branch) in self.branches.iter().enumerate() {
                 if branch.category != category
                     || !guard.matches(&branch.guards, |_| {})?
@@ -923,8 +940,8 @@ impl PairJoin {
                     let stats = observations.as_mut().map(|counts| &mut counts[action][index]);
                     probes.push(probe.evaluate(access, t, params, eval, control, cache, stats)?);
                 }
-                let input = joined_inputs([t, s, &probes]);
-                let evaluation = physical_expr::ColumnEvaluation::borrowed(&input, params, eval);
+                let input = joined_inputs(t, source, source_width, &probes);
+                let evaluation = physical_expr::ColumnEvaluation::borrowed_columns(&input, params, eval);
                 let mut fields = Vec::new();
                 if branch.locator && !self.discard {
                     fields.push(t[0].clone());
@@ -942,8 +959,8 @@ impl PairJoin {
                     let oid = target.ok_or_else(sql_error::invalid_row)?.leaf;
                     fields.push(ScalarValue::bigint(oid.0.into()));
                 }
-                control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
-                control.account_bytes(&mut retained, std::mem::size_of::<Candidate>())?;
+                output.retain_row(&fields)?;
+                output.reserve_slot(&mut out)?;
                 out.push(Candidate { action, fields });
                 break;
             }
@@ -963,7 +980,7 @@ impl PairJoin {
             stats.joined = n;
             stats.probes = probes;
         }
-        Ok(out)
+        Ok((out, output))
     }
 
     fn hash_join(
@@ -1056,9 +1073,14 @@ impl PairJoin {
     }
 }
 
+enum InputRow {
+    Stored(Vec<ScalarValue>),
+    Position(Arc<column_batch::DataChunk>, usize),
+}
+
 struct Keyed {
     leaf: catalog::Oid,
     key: Option<i32>,
-    row: Vec<ScalarValue>,
+    row: InputRow,
 }
 type Emit<'a> = dyn FnMut(Option<&Keyed>, Option<&Keyed>) -> Result<()> + 'a;

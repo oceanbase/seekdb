@@ -230,8 +230,8 @@ impl Probe {
         while self.limit != Some(0) && !(self.limit == Some(1) && result.is_some()) {
             let Some(row) = cursor.next() else { break };
             control.check()?;
-            let input = super::joined_inputs([row.as_slice(), target]);
-            let evaluation = physical_expr::ColumnEvaluation::borrowed(&input, params, eval);
+            let input = super::joined_inputs(row, None, 0, target);
+            let evaluation = physical_expr::ColumnEvaluation::borrowed_columns(&input, params, eval);
             if evaluation.matches(&self.predicates, |_| {})? {
                 if result.is_some() {
                     return Err(physical_expr::Error::SubqueryCardinality.into());

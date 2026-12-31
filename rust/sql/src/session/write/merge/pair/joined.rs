@@ -198,26 +198,36 @@ impl Joined {
         control: ExecContext<'_>,
         params: &[ScalarValue],
         eval: physical_expr::EvalContext<'_>,
-        retained: &mut usize,
+        retained: &mut executor::Reservation,
     ) -> Result<Vec<Keyed>> {
         let mut rows = Vec::new();
         self.read
             .execute(params, access, control, eval, |mut batches| {
                 let mut chunk = column_batch::DataChunk::default();
                 while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
-                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                    // Sorting or hashing only moves keys and positions.
+                    // Each array already holds its own reservation, even if
+                    // several probe results reference the same inner batch.
+                    if chunk.sparse_for_retention() {
+                        chunk = chunk.copy_to(batches.layout(), eval.column_cache())
+                            .map_err(physical_expr::Error::from)?.0;
+                    }
+                    let batch = Arc::new(std::mem::take(&mut chunk));
+                    let previous = rows.last().and_then(|item: &Keyed| match &item.row {
+                        InputRow::Position(previous, _) => Some(previous.as_ref()),
+                        InputRow::Stored(_) => None,
+                    });
+                    retained.grow(size_of::<column_batch::DataChunk>() + 2 * size_of::<usize>()
+                        + batch.retained_metadata_bytes(previous))?;
+                    for position in batch.rows().iter(batch.physical_len()) {
                         control.check()?;
-                        let row = row?;
-                        let key = row
-                            .get(key)
-                            .ok_or_else(sql_error::invalid_row)?
-                            .as_i64()
+                        let key = batch.value(batches.layout(), position, key)
+                            .and_then(|value| value.as_i64())
                             .map_err(physical_expr::Error::from)?
                             .map(|n| n as i32);
-                        control.account_rows(retained, std::slice::from_ref(&row))?;
-                        control.account_bytes(retained, std::mem::size_of::<Keyed>())?;
+                        retained.reserve_slot(&mut rows)?;
                         rows.push(Keyed {
-                            row,
+                            row: InputRow::Position(batch.clone(), position),
                             key,
                             leaf: catalog::Oid::INVALID,
                         });

@@ -18,3 +18,10 @@ k	payload
 4	!b
 NULL	NULL
 NULL	NULL
+k	payload
+1	before
+101	v101
+141	v141
+143	v143
+145	v145
+300	unchanged

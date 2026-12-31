@@ -246,7 +246,11 @@ impl Session {
             writer.prepare_references(self.instance.catalog()?, table)?;
             let checks = Default::default();
             let functions = crate::session::functions::Calls::new(self, access).with_checks(&checks);
-            let candidates = functions.evaluate(|eval| pair.candidates(access, control, input.parameters, eval))?;
+            // Keep the selected action values charged while the actions
+            // and their row triggers run. Join scratch can be released first.
+            let (candidates, _held) = functions.evaluate(|eval| {
+                pair.candidates(access, control, input.parameters, eval)
+            })?;
             pending.append(checks.into_inner());
             for run in candidates.chunk_by(|a, b| a.action == b.action) {
                 let action = &mut actions[run[0].action];
