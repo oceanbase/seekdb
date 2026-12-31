@@ -1031,10 +1031,12 @@ pub(super) fn choose(
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial) {
                 let encoding = relation.index_target(index.oid)?.encoding;
-                if let Some((slot, bound)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
+                if let Some((slot, query)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
+                    // Recheck lossy hits before residual filters, regardless of SQL order.
+                    filter[..=slot].rotate_right(1);
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
-                        bound: vec![bound],
+                        heap: Some(physical_plan::HeapFetch::Inverted { predicate: 0, query: Box::new(query) }),
+                        bound: Vec::new(),
                         comparison: Comparison::Eq,
                         bitmap: true,
                     })));
@@ -1261,6 +1263,8 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
         procedure::JSONB_CONTAINS => (a, b, "@>"),
         procedure::JSONB_CONTAINED => (b, a, "@>"),
         procedure::JSONB_EXISTS => (a, b, "?"),
+        procedure::JSONB_EXISTS_ANY => (a, b, "?|"),
+        procedure::JSONB_EXISTS_ALL => (a, b, "?&"),
         procedure::JSONB_PATH_EXISTS_OPR => (a, b, "@?"),
         procedure::JSONB_PATH_MATCH_OPR => (a, b, "@@"),
         _ => return None,
@@ -1273,30 +1277,27 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
 }
 
 impl PathProbe<'_> {
-    fn bound(&self, encoding: row_store::IndexEncoding) -> Option<ScalarValue> {
-        use row_store::IndexEncoding;
-        let text = || std::str::from_utf8(self.query.as_bytes().ok()??).ok();
-        let derived;
-        let required = match self.operator {
-            "@?" | "@@" => {
-                let path = self.query.json_storage(Oid::JSONPATH).ok()?;
-                derived = json::postgres::jsonpath::required_document(&path, self.operator == "@?")?;
-                &derived
+    fn postings(&self, class: json::postgres::gin::Class) -> Option<physical_plan::PostingQuery> {
+        use json::postgres::gin::Query;
+        use physical_plan::PostingQuery;
+        fn lower(query: Query) -> PostingQuery {
+            match query {
+                Query::Term(key) => PostingQuery::Term(ScalarValue::from_json_index_key(key)),
+                Query::All(items) => PostingQuery::All(items.into_iter().map(lower).collect()),
+                Query::Any(items) => PostingQuery::Any(items.into_iter().map(lower).collect()),
             }
-            "?" if encoding == IndexEncoding::JsonbOps => {
-                return Some(ScalarValue::binary(serde_json::to_vec(text()?).ok()?.into()));
-            }
-            "@>" => text()?,
-            _ => return None,
-        };
-        // A single necessary entry bounds the scan. Recheck the full predicate
-        // against the heap tuple to enforce structure and all other clauses.
-        match encoding {
-            IndexEncoding::JsonbPath => json::postgres::path_keys(required).ok()?.into_iter().next().map(ScalarValue::integer),
-            IndexEncoding::JsonbOps => json::postgres::entries(required).ok()?.into_iter().next()
-                .map(|entry| ScalarValue::binary(entry.into_bytes().into())),
-            _ => None,
         }
+        let text = || charset::decode_utf8(self.query.as_bytes().ok()??).ok();
+        match self.operator {
+            "@?" | "@@" => class.path(&self.query.json_storage(Oid::JSONPATH).ok()?, self.operator == "@?"),
+            "?" => class.existence(std::iter::once(text()?), true),
+            "?|" | "?&" => {
+                let keys = sql_types::postgres::Array::parse(text()?, Oid::TEXT_ARRAY)?;
+                class.existence(keys.elements.iter().filter_map(Option::as_deref), self.operator == "?&")
+            }
+            "@>" => class.containment(&self.query.json_storage(Oid::JSONB).ok()?),
+            _ => None,
+        }.map(lower)
     }
 }
 
@@ -1305,10 +1306,8 @@ fn jsonb_probe(
     index: &catalog::IndexDescriptor,
     encoding: row_store::IndexEncoding,
     predicates: &[Predicate],
-) -> error::Result<Option<(usize, ScalarValue)>> {
-    if !matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
-        return Ok(None);
-    }
+) -> error::Result<Option<(usize, physical_plan::PostingQuery)>> {
+    let Some(class) = encoding.jsonb_class() else { return Ok(None) };
     for (slot, predicate) in predicates.iter().enumerate() {
         let Some(probe) = path_probe(predicate) else { continue };
         let matches = match probe.field {
@@ -1317,8 +1316,8 @@ fn jsonb_probe(
             _ => false,
         };
         if matches {
-            if let Some(bound) = probe.bound(encoding) {
-                return Ok(Some((slot, bound)));
+            if let Some(query) = probe.postings(class) {
+                return Ok(Some((slot, query)));
             }
         }
     }

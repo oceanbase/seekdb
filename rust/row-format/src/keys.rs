@@ -274,21 +274,22 @@ impl IndexTarget {
                 }
                 _ => return Err(Error::InvalidRow),
             };
-            let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
-                return Ok(Default::default());
-            };
-            let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-            if self.encoding == super::IndexEncoding::JsonbOps {
-                return json::postgres::entries(document).map_err(|_| Error::InvalidRow)?
+            if let Some(class) = self.encoding.jsonb_class() {
+                if field.is_null() { return Ok(Default::default()); }
+                let document = field.json_storage(sql_types::Oid::JSONB).map_err(|_| Error::InvalidRow)?;
+                return class.entries(&document).map_err(|_| Error::InvalidRow)?
                     .into_iter().map(|entry| {
-                        let mut key = Vec::with_capacity(entry.len() + primary.len() + 4);
-                        append(&mut key, &ScalarValue::binary(entry.into_bytes().into()))?;
+                        let mut key = Vec::with_capacity(16 + primary.len());
+                        append(&mut key, &ScalarValue::from_json_index_key(entry))?;
                         key.extend_from_slice(primary);
                         Ok(codec.posting(key, primary))
                     }).collect();
             }
+            let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
+                return Ok(Default::default());
+            };
+            let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
             let hashes = match self.encoding {
-                super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
                 super::IndexEncoding::Trigram => super::trigram::keys(document, self.key_collation(0).ok_or(Error::InvalidRow)?),
                 super::IndexEncoding::IntArray => {
                     let mut keys = std::collections::BTreeSet::new();

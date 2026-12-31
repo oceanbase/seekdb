@@ -200,7 +200,10 @@ fn apply_jsonb_concat(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarV
 }
 
 fn apply_jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
-    json::postgres::contains(stored_text(document)?, stored_text(query)?)
+    use json::postgres::jsonb::Node;
+    let left = document.json_storage(Oid::JSONB)?;
+    let right = query.json_storage(Oid::JSONB)?;
+    Node::root(&left).and_then(|a| json::postgres::contains(a, Node::root(&right)?))
         .map(ScalarValue::boolean)
         .map_err(|_| Error::InvalidText)
 }
@@ -937,36 +940,24 @@ fn key_array(call: &FunctionCall<'_>) -> Result<Array, Error> {
 
 fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, Error> {
     let keys = key_array(call)?;
-    if let Some(node) = jsonb_root(call.value(0)?)? {
-        if node.kind() == "object" {
-            for key in keys.elements.iter().flatten() {
-                if node.exists(key).map_err(|_| Error::InvalidText)? != all {
-                    return Ok(ScalarValue::boolean(!all));
-                }
-            }
-            return Ok(ScalarValue::boolean(all));
-        }
-    }
-    let input = stored_text(call.value(0)?)?;
-    let mut names = std::collections::HashSet::<String>::new();
-    match input.as_bytes().first() {
-        Some(b'{') => {
-            let entries = json::postgres::object_entries(input, json::postgres::ObjectOutput::Keys)
-                .map_err(|_| Error::InvalidText)?;
-            names.extend(entries.into_iter().map(|(key,_)| key));
-        }
-        Some(b'[') => {
-            for raw in json::postgres::array_elements(input).map_err(|_| Error::InvalidText)? {
-                if raw.starts_with('"') {
-                    names.insert(json::postgres::unquote(raw).map_err(|_| Error::InvalidText)?.into_owned());
-                }
+    let data = call.value(0)?.json_storage(Oid::JSONB)?;
+    let document = json::postgres::jsonb::Node::root(&data).map_err(|_| Error::InvalidText)?;
+    let mut names = std::collections::HashSet::new();
+    if document.kind() == "array" {
+        for i in 0..document.count() {
+            let child = document.child(i).map_err(|_| Error::InvalidText)?;
+            if child.kind() == "string" {
+                names.insert(child.extract_text().map_err(|_| Error::InvalidText)?.ok_or(Error::InvalidText)?);
             }
         }
-        Some(b'"') => { names.insert(json::postgres::unquote(input).map_err(|_| Error::InvalidText)?.into_owned()); }
-        _ => {}
     }
     for key in keys.elements.iter().flatten() {
-        if names.contains(key) != all { return Ok(ScalarValue::boolean(!all)); }
+        let found = if document.kind() == "array" {
+            names.contains(key)
+        } else {
+            document.exists(key).map_err(|_| Error::InvalidText)?
+        };
+        if found != all { return Ok(ScalarValue::boolean(!all)); }
     }
     Ok(ScalarValue::boolean(all))
 }

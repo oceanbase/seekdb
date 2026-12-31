@@ -19,6 +19,7 @@ pub mod jsonb;
 mod assignment;
 pub use assignment::{assign, AssignmentError};
 mod containment;
+pub mod gin;
 pub mod jsonpath;
 mod escape;
 mod syntax;
@@ -29,7 +30,7 @@ mod ordering;
 pub use ordering::compare;
 mod mutation;
 pub use mutation::{delete_key, delete_keys, delete_index, delete_path, insert_path, set_path, MutationError};
-pub use containment::{contains, entries, equal, path_keys};
+pub use containment::{contains, equal};
 
 use std::collections::BTreeMap;
 
