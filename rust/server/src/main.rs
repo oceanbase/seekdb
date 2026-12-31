@@ -92,6 +92,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
         Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     };
+    let tls = postgres::Tls::from_env()?;
     shutdown::install()?;
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let instance = Instance::start(data_directory)?;
@@ -101,7 +102,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     database.discard_orphan_namespaces()
         .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
     let running = unlogged::Running::start(data_directory, database)?;
-    let server = Arc::new(postgres::Server::new(database.clone(), config.clone())?);
+    let server = Arc::new(postgres::Server::new(database.clone(), config.clone(), tls)?);
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);
