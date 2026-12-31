@@ -18,28 +18,57 @@ use super::{
 };
 use sql_function::{JsonDocuments, JsonTableItem};
 use sql_types::postgres::sql_json::Options;
+use std::borrow::Cow;
+
+// A nested expression owns its entire column slice. Retain one reference
+// while the frame is active instead of cloning every column per parent.
+enum Columns {
+    Root(Vec<Expr>),
+    Nested(Expr),
+}
+
+impl Columns {
+    fn get(&self) -> Result<&[Expr], Error> {
+        match self {
+            Self::Root(columns) => Ok(columns),
+            Self::Nested(expr) => operation(expr)?.1.get(1..).ok_or(Error::InvalidProgram),
+        }
+    }
+}
+
+fn path_value<'a>(
+    path: &'a Expr,
+    eval: &super::Eval<'a, '_>,
+) -> Result<Cow<'a, ScalarValue>, Error> {
+    match path.kind() {
+        PhysicalExprKind::Constant(value) => Ok(Cow::Borrowed(value)),
+        _ => eval(path).map(Cow::Owned),
+    }
+}
 
 struct Frame {
     items: JsonDocuments,
-    columns: Vec<Expr>,
+    columns: Columns,
     start: usize,
     width: usize,
     ordinal: usize,
     current: Option<JsonTableItem>,
-    branches: Vec<(usize, Expr)>,
+    next_branch: usize,
+    next_slot: usize,
     matched: bool,
 }
 
 impl Frame {
-    fn new(items: JsonDocuments, columns: &[Expr], start: usize, width: usize) -> Self {
+    fn new(items: JsonDocuments, columns: Columns, start: usize, width: usize) -> Self {
         Self {
             items,
-            columns: columns.to_vec(),
+            columns,
             start,
             width,
             ordinal: 0,
             current: None,
-            branches: Vec::new(),
+            next_branch: 0,
+            next_slot: start,
             matched: false,
         }
     }
@@ -129,7 +158,7 @@ impl PhysicalExpr {
             layout: self.result_type().clone(),
             vars,
             error_on_error,
-            frames: vec![Frame::new(items, columns, 0, width)],
+            frames: vec![Frame::new(items, Columns::Root(columns.to_vec()), 0, width)],
             row: vec![ScalarValue::NULL; width],
         }))
     }
@@ -146,23 +175,35 @@ impl JsonTableRows {
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         while let Some(frame) = self.frames.last_mut() {
             ctx.functions.control.check()?;
+            let columns = frame.columns.get()?;
             if let Some(doc) = &frame.current {
                 // Each branch starts from the same parent. Pop clears the
                 // complete descendant range before the next sibling runs.
-                if let Some((start, branch)) = frame.branches.pop() {
-                    let (_, args) = operation(&branch)?;
-                    let (path, columns) = args.split_first().ok_or(Error::InvalidProgram)?;
+                if let Some(branch) = columns.get(frame.next_branch) {
+                    let (opt, args) = operation(branch)?;
+                    if opt.op != Operation::Nested {
+                        return Err(Error::InvalidProgram);
+                    }
+                    let path = args.first().ok_or(Error::InvalidProgram)?;
                     let width = branch
                         .result_type()
                         .record_fields()
                         .ok_or(Error::InvalidProgram)?
                         .len();
                     let items = JsonDocuments::open(
-                        doc.input(&self.vars, &eval(path)?),
+                        doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
                         self.error_on_error,
                         ctx.functions,
                     )?;
-                    self.frames.push(Frame::new(items, columns, start, width));
+                    let child = Frame::new(
+                        items,
+                        Columns::Nested(branch.clone()),
+                        frame.next_slot,
+                        width,
+                    );
+                    frame.next_branch += 1;
+                    frame.next_slot += width;
+                    self.frames.push(child);
                     continue;
                 }
                 frame.current = None;
@@ -186,18 +227,16 @@ impl JsonTableRows {
             frame.ordinal += 1;
             frame.matched = false;
             let mut index = frame.start;
-            for column in &frame.columns {
+            // The parser orders ordinary columns before all NESTED groups.
+            // The remaining suffix is the ordered list of sibling branches.
+            for column in columns {
                 let (opt, args) = operation(column)?;
                 let ty = column.result_type();
                 match opt.op {
                     Operation::Ordinality => {
                         self.row[index] = ScalarValue::bigint(frame.ordinal as i64)
                     }
-                    Operation::Nested => {
-                        frame.branches.push((index, column.clone()));
-                        index += ty.record_fields().ok_or(Error::InvalidProgram)?.len();
-                        continue;
-                    }
+                    Operation::Nested => break,
                     _ => {
                         let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
                         let (name, _) = self
@@ -208,7 +247,7 @@ impl JsonTableRows {
                         self.row[index] = result(
                             opt,
                             Some(name),
-                            doc.input(&self.vars, &eval(path)?),
+                            doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
                             defaults,
                             ty,
                             ctx,
@@ -220,11 +259,12 @@ impl JsonTableRows {
             }
             // Only a parent needs its context again. A leaf can publish
             // its columns into the caller's row immediately.
-            if frame.branches.is_empty() {
+            frame.next_branch = index - frame.start;
+            if frame.next_branch == columns.len() {
                 output.extend_from_slice(&self.row);
                 return Ok(true);
             }
-            frame.branches.reverse();
+            frame.next_slot = index;
             frame.current = Some(doc);
         }
         Ok(false)
