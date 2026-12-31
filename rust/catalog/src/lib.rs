@@ -582,7 +582,7 @@ pub enum Error {
     UnsupportedRoutineSecurity,
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
-    #[error("REINDEX is not supported for primary key indexes")]
+    #[error("REINDEX of a primary key is only supported on a leaf partition")]
     ReindexPrimary,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
     TruncateReferenced { referencing: String, referenced: String },

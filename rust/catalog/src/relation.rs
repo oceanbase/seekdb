@@ -683,11 +683,30 @@ impl Relation {
         &self.indexes[..self.readable_indexes]
     }
 
+    // The clustered key is also the row store. A snapshot pinned before
+    // REINDEX cannot see the replacement rows. Use its original descriptor
+    // only across index revisions, never across a change to the table layout.
+    pub(crate) fn use_snapshot_primary(&mut self, view: Reader<'_>) -> Result<()> {
+        if self.primary_index_oid.is_none() || self.revision == self.prepared_revision {
+            return Ok(());
+        }
+        let Some(class) = view.get::<Class>(self.oid())? else { return Ok(()) };
+        if class.relispartition != 0 && class.root(view.db)? != self.leaf()?.base.tablet {
+            let old = view.cached_relation(&class, || view.open(&class))?;
+            if old.prepared_write_version() == self.prepared_write_version() {
+                self.descriptor = old.descriptor;
+                self.readable_indexes = old.readable_indexes;
+            }
+        }
+        Ok(())
+    }
+
     // A build can include its owner's earlier changes. Readers pinned
     // before publication need the old heap, even if the new index's build
     // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
     pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
         if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        self.use_snapshot_primary(view)?;
         for (slot, index) in self.indexes().iter().enumerate() {
             let target = &self.leaf()?.indexes[slot];
             if target.tablet == self.leaf()?.base.tablet { continue; }

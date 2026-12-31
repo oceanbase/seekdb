@@ -323,6 +323,11 @@ def check_actions(binary, root):
     indexed = ("CREATE TABLE events(id int PRIMARY KEY, v int)",
                "CREATE UNIQUE INDEX by_value ON events(v)",
                "INSERT INTO events VALUES(1,22)")
+    leaf_key = ("CREATE TABLE events(id int, v int, PRIMARY KEY(id,v)) PARTITION BY RANGE(id)",
+                leaf + " PARTITION BY RANGE(v)", "CREATE TABLE tip PARTITION OF early DEFAULT",
+                "CREATE TABLE archived PARTITION OF events DEFAULT", "CREATE INDEX by_value ON tip(v)",
+                "INSERT INTO events VALUES(1,22),(3,44),(11,55)")
+    reindex_leaf = "REINDEX INDEX tip_pkey"
     populated = (parent, "CREATE TABLE early PARTITION OF events DEFAULT",
                  "INSERT INTO events VALUES(1,22)")
     tree_index = "CREATE UNIQUE INDEX live_ids ON events(id) WHERE v>0"
@@ -348,7 +353,7 @@ def check_actions(binary, root):
         ((*populated, tree_index), "DROP INDEX live_ids"),
         ((parent, "CREATE INDEX by_expr ON events((v=22))"),
          "CREATE TABLE early PARTITION OF events DEFAULT"),
-        (indexed, "REINDEX INDEX events_pkey"),
+        (leaf_key, reindex_leaf),
         (indexed, "REINDEX INDEX by_value"),
         ((comparator,), opclass),
         ((comparator, opclass,
@@ -485,6 +490,7 @@ def check_actions(binary, root):
         # pgtest ddl.rollback_* covers savepoints and transaction rollback.
         # Here the clean commit is the oracle for each injected crash.
         visits_expected = {
+            reindex_leaf: (2, 0, 0),
             batch: (2, 0, 0), using_batch: (2, 0, 0), indexed_cast: (2, 0, 0),
             recursive_batch: (2, 0, 0), validate_batch: (0, 2, 0),
             backfill_batch: (0, 0, 2), inline: (0, 0, 2),
@@ -510,6 +516,9 @@ def check_actions(binary, root):
                         db.execute(sql)
                         committed = state(db)
                         assert committed != before, sql
+                        if sql == reindex_leaf:
+                            for key in ("events", "archived", "pg_index", "pg_constraint", "pg_inherits"):
+                                assert committed[key] == before[key], (sql, key)
                     if sql in (switch, switch_sequence, switch_partition):
                         # The reference server was killed after commit. Recovery
                         # resets unlogged tables and owned sequence counters.
@@ -548,6 +557,18 @@ def check_actions(binary, root):
                         db.execute("INSERT INTO events VALUES(2,33)")
                         assert db.execute("SELECT id FROM events WHERE v=33").fetchall() == [(2,)]
                         assert db.execute("SELECT v FROM events WHERE id=2").fetchall() == [(33,)]
+                    if sql == reindex_leaf:
+                        assert db.execute("SELECT * FROM archived").fetchall() == [(11, 55)]
+                        db.execute("SET enable_seqscan=off")
+                        assert db.execute("SELECT id FROM tip WHERE v=44").fetchall() == [(3,)]
+                        try:
+                            db.execute("INSERT INTO events VALUES(1,22)")
+                        except psycopg.errors.UniqueViolation as error:
+                            assert error.diag.constraint_name == "tip_pkey"
+                        else:
+                            raise AssertionError((sql, phase, "missing primary key check"))
+                        db.execute("INSERT INTO tip VALUES(1,23)")
+                        assert db.execute("SELECT v FROM events WHERE id=1 ORDER BY v").fetchall() == [(22,), (23,)]
                     if sql == drop_opclass and expected is before:
                         db.execute("INSERT INTO events VALUES(2,33)")
                         assert db.execute("SELECT id FROM early ORDER BY id").fetchall() == [(1,), (2,)]

@@ -99,8 +99,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
-            for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+            for (mut edit, independent) in catalog.lock_reindex(name)? {
+                if let Some(id) = independent {
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                    continue;
+                }
+                // Secondary entries locate rows by their unchanged primary key.
+                // Only the leaf's row store needs a new root and layout.
+                self.check_relation_use(edit.table().oid, edit.columns().name(), "REINDEX")?;
+                let root = self.stage_table_roots(&catalog, edit.table().schema(), 0)?[0];
+                let old = edit.replace_primary_root(root)?;
+                self.storage.rebuild_primary(old, edit.table().write_target())?;
+                catalog.stage_table(edit, TableChange::Storage)?;
+                self.retire(&[old])?;
             }
             Ok(())
         })

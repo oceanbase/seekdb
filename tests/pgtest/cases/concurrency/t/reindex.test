@@ -57,6 +57,47 @@ SELECT id FROM keyed WHERE v=30;
 INSERT INTO keyed VALUES (4,30);
 DROP TABLE other_writes;
 
+-- The last key appeared after the fixed snapshot. A failed clustered
+-- rebuild must discard the rows it already copied and keep the old root.
+CREATE TABLE key_parent(id int PRIMARY KEY) PARTITION BY RANGE(id);
+CREATE TABLE key_leaf PARTITION OF key_parent DEFAULT;
+INSERT INTO key_parent VALUES (1),(2);
+--let $root = `SELECT pg_relation_filenode('key_leaf'::regclass)`
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM key_leaf ORDER BY id;
+--switch waiter
+INSERT INTO key_parent VALUES (3);
+--switch default
+--error 40001
+REINDEX INDEX key_leaf_pkey;
+ROLLBACK;
+if ($root != `SELECT pg_relation_filenode('key_leaf'::regclass)`) {
+  --die failed primary rebuild replaced the original root
+}
+SELECT id FROM key_parent ORDER BY id;
+--error 23505
+INSERT INTO key_leaf VALUES (3);
+
+-- A reader can pin its snapshot after the copy but before publication.
+-- It must see the old key through both paths, and cannot write a retired root.
+BEGIN;
+UPDATE key_parent SET id=4 WHERE id=2;
+REINDEX INDEX key_leaf_pkey;
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+SELECT id AS before_swap FROM key_parent ORDER BY id;
+SELECT id AS old_key FROM key_leaf WHERE id=2;
+--error 40001
+UPDATE key_parent SET id=5 WHERE id=2;
+ROLLBACK;
+--switch default
+SELECT id AS after_swap FROM key_leaf ORDER BY id;
+DROP TABLE key_parent;
+
 -- A reader can pin a snapshot between a locked build and publication.
 -- It must see the pre-existing row and be able to change its index key.
 CREATE TABLE handoff(id int PRIMARY KEY, k int);

@@ -140,13 +140,14 @@ impl Access<'_> {
                     {
                         children.extend(relation.open_for_scan()?.leaves().iter().skip(1).cloned());
                     }
+                    let data = self.resolver()?;
                     ViewWrite {
                         children,
                         // The caller's own SELECT grants govern error details,
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
-                        base: ModifyTarget::Table(self.resolver()?.secure_write(
-                            relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?,
+                        base: ModifyTarget::Table(data.secure_write(
+                            relation.open_for_write(data)?, relation.policy_actor(self.actor()?, Some(view.oid()))?,
                             privilege(kind), self.row_security(),
                         )?),
                         views: Vec::new(),

@@ -353,6 +353,17 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(self.engine.read(tablet, &snapshot, None)?)
     }
 
+    fn rebuild_primary(&self, source: TabletId, target: storage_row::WriteTarget) -> error::Result<()> {
+        let snapshot = self.engine.catalog_snapshot(self.tx)?;
+        self.run_statement(|statement| {
+            visit_index_rows(self.engine, source, &snapshot, Some(self.tx), |key, row| {
+                self.engine.write_in_statement(self.tx, statement, target, Mutation::insert(key, row))?;
+                crate::catalog_step("rewrite");
+                Ok(())
+            })
+        })
+    }
+
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
         self.engine.reserve_index(self.tx, tablet)?;
         Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
@@ -385,17 +396,27 @@ impl SchemaChange for CatalogTransaction<'_> {
     }
 }
 
+fn all_rows() -> ScanRange<'static> {
+    ScanRange { lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX }
+}
+
 // A locked index must describe both the transaction's fixed view and
 // the table being published. Compare ordered streams through the last
 // row, including inserts and deletes at either end.
 fn visit_index_rows(
-    mut rows: crate::TabletScan,
-    fixed: Option<crate::TabletScan>,
+    storage: &StorageEngine,
+    tablet: TabletId,
+    snapshot: &Snapshot,
+    locked: Option<&Transaction>,
     mut visit: impl FnMut(&[u8], &[u8]) -> error::Result<()>,
 ) -> error::Result<()> {
-    let Some(mut fixed) = fixed else {
+    let mut rows = storage.read(tablet, snapshot, None)?.scan(all_rows())?;
+    let fixed = locked.filter(|tx| tx.isolation() != Isolation::ReadCommitted)
+        .map(|tx| storage.snapshot(Some(tx))).transpose()?;
+    let Some(fixed) = fixed.filter(|fixed| fixed.version() != snapshot.version()) else {
         return rows.try_for_each_row(|primary, _, row| visit(primary, row));
     };
+    let mut fixed = storage.read(tablet, &fixed, None)?.scan(all_rows())?;
     loop {
         let row = rows.next().transpose()?;
         if fixed.next().transpose()? != row {
@@ -437,21 +458,7 @@ impl NewIndex for StagedTablet<'_> {
             pin.clone()
         };
         drop(pin);
-        let initial = storage.read(tablet, &snapshot, None)?;
-        let all = || ScanRange {
-            lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-        };
-        let fixed = if online.is_none() && tx.isolation() != Isolation::ReadCommitted {
-            let fixed = storage.snapshot(Some(tx))?;
-            if fixed.version() != snapshot.version() {
-                Some(storage.read(tablet, &fixed, None)?.scan(all())?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
+        visit_index_rows(storage, tablet, &snapshot, online.is_none().then_some(tx), |primary, row| {
             for entry in project(primary, row)? {
                 if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
                     let error = error::Error::from(error);
@@ -464,7 +471,6 @@ impl NewIndex for StagedTablet<'_> {
             }
             Ok(())
         })?;
-        drop(initial);
         let Some(online) = online else { return runs.finish() };
         let finish = || {
             runs.finish()?;
@@ -478,7 +484,7 @@ impl NewIndex for StagedTablet<'_> {
             let source = storage.read(tablet, &view, None)?;
             let index = storage.read(self.id(), &view, None)?;
             let mut expected = 0usize;
-            for row in source.scan(all())? {
+            for row in source.scan(all_rows())? {
                 let (primary, row) = row?;
                 for entry in project(&primary, &row.value)? {
                     let found = index.get_many(&[&entry.key])?.pop().flatten().ok_or(TabletError::InvalidExport)?;
@@ -494,7 +500,7 @@ impl NewIndex for StagedTablet<'_> {
             }
             // Matching every locator proves inclusion. Equal cardinality
             // rules out orphaned entries, including stale predicate matches.
-            let actual = index.scan_keys(all())?.try_fold(0usize, |n, key| key.map(|_| n + 1))?;
+            let actual = index.scan_keys(all_rows())?.try_fold(0usize, |n, key| key.map(|_| n + 1))?;
             if actual != expected {
                 return Err(TabletError::InvalidExport.into());
             }

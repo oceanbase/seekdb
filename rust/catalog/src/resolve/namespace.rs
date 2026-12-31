@@ -819,7 +819,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             reader: self.reader,
             class,
             name: TableName { schema: &ns.nspname, table: &name },
-        }.open_for_write(self.path).map(|table| (table, owner))
+        }.open_for_write(self).map(|table| (table, owner))
     }
 
     /// A stored definition already resolved the object on the catalog snapshot.
@@ -1100,10 +1100,10 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// Use the catalog snapshot acquired after the write lock. If DDL
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
-    pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
-        let mut table = self.open_with(Some(path))?;
+    pub fn open_for_write(&self, data: Resolver<'_, '_>) -> Result<Relation> {
+        let mut table = self.open_with(Some(data))?;
         if self.class.relhastriggers != 0 {
-            table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
+            table.triggers = Some(self.trigger_descriptors(data.path, table.codec().columns())?.into());
         }
         Ok(table)
     }
@@ -1213,16 +1213,23 @@ impl ResolvedRelation<'_, '_> {
         self.open_with(None)
     }
 
-    fn open_with(&self, write: Option<SearchPath<'_>>) -> Result<Relation> {
+    fn open_with(&self, write: Option<Resolver<'_, '_>>) -> Result<Relation> {
+        // DML must find the same rows as SELECT. Write admission rejects a
+        // mutation on a retired tablet with a serialization failure.
+        let earlier = write.map(|data| data.reader)
+            .filter(|view| view.snapshot.version() < self.reader.snapshot.version());
         let descriptor = if self.class.relkind == "p" {
             self.reader.open_parent_with(&self.class, |class, leaf| {
-                if let Some(path) = write.filter(|_| class.relhastriggers != 0) {
+                if let Some(view) = earlier {
+                    leaf.use_snapshot_primary(view)?;
+                }
+                if let Some(data) = write.filter(|_| class.relhastriggers != 0) {
                     let child = ResolvedRelation {
                         reader: self.reader,
                         class: class.clone(),
                         name: TableName { schema: &leaf.schema_name, table: &class.relname },
                     };
-                    leaf.triggers = Some(child.trigger_descriptors(path, leaf.codec().columns())?.into());
+                    leaf.triggers = Some(child.trigger_descriptors(data.path, leaf.codec().columns())?.into());
                 }
                 Ok(())
             })?
@@ -1231,6 +1238,9 @@ impl ResolvedRelation<'_, '_> {
         };
         let mut relation = descriptor.in_schema(self.name.schema);
         if self.class.relispartition != 0 {
+            if let Some(view) = earlier {
+                relation.use_snapshot_primary(view)?;
+            }
             relation.ancestors = Some(self.reader.ancestor_maps(&self.class, relation.codec())?.into());
         }
         Ok(relation)
