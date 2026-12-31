@@ -59,3 +59,19 @@ $$;
 --error 22003
 SELECT * FROM narrow_pair();
 DROP FUNCTION narrow_pair();
+-- Both conversions fail. The caller must see the retained row's violation
+-- after all sequence calls in the statement have run.
+CREATE DOMAIN positive_out AS int CHECK (VALUE >= 0) NOT NULL;
+CREATE TYPE checked_out AS (v positive_out);
+CREATE SEQUENCE checked_calls;
+CREATE FUNCTION checked_pair(OUT r checked_out, OUT j bigint) LANGUAGE sql VOLATILE AS $$
+  SELECT ROW(CASE WHEN n=1 THEN NULL::int ELSE -1 END), nextval('checked_calls')
+  FROM generate_series(1,70) n
+$$;
+--error 23502
+SELECT * FROM checked_pair();
+SELECT currval('checked_calls') AS calls;
+DROP FUNCTION checked_pair();
+DROP SEQUENCE checked_calls;
+DROP TYPE checked_out;
+DROP DOMAIN positive_out;

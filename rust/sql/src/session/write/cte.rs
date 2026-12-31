@@ -169,7 +169,7 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
         expected: &[catalog::RelationVersion],
-        check_tail: Option<&RecordTail<'_>>,
+        check_tail: Option<&mut RecordTail<'_>>,
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
@@ -296,7 +296,7 @@ impl Session {
     pub(super) fn collect_plan(
         &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
         plan: &crate::session::ReadPlan, parameters: &[ScalarValue],
-        check_tail: Option<&RecordTail<'_>>,
+        check_tail: Option<&mut RecordTail<'_>>,
     ) -> error::Result<QueryRows> {
         let checks = Default::default();
         let functions = functions::Calls::new(self, access).with_checks(&checks);

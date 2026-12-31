@@ -456,7 +456,7 @@ impl<'a> NestedSql<'a> {
         params: (Parameters<'_>, &[ScalarValue]),
         row_limit: Option<usize>,
         pending: Option<&RefCell<DeferredChecks>>,
-        check_tail: Option<&RecordTail<'_>>,
+        mut check_tail: Option<&mut RecordTail<'_>>,
     ) -> error::Result<QueryRows> {
         let (result, checks) = self.statement(|access, checks| {
             self.check_parallel_query(access, query, params.0, true)?;
@@ -478,7 +478,7 @@ impl<'a> NestedSql<'a> {
                     query,
                     params,
                     &[],
-                    check_tail,
+                    check_tail.as_deref_mut(),
                 )?;
                 if let Some(limit) = row_limit {
                     rows.truncate(limit);
@@ -501,7 +501,7 @@ impl<'a> NestedSql<'a> {
                 functions
             };
             let result = functions.evaluate(|eval| {
-                collect_read(access, &plan, params.1, control, eval, row_limit, check_tail)
+                collect_read(access, &plan, params.1, control, eval, row_limit, check_tail.as_deref_mut())
             })?;
             checks.append(calls.into_inner());
             Ok(result)
@@ -513,9 +513,9 @@ impl<'a> NestedSql<'a> {
     }
 }
 
-pub(super) type RecordTail<'a> = dyn Fn(
+pub(super) type RecordTail<'a> = dyn FnMut(
     &[crate::SelectColumn], &column_batch::DataChunk, &sql_types::RowLayout, usize,
-) -> error::Result<()> + 'a;
+) + 'a;
 
 /// Query rows escape the plan. Stop a bounded read at its demand, but
 /// execute a scalar record body to completion even after its first row.
@@ -526,12 +526,11 @@ pub(super) fn collect_read(
     control: ExecContext<'_>,
     eval: physical_expr::EvalContext<'_>,
     row_limit: Option<usize>,
-    check_tail: Option<&RecordTail<'_>>,
+    mut check_tail: Option<&mut RecordTail<'_>>,
 ) -> error::Result<QueryRows> {
     let mut rows = Vec::new();
     let mut remaining = row_limit.unwrap_or(usize::MAX);
     let mut retained = 0;
-    let mut validation = Ok(());
     plan.execute(parameters, access, control, eval, |mut batches| {
         let mut chunk = column_batch::DataChunk::default();
         while let Some(size) = NonZeroUsize::new(remaining.min(64)) {
@@ -549,15 +548,13 @@ pub(super) fn collect_read(
                     rows.push(row);
                 }
             }
-            if let Some(check) = check_tail {
-                // Preserve statement effects even when an OUT conversion fails.
-                if validation.is_ok() && keep < count {
-                    validation = check(plan.columns(), &chunk, batches.layout(), keep);
+            if let Some(check) = &mut check_tail {
+                if keep < count {
+                    check(plan.columns(), &chunk, batches.layout(), keep);
                 }
             }
         }
         Ok(())
     })?;
-    validation?;
     Ok((plan.columns().to_vec(), rows))
 }

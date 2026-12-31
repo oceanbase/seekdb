@@ -40,6 +40,7 @@ impl Session {
         let mode = Parameters::Prepared(&types);
         let statement = parsed.classify()?;
         let executing = call.is_some();
+        let mut tail_validation = Ok(());
         let (columns, rows) = if let Some((args, pending, returns_set)) = call {
             let values = slots
                 .iter()
@@ -64,40 +65,17 @@ impl Session {
                     explain: None,
                 } => {
                     let checks = pending.as_ref().map(|_| Default::default());
-                    let check_tail = |columns: &[crate::SelectColumn], chunk: &column_batch::DataChunk,
-                                      layout: &sql_types::RowLayout, first: usize| {
-                        if outputs.is_empty() {
-                            return Ok(());
+                    let mut check_tail = |columns: &[crate::SelectColumn], chunk: &column_batch::DataChunk,
+                                          layout: &sql_types::RowLayout, first: usize| {
+                        if tail_validation.is_ok() {
+                            tail_validation = self.check_record_tail(
+                                access, outputs, columns, chunk, layout, first,
+                            );
                         }
-                        // Only assignments and record expansion read discarded
-                        // fields. Avoid decoding a wide unchanged neighbour.
-                        if columns.len() != outputs.len() {
-                            // A single record may expand to several output fields.
-                            let reader = chunk.materializer(layout).map_err(physical_expr::Error::from)?;
-                            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
-                                let row = reader.retain(position).map_err(physical_expr::Error::from)?;
-                                self.record_result(access, outputs, columns, vec![row], true)?;
-                            }
-                            return Ok(());
-                        }
-                        for (slot, (column, output)) in columns.iter().zip(outputs).enumerate() {
-                            if column.descriptor.sql_type.oid() == output.1 {
-                                continue;
-                            }
-                            // Do not expand repeated projections into several
-                            // owned copies of the same wide value.
-                            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
-                                let value = chunk.value(layout, position, slot)
-                                    .map_err(physical_expr::Error::from)?;
-                                self.record_result(access, std::slice::from_ref(output),
-                                    std::slice::from_ref(column), vec![vec![value]], true)?;
-                            }
-                        }
-                        Ok(())
                     };
                     let rows = nested.collect_query(
                         query, (mode, &values), None, checks.as_ref(),
-                        if returns_set { None } else { Some(&check_tail) },
+                        if returns_set { None } else { Some(&mut check_tail) },
                     )?;
                     if let (Some(checks), Some(target)) = (checks, pending) {
                         target.append(checks.into_inner());
@@ -126,7 +104,50 @@ impl Session {
             };
             (columns, Vec::new())
         };
-        self.record_result(access, outputs, &columns, rows, executing)
+        // The statement has drained. Its retained result must be checked
+        // before propagating a conversion error from a discarded row.
+        let result = self.record_result(access, outputs, &columns, rows, executing)?;
+        tail_validation?;
+        Ok(result)
+    }
+
+    // Tail fields are checked only when conversion or record expansion
+    // needs their values. A wide unchanged neighbour stays in its array.
+    fn check_record_tail(
+        &self,
+        access: &Access<'_>,
+        outputs: &[(String, Oid)],
+        columns: &[crate::SelectColumn],
+        chunk: &column_batch::DataChunk,
+        layout: &sql_types::RowLayout,
+        first: usize,
+    ) -> error::Result<()> {
+        if outputs.is_empty() {
+            return Ok(());
+        }
+        if columns.len() != outputs.len() {
+            // A single record may expand to several output fields.
+            let reader = chunk.materializer(layout).map_err(physical_expr::Error::from)?;
+            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
+                let row = reader.retain(position).map_err(physical_expr::Error::from)?;
+                self.record_result(access, outputs, columns, vec![row], true)?;
+            }
+            return Ok(());
+        }
+        for (slot, (column, output)) in columns.iter().zip(outputs).enumerate() {
+            if column.descriptor.sql_type.oid() == output.1 {
+                continue;
+            }
+            // Do not expand repeated projections into several
+            // owned copies of the same wide value.
+            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
+                let value = chunk.value(layout, position, slot)
+                    .map_err(physical_expr::Error::from)?;
+                self.record_result(access, std::slice::from_ref(output),
+                    std::slice::from_ref(column), vec![vec![value]], true)?;
+            }
+        }
+        Ok(())
     }
 
     fn record_result(
