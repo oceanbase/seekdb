@@ -726,6 +726,12 @@ fn resume_locators(
 }
 
 impl executor::ResumableReader for Access<'_> {
+    fn scan_requires_row_order(&self, table: &BindingId) -> error::Result<bool> {
+        if table.is_virtual() { return Ok(false); }
+        let relation = &self.binding(table)?.table;
+        Ok(relation.has_row_security() || relation.codec().has_virtual_columns())
+    }
+
     fn resume_bitmap(
         &self, memory: &executor::MemoryBudget, base: &BaseRead,
         searches: &[(&Probe, &physical_plan::TupleSearch)],

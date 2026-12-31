@@ -38,6 +38,10 @@ impl<E: From<ReadInterruption>> ScanRows<E> {
 }
 
 pub trait ResumableReader: IndexReader {
+    /// A reader that evaluates expressions while fetching a row may have
+    /// to deliver it before looking at the next one.
+    fn scan_requires_row_order(&self, table: &Self::Table) -> Result<bool, Self::Error>;
+
     /// Retain ordered candidate locators. Fetch each heap row on demand.
     fn resume_bitmap(
         &self,

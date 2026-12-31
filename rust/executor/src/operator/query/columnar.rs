@@ -462,8 +462,13 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                     target_rows,
                     slots,
                 },
-                _,
+                Operator { kind: OperatorKind::Scan { table, .. }, .. },
             ) => {
+                // A policy or virtual column can fail on a row that a
+                // callback or a short-circuiting parent never requests.
+                if *target_rows > 1 && max > 1 && ctx.reader.scan_requires_row_order(table)? {
+                    *target_rows = 1;
+                }
                 let request = NonZeroUsize::new(max.min(*target_rows)).unwrap();
                 let mut columns = Columns::new(layout, cache, request.get());
                 columns.slots = slots.as_deref().filter(|slots| slots.len() < layout.len());
