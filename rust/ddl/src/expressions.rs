@@ -37,7 +37,13 @@ pub(crate) fn bind_row(
         _ => resolver,
     };
     let context = runtime.binding(name.schema);
-    let lookup = binding::state::Binder::simple(resolver);
+    let mut lookup = binding::state::Binder::simple(resolver);
+    // Resolve temporal constants at CREATE INDEX time, as SELECT does.
+    // A stored text-to-date cast would both depend on later session settings
+    // and prevent matching a predicate containing the equivalent typed literal.
+    if matches!(usage, ExpressionUse::Index | ExpressionUse::IndexPredicate) {
+        lookup = lookup.with_temporal_input(context.temporal_converter);
+    }
     binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)
 }
 

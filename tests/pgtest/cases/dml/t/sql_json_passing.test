@@ -21,6 +21,7 @@ CREATE INDEX moment_mixed ON moments (JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") 
 CREATE INDEX moment_random ON moments (JSON_QUERY(doc, '$x' PASSING random() AS x));
 INSERT INTO moments VALUES (3, '"2020-01-04"');
 SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;
 SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;
 UPDATE moments SET doc = '"2019-12-01"' WHERE id=2;
 SELECT id FROM moments WHERE JSON_QUERY(doc, '$.datetime("YYYY-MM-DD") > $x' PASSING date '2020-01-01' AS x)='true'::jsonb ORDER BY id;

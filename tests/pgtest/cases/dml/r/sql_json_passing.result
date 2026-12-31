@@ -8,6 +8,11 @@ id	kind	valid
 id	later
 1	false
 2	true
+QUERY PLAN
+Sort
+  Sort Key: id
+  ->  Index Scan using moment_test on moments
+        Index Cond: (JSON_QUERY(doc, '($.datetime("YYYY-MM-DD") > $"x")' PASSING '2020-01-01'::date AS "x" RETURNING jsonb) = 'true'::jsonb)
 id
 2
 3
