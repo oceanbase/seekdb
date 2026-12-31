@@ -57,6 +57,7 @@ use tokio::time::{timeout_at, Duration, Instant};
 use values::ScalarValue;
 use variables::instance::Configuration;
 
+use crate::tls::Tls;
 use session::{Prepared, ProtocolSession};
 use transport::Connection;
 
@@ -71,12 +72,17 @@ pub(crate) struct Server {
     instance: RowStore,
     config: Arc<dyn Configuration>,
     local_only: bool,
+    tls: Option<Tls>,
     cancellations: Arc<ConnectionManager>,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
 }
 
 impl Server {
-    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>) -> io::Result<Self> {
+    pub(crate) fn new(
+        instance: RowStore,
+        config: Arc<dyn Configuration>,
+        tls: Option<Tls>,
+    ) -> io::Result<Self> {
         let root = instance
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
@@ -85,6 +91,7 @@ impl Server {
             instance,
             config,
             local_only: !root.has_password(),
+            tls,
             cancellations: Arc::default(),
             backend_ids: Arc::default(),
         })
@@ -102,7 +109,8 @@ impl Server {
             .build()?;
         runtime.block_on(async {
             let deadline = Instant::now() + LOGIN_TIMEOUT;
-            let Ok(negotiated) = timeout_at(deadline, transport::negotiate(stream, None)).await else {
+            let acceptor = self.tls.as_ref().map(|tls| tls.acceptor.clone());
+            let Ok(negotiated) = timeout_at(deadline, transport::negotiate(stream, acceptor)).await else {
                 tracing::debug!("connection negotiation timed out");
                 return Ok(());
             };
@@ -149,6 +157,7 @@ impl Server {
         });
         Arc::new(Login {
             local_only: self.local_only,
+            tls_required: self.tls.as_ref().is_some_and(|tls| tls.required),
             // Challenges are per login, but both login paths must allocate
             // unique PIDs in the listener's cancellation registry.
             backend_ids: Arc::clone(&self.backend_ids),
@@ -210,6 +219,7 @@ enum Batch {
 struct Login {
     account: Arc<Account>,
     local_only: bool,
+    tls_required: bool,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
     handler: SASLAuthStartupHandler<parameters::Provider>,
     session: Arc<ProtocolSession>,
@@ -231,6 +241,10 @@ impl StartupHandler for Login {
         // Acquire the database guard before pgwire can send ReadyForQuery.
         // A failed handshake drops the session along with the connection.
         if let PgWireFrontendMessage::Startup(startup) = &message {
+            // Refuse before looking up the role or asking for a credential.
+            if self.tls_required && !client.is_secure() {
+                return Err(errors::tls_required());
+            }
             // A new passwordless instance accepts only local bootstrap access.
             // Once root has a verifier, even loopback clients must prove it.
             if self.local_only {

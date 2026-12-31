@@ -14,7 +14,7 @@
 
 use pgwire::api::{ClientInfo, ErrorHandler};
 use pgwire::error::{ErrorInfo, PgWireError};
-use sql_error::{Diagnostic, SqlState};
+use sql_error::{Diagnostic, Severity, SqlState};
 
 pub(super) struct ProtocolErrors;
 
@@ -96,6 +96,16 @@ pub(super) fn take_info(diagnostic: &mut Diagnostic) -> ErrorInfo {
 
 pub(super) fn error(state: SqlState, message: impl Into<String>) -> PgWireError {
     diagnostic(Diagnostic::error(state, message))
+}
+
+pub(super) fn tls_required() -> PgWireError {
+    let mut refused = Diagnostic::new(
+        Severity::Fatal,
+        SqlState::INVALID_AUTHORIZATION_SPECIFICATION,
+        "server requires an SSL encrypted connection",
+    );
+    refused.hint = Some("Connect with sslmode=require or a stricter mode.".into());
+    diagnostic(refused)
 }
 
 pub(super) fn query_error(query: error::Error) -> PgWireError {
