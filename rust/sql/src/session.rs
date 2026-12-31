@@ -59,7 +59,7 @@ mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 
-use crate::plan_cache::{self, Mode as PlanMode, PlanCache, PlanUsage, ReadExecution};
+use crate::plan_cache::{self, Mode as PlanMode, PlanCache, PlanStatistics, ReadExecution};
 use crate::select::{compile_read, plan_read, ReadPlan};
 pub(crate) use crate::statement::parse;
 
@@ -212,7 +212,7 @@ pub struct PreparedMetadata {
     input: Option<Arc<crate::temporal::Input>>,
     // Direct write targets in binding order, including data-modifying WITH items.
     write_targets: Vec<catalog::RelationVersion>,
-    pub(crate) usage: Arc<PlanUsage>,
+    pub(crate) usage: Arc<PlanStatistics>,
     // Reparse when the frontend must emit diagnostics for this statement.
     parsed_parameters: Option<u16>,
     records: record::RecordCasts,
@@ -1005,7 +1005,7 @@ impl Session {
     }
 
     fn force_generic_plan_for(settings: &SessionSettings) -> bool {
-        PlanMode::from_settings(settings) == PlanMode::ForceGeneric
+        plan_cache::mode(settings) == PlanMode::ForceGeneric
     }
 
     pub fn query(

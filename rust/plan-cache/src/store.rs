@@ -14,7 +14,7 @@
 
 //! Bounded, session-local sources. Statement counters survive LRU eviction.
 
-use crate::{CachedPlanSource, Key, PlanUsage};
+use crate::{Dependency, Key, PlanStatistics, PreparedQuery};
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -22,8 +22,14 @@ use std::{
 
 const MAX_SOURCES: usize = 16;
 
+struct Entry<Q, P> {
+    key: Key,
+    dependency: Dependency,
+    query: PreparedQuery<Q, P>,
+}
+
 pub struct PlanCache<Q, P> {
-    entries: VecDeque<CachedPlanSource<Q, P>>,
+    entries: VecDeque<Entry<Q, P>>,
 }
 
 impl<Q, P> Default for PlanCache<Q, P> {
@@ -39,7 +45,7 @@ impl<Q, P> PlanCache<Q, P> {
         self.entries.iter().rev().map(|entry| &entry.key)
     }
 
-    pub fn forget(&mut self, usage: &Arc<PlanUsage>) {
+    pub fn forget(&mut self, usage: &Arc<PlanStatistics>) {
         self.entries.retain(|entry| {
             !matches!(&entry.key, Key::Statement { owner, .. }
             if owner.as_ptr() == Arc::as_ptr(usage))
@@ -50,19 +56,22 @@ impl<Q, P> PlanCache<Q, P> {
         self.entries.is_empty()
     }
 
-    pub fn insert(&mut self, source: CachedPlanSource<Q, P>) {
-        self.entries
-            .retain(|entry| match (&entry.key, &source.key) {
-                (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
-                    owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)
-                }
-                (Key::Statement { owner, .. }, _) => owner.strong_count() != 0,
-                _ => true,
-            });
+    pub fn insert(&mut self, key: Key, dependency: Dependency, query: PreparedQuery<Q, P>) {
+        self.entries.retain(|entry| match (&entry.key, &key) {
+            (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
+                owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)
+            }
+            (Key::Statement { owner, .. }, _) => owner.strong_count() != 0,
+            _ => true,
+        });
         if self.entries.len() == MAX_SOURCES {
             self.entries.pop_front();
         }
-        self.entries.push_back(source);
+        self.entries.push_back(Entry {
+            key,
+            dependency,
+            query,
+        });
     }
 
     /// The caller validates dependencies before accepting either artifact.
@@ -70,12 +79,13 @@ impl<Q, P> PlanCache<Q, P> {
     pub fn lookup<T, E>(
         &mut self,
         matches: impl Fn(&Key) -> bool,
-        validate: impl FnOnce(&CachedPlanSource<Q, P>) -> Result<Option<T>, E>,
+        validate: impl FnOnce(&Dependency, &PreparedQuery<Q, P>) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let Some(index) = self.entries.iter().rposition(|entry| matches(&entry.key)) else {
             return Ok(None);
         };
-        let hit = validate(&self.entries[index])?;
+        let entry = &self.entries[index];
+        let hit = validate(&entry.dependency, &entry.query)?;
         if hit.is_none() {
             self.entries.remove(index);
         } else if index + 1 != self.entries.len() {

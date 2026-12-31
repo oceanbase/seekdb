@@ -22,20 +22,29 @@ mod planner;
 mod store;
 
 pub(crate) use planner::plan;
-pub(crate) use ::plan_cache::{Mode, PlanChoice, PlanUsage};
+pub(crate) use ::plan_cache::{Mode, PlanDecision, PlanStatistics};
 pub(crate) use store::PlanCache;
 
 use crate::{rows::Access, select::{self, CachedRead, ReadPlan}, CompileSettings, PreparedMetadata, QuerySource};
 use eligibility::{cacheable, candidate, parameterized_key, qualified};
 use std::sync::Arc;
-use ::plan_cache::{CachedPlan, Key};
+use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
 use store::Hit;
 use values::ScalarValue;
 
+pub(crate) fn mode(settings: &variables::SessionSettings) -> Mode {
+    use variables::{Key, Value};
+    match settings.get(Key::PlanCacheMode) {
+        Some(Value::Text(mode)) if mode == "force_generic_plan" => Mode::ForceGeneric,
+        Some(Value::Text(mode)) if mode == "force_custom_plan" => Mode::ForceCustom,
+        _ => Mode::Auto,
+    }
+}
+
 pub(crate) enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, PlanChoice),
-    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<PlanChoice>),
+    Prepared(ReadPlan, Vec<ScalarValue>, PlanDecision),
+    Cached(Arc<ReadPlan>, Vec<ScalarValue>, Option<PlanDecision>),
 }
 
 impl ReadExecution {
@@ -83,7 +92,7 @@ pub(crate) fn record_dispatch(
     if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata)) {
         return;
     }
-    metadata.usage.record(metadata.parameters.is_empty() || Mode::from_settings(settings) == Mode::ForceGeneric);
+    metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);
 }
 
 impl PlanCache {
@@ -105,7 +114,7 @@ impl PlanCache {
         };
         let mut plan = select::plan_read(access, query, types, select::ScanParameters::Execute(values))?;
         let values = crate::relation_names::bind(access, types, values)?.into_owned();
-        if !values.is_empty() && access.settings.is_some_and(|(_, s)| Mode::from_settings(s) == Mode::ForceCustom) {
+        if !values.is_empty() && access.settings.is_some_and(|(_, s)| mode(s) == Mode::ForceCustom) {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Ordinary(plan, values))
@@ -134,7 +143,7 @@ impl PlanCache {
         let (analyzed, saved, qualified) = match hit {
             Some(Hit::Generic(plan)) => {
                 metadata.validate_result(plan.columns())?;
-                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(PlanChoice::generic(usage))));
+                return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(PlanDecision::generic(usage))));
             }
             Some(Hit::Query { analyzed, saved, qualified }) => (analyzed, Some(saved), qualified),
             None => {
@@ -154,27 +163,26 @@ impl PlanCache {
             }
         };
         let (mut plan, choice) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
+        let runtime_key = parameterized_key(&plan);
         if reusable {
             let key = || Key::Statement { owner: Arc::downgrade(usage), sql: request.sql.into() };
-            if choice.generic {
-                let stable = values.is_empty() || parameterized_key(&plan);
-                let cost = choice.scan_cost();
-                if let Some(table) = cacheable(access, &plan).filter(|_| stable || cost.is_some()) {
+            if let Some(cost) = choice.template_cost(values.is_empty() || runtime_key) {
+                if let Some(table) = cacheable(access, &plan) {
                     let plan = Arc::new(plan);
-                    let cached = CachedPlan { executable: plan.clone(), cost };
-                    self.insert(key(), &table, qualified, saved, Some(cached));
+                    let template = PlanTemplate { executable: plan.clone(), cost };
+                    self.insert(key(), &table, qualified, PreparedQuery::Planned { analyzed: saved, template });
                     return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(choice)));
                 }
             }
             // A custom plan can embed the bound key. Retain only its input.
-            if fresh && saved.is_some() {
+            if let Some(query) = saved.filter(|_| fresh) {
                 if let Some(table) = eligibility::dependency(access) {
-                    self.insert(key(), &table, qualified, saved, None);
+                    self.insert(key(), &table, qualified, PreparedQuery::Analyzed(query));
                 }
             }
         }
         let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
-        if !choice.generic && parameterized_key(&plan) {
+        if !choice.is_generic() && runtime_key {
             plan.specialize_primary_key(&values);
         }
         Ok(ReadExecution::Prepared(plan, values, choice))

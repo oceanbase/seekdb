@@ -15,13 +15,13 @@
 //! A statement's analyzed query may be reused even when the planner
 //! must build a fresh execution plan for every set of parameters.
 
-use crate::{Mode, PlanUsage};
+use crate::{Mode, PlanStatistics, TemplateCost};
 use catalog_types::change::RelationVersion;
 use std::sync::{Arc, Weak};
 
 pub enum Key {
     Statement {
-        owner: Weak<PlanUsage>,
+        owner: Weak<PlanStatistics>,
         sql: Box<[u8]>,
     },
     Literal {
@@ -32,7 +32,7 @@ pub enum Key {
 }
 
 impl Key {
-    pub fn matches(&self, usage: &Arc<PlanUsage>, sql: &[u8]) -> bool {
+    pub fn matches(&self, usage: &Arc<PlanStatistics>, sql: &[u8]) -> bool {
         matches!(self, Self::Statement { owner, sql: saved }
             if owner.as_ptr() == Arc::as_ptr(usage) && saved.as_ref() == sql)
     }
@@ -46,30 +46,45 @@ pub struct Dependency {
 }
 
 /// Execution keeps its own reference, so invalidation cannot free an active plan.
-pub struct CachedPlan<P> {
+pub struct PlanTemplate<P> {
     pub executable: Arc<P>,
-    pub cost: Option<f64>,
+    pub cost: TemplateCost,
 }
 
-/// Only generic plans may outlive execution. The SQL frontend supplies an
-/// owned query with no borrowed parser data or live catalog handles.
-pub struct CachedPlanSource<Q, P> {
-    pub key: Key,
-    pub dependency: Dependency,
-    pub query: Option<Arc<Q>>,
-    pub generic_plan: Option<CachedPlan<P>>,
+/// Custom executions retain only their input. A generic template can
+/// coexist with that input for a later custom execution. Literal reads
+/// retain only a template.
+pub enum PreparedQuery<Q, P> {
+    Analyzed(Arc<Q>),
+    Planned {
+        analyzed: Option<Arc<Q>>,
+        template: PlanTemplate<P>,
+    },
 }
 
-impl<Q, P> CachedPlanSource<Q, P> {
+impl<Q, P> PreparedQuery<Q, P> {
+    pub fn analyzed(&self) -> Option<&Arc<Q>> {
+        match self {
+            Self::Analyzed(query) => Some(query),
+            Self::Planned { analyzed, .. } => analyzed.as_ref(),
+        }
+    }
+
+    pub fn template(&self) -> Option<&PlanTemplate<P>> {
+        match self {
+            Self::Analyzed(_) => None,
+            Self::Planned { template, .. } => Some(template),
+        }
+    }
+
     /// A plan saved in forced mode must still pass the cost check in auto.
     pub fn choose_generic(
         &self,
         mode: Mode,
-        usage: &PlanUsage,
+        usage: &PlanStatistics,
         has_parameters: bool,
-    ) -> Option<&CachedPlan<P>> {
-        self.generic_plan
-            .as_ref()
+    ) -> Option<&PlanTemplate<P>> {
+        self.template()
             .filter(|plan| !has_parameters || mode.try_generic(usage, plan.cost))
     }
 }

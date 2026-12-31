@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session plan selection and reusable statement state.
+//! Session-local statement reuse. SQL supplies owned query data, executable
+//! plans and a dependency check for the current snapshot. Statement statistics
+//! outlive eviction, while active executions retain their own template handles.
 
 mod policy;
 mod source;
 mod store;
 
-pub use policy::{Mode, PlanChoice, PlanUsage};
-pub use source::{CachedPlan, CachedPlanSource, Dependency, Key};
+pub use policy::{Mode, PlanDecision, PlanStatistics, TemplateCost};
+pub use source::{Dependency, Key, PlanTemplate, PreparedQuery};
 pub use store::PlanCache;

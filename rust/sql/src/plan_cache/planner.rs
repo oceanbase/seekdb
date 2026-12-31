@@ -15,7 +15,7 @@
 //! Choose a custom or generic scan on the current statement snapshot.
 //! A bounded index probe estimates equality fanout without reading the heap.
 
-use super::{eligibility, Mode, PlanChoice};
+use super::{eligibility, Mode, PlanDecision, TemplateCost};
 use crate::{rows::{Access, BindingId}, select::{self, ReadPlan}, PreparedMetadata, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
@@ -29,7 +29,7 @@ pub(crate) fn plan<'a>(
     metadata: &PreparedMetadata,
     values: &[ScalarValue],
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
-) -> error::Result<(ReadPlan, PlanChoice)> {
+) -> error::Result<(ReadPlan, PlanDecision)> {
     let analyzed = analyze(access, source, metadata)?;
     build(access, analyzed, metadata, values, eligibility::candidate(source, metadata), observe)
 }
@@ -50,10 +50,10 @@ pub(super) fn build<'a>(
     values: &[ScalarValue],
     candidate: bool,
     observe: impl FnOnce(&query::Query<'_>) -> Option<&'a mut dyn select::PlanOrigins<BindingId, catalog::Oid>>,
-) -> error::Result<(ReadPlan, PlanChoice)> {
+) -> error::Result<(ReadPlan, PlanDecision)> {
     let resolver = access.resolver()?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
-    let mode = Mode::from_settings(settings);
+    let mode = super::mode(settings);
     let usage = &metadata.usage;
     let mut generic = values.is_empty() || mode == Mode::ForceGeneric;
     let mut sample = None;
@@ -62,7 +62,7 @@ pub(super) fn build<'a>(
         if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
             let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
             let cost = sequential_cost(f64::from(rows));
-            generic = mode.try_generic(usage, Some(cost));
+            generic = mode.try_generic(usage, TemplateCost::Estimated(cost));
             if !generic && optimizer::query_optimizer::fold_values(q, values).is_some() {
                 sample = Some(cost);
             }
@@ -100,7 +100,7 @@ pub(super) fn build<'a>(
                     return Ok(None);
                 }
                 let cost = prefix_cost.unwrap_or_else(|| sequential_cost(rows));
-                generic |= mode.try_generic(usage, Some(cost));
+                generic |= mode.try_generic(usage, TemplateCost::Estimated(cost));
                 if generic {
                     sample = Some(cost);
                     return Ok(None);
@@ -128,12 +128,12 @@ pub(super) fn build<'a>(
     metadata.validate_result(plan.columns())?;
     // EXPLAIN and execution must agree even when the cache itself is bypassed.
     // A parameter operand proves that this plan still reads the current key.
-    if !generic && mode.try_generic(usage, None) && candidate
+    if !generic && mode.try_generic(usage, TemplateCost::Stable) && candidate
         && eligibility::parameterized_key(&plan) && eligibility::cacheable(access, &plan).is_some()
     {
-        return Ok((plan, PlanChoice::generic(usage)));
+        return Ok((plan, PlanDecision::generic(usage)));
     }
-    Ok((plan, PlanChoice::new(usage, generic, sample)))
+    Ok((plan, PlanDecision::new(usage, generic, sample)))
 }
 
 fn sample_index(

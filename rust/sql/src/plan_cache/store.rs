@@ -15,12 +15,10 @@
 //! SQL dependency validation. Only the current Access can acquire locks
 //! and attach the fresh table handle to a reusable plan.
 
-use super::{CachedRead, Key, Mode, PreparedMetadata, ReadPlan};
+use super::{CachedRead, Key, PreparedMetadata, ReadPlan};
 use crate::{rows::Access, select::AnalyzedSelect, CompileSettings};
-use ::plan_cache::{CachedPlan, CachedPlanSource, Dependency};
+use ::plan_cache::{PlanTemplate, PreparedQuery, Dependency};
 use std::sync::Arc;
-
-type Source = CachedPlanSource<CachedRead, ReadPlan>;
 
 pub(super) enum Hit<'a, 'db> {
     Generic(Arc<ReadPlan>),
@@ -41,6 +39,7 @@ pub(crate) struct PlanCache {
 struct Scope {
     generation: u64,
     role: u32,
+    random_page_cost: f64,
     path: Vec<String>,
     settings: CompileSettings,
 }
@@ -70,11 +69,13 @@ impl PlanCache {
         }
         let role = session.current_role();
         let path = session.search_path();
+        let random_page_cost = session.random_page_cost();
         if !self.scope.as_ref().is_some_and(|scope| scope.generation == generation
-            && scope.role == role && scope.path == path && scope.settings == settings)
+            && scope.role == role && scope.path == path && scope.settings == settings
+            && scope.random_page_cost == random_page_cost)
         {
             self.sources = Default::default();
-            self.scope = Some(Box::new(Scope { generation, role, path: path.to_vec(), settings }));
+            self.scope = Some(Box::new(Scope { generation, role, random_page_cost, path: path.to_vec(), settings }));
         }
         true
     }
@@ -83,38 +84,38 @@ impl PlanCache {
         &mut self, access: &'a Access<'db>, request: super::Source<'_>, metadata: &PreparedMetadata,
     ) -> error::Result<Option<Hit<'a, 'db>>> {
         let usage = &metadata.usage;
-        let mode = Mode::from_settings(access.settings.ok_or_else(sql_error::invalid_row)?.1);
-        self.sources.lookup(|key| key.matches(usage, request.sql), |entry| {
+        let mode = super::mode(access.settings.ok_or_else(sql_error::invalid_row)?.1);
+        self.sources.lookup(|key| key.matches(usage, request.sql), |dependency, prepared| {
             metadata.validate_records(access.resolver()?)?;
-            if let Some(plan) = entry.choose_generic(mode, usage, !metadata.parameters.is_empty()) {
+            if let Some(plan) = prepared.choose_generic(mode, usage, !metadata.parameters.is_empty()) {
                 if !metadata.parameters.iter().enumerate().all(|(i, ty)| plan.executable.parameter_type(i) == ty.as_ref()) {
                     return Ok(None);
                 }
-                return Ok(rebind(access, &entry.dependency, plan)?.map(Hit::Generic));
+                return Ok(rebind(access, dependency, plan)?.map(Hit::Generic));
             }
-            let Some(query) = &entry.query else { return Ok(None) };
-            let analyzed = query.revalidate(access, &entry.dependency, request.settings, metadata)?;
+            let Some(query) = prepared.analyzed() else { return Ok(None) };
+            let analyzed = query.revalidate(access, dependency, request.settings, metadata)?;
             Ok(analyzed.map(|analyzed| Hit::Query {
-                analyzed, saved: query.clone(), qualified: entry.dependency.schema.is_some(),
+                analyzed, saved: query.clone(), qualified: dependency.schema.is_some(),
             }))
         })
     }
 
     pub(super) fn insert(
         &mut self, key: Key, table: &catalog::Relation, qualified: bool,
-        query: Option<Arc<CachedRead>>, generic_plan: Option<CachedPlan<ReadPlan>>,
+        query: PreparedQuery<CachedRead, ReadPlan>,
     ) {
         let dependency = Dependency {
             schema: qualified.then(|| table.schema_name.clone()),
             table: table.name.clone(),
             version: table.version(),
         };
-        self.sources.insert(Source { key, dependency, query, generic_plan });
+        self.sources.insert(key, dependency, query);
     }
 }
 
 pub(super) fn rebind(
-    access: &Access<'_>, dependency: &Dependency, plan: &CachedPlan<ReadPlan>,
+    access: &Access<'_>, dependency: &Dependency, plan: &PlanTemplate<ReadPlan>,
 ) -> error::Result<Option<Arc<ReadPlan>>> {
     let table = access.cached_table(catalog::TableName {
         schema: dependency.schema.as_deref().unwrap_or(""), table: &dependency.table,

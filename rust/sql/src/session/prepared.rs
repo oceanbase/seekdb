@@ -16,7 +16,7 @@
 //! binds against the current catalog snapshot and checks the result shape.
 pub(super) mod keys;
 use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
-use crate::plan_cache::PlanChoice;
+use crate::plan_cache::PlanDecision;
 use values::ScalarValue;
 use sql_error::{Diagnostic, SqlState};
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub struct PreparedStatement {
 pub(super) struct ExplainedRead<'a> {
     plan: ReadPlan,
     origins: Box<explain::Origins>,
-    choice: PlanChoice,
+    choice: PlanDecision,
     values: &'a [ScalarValue],
     types: Parameters<'a>,
     output: explain::PlanOutput,

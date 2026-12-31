@@ -1509,7 +1509,6 @@ name = "plan-cache"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
- "variables",
 ]
 
 [[package]]

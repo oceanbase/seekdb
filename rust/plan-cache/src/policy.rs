@@ -19,7 +19,6 @@ use std::sync::{
     atomic::{AtomicI64, Ordering},
     Arc,
 };
-use variables::{Key, SessionSettings, Value};
 
 const CUSTOM_SAMPLES: i64 = 5;
 
@@ -30,38 +29,37 @@ pub enum Mode {
     ForceCustom,
 }
 
-impl Mode {
-    pub fn from_settings(settings: &SessionSettings) -> Self {
-        match settings.get(Key::PlanCacheMode) {
-            Some(Value::Text(mode)) if mode == "force_generic_plan" => Self::ForceGeneric,
-            Some(Value::Text(mode)) if mode == "force_custom_plan" => Self::ForceCustom,
-            _ => Self::Auto,
-        }
-    }
+/// A reusable template needs either a parameter-independent path or
+/// an estimate that can be compared with custom executions in auto mode.
+#[derive(Clone, Copy)]
+pub enum TemplateCost {
+    Stable,
+    Estimated(f64),
+}
 
-    /// A missing cost denotes a runtime key with a stable access path or
-    /// the initial check before looking up a template's saved estimate.
-    pub fn try_generic(self, usage: &PlanUsage, cost: Option<f64>) -> bool {
+impl Mode {
+    pub fn try_generic(self, usage: &PlanStatistics, cost: TemplateCost) -> bool {
         match self {
             Self::ForceGeneric => true,
             Self::ForceCustom => false,
-            Self::Auto => {
-                usage.custom() >= CUSTOM_SAMPLES
-                    && cost.is_none_or(|cost| usage.prefer_generic(cost))
-            }
+            Self::Auto if usage.custom() < CUSTOM_SAMPLES => false,
+            Self::Auto => match cost {
+                TemplateCost::Stable => true,
+                TemplateCost::Estimated(cost) => usage.prefer_generic(cost),
+            },
         }
     }
 }
 
 #[derive(Default)]
-pub struct PlanUsage {
+pub struct PlanStatistics {
     generic: AtomicI64,
     custom: AtomicI64,
     custom_cost: AtomicI64,
     cost_samples: AtomicI64,
 }
 
-impl PlanUsage {
+impl PlanStatistics {
     pub fn generic(&self) -> i64 {
         self.generic.load(Ordering::Relaxed)
     }
@@ -91,16 +89,16 @@ impl PlanUsage {
 
 /// Compilation can be repeated after a conflicting DDL or when a read
 /// needs a transaction owner. Charge only the plan retained for execution.
-pub struct PlanChoice {
-    usage: Arc<PlanUsage>,
-    pub generic: bool,
+pub struct PlanDecision {
+    usage: Arc<PlanStatistics>,
+    generic: bool,
     // Only custom costs contribute samples. A generic estimate is retained
     // with the template for the next auto decision.
     cost: Option<f64>,
 }
 
-impl PlanChoice {
-    pub fn new(usage: &Arc<PlanUsage>, generic: bool, cost: Option<f64>) -> Self {
+impl PlanDecision {
+    pub fn new(usage: &Arc<PlanStatistics>, generic: bool, cost: Option<f64>) -> Self {
         Self {
             usage: usage.clone(),
             generic,
@@ -108,12 +106,20 @@ impl PlanChoice {
         }
     }
 
-    pub fn generic(usage: &Arc<PlanUsage>) -> Self {
+    pub fn generic(usage: &Arc<PlanStatistics>) -> Self {
         Self::new(usage, true, None)
     }
 
-    pub fn scan_cost(&self) -> Option<f64> {
-        self.cost.filter(|_| self.generic)
+    pub fn is_generic(&self) -> bool {
+        self.generic
+    }
+
+    pub fn template_cost(&self, stable: bool) -> Option<TemplateCost> {
+        match (self.generic, self.cost) {
+            (true, Some(cost)) => Some(TemplateCost::Estimated(cost)),
+            (true, None) if stable => Some(TemplateCost::Stable),
+            _ => None,
+        }
     }
 
     pub fn record(&self) {

@@ -511,12 +511,12 @@ impl physical::Origins {
         &self,
         access: &Access<'_>,
         plan: &crate::session::ReadPlan,
-        choice: &crate::plan_cache::PlanChoice,
+        choice: &crate::plan_cache::PlanDecision,
         values: &[values::ScalarValue],
         options: parser::query::PgExplainOptions,
         analysis: Option<&mut Analysis<'_>>,
     ) -> error::Result<Plan> {
-        let parameters = if choice.generic { &[][..] } else { values };
+        let parameters = if choice.is_generic() { &[][..] } else { values };
         let mut description = self
             .bound(access, plan, options.verbose, parameters)
             .ok_or_else(sql_error::unsupported)?;
