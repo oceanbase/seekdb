@@ -44,14 +44,14 @@ SELECT id FROM events WHERE v=22;
 INSERT INTO events VALUES(4,22);
 DROP TABLE events;
 
--- The rows of a partition move with its primary key index. A row too large
--- for one build record takes a separate path to the new storage.
+-- The rows of a partition move with its primary key index. A row that stays
+-- too large for one build record after compression takes a separate path.
 CREATE TABLE notes(id int PRIMARY KEY, v int, body text) PARTITION BY RANGE(id);
 CREATE TABLE notes_low PARTITION OF notes FOR VALUES FROM (0) TO (100000);
 CREATE TABLE notes_high PARTITION OF notes DEFAULT;
 CREATE INDEX notes_v ON notes(v);
 INSERT INTO notes SELECT g, g+1, 'n' || g FROM generate_series(1,20000) g;
-INSERT INTO notes VALUES (30000, 0, repeat('wide', 1000000)), (100000, 1, 'high');
+INSERT INTO notes VALUES (30000, 0, (SELECT string_agg(md5(g::text), '') FROM generate_series(1,130000) g)), (100000, 1, 'high');
 --let $file = `SELECT pg_relation_filenode('notes_low')`
 REINDEX INDEX notes_low_pkey;
 --kill
@@ -61,7 +61,7 @@ if ($file == `SELECT pg_relation_filenode('notes_low')`) {
 }
 SELECT count(*), sum(id), sum(length(body)) FROM notes;
 SELECT count(*), sum(id) FROM notes_low;
-SELECT body = repeat('wide', 1000000) AS intact FROM notes WHERE id=30000;
+SELECT body = (SELECT string_agg(md5(g::text), '') FROM generate_series(1,130000) g) AS intact FROM notes WHERE id=30000;
 SELECT id FROM notes WHERE v=20001;
 --error 23505
 INSERT INTO notes VALUES (20000, 0, 'dup');
