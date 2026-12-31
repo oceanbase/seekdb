@@ -161,7 +161,7 @@ SELECT * FROM compare_scans('{ledger_low,ledger_mid,ledger_high}');
 SELECT count(*) FROM ledger WHERE checked_key(n) IS NOT NULL;
 DROP TABLE ledger;
 
--- Settings of the writing session do not change the stored key.
+-- Neither the stored key nor a query depends on the settings of the session.
 --delimiter //
 CREATE FUNCTION spelled(v float8) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 DECLARE
@@ -175,14 +175,51 @@ CREATE TABLE readings(v float8);
 CREATE INDEX readings_spelled ON readings (spelled(v));
 SET extra_float_digits = -10;
 INSERT INTO readings VALUES (1.0::float8 / 3);
-RESET extra_float_digits;
+-- Read with the setting of the writer still in effect.
+SELECT spelled(v) FROM readings;
 SET enable_seqscan = off;
-SELECT count(*) FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+EXPLAIN SELECT v FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS default_text FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS caller_text FROM readings WHERE spelled(v) = '0.33333'::text;
 SET enable_indexscan = off;
 SET enable_seqscan = on;
-SELECT count(*) FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+EXPLAIN SELECT v FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS default_text FROM readings WHERE spelled(v) = '0.3333333333333333'::text;
+SELECT count(*) AS caller_text FROM readings WHERE spelled(v) = '0.33333'::text;
+RESET extra_float_digits;
 RESET enable_seqscan;
 RESET enable_indexscan;
 DROP TABLE readings;
 
-DROP FUNCTION compare_scans(text[]), checked_key(int), tidy(text), spelled(float8);
+-- An accepted function returns the same value under every setting that formats
+-- or reads values, so both plans find the row.
+--delimiter //
+CREATE FUNCTION described(b bytea, d date, at timestamptz, i interval) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  since date := '2024-01-01';
+BEGIN
+  RETURN encode(b, 'hex') || '/' || (d - since)::text || '/' || (at > '2024-02-01 05:00+00')::text
+    || '/' || (i = '-1 day -02:03')::text || '/' || length('a\nb')::text;
+END $$//
+--delimiter ;
+CREATE TABLE samples(b bytea, d date, at timestamptz, i interval);
+INSERT INTO samples VALUES ('\x00ff41', '2024-02-03', '2024-02-01 06:00+00', '-1 day -02:03');
+CREATE INDEX samples_described ON samples (described(b, d, at, i));
+SET bytea_output = 'escape';
+SET DateStyle = 'SQL, DMY';
+SET IntervalStyle = 'sql_standard';
+SET TimeZone = 'Pacific/Kiritimati';
+SET extra_float_digits = -10;
+INSERT INTO samples SELECT * FROM samples;
+SELECT described(b, d, at, i) FROM samples;
+SET enable_seqscan = off;
+EXPLAIN SELECT 1 FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SELECT count(*) AS by_index FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SET enable_indexscan = off;
+SET enable_seqscan = on;
+EXPLAIN SELECT 1 FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+SELECT count(*) AS by_table FROM samples WHERE described(b, d, at, i) = '00ff41/33/true/true/4'::text;
+RESET ALL;
+DROP TABLE samples;
+
+DROP FUNCTION compare_scans(text[]), checked_key(int), tidy(text), spelled(float8), described(bytea, date, timestamptz, interval);

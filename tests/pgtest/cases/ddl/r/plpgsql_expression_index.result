@@ -71,7 +71,32 @@ by_index	by_table	differing
 266	266	0
 count
 266
-count
+spelled
+0.3333333333333333
+QUERY PLAN
+Index Scan using readings_spelled on readings
+  Index Cond: (spelled(v) = '0.3333333333333333'::text)
+default_text
 1
-count
+caller_text
+0
+QUERY PLAN
+Seq Scan on readings
+  Filter: (spelled(v) = '0.3333333333333333'::text)
+default_text
 1
+caller_text
+0
+described
+00ff41/33/true/true/4
+00ff41/33/true/true/4
+QUERY PLAN
+Index Scan using samples_described on samples
+  Index Cond: (described(b, d, at, i) = '00ff41/33/true/true/4'::text)
+by_index
+2
+QUERY PLAN
+Seq Scan on samples
+  Filter: (described(b, d, at, i) = '00ff41/33/true/true/4'::text)
+by_table
+2

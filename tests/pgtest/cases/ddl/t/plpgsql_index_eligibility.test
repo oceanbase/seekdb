@@ -1,6 +1,6 @@
 --disable_query_log
 -- Index maintenance runs only functions that compute a key from their arguments.
-CREATE TABLE ledger(n int, s text, d date, a int[], at timestamptz);
+CREATE TABLE ledger(n int, s text, d date, a int[], at timestamptz, b bytea, v varchar);
 INSERT INTO ledger VALUES (2, 'two', '2024-02-02', '{2}', '2024-02-02 00:00:00+00');
 --delimiter //
 
@@ -156,6 +156,91 @@ CREATE FUNCTION f_time_zone(at timestamptz) RETURNS date IMMUTABLE LANGUAGE plpg
 BEGIN PERFORM 1; RETURN at::date; END $$//
 --error 42P17
 CREATE INDEX ix ON ledger (f_time_zone(at))//
+-- A query calls the function with the settings of its session. A form whose
+-- value depends on a setting would make an index scan lose rows.
+-- bytea_output
+CREATE FUNCTION f_bytea_cast(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN b::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_cast(b))//
+CREATE FUNCTION f_bytea_return(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN b; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_return(b))//
+CREATE FUNCTION f_bytea_assign(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r text; BEGIN r := b; RETURN r; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_assign(b))//
+CREATE FUNCTION f_bytea_array(b bytea) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN (ARRAY[b]::text[])[1]; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_array(b))//
+CREATE FUNCTION f_bytea_case(b bytea) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN CASE b::text WHEN '\x41' THEN RETURN 1; ELSE RETURN 0; END CASE; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_case(b))//
+CREATE FUNCTION f_bytea_constant(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '\x41'::bytea::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_bytea_constant(n))//
+-- DateStyle
+CREATE FUNCTION f_date_order(d date) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d = '01/02/2024'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_order(d))//
+CREATE FUNCTION f_date_declared(n int) RETURNS date IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE r date := '05-05-03'; BEGIN RETURN r + n; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_declared(n))//
+CREATE FUNCTION f_date_elements(d date) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d = ANY ('{01/02/2024}'::date[]); END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_elements(d))//
+CREATE FUNCTION f_date_text(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '2024-02-01'::date::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_date_text(n))//
+-- IntervalStyle
+CREATE FUNCTION f_interval_text(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '1 day'::interval::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_interval_text(n))//
+CREATE FUNCTION f_interval_sign(d timestamp) RETURNS timestamp IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN d + '-1 02:03:04'::interval; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_interval_sign(d))//
+-- TimeZone
+CREATE FUNCTION f_zone_constant(at timestamptz) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN at > '2024-02-01 05:00'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_constant(at))//
+CREATE FUNCTION f_zone_name(at timestamptz) RETURNS boolean IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN at > '2024-02-01 05:00 EST'; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_name(at))//
+CREATE FUNCTION f_zone_time(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || '10:00'::timetz::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_zone_time(n))//
+-- search_path
+CREATE FUNCTION f_object_name(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n || 'upper(text)'::regprocedure::text; END $$//
+--error 42P17
+CREATE INDEX ix ON ledger (f_object_name(n))//
+CREATE SCHEMA hiding//
+CREATE FUNCTION hiding.upper(varchar) RETURNS text IMMUTABLE LANGUAGE sql AS 'SELECT ''hidden''::text'//
+CREATE FUNCTION f_hidden(v varchar) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN upper(v); END $$//
+SET search_path = public, hiding//
+--error 0A000
+CREATE INDEX ix ON ledger (f_hidden(v))//
+RESET search_path//
+CREATE INDEX hidden_key ON ledger (f_hidden(v))//
+SET search_path = public, hiding//
+--error 0A000
+CREATE OR REPLACE FUNCTION f_hidden(v varchar) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 2; RETURN upper(v); END $$//
+RESET search_path//
 --delimiter ;
 
 -- The call must be the whole key.
@@ -174,4 +259,9 @@ DROP TABLE ledger;
 DROP FUNCTION digits(int, int), f_query(int), f_subquery(int), f_perform(int), f_write(int), f_dynamic(int), f_rows(int),
   f_handler(int), f_unreached(int), f_nested(int), f_definer(int), f_setting(int), f_out(int), f_set(int),
   f_any(anyelement), f_array(int[]), f_record(int), f_column_type(int), f_row_text(date), f_stable(int), f_volatile(int), f_clock(int), f_random(int),
-  f_date_style(date), f_array_style(date), f_today(date), f_epoch(date), f_time_zone(timestamptz);
+  f_date_style(date), f_array_style(date), f_today(date), f_epoch(date), f_time_zone(timestamptz),
+  f_bytea_cast(bytea), f_bytea_return(bytea), f_bytea_assign(bytea), f_bytea_array(bytea), f_bytea_case(bytea),
+  f_bytea_constant(int), f_date_order(date), f_date_declared(int), f_date_elements(date), f_date_text(int),
+  f_interval_text(int), f_interval_sign(timestamp), f_zone_constant(timestamptz), f_zone_name(timestamptz),
+  f_zone_time(int), f_object_name(int), f_hidden(varchar);
+DROP SCHEMA hiding CASCADE;
