@@ -421,7 +421,8 @@ impl WindowStream {
                 let state = if frame.is_none()
                     && outputs
                         .iter()
-                        .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
+                        .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)
+                            | WindowValue::Rank | WindowValue::DenseRank))
                 {
                     WindowState::Streaming(super::StreamingRows::new(outputs, budget)?)
                 } else {
@@ -543,7 +544,10 @@ impl WindowStream {
                 };
                 let mut changes = Changes::new(output_layout.len());
                 if let WindowState::Streaming(rows) = state {
-                    // ROW_NUMBER and LAG only replace their own columns.
+                    // Only rank functions need a peer key across batches.
+                    let ranks = outputs.iter().any(|(_, op)| matches!(op, WindowValue::Rank | WindowValue::DenseRank));
+                    let peers = if ranks { peers.as_slice() } else { &[] };
+                    let bound_peers = if ranks { bound_peers.as_slice() } else { &[] };
                     // Preserve physical positions, including holes from a filter.
                     while !filter.finished(partition) {
                         check()?;
@@ -559,7 +563,7 @@ impl WindowStream {
                             if filter.finished(partition) { return Ok::<_, GroupError>(false); }
                             let source = Source::Columns(output, input_layout, position);
                             changes.clear();
-                            rows.advance(source, &mut changes, partition, &bound_keys, outputs, pass)?;
+                            rows.advance(source, &mut changes, partition, &bound_keys, peers, bound_peers, outputs, pass)?;
                             if !filter.keep::<GroupError>(source, &changes, &bound_keys, partition, conditions)? {
                                 return Ok(false);
                             }

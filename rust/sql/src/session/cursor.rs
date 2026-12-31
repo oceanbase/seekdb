@@ -1366,10 +1366,15 @@ impl Session {
         let [source] = sources else { return Err(sql_error::unsupported()) };
         let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
         let table = self.read_access()?.positioned_table((&target).into())?;
-        let current = cursor.at.checked_sub(1).filter(|i| *i < cursor.len())
-            .map(|index| cursor.at_row(index)).transpose()?;
-        let row = || current.ok_or_else(|| Diagnostic::error(
-            SqlState::INVALID_CURSOR_STATE, format!(r#"cursor "{name}" is not positioned on a row"#)));
+        // A forward-only, non-updatable cursor can already have released this row.
+        // Validate the target first, then resolve its retained position.
+        let row = || {
+            let index = cursor.at.checked_sub(1).filter(|i| *i < cursor.len()).ok_or_else(|| {
+                Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                    format!(r#"cursor "{name}" is not positioned on a row"#))
+            })?;
+            cursor.at_row(index)
+        };
         let unsupported = || Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
             format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name));
         let (column, value, source) = if let Some(scan) = &cursor.lock_scan {

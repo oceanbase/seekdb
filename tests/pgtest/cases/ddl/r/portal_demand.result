@@ -269,3 +269,21 @@ i	found
 2	t
 after_probe
 2
+k
+1
+k	steps
+1	1
+transitions
+1
+k	steps
+2	2
+transitions
+2
+r	d
+1	1
+p	k	r	d
+1	1	1	1
+p	k	r	d
+1	1	1	1
+1	2	3	2
+2	1	1	1

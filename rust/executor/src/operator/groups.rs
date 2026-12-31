@@ -102,6 +102,9 @@ pub(super) use window::WindowStream;
 // Kept across successive pulls, including suspended cursor fetches.
 struct StreamingRows {
     number: i64,
+    rank: i64,
+    dense_rank: i64,
+    peer: Vec<ScalarValue>,
     stopped: bool,
     prior: Vec<ScalarValue>,
     retained: crate::operator::Reservation,
@@ -119,6 +122,9 @@ impl StreamingRows {
         retained.resize(row_bytes(&prior))?;
         Ok(Self {
             number: 0,
+            rank: 0,
+            dense_rank: 0,
+            peer: Vec::new(),
             stopped: false,
             prior,
             retained,
@@ -133,11 +139,13 @@ impl StreamingRows {
         changes: &mut window::Changes,
         keys: &[SortKey],
         bound_keys: &[BoundSortKey<'_>],
+        peers: &[SortKey],
+        bound_peers: &[BoundSortKey<'_>],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
         pass: &[physical_plan::WindowCondition],
     ) -> Result<(), GroupError> {
         use physical_plan::WindowValue;
-        let Self { number, stopped, prior, retained, previous, memory } = self;
+        let Self { number, rank, dense_rank, peer, stopped, prior, retained, previous, memory } = self;
         if !keys.is_empty()
             && !previous.as_deref()
                 .map(|prior| source.same_group(prior, bound_keys))
@@ -148,6 +156,7 @@ impl StreamingRows {
             memory.resize(row_bytes(&key))?;
             *previous = Some(key);
             *number = 0;
+            *dense_rank = 0;
             *stopped = false;
             prior.fill(ScalarValue::NULL);
         }
@@ -158,9 +167,16 @@ impl StreamingRows {
             return Ok(());
         }
         *number = number.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?;
+        if *number == 1 || !source.same_group(peer, bound_peers)? {
+            *rank = *number;
+            *dense_rank += 1;
+            *peer = source.retain_keys(peers)?;
+        }
         for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
             let value = match operation {
                 WindowValue::RowNumber => ScalarValue::bigint(*number),
+                WindowValue::Rank => ScalarValue::bigint(*rank),
+                WindowValue::DenseRank => ScalarValue::bigint(*dense_rank),
                 WindowValue::Lag(slot) => {
                     let current = changes.read(source, *slot)?.into_owned();
                     std::mem::replace(previous_value, current)
@@ -170,7 +186,7 @@ impl StreamingRows {
             changes.set(*output, value)?;
         }
         *stopped = !run_condition::accepts(source, changes, pass)?;
-        retained.resize(row_bytes(prior))?;
+        retained.resize(row_bytes(prior).saturating_add(row_bytes(peer)))?;
         Ok(())
     }
 }

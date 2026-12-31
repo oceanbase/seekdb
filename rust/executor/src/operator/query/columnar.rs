@@ -75,6 +75,16 @@ impl ChunkCursor {
         child: &mut ColumnPull<'_, E>,
         max: NonZeroUsize,
     ) -> Result<Option<usize>, E> {
+        let position = self.peek(child, max)?;
+        if position.is_some() { self.consume(); }
+        Ok(position)
+    }
+
+    pub(in crate::operator) fn peek<E: From<Error>>(
+        &mut self,
+        child: &mut ColumnPull<'_, E>,
+        max: NonZeroUsize,
+    ) -> Result<Option<usize>, E> {
         if self.remaining() == 0 {
             self.clear();
             if child(max, &mut self.chunk)? == PullResult::End {
@@ -86,8 +96,12 @@ impl ChunkCursor {
         }
         let position = self.chunk.rows().position(self.position, self.chunk.physical_len())
             .ok_or(Error::InvalidRow)?;
-        self.position += 1;
         Ok(Some(position))
+    }
+
+    pub(in crate::operator) fn consume(&mut self) {
+        debug_assert!(self.remaining() > 0);
+        self.position += 1;
     }
 
     pub(in crate::operator) fn read<E: From<Error>, T>(

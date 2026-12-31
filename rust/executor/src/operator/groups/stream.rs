@@ -421,7 +421,7 @@ impl Ordered {
             if pending.remaining() == 0 {
                 check()?;
             }
-            let Some(position) = pending.advance(input.child, input.demand)? else {
+            let Some(position) = pending.peek(input.child, input.demand)? else {
                 self.end = true;
                 if self.group.is_none() && keys.is_empty() {
                     self.group = Some(Group::new(Vec::new(), exprs));
@@ -434,7 +434,6 @@ impl Ordered {
                 break;
             };
             let source = Source::Columns(pending.chunk(), input.layout, position);
-            let mut more = true;
             if !self
                 .group
                 .as_ref()
@@ -442,25 +441,26 @@ impl Ordered {
                 .transpose()?
                 .unwrap_or(false)
             {
-                let new = Group::new(source.retain_keys(keys)?, exprs);
                 if let Some(old) = self.group.take() {
-                    more = old.finish(
+                    // The key closes the previous group. Leave the transition
+                    // (and the input position) for the next pull if it filled the output.
+                    if !old.finish(
                         &mut self.memory, params, eval, keys, exprs, layout, check, columns,
-                    )?;
+                    )? {
+                        self.memory.resize(0)?;
+                        break;
+                    }
                 }
+                let new = Group::new(source.retain_keys(keys)?, exprs);
                 self.memory.resize(new.bytes())?;
                 self.group = Some(new);
             }
-            // The row that closed the previous group already belongs to the
-            // next one, even when the column writer just reached its limit.
             self.group
                 .as_mut()
                 .ok_or(Error::InvalidProgram)?
                 .accumulate::<E>(source, exprs, layout, eval, &mut self.memory)?;
+            pending.consume();
             if pending.remaining() == 0 { pending.clear(); }
-            if !more {
-                break;
-            }
         }
         Ok(())
     }
