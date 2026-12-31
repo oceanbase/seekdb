@@ -176,7 +176,7 @@ impl<E> Source<E> {
                         };
                         let bounds = match ctx.inputs.range {
                             Some((first, last)) if matches!(bounds, ScanBounds::Full) => {
-                                ScanBounds::PrimaryRange { first, last }
+                                ScanBounds::ParallelRange { first, last }
                             }
                             Some(_) => return Err(R::invalid_row()),
                             None => bounds,
@@ -203,7 +203,7 @@ impl<E> Source<E> {
                             table,
                             slots,
                             payload,
-                            ScanBounds::PrimaryRange {
+                            ScanBounds::ParallelRange {
                                 first: *range.start(),
                                 last: *range.end(),
                             },

@@ -986,7 +986,7 @@ impl executor::ResumableReader for Access<'_> {
                 // locator on this snapshot. Keep both tails unbounded even
                 // if statistics are stale or the last split saturates.
                 let bounds = match (bounds, reads.as_slice()) {
-                    (ScanBounds::PrimaryRange { first, last }, [(_, read)]) if super::has_heap_locator(&table) => {
+                    (ScanBounds::ParallelRange { first, last }, [(_, read)]) if super::has_heap_locator(&table) => {
                         let mut rows = read.scan(engine::ScanRange {
                             lower: Unbounded, upper: Unbounded, reverse: false, limit: 1,
                         })?;
@@ -1012,7 +1012,7 @@ impl executor::ResumableReader for Access<'_> {
                             let key = row_store::key(key).to_vec();
                             (Some(key.clone()), Some(key))
                         }
-                        ScanBounds::PrimaryRange { first, last } =>
+                        ScanBounds::PrimaryRange { first, last } | ScanBounds::ParallelRange { first, last } =>
                             (Some(row_store::key(first).to_vec()), Some(row_store::key(last).to_vec())),
                         ScanBounds::Point(values) => {
                             let key = leaf.codec().encode_primary(values)?.into_vec();
@@ -1061,6 +1061,7 @@ pub(super) fn scan<'a>(
         }),
         ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
         ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
+        ScanBounds::ParallelRange { .. } => return Err(sql_error::invalid_row()),
     };
     Ok(LeafCursor {
         parent,

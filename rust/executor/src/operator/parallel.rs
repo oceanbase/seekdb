@@ -335,7 +335,7 @@ fn build_keys<R: StatementReader>(
             table,
             Some(&[slot]),
             None,
-            ScanBounds::PrimaryRange { first, last },
+            ScanBounds::ParallelRange { first, last },
             None,
         )?;
         while let Some(row) = Invocation::row(&mut sample, || rows.next().transpose())? {
