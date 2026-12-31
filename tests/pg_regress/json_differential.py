@@ -89,6 +89,22 @@ def generate(seed, start, count):
             f"(n FOR ORDINALITY, v jsonb FORMAT JSON PATH '$', "
             f"i smallint PATH '$' DEFAULT -1 ON ERROR)) AS jt ORDER BY n"
         )
+        # Split the same rows between siblings. Change the shape of the
+        # parent lookup without changing the random sequence for this seed.
+        parents = [
+            {"meta": {"id": threshold}, "first": rows[:index], "second": rows[index:]},
+            {"meta": [{"id": index}, {"id": threshold}], "first": []},
+            {"meta": {"id": None}, "second": {"label": rhs}},
+            {},
+        ]
+        nested = literal(json.dumps(parents, ensure_ascii=False))
+        statement(
+            f"SELECT p, id, i, price, j, label FROM JSON_TABLE({nested}::jsonb, '$[*]' COLUMNS ("
+            "p FOR ORDINALITY, id int PATH '$.meta.id' DEFAULT -1 ON EMPTY DEFAULT -2 ON ERROR, "
+            "NESTED '$.first[*]' COLUMNS (i FOR ORDINALITY, price int), "
+            "NESTED '$.second[*]' COLUMNS (j FOR ORDINALITY, label text))) jt "
+            "ORDER BY p, i NULLS LAST, j"
+        )
         statement("SAVEPOINT invalid_input")
         if case % 3 == 0:
             statement(f"SELECT {literal(raw[:-1] + ',}')}::jsonb", "22P02")
