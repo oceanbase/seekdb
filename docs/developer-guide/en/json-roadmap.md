@@ -682,6 +682,92 @@ reached 22.8% and the isolated path range count reached 74.0%. Prioritize
 nested expansion and keep investigating range scans. Track throughput,
 concurrency and the remaining performance matrix separately.
 
+### Nested JSON_TABLE and terminal JSONPath scans
+
+The Release build at 4df843d02a prepares the column slots and sibling
+branches once per scan. Exact integer member lookups and nested array
+wildcards can use the packed document directly. Failed matches, coercions,
+defaults and domains still use the SQL/JSON evaluator. Every pull checks
+for cancellation. A terminal range resumes at its current index without
+setting up the interpreter again for each sibling.
+
+A CPU profile of 1,000 unpadded 256-parent sums in the starting build
+showed repeated path projection, scan setup and text length accounting.
+A profile of 14 range counts also showed lateral row assembly. Follow-up
+profiles checked 400 sums over 16 distinct documents before and after
+optimizing member lookup. The latter profile still showed row construction,
+member projection and ordinary expression evaluation. These changes do
+not introduce a second expression compiler.
+
+[Raw client timings](json-nested-scan-samples.csv) use the pinned PG19
+build (154617c64f, -O2) and two SeekDB Release builds. Each server and
+the same psql client used logical CPU 3, loopback TCP, local storage and
+64 KiB work_mem. Use the stream benchmark above. Run the candidate,
+baseline and PostgreSQL in order and then in reverse. For each server run
+the following workloads with the indicated number of measured samples.
+The script checks every result and discards one warmup per query.
+
+| Workload | Arguments |
+| --- | --- |
+| projection | `--workload projection --samples 31` |
+| wide | `--workload wide --samples 101` |
+| ranges | `--workload ranges --query path_range_all --samples 51` |
+| batch | `--workload batch --samples 31` |
+| controls | `--workload controls --samples 31` |
+| tiny | `--workload projection --items 4 --samples 51` |
+
+Each cell gives median / nearest-rank P95 in milliseconds across the two
+runs. Relative speed divides the PG median by the candidate median.
+The baseline executable has the same product sources as f52a5baae3.
+The batch and control queries use the updated benchmark for all builds.
+
+| Query | PG19 | f52a5baae3 | 4df843d02a | Relative speed |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 parents, one child each | 3.4740 / 5.350 | 13.5060 / 24.197 | 5.7155 / 7.781 | 60.8% |
+| 4,096 parents, first row | 3.0325 / 4.857 | 1.4700 / 2.327 | 0.5060 / 0.654 | 599.3% |
+| One parent, 4,096 children | 2.6065 / 4.599 | 7.0390 / 11.034 | 4.5395 / 6.368 | 57.4% |
+| 4,096 parents, parent column only | 1.9560 / 3.498 | 5.9695 / 11.128 | 2.9105 / 3.861 | 67.2% |
+| 256 parents, one child each | 0.4345 / 1.423 | 1.4885 / 2.169 | 0.9240 / 1.454 | 47.0% |
+| 256 parents, 4 MiB unselected padding | 1.8080 / 5.212 | 1.5090 / 2.381 | 0.9645 / 1.451 | 187.5% |
+| Isolated path range, 100,003 rows | 37.8530 / 51.607 | 56.9775 / 83.916 | 46.2965 / 72.724 | 81.8% |
+| 16 documents of 256 parents | 2.7475 / 4.236 | 13.4225 / 15.940 | 5.8835 / 9.908 | 46.7% |
+| Four parents, one child each | 0.1375 / 0.380 | 0.6140 / 0.808 | 0.6010 / 0.909 | 22.9% |
+| Four parents, array length | 0.0830 / 0.170 | 0.4225 / 0.592 | 0.4105 / 0.575 | 20.2% |
+| 4,096 parents, text cast and length | 8.3885 / 18.450 | 4.4020 / 8.161 | 4.5680 / 9.521 | 183.6% |
+| 4,096 plain rows, sum | 0.5460 / 0.879 | 5.0685 / 9.491 | 4.7085 / 10.788 | 11.6% |
+
+The 4,096-parent median fell 57.7% and the unpadded 256-parent median
+fell 37.9%. Both still miss the 80% relative speed target. The isolated
+range reached 81.8% by median. Its P95 still exceeded PostgreSQL's by
+21.117 ms. A previous pass with the project regression suite running on
+other CPUs also reached 81.1% by median, but the range P95 increased
+from 67.845 to 81.518 ms in that pass. Tail improvement is inconclusive.
+The table uses the separate run after the regression suite finished.
+Earlier trials with the PG data directory on network storage are not
+comparable to these local results.
+
+Counting canonical bytes during encoding adds work. The text cast and
+array length control took 3.8% longer than the baseline in this run.
+It includes input retrieval and conversion. It does not measure write
+throughput or the cost of maintaining an index.
+
+The four-parent and array length queries show a substantial per-statement
+cost. Sampling also found binding and planning work. The batch query
+amortizes that cost across 16 documents, each with 256 parents and a
+different ID range. It still misses the target. The ordinary sum also
+includes a separate table scan, so its time cannot be subtracted from
+JSON_TABLE to estimate the cost of JSON processing.
+
+The new storage layout passed [crash recovery and a clean
+restart](../../../tests/pgtest/cases/recovery/t/json_storage.test).
+[GIN checks](../../../tests/pgtest/cases/index/t/jsonb_wide.test)
+cross the 32-element boundary on update and rollback and probe a
+multibyte key with both operator classes. Seeds 190731 and 194820 each
+matched the pinned server over 1,542 statements. Both runs also passed
+the scan identity and row count checks. The nine core JSON results
+matched PG19 byte for byte. The original upstream schedule still passes
+five of nine with no output changes from the baseline.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
@@ -748,9 +834,14 @@ On a new deployment a scalar `json` column stores its original text. A
 use little-endian 32-bit lengths or offsets. All references are relative to
 the containing record. Values can move between rows without pointer fixups.
 
-- A JSONB value starts with a version byte and a tagged node. A container
+- A JSONB value starts with version byte 2 and a tagged node. A container
   stores a count and a directory of end offsets into its payload. An array
-  has one entry per element. An object stores decoded keys first, followed
+  has one entry per element. Containers with at least 32 children store
+  the canonical text length in a four-byte word between the directory
+  and payload. Memory accounting can skip these entire subtrees even
+  when a smaller object encloses them. The builder counts only surviving
+  members after duplicate removal. The reader rejects version 1 images.
+  An object stores decoded keys first, followed
   by their values in the same order. Ordering by UTF-8 byte length and then
   bytes permits binary search. String values keep JSON quoting. Decimal
   values retain their normalized spelling and scale.
