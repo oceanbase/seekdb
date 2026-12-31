@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::rows::Access;
+use binding::state::Parameters;
+
+mod rebind;
 mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
@@ -36,6 +40,20 @@ use catalog_types::{RelationLookup, TableName};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
+
+pub(crate) type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
+
+pub(crate) fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
+    -> error::Result<ReadPlan>
+{
+    plan_read(access, query, parameters, ScanParameters::Execute(&[]))
+}
+
+pub(crate) fn plan_read(
+    access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
+) -> error::Result<ReadPlan> {
+    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
+}
 
 pub(crate) use optimizer::query_optimizer::constant_value;
 use optimizer::query_optimizer::{self, constant_integer};
@@ -332,6 +350,14 @@ impl<T, I> CompiledQuery<T, I> {
         self.parameter_types.get(&slot)
     }
 
+    // A declaration can include unused slots. Only the parameters retained
+    // by the physical plan must resolve to matching types in the signature.
+    pub(crate) fn matches_parameters(&self, declared: &[Option<SqlType>]) -> bool {
+        self.parameter_types.iter().all(|(&slot, ty)| {
+            declared.get(slot).and_then(Option::as_ref) == Some(ty)
+        })
+    }
+
     pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
@@ -368,13 +394,10 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    pub fn primary_point_table(&self) -> Option<&T> {
-        if self.expanded {
-            return None;
-        }
-        let (table, access) = self.scan()?;
-        matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))))
-            .then_some(table)
+    pub(crate) fn template_scan(&self) -> Option<(&T, PrimaryKeySelection)> {
+        if self.expanded || self.requires_transaction || self.locks_rows { return None; }
+        let (table, ScanAccess::Table(PrimaryScan::Serial(selection))) = self.scan()? else { return None };
+        Some((table, *selection))
     }
 
     /// For a simple EXISTS the writer can avoid heap fetches entirely.

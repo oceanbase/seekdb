@@ -46,6 +46,7 @@ const CRATES: &[Crate] = &[
             // Executor re-exports the same interruption reason as ReadInterruption.
             member("sql_function").used_by(&["binding", "plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "executor"]),
             member("plan_builder"),
+            member("plan_cache"),
             member("physical_expr").used_and_exposed_by(&["physical_plan", "plan_builder", "executor", "optimizer"]),
             member("physical_plan").used_and_exposed_by(&["plan_builder", "executor", "optimizer"]),
             member("executor"),

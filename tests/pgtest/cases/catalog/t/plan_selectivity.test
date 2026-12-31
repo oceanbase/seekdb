@@ -47,3 +47,35 @@ EXPLAIN (VERBOSE, COSTS OFF) EXECUTE bound(23,'a $1 test');
 EXECUTE bound(23,'a $1 test');
 DEALLOCATE ALL;
 ROLLBACK;
+
+-- A forced generic scan must still compete with cheap custom index probes.
+CREATE TABLE probe_keys (id int PRIMARY KEY, k int NOT NULL);
+INSERT INTO probe_keys SELECT i,CASE WHEN i=1 THEN 1 ELSE 2 END FROM generate_series(1,2000) i;
+CREATE INDEX probe_by_k ON probe_keys(k);
+ANALYZE probe_keys;
+PREPARE sparse(int) AS SELECT id FROM probe_keys WHERE k=$1;
+PREPARE frequent(int) AS SELECT id FROM probe_keys WHERE k=$1;
+SET plan_cache_mode=force_generic_plan;
+EXECUTE sparse(1);
+EXECUTE frequent(1);
+SET plan_cache_mode=auto;
+EXECUTE sparse(1);
+EXECUTE sparse(1);
+EXECUTE sparse(1);
+EXECUTE sparse(1);
+EXECUTE sparse(1);
+EXECUTE sparse(1);
+EXECUTE sparse(0);
+-- EXPLAIN charges each choice without printing all matching rows.
+EXPLAIN (COSTS OFF) EXECUTE frequent(2);
+EXPLAIN (COSTS OFF) EXECUTE frequent(2);
+EXPLAIN (COSTS OFF) EXECUTE frequent(2);
+EXPLAIN (COSTS OFF) EXECUTE frequent(2);
+EXPLAIN (COSTS OFF) EXECUTE frequent(2);
+EXECUTE frequent(1);
+EXECUTE frequent(NULL);
+SELECT name,generic_plans,custom_plans FROM pg_prepared_statements
+  WHERE name IN ('sparse','frequent') ORDER BY name;
+DEALLOCATE sparse;
+DEALLOCATE frequent;
+DROP TABLE probe_keys;

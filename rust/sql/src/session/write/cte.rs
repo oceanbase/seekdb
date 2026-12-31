@@ -169,6 +169,7 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
         expected: &[catalog::RelationVersion],
+        mut attempt: Option<&mut crate::plan_cache::CommonAttempt<'_>>,
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
@@ -178,10 +179,10 @@ impl Session {
             return Ok(rows);
         }
         super::commands::check_streamed(access, writer, query, expected)?;
-        let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
+        let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params, attempt.as_deref_mut())?;
         let body = query.node.without_with_clause();
-        let result = self.collect_common_rows(&access.with_common(&common), control, pending,
-            QuerySource { node: &body, ..query }, params)?;
+        let result = self.collect_part(&access.with_common(&common), control, pending,
+            QuerySource { node: &body, ..query }, params, attempt.filter(|a| !a.recursive))?;
         after.finish(access, writer, pending)?;
         Ok(result)
     }
@@ -197,10 +198,12 @@ impl Session {
         after: &mut AfterQueue,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
+        mut attempt: Option<&mut crate::plan_cache::CommonAttempt<'_>>,
     ) -> error::Result<Vec<CommonRows>> {
-        walk_definitions(access, query, params.0, control, &query.node.required_ctes(), |scope, part| {
+        let mut visit = |scope: &Access<'_>, part: QuerySource<'_>, owner: Definition<'_>| {
             if part.node.as_query().is_some() {
-                return self.collect_common_rows(scope, control, pending, part, params);
+                let step = attempt.as_deref_mut().filter(|a| a.recursive && owner.depth == 0 && matches!(owner.part, Part::Iteration));
+                return self.collect_part(scope, control, pending, part, params, step);
             }
             let write = WriteSource {
                 node: part.node,
@@ -208,12 +211,13 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, &[])?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, &[], None)?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }
             Ok(result.returned.unwrap_or_default())
-        })
+        };
+        walk_observed(access, query, params.0, control, &query.node.required_ctes(), &mut visit)
     }
 
     pub(in crate::session) fn describe_writable_query(
@@ -273,6 +277,20 @@ impl Session {
                 Ok((compile_read(scope, part, types)?.columns().to_vec(), Vec::new()))
             }
         })
+    }
+
+    fn collect_part(
+        &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
+        part: QuerySource<'_>, params: (Parameters<'_>, &[ScalarValue]),
+        attempt: Option<&mut crate::plan_cache::CommonAttempt<'_>>,
+    ) -> error::Result<QueryRows> {
+        if let Some(attempt) = attempt {
+            if let Some(plan) = attempt.plan(access, part)? {
+                self.check_worker_read(access, &plan)?;
+                return self.collect_plan(access, control, pending, &plan, params.1);
+            }
+        }
+        self.collect_common_rows(access, control, pending, part, params)
     }
 
     fn collect_common_rows(

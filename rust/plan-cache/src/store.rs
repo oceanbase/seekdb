@@ -1,0 +1,95 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bounded, session-local sources. Statement counters survive LRU eviction.
+
+use crate::{Key, PlanStatistics};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
+
+const MAX_SOURCES: usize = 16;
+
+struct Entry<S> {
+    key: Key,
+    statement: S,
+}
+
+/// The caller owns the dependency format and validates it on the current
+/// snapshot. The store only controls entry lifetime and recency.
+pub struct PlanStore<S> {
+    entries: VecDeque<Entry<S>>,
+}
+
+impl<S> Default for PlanStore<S> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+}
+
+impl<S> PlanStore<S> {
+    pub fn entries(&self) -> impl Iterator<Item = (&Key, &S)> {
+        self.entries.iter().rev().map(|entry| (&entry.key, &entry.statement))
+    }
+
+    pub fn forget(&mut self, usage: &Arc<PlanStatistics>) {
+        self.entries.retain(|entry| {
+            !matches!(&entry.key, Key::Statement { owner, .. }
+            if owner.as_ptr() == Arc::as_ptr(usage))
+        });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn insert(&mut self, key: Key, statement: S) {
+        self.entries.retain(|entry| match (&entry.key, &key) {
+            (Key::Statement { owner, .. }, Key::Statement { owner: new, .. }) => {
+                owner.strong_count() != 0 && !Weak::ptr_eq(owner, new)
+            }
+            (Key::Statement { owner, .. }, _) => owner.strong_count() != 0,
+            _ => true,
+        });
+        if self.entries.len() == MAX_SOURCES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(Entry { key, statement });
+    }
+
+    /// The caller validates dependencies before accepting an entry.
+    /// A failed validation removes it without affecting other statements.
+    pub fn lookup<T, E>(
+        &mut self,
+        matches: impl Fn(&Key) -> bool,
+        validate: impl FnOnce(&S) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let Some(index) = self.entries.iter().rposition(|entry| matches(&entry.key)) else {
+            return Ok(None);
+        };
+        let entry = &self.entries[index];
+        let hit = validate(&entry.statement)?;
+        if hit.is_none() {
+            self.entries.remove(index);
+        } else if index + 1 != self.entries.len() {
+            if let Some(entry) = self.entries.remove(index) {
+                self.entries.push_back(entry);
+            }
+        }
+        Ok(hit)
+    }
+}

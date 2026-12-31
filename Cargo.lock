@@ -1505,6 +1505,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "plan-cache"
+version = "0.1.0"
+
+[[package]]
 name = "plpgsql"
 version = "0.1.0"
 dependencies = [
@@ -2099,6 +2103,7 @@ dependencies = [
  "physical-expr",
  "physical-plan",
  "plan-builder",
+ "plan-cache",
  "query",
  "rewrite",
  "ring",

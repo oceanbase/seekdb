@@ -25,6 +25,7 @@ catalog-types = { workspace = true }
 physical-expr = { workspace = true }
 physical-plan = { workspace = true }
 plan-builder = { workspace = true }
+plan-cache = { workspace = true }
 engine = { workspace = true }
 executor = { workspace = true }
 fulltext = { workspace = true }

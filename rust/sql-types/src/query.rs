@@ -27,14 +27,14 @@ pub enum SortComparison {
 
 /// GROUP BY multiplies factors and combines alternatives within a factor.
 /// Keep the GROUPING SETS wrapper even when it has just one alternative.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroupingFactor<T> {
     pub explicit_sets: bool,
     pub elements: Vec<GroupingElement<T>>,
 }
 
 /// A tuple is a width in the parser and a list of key indices after binding.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum GroupingElement<T> {
     Simple(T),
     Rollup(Vec<T>),

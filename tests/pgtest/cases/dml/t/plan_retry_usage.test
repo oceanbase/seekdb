@@ -11,3 +11,49 @@ execute count_calls(30);
 select generic_plans, custom_plans from pg_prepared_statements where name='count_calls';
 deallocate count_calls;
 drop sequence plan_seq;
+
+reset plan_cache_mode;
+create table plan_locks(k int primary key, v int);
+insert into plan_locks values (1,10), (2,20);
+prepare upd(int) as select v from plan_locks where k=$1 for update;
+prepare shr(int) as select v from plan_locks where k=$1 for share;
+execute upd(1);
+execute shr(2);
+begin;
+set plan_cache_mode='force_generic_plan';
+execute upd(2);
+execute shr(1);
+commit;
+select name, generic_plans, custom_plans from pg_prepared_statements where name in ('upd','shr') order by name;
+deallocate upd;
+deallocate shr;
+reset plan_cache_mode;
+drop table plan_locks;
+
+-- Charge EXPLAIN ANALYZE only for the attempt that survives the lock wait.
+create table retry_key(k int primary key, v int);
+insert into retry_key values (1,10);
+--source include/ddl_sessions.inc
+--switch waiter
+prepare counted(int) as select v from retry_key where k=$1 for update;
+--switch default
+begin;
+update retry_key set v=11 where k=1;
+--switch waiter
+--send
+explain (analyze, costs off, timing off, summary off) execute counted(1);
+--source include/wait_for_ddl_lock.inc
+commit;
+--switch waiter
+--disable_result_log ONCE
+--reap
+select generic_plans, custom_plans from pg_prepared_statements where name='counted';
+set plan_cache_mode='force_generic_plan';
+--disable_result_log ONCE
+explain (costs off) execute counted(1);
+select generic_plans, custom_plans from pg_prepared_statements where name='counted';
+deallocate counted;
+--disconnect waiter
+--disconnect observer
+--switch default
+drop table retry_key;

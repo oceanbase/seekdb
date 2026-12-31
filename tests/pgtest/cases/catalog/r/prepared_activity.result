@@ -10,3 +10,138 @@ count
 0
 count
 0
+n
+11
+n
+22
+n
+11
+n
+22
+n
+11
+n
+22
+n
+generic_plans	custom_plans
+2	5
+QUERY PLAN
+Primary Key Lookup on lookup_keys a
+  Filter: (k = $1)
+n
+11
+n
+23
+n
+11
+generic_plans	custom_plans
+5	6
+n
+2
+k	v
+1	10
+k	v
+2	20
+k	v
+k	v
+k	v
+1	10
+k	v
+3	30
+k	v
+k	v
+k	v
+2	20
+generic_plans	custom_plans
+4	5
+k	v
+3	30
+k	v
+1	10
+generic_plans	custom_plans
+5	6
+k	v
+2	20
+k	v
+2	21
+generic_plans	custom_plans
+2	0
+k	v
+2	21
+k	v
+2	21
+k	v
+2	21
+name	generic_plans	custom_plans
+span	6	7
+unfiltered	3	0
+g	total
+1	30
+g	total
+2	40
+g	total
+1	30
+g	total
+g	total
+1	30
+g	total
+2	40
+g	total
+1	35
+k
+1
+k
+k
+2
+k
+k
+k
+1
+k
+name	generic_plans	custom_plans
+pc_exists	2	5
+pc_group	2	5
+k
+1
+k
+3
+k
+1
+id	v
+1	10
+id	v
+2	20
+id	v
+1	13
+id	v
+2	25
+generic_plans	custom_plans
+2	5
+v
+16
+28
+v
+28
+v
+16
+v
+28
+total
+6
+total
+15
+v
+16
+v
+v
+28
+v
+100
+v
+200
+v
+v
+28
+v
+16
+v

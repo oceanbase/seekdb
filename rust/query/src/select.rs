@@ -174,7 +174,7 @@ pub struct BindingWarning {
     pub location: ColumnScope,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Grouping {
     /// Each set indexes the distinct grouping keys. An empty outer list
     /// denotes an ordinary GROUP BY, while an empty inner list is ().
@@ -191,7 +191,7 @@ pub struct Grouping {
     pub rollup: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroupingClause {
     pub distinct: bool,
     pub factors: Vec<::sql_types::query::GroupingFactor<Vec<usize>>>,
@@ -299,7 +299,7 @@ pub struct AccessPathHint<'sql> {
     pub index: Option<(&'sql [u8], i64)>,
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct SelectOptions {
     /// Append a non-null marker after the derived plan has produced its
     /// visible tuple. This is planning state, never part of a stored view.

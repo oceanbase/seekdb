@@ -59,7 +59,7 @@ impl WritePlan {
                 WriteSource { node, ..write },
                 types,
                 (pair || ((selection.is_some() || rest.is_empty() || write.settings.explain_write.is_some()) && matched)).then_some(&mut capture),
-                &[],
+                &[], None,
             )?;
             if let Some(terms) = &mut action.target.terms {
                 if let Some(target) = write.node.merge_names().first() {

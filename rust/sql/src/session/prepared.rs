@@ -15,27 +15,11 @@
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
 pub(super) mod keys;
-mod scan;
-pub(super) use scan::{plan, PlanChoice};
 use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
-use sql_error::{Diagnostic, SqlState};
-use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+use crate::plan_cache::PlanDecision;
 use values::ScalarValue;
-
-#[derive(Default)]
-pub(super) struct PlanUsage {
-    generic: AtomicI64,
-    custom: AtomicI64,
-    custom_cost: AtomicI64,
-    cost_samples: AtomicI64,
-}
-
-impl PlanUsage {
-    pub(super) fn record(&self, generic: bool) {
-        let counter = if generic { &self.generic } else { &self.custom };
-        counter.fetch_add(1, Ordering::Relaxed);
-    }
-}
+use sql_error::{Diagnostic, SqlState};
+use std::sync::Arc;
 
 pub(crate) type Statements = std::collections::BTreeMap<String, Option<Arc<PreparedStatement>>>;
 
@@ -58,8 +42,8 @@ pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
         };
         Some(vec![
             text(name), text(source), parameters, result, ScalarValue::bigint(statement.declaration.is_some().into()),
-            ScalarValue::bigint(usage.generic.load(Ordering::Relaxed)),
-            ScalarValue::bigint(usage.custom.load(Ordering::Relaxed)),
+            ScalarValue::bigint(usage.generic()),
+            ScalarValue::bigint(usage.custom()),
         ])
     }).collect()
 }
@@ -70,12 +54,11 @@ pub struct PreparedStatement {
     declaration: Option<String>,
 }
 
-// Keep the plan and its choice together until the statement snapshot is
-// accepted. Only rendering the selected plan charges pg_prepared_statements.
+// Return the choice with the output so only the accepted attempt is counted.
 pub(super) struct ExplainedRead<'a> {
     plan: ReadPlan,
     origins: Box<explain::Origins>,
-    choice: PlanChoice,
+    choice: PlanDecision,
     values: &'a [ScalarValue],
     types: Parameters<'a>,
     output: explain::PlanOutput,
@@ -90,34 +73,43 @@ impl<'a> ExplainedRead<'a> {
         values: &'a [ScalarValue],
         output: explain::PlanOutput,
     ) -> error::Result<Self> {
-        let ((plan, origins, choice), summary) =
-            explain::Summary::planning(output.options, || plan(access, query, metadata, values, true))?;
+        let mut origins = None;
+        let ((plan, choice), summary) = explain::Summary::planning(output.options, || {
+            crate::plan_cache::plan(access, query, metadata, values, |q| {
+                Some(origins.insert(Box::new(explain::Origins::new(q))).as_mut())
+            })
+        })?;
         Ok(Self {
             plan, origins: origins.ok_or_else(sql_error::invalid_row)?, choice, values,
             types: metadata.binding_parameters(), output, summary,
         })
     }
 
-    pub(super) fn describe(self, access: &Access<'_>) -> error::Result<QueryRows> {
+    fn display_parameters(&self) -> &[ScalarValue] {
+        if self.choice.is_generic() { &[] } else { self.values }
+    }
+
+    pub(super) fn describe(self, access: &Access<'_>) -> error::Result<(QueryRows, PlanDecision)> {
         let description = self.origins.prepared(
-            access, &self.plan, &self.choice, self.values, self.output.options, None,
+            access, &self.plan, self.display_parameters(), self.output.options, None,
         )?;
-        description.rows(access, self.output, None, self.summary.as_ref())
+        let rows = description.rows(access, self.output, None, self.summary.as_ref())?;
+        Ok((rows, self.choice))
     }
 
     pub(super) fn analyze(
         mut self, session: &Session, access: &Access<'_>, control: executor::ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks,
-    ) -> error::Result<QueryRows> {
+    ) -> error::Result<(QueryRows, PlanDecision)> {
         let start = explain::Summary::start_planning(&self.summary);
         let bound = crate::relation_names::bind(access, self.types, self.values)?;
         explain::Summary::planned(&mut self.summary, start);
         let mut run = explain::Analysis::new(session, control, pending, &bound, self.output);
-        run.summary = self.summary;
+        run.summary = self.summary.take();
         let description = self.origins.prepared(
-            access, &self.plan, &self.choice, self.values, self.output.options, Some(&mut run),
+            access, &self.plan, self.display_parameters(), self.output.options, Some(&mut run),
         )?;
-        run.output(access, description)
+        Ok((run.output(access, description)?, self.choice))
     }
 }
 
@@ -198,7 +190,11 @@ impl Session {
     }
 
     pub fn close_statement(&mut self, name: &str) -> bool {
-        self.statements.remove(name).is_some()
+        let Some(statement) = self.statements.remove(name) else { return false };
+        if let Some(statement) = statement {
+            self.plan_cache.forget(&statement.metadata);
+        }
+        true
     }
 
     pub fn named_statement(&self, name: &str) -> Option<Arc<PreparedStatement>> {
@@ -350,7 +346,11 @@ impl PreparedStatement {
 }
 
 impl PreparedMetadata {
-    pub(super) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
+    pub(crate) fn validate_records(&self, resolver: catalog::Resolver<'_, '_>) -> error::Result<()> {
+        self.records.validate(resolver, true)
+    }
+
+    pub(crate) fn validate_result(&self, columns: &[crate::SelectColumn]) -> error::Result<()> {
         if self
             .columns
             .iter()

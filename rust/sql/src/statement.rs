@@ -17,6 +17,14 @@ use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, StackBounds, UnaryO
 use crate::{CompileSettings, DdlStatement};
 pub(crate) use parser::TableReference;
 
+pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
+    crate::statement::parse_postgres(
+        source,
+        parser::StackBounds { low: 0, high: usize::MAX },
+        settings,
+    ).map_err(error::Error::from)
+}
+
 pub(crate) struct SyntaxError {
     pub description: String,
     pub token: Option<String>,
@@ -101,9 +109,14 @@ fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<us
     Some(leading + prefix.chars().count() + 1)
 }
 
+// Cache keys and parser spans must refer to the same slice of the original SQL.
+pub(crate) fn normalized_source(sql: &[u8]) -> &[u8] {
+    sql[..parser::normalized_sql_length(sql)].trim_ascii()
+}
+
 pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
     let leading = sql.len() - sql.trim_ascii_start().len();
-    let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
+    let source = normalized_source(sql);
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
@@ -203,6 +216,10 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(_) => None,
             ParsedSyntax::Sql(parsed) => Some(parsed.root()),
         }
+    }
+
+    pub(crate) fn has_notices(&self) -> bool {
+        !self.precision_warnings().is_empty() || self.truncated_identifiers().next().is_some()
     }
 
     pub(crate) fn precision_warnings(&self) -> &[String] {

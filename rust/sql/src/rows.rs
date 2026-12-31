@@ -497,6 +497,7 @@ impl Access<'_> {
     pub(crate) fn cached_table(
         &self,
         name: catalog::TableName<'_>,
+        locks_rows: bool,
     ) -> error::Result<Option<Relation>> {
         Ok(self
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
@@ -507,6 +508,11 @@ impl Access<'_> {
                 {
                     Ok(None)
                 } else {
+                    // Locking templates have one target. Execution still takes
+                    // the relation and tuple locks on the current transaction.
+                    if locks_rows {
+                        r.column_access(self.actor()?, None, Privileges::UPDATE, false)?;
+                    }
                     Ok(Some(r.open_for_scan()?))
                 }
             })?

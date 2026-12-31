@@ -24,7 +24,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 use catalog::ClusterCatalog;
 use binding::state::Parameters;
 use sql_types::{SqlType, Oid};
-use crate::{PointRead, RowStore};
+use crate::RowStore;
 use crate::{
     SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
@@ -38,7 +38,6 @@ mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
-mod point_reads;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
@@ -60,7 +59,9 @@ mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 
-use point_reads::PointReads;
+use crate::plan_cache::{self, Mode as PlanMode, PlanCache, PlanStatistics, ReadExecution};
+use crate::select::{compile_read, plan_read, ReadPlan};
+pub(crate) use crate::statement::parse;
 
 /// Resolves symbolic PostgreSQL output using the statement's snapshot.
 #[derive(Clone, Copy)]
@@ -202,7 +203,7 @@ pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
 /// every execution. Keep types and the input context used to bind literals.
-/// Literal and generic point plans rebind by OID and catalog revision.
+/// Reusable plans recheck relation identity and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
@@ -211,12 +212,29 @@ pub struct PreparedMetadata {
     input: Option<Arc<crate::temporal::Input>>,
     // Direct write targets in binding order, including data-modifying WITH items.
     write_targets: Vec<catalog::RelationVersion>,
-    usage: Arc<prepared::PlanUsage>,
+    pub(crate) usage: Arc<PlanStatistics>,
+    // Reparse when the frontend must emit diagnostics for this statement.
+    parsed_parameters: Option<u16>,
     records: record::RecordCasts,
 }
 
 impl PreparedMetadata {
-    fn binding_parameters(&self) -> Parameters<'_> {
+    fn validate_values(&self, count: u16, values: &[ScalarValue]) -> error::Result<()> {
+        if usize::from(count) != values.len() || self.parameters.len() != values.len() {
+            return Err(sql_error::invalid_parameters());
+        }
+        for (value, declaration) in values.iter().zip(&self.parameters) {
+            if let Some(declaration) = declaration {
+                if declaration.builtin().is_some_and(Oid::is_reg_type) && matches!(value.as_bytes(), Ok(Some(_))) {
+                    continue;
+                }
+                value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn binding_parameters(&self) -> Parameters<'_> {
         match &self.input {
             Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
             None => Parameters::Prepared(&self.parameters),
@@ -230,32 +248,8 @@ impl PreparedMetadata {
             input: None,
             write_targets: Vec::new(),
             usage: Arc::default(),
+            parsed_parameters: None,
             records: Default::default(),
-        }
-    }
-}
-
-pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
-    crate::statement::parse_postgres(
-        source,
-        parser::StackBounds { low: 0, high: usize::MAX },
-        settings,
-    ).map_err(error::Error::from)
-}
-
-type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
-
-enum ReadExecution {
-    Ordinary(ReadPlan, Vec<ScalarValue>),
-    Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
-    Point(Arc<ReadPlan>, ScalarValue),
-}
-
-impl ReadExecution {
-    fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
-        match self {
-            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
-            Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
         }
     }
 }
@@ -271,18 +265,6 @@ fn execution_parameters<'a>(
         Some((metadata, values)) => (metadata.binding_parameters(), values),
         None => (Parameters::Simple, &[]),
     }
-}
-
-fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>)
-    -> error::Result<ReadPlan>
-{
-    plan_read(access, query, parameters, ScanParameters::Execute(&[]))
-}
-
-fn plan_read(
-    access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
-) -> error::Result<ReadPlan> {
-    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
@@ -333,7 +315,7 @@ pub struct Session {
     database_renames: Vec<catalog::AdmissionGuard>,
     savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
-    point_reads: PointReads,
+    plan_cache: PlanCache,
     statements: prepared::Statements,
     routine_records: RefCell<record::RoutineRecords>,
     notices: std::cell::RefCell<Vec<Notice>>,
@@ -442,7 +424,7 @@ impl Session {
             database_renames: Vec::new(),
             savepoints: Vec::new(),
             on_commit: Vec::new(),
-            point_reads: PointReads::default(),
+            plan_cache: PlanCache::default(),
             statements: Default::default(),
             routine_records: Default::default(),
             notices: Default::default(),
@@ -948,6 +930,9 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        if !parsed.has_notices() {
+            metadata.parsed_parameters = u16::try_from(count).ok();
+        }
         metadata.input = Some(Arc::new(self.literal_input()));
         metadata.write_targets = write_targets;
         metadata.records = records;
@@ -1020,8 +1005,7 @@ impl Session {
     }
 
     fn force_generic_plan_for(settings: &SessionSettings) -> bool {
-        matches!(settings.get(Key::PlanCacheMode),
-            Some(Setting::Text(mode)) if mode == "force_generic_plan")
+        plan_cache::mode(settings) == PlanMode::ForceGeneric
     }
 
     pub fn query(
@@ -1043,11 +1027,28 @@ impl Session {
         }
         let settings = self.compile_settings();
         self.reset_wait_limits();
-        let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
-            return self.execute_read(&mut emit, |access, cache| {
-                cache.compile(access, point, None, settings)
-            });
+        if !failed_transaction && !identify {
+            if let Some((metadata, values)) = prepared {
+                if let (Some(count), Some(read)) = (metadata.parsed_parameters,
+                    self.plan_cache.known_statement(query, settings, metadata))
+                {
+                    metadata.validate_values(count, values)?;
+                    return self.execute_read(&mut emit, |access, cache| {
+                        cache.prepared(access, read, metadata, values)
+                    }).map_err(|error| {
+                        // A rebind can report an offset in the prepared SQL.
+                        // Recover its original character position only on error.
+                        match parse(query, settings) {
+                            Ok(parsed) => parsed.locate(error),
+                            Err(_) => error,
+                        }
+                    });
+                }
+            } else if let Some(literal) = self.plan_cache.known_literal(query, settings) {
+                return self.execute_read(&mut emit, |access, cache| {
+                    cache.retry_literal(access, query, settings, literal)
+                });
+            }
         }
         let parsed = parse(query, settings)?;
         for message in parsed.precision_warnings() {
@@ -1063,17 +1064,7 @@ impl Session {
         }
         if let Some((metadata, values)) = prepared {
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
-            if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {
-                return Err(sql_error::invalid_parameters());
-            }
-            for (value, declaration) in values.iter().zip(&metadata.parameters) {
-                if let Some(declaration) = declaration {
-                    if declaration.builtin().is_some_and(Oid::is_reg_type) && matches!(value.as_bytes(), Ok(Some(_))) {
-                        continue;
-                    }
-                    value.view(declaration).map_err(|_| sql_error::invalid_parameters())?;
-                }
-            }
+            metadata.validate_values(count, values)?;
         }
         let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         // Both activity and EXPLAIN describe the query before CTE rewrites.
@@ -1091,15 +1082,13 @@ impl Session {
         if prepared.is_none() && matches!(&statement, Statement::Select { .. } | Statement::Write(_)) {
             parsed.check_parameters(0)?;
         }
-        let rewritten;
+        let mut rewritten = None;
         if let Statement::Select { query, .. } = &mut statement {
             rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
             if let Some(node) = &rewritten { query.node = node; }
         }
-        // Planning is deferred to execution. Count the selected mode once,
-        // after validation, independent of retries or rows returned.
         if let Some((metadata, _)) = prepared {
-            metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
+            plan_cache::record_dispatch(&statement, metadata, &self.settings);
         }
         match statement {
             Statement::Transaction(TransactionCommand::Chain { commit }) => {
@@ -1309,7 +1298,7 @@ impl Session {
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
-                self.point_reads = PointReads::default();
+                self.plan_cache.clear();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -1384,16 +1373,18 @@ impl Session {
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
             }
-            Statement::Select {
-                query,
-                explain: None,
-            } => self
-                .read(query, prepared, point, &mut emit)
-                .map_err(|err| parsed.locate(err)),
+            Statement::Select { query, explain: None } => {
+                // A text hit skips parsing. Never suppress repeated parser diagnostics.
+                if prepared.is_none() && rewritten.is_none() && !parsed.has_notices() {
+                    if let Some(literal) = plan_cache::Literal::parsed(query) {
+                        return self.execute_read(&mut emit, |access, cache| cache.literal(access, query, literal))
+                            .map_err(|err| parsed.locate(err));
+                    }
+                }
+                self.read(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
+            }
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                let positioned = self.positioned_write(write.node)?;
-                let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
                 self.write(write, prepared, None, &mut emit).map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
             }
@@ -1408,14 +1399,20 @@ impl Session {
         explain: Option<parser::query::PgExplainOptions>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let parsed = statement.parse(self.compile_settings())?;
+        let settings = self.compile_settings();
+        if explain.is_none() {
+            if let Some(read) = self.plan_cache.known_statement(statement.sql.as_bytes(), settings, &statement.metadata) {
+                return self.execute_prepared_read(read, &statement.metadata, &values, emit);
+            }
+        }
+        let parsed = statement.parse(settings)?;
         // EXPLAIN EXECUTE describes the prepared statement before argument substitution.
         let explain = explain.zip(parsed.syntax_root()).map(|(options, node)| {
             explain::PlanOutput::for_session(Some(&self.settings), node, options)
         });
         match parsed.classify()? {
             Statement::Select { query, explain: None } => {
-                if !statement.metadata.write_targets.is_empty() {
+                if !statement.metadata.write_targets.is_empty() || query.node.materialized_with_clause().is_recursive() {
                     let prepared = Some((&statement.metadata, values.as_slice()));
                     if let Some(output) = explain {
                         let rows = self.explain_query(query, prepared, output)?;
@@ -1423,12 +1420,11 @@ impl Session {
                     }
                     return self.materialized_query(query, prepared, emit);
                 }
-                let types = statement.metadata.binding_parameters();
                 if let Some(output) = explain {
                     let compile = |access: &Access<'_>| prepared::ExplainedRead::compile(
                         access, query, &statement.metadata, &values, output,
                     );
-                    let rows = if output.options.analyze {
+                    let (rows, choice) = if output.options.analyze {
                         self.mode_fixed = true;
                         let implicit = self.active.is_none();
                         self.with_statement(implicit, |session, access, _, control, pending| {
@@ -1440,18 +1436,12 @@ impl Session {
                             |_, access, plan| plan.describe(access),
                         )?
                     };
+                    // A lock wait can discard a complete planning attempt.
+                    choice.record();
                     return self.emit_rows(rows, emit);
                 }
-                self.execute_read(emit, |access, _| {
-                    let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
-                    let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                    Ok(ReadExecution::Prepared(plan, values, choice))
-                }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
-                    // The recompiled SQL belongs to PREPARE. Its offset
-                    // cannot be applied to the current EXECUTE text.
-                    Ok(located) => located.diagnostic.into(),
-                    Err(error) => error,
-                })
+                let source = plan_cache::Source::parsed(query, &statement.metadata);
+                self.execute_prepared_read(source, &statement.metadata, &values, emit)
             }
             Statement::Write(write) if let Some(output) = explain => {
                 let rows = self.explain_named_write(write, &statement.metadata, &values, output)?;
@@ -1463,7 +1453,6 @@ impl Session {
             }
             Statement::Write(write) => {
                 self.mode_fixed = true;
-                statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
                 self.write(write, Some((&statement.metadata, &values)), None, emit)
                     .map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
@@ -1500,66 +1489,52 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
+        let mut cache = std::mem::take(&mut self.plan_cache);
+        let result = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let mut attempt = prepared.map(|(metadata, _)| cache.common_attempt(access, query, metadata)).transpose()?;
             let rows = session.execute_writable_query(access, writer, control, pending, query,
-                execution_parameters(prepared), write_targets(prepared))?;
+                execution_parameters(prepared), write_targets(prepared), attempt.as_mut())?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(&rows.0)?;
             }
             let labels = write::returning_labels(access, Some(&rows))?;
-            Ok((rows, labels))
-        })?;
+            Ok((rows, labels, attempt.map(|a| a.decision)))
+        });
+        self.plan_cache = cache;
+        let ((columns, rows), labels, decision) = result?;
+        if let Some(choice) = decision { choice.record(); }
         emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
+    }
+
+    fn execute_prepared_read(
+        &mut self, source: plan_cache::Source<'_>, metadata: &PreparedMetadata, values: &[ScalarValue],
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        self.execute_read(emit, |access, cache| {
+            cache.prepared(access, source, metadata, values)
+        }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+            // The recompiled SQL belongs to PREPARE. Its offset
+            // cannot be applied to the current EXECUTE text.
+            Ok(located) => located.diagnostic.into(),
+            Err(error) => error,
+        })
     }
 
     fn read(
         &mut self,
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
-        point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
             Vec<Vec<ScalarValue>>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let (types, parameters) = execution_parameters(prepared);
         if query.node.contains_query_lock() {
-            return self.locking_read(emit, |access, _| {
-                let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-                let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
-                Ok(ReadExecution::Ordinary(plan, parameters))
-            });
+            return self.locking_read(emit, |access, cache| cache.read(access, query, prepared));
         }
-        let settings = self.compile_settings();
-        let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
-        let generic = mode == "force_generic_plan";
-        let custom = mode == "force_custom_plan";
-        self.execute_read(emit, |access, cache| {
-            if let Some((metadata, _)) = prepared {
-                metadata
-                    .records
-                    .validate(access.resolver()?, true)?;
-            }
-            if let Some(point) = point {
-                return cache.compile(access, point, Some(query), settings);
-            }
-            if let Some((metadata, [value])) = prepared {
-                if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]
-                    if matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
-                    && PointRead::parameterized(query.source)
-                {
-                    return cache.generic(access, query, metadata, value);
-                }
-            }
-            let mut plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-            let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
-            if custom && !parameters.is_empty() {
-                plan.specialize_primary_key(&parameters);
-            }
-            Ok(ReadExecution::Ordinary(plan, parameters))
-        })
+        self.execute_read(emit, |access, cache| cache.read(access, query, prepared))
     }
 
     fn sort_target(&self) -> usize {
@@ -1571,12 +1546,13 @@ impl Session {
     fn locking_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        mut compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        mut compile: impl FnMut(&Access<'_>, &mut PlanCache) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, _, control, pending| {
-            let execution = compile(access, &mut PointReads::default())?;
+        let mut cache = std::mem::take(&mut self.plan_cache);
+        let result = self.with_statement(implicit, |session, access, _, control, pending| {
+            let execution = compile(access, &mut cache)?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
             let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -1600,8 +1576,12 @@ impl Session {
             let output = (functions.output_columns(plan.columns(), &rows)?.into_owned(), rows);
             let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
-            Ok((output, labels))
-        })?;
+            Ok((output, labels, execution.into_decision()))
+        });
+        self.plan_cache = cache;
+        let ((columns, rows), labels, decision) = result?;
+        // A lock wait may have discarded earlier choices. Count only the winner.
+        if let Some(choice) = decision { choice.record(); }
         emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
         Ok(Reply::Rows)
     }
@@ -1609,7 +1589,7 @@ impl Session {
     fn execute_read(
         &mut self,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1622,12 +1602,10 @@ impl Session {
         let settings = AttemptSettings::default();
         let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            if let ReadExecution::Prepared(_, _, choice) = &execution {
-                choice.record();
-            }
+            execution.record();
             let records =
-                if execution.parts().0.requires_transaction {
-                    record::RecordCasts::capture(access.resolver()?, execution.parts().0, false)?
+                if execution.plan().requires_transaction {
+                    record::RecordCasts::capture(access.resolver()?, execution.plan(), false)?
                 } else {
                     Default::default()
                 };
@@ -1664,12 +1642,12 @@ impl Session {
                 reads: Some(&reads),
                 snapshot: self.instance.engine().snapshot(None)?,
             };
-            let execution = compile(&access, &mut self.point_reads);
-            if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
+            let execution = compile(&access, &mut self.plan_cache);
+            if execution.as_ref().is_ok_and(|execution| execution.plan().locks_rows) {
                 drop(access);
                 return self.locking_read(emit, compile);
             }
-            let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
+            let requires_owner = execution.as_ref().is_ok_and(|execution| execution.plan().requires_transaction);
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
                 self.next = TransactionOverrides::default();
                 let (columns, changes) = run(self, &access, execution?)?;
@@ -1683,7 +1661,7 @@ impl Session {
         // The transaction-bound expansion can see a newly replaced view.
         // Switch before the first batch and rebind in a statement context.
         let output = self.read_with_checks(&compile, |session, access, execution| {
-            if execution.parts().0.locks_rows { return Ok(None); }
+            if execution.plan().locks_rows { return Ok(None); }
             run(session, access, execution).map(Some)
         }, Some((&checks, &settings)))?;
         let Some((columns, changes)) = output else {
@@ -1699,7 +1677,7 @@ impl Session {
 
     fn with_read_access<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<P>,
         run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
     ) -> error::Result<T> {
         self.read_with_checks(compile, run, None)
@@ -1707,7 +1685,7 @@ impl Session {
 
     fn read_with_checks<P, T>(
         &mut self,
-        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        compile: impl Fn(&Access<'_>, &mut PlanCache) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
         attempt: Option<(&RefCell<crate::rows::DeferredChecks>, &AttemptSettings)>,
     ) -> error::Result<T> {
@@ -1735,7 +1713,7 @@ impl Session {
             };
             let refresh = access.owner.is_some_and(|tx| can_rebind_statement(tx.isolation(), temporary));
             let owner = if temporary { None } else { access.owner };
-            let mut execution = compile(&access, &mut self.point_reads);
+            let mut execution = compile(&access, &mut self.plan_cache);
             if refresh {
                 // A nested view may have changed while we waited for its lock.
                 // Rebuild the whole reference chain under the retained locks.
@@ -1751,7 +1729,7 @@ impl Session {
                     }
                     access.bindings.get_mut().clear();
                     access.snapshot = current;
-                    execution = compile(&access, &mut self.point_reads);
+                    execution = compile(&access, &mut self.plan_cache);
                 }
             }
             let execution = execution?;
