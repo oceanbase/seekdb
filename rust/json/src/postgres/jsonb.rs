@@ -49,6 +49,20 @@ pub struct Node<'a> {
     count: usize,
 }
 
+/// A suspended traversal can retain this span instead of borrowing the
+/// document or copying the subtree. Resume against the same binary image.
+#[derive(Clone, Copy)]
+pub struct Position {
+    start: usize,
+    end: usize,
+}
+
+impl Position {
+    pub fn resume(self, image: &[u8]) -> Result<Node<'_>, Error> {
+        Node::read(image.get(self.start..self.end).ok_or(Error::Syntax)?)
+    }
+}
+
 enum Visit<'a> {
     Value(Node<'a>),
     Child(Node<'a>, usize),
@@ -58,6 +72,14 @@ enum Visit<'a> {
 impl<'a> Node<'a> {
     pub fn root(bytes: &'a [u8]) -> Result<Self, Error> {
         Self::read(bytes.strip_prefix(&[VERSION]).ok_or(Error::Syntax)?)
+    }
+
+    pub fn position(self, image: &[u8]) -> Result<Position, Error> {
+        let range = image.subslice_range(self.data).ok_or(Error::Syntax)?;
+        Ok(Position {
+            start: range.start.checked_sub(1).ok_or(Error::Syntax)?,
+            end: range.end,
+        })
     }
 
     fn read(raw: &'a [u8]) -> Result<Self, Error> {

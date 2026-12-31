@@ -282,7 +282,39 @@ impl Drop for Reservation<'_> {
     }
 }
 
-impl Execution<'_> {
+impl<'a> Execution<'a> {
+    fn open(
+        context: FunctionContext<'a>,
+        path: &Program<'_>,
+        document: &'a [u8],
+        vars: Option<&'a [u8]>,
+        passing: &'a [(String, sql_json::Argument)],
+        tz: bool,
+        available: usize,
+    ) -> Result<Self> {
+        let vars = vars.map(Document::root).transpose().map_err(invalid)?;
+        if vars.is_some_and(|v| v.kind() != "object") {
+            return Err(input_detail(
+                SqlState::INVALID_PARAMETER_VALUE,
+                r#""vars" argument is not an object"#,
+                r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#,
+            ));
+        }
+        Ok(Self {
+            context,
+            root: Item::from_node(Document::root(document).map_err(invalid)?)?,
+            vars,
+            passing,
+            lax: path.lax,
+            tz,
+            ids: path.needs_ids,
+            next_id: Cell::new(1 + usize::from(vars.is_some()) + passing.len()),
+            available: Cell::new(available),
+            ticks: Cell::new(0),
+            depth: Cell::new(0),
+        })
+    }
+
     fn reserve(&self, n: usize) -> Result<Reservation<'_>> {
         let mut r = Reservation {
             available: &self.available,
@@ -368,31 +400,15 @@ fn execute(
     let path = Program::read(&bytes).map_err(invalid)?;
     let document = doc.json_storage(Oid::JSONB)?;
     let vars = vars.map(|v| v.json_storage(Oid::JSONB)).transpose()?;
-    let vars = vars
-        .as_deref()
-        .map(Document::root)
-        .transpose()
-        .map_err(invalid)?;
-    if vars.is_some_and(|v| v.kind() != "object") {
-        return Err(input_detail(
-            SqlState::INVALID_PARAMETER_VALUE,
-            r#""vars" argument is not an object"#,
-            r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#,
-        ));
-    }
-    let exec = Execution {
+    let exec = Execution::open(
         context,
-        root: Item::from_node(Document::root(&document).map_err(invalid)?)?,
-        vars,
+        &path,
+        &document,
+        vars.as_deref(),
         passing,
-        lax: path.lax,
         tz,
-        ids: path.needs_ids,
-        next_id: Cell::new(1 + usize::from(vars.is_some()) + passing.len()),
-        available: Cell::new(budget - bytes.len()),
-        ticks: Cell::new(0),
-        depth: Cell::new(0),
-    };
+        budget - bytes.len(),
+    )?;
     if matches!(mode, Mode::Exists) {
         return match exec.exists(path.expr, Scope::default()) {
             Ok(found) => Ok(ScalarValue::boolean(found)),

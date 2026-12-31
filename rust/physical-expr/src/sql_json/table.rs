@@ -158,10 +158,7 @@ impl JsonTableRows {
                         false,
                         ctx.functions,
                     )?;
-                    if !items.is_empty() {
-                        frame.matched = true;
-                        self.frames.push(Frame::new(items, columns, start, width));
-                    }
+                    self.frames.push(Frame::new(items, columns, start, width));
                     continue;
                 }
                 frame.current = None;
@@ -170,9 +167,15 @@ impl JsonTableRows {
                 }
                 continue;
             }
-            let Some(doc) = frame.items.next().transpose()? else {
+            let Some(doc) = frame.items.next_document(&self.vars, ctx.functions)? else {
                 self.row[frame.start..frame.start + frame.width].fill(ScalarValue::NULL);
+                // A filtered branch can be empty even for a nonempty array.
+                // Only suppress the parent fallback after a real match.
+                let matched = frame.ordinal != 0;
                 self.frames.pop();
+                if let Some(parent) = self.frames.last_mut() {
+                    parent.matched |= matched;
+                }
                 continue;
             };
             frame.ordinal += 1;

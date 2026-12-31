@@ -316,6 +316,19 @@ impl<'d> Execution<'d> {
         self.each(&v, &mut |_, c| self.descend(c, from, to, level + 1, emit))
     }
 
+    pub(super) fn unwrap_step(&self, kind: &str, step: &Access<'_>, unwrap: bool) -> bool {
+        unwrap
+            && self.lax
+            && kind == "array"
+            && !matches!(
+                step,
+                Access::Elements
+                    | Access::Index(_)
+                    | Access::Descend(..)
+                    | Access::Method("size" | "type", _)
+            )
+    }
+
     fn walk(
         &self,
         v: Item<'d>,
@@ -329,17 +342,7 @@ impl<'d> Execution<'d> {
             return emit(v);
         };
         let kind = v.kind();
-        if unwrap
-            && self.lax
-            && kind == "array"
-            && !matches!(
-                step,
-                Access::Elements
-                    | Access::Index(_)
-                    | Access::Descend(..)
-                    | Access::Method("size" | "type", _)
-            )
-        {
+        if self.unwrap_step(kind, &step, unwrap) {
             return self.each(&v, &mut |_, c| self.walk(c, steps, scope, emit, false));
         }
         let mut next = |item| self.walk(item, tail, scope, emit, true);

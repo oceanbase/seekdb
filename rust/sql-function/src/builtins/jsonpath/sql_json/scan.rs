@@ -1,0 +1,251 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Resume a JSON_TABLE path at the next sibling. Only branching steps
+//! need a frame. All positions refer to the two immutable input images.
+use super::*;
+use pg::{jsonb::Position, jsonpath::program::StepPosition};
+
+pub(super) struct Scan {
+    doc: ScalarValue,
+    path: ScalarValue,
+    branches: Vec<Branch>,
+    started: bool,
+}
+
+struct Branch {
+    container: Position,
+    index: usize,
+    steps: StepPosition,
+    unwrap: bool,
+}
+
+fn packed(value: &ScalarValue, oid: Oid, data: Cow<'_, [u8]>) -> Result<ScalarValue> {
+    Ok(match data {
+        Cow::Borrowed(_) => value.clone(),
+        Cow::Owned(bytes) => ScalarValue::from_json_storage(oid, bytes)?,
+    })
+}
+
+// An undefined variable can be reached only on a later row (short-circuit
+// boolean expressions). Keep such filters on the complete visitor, which
+// decides whether the variable is actually used.
+fn bound(expr: Node<'_>, input: JsonPathInput<'_>, depth: usize) -> Result<bool> {
+    if depth >= 128 {
+        return Ok(false);
+    }
+    let child = |node| bound(node, input, depth + 1);
+    Ok(match expr.read().map_err(invalid)? {
+        Op::Root | Op::Current | Op::Literal(_) | Op::Last => true,
+        Op::Variable(name) => input.passing.iter().any(|(key, _)| key == name),
+        Op::Unary(_, arg) | Op::Regex(arg, ..) => child(arg)?,
+        Op::Binary(_, left, right) => child(left)? && child(right)?,
+        Op::Chain(base, mut steps) => {
+            while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+                match step {
+                    Access::Filter(predicate) if !child(predicate)? => return Ok(false),
+                    Access::Index(ranges) => {
+                        for range in ranges {
+                            let (start, end) = range.map_err(invalid)?;
+                            if !child(start)? || !end.map(child).transpose()?.unwrap_or(true) {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                steps = tail;
+            }
+            child(base)?
+        }
+    })
+}
+
+impl Scan {
+    pub(super) fn open(
+        input: JsonPathInput<'_>,
+        strict: bool,
+        ctx: FunctionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let code = input.path.json_storage(Oid::JSONPATH)?;
+        if code.len() > ctx.control.memory_budget_bytes() {
+            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+        }
+        let path = Program::read(&code).map_err(invalid)?;
+        // Keep error-producing strict paths and generated objects on the
+        // complete visitor so that LIMIT cannot hide a later error.
+        if path.needs_ids || (!path.lax && strict) {
+            return Ok(None);
+        }
+        let Op::Chain(base, mut steps) = path.expr.read().map_err(invalid)? else {
+            return Ok(None);
+        };
+        if !matches!(base.read().map_err(invalid)?, Op::Root) {
+            return Ok(None);
+        }
+        let mut depth = 0;
+        while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+            match step {
+                // In strict mode an error after a successful match can
+                // invalidate every earlier match. Only fan out at the end.
+                Access::Elements | Access::Fields
+                    if !path.lax && tail.split_first().map_err(invalid)?.is_some() =>
+                {
+                    return Ok(None)
+                }
+                Access::Field(_) | Access::Fields | Access::Elements => {}
+                Access::Filter(test) if bound(test, input, 0)? => {}
+                _ => return Ok(None),
+            }
+            depth += 1;
+            if depth >= 126 {
+                return Ok(None);
+            }
+            steps = tail;
+        }
+        let data = input.doc.json_storage(Oid::JSONB)?;
+        Ok(Some(Self {
+            doc: packed(input.doc, Oid::JSONB, data)?,
+            path: packed(input.path, Oid::JSONPATH, code)?,
+            branches: Vec::new(),
+            started: false,
+        }))
+    }
+
+    pub(super) fn next(
+        &mut self,
+        vars: &JsonVariables,
+        ctx: FunctionContext<'_>,
+    ) -> Result<Option<ScalarValue>> {
+        ctx.control.check()?;
+        if self.started && self.branches.is_empty() {
+            return Ok(None);
+        }
+        let data = self
+            .doc
+            .packed_json(Oid::JSONB)
+            .ok_or(Error::InvalidProgram)?;
+        let code = self
+            .path
+            .packed_json(Oid::JSONPATH)
+            .ok_or(Error::InvalidProgram)?;
+        let path = Program::read(code).map_err(invalid)?;
+        let variables = vars
+            .object
+            .as_ref()
+            .map(|v| v.json_storage(Oid::JSONB))
+            .transpose()?;
+        let budget = ctx
+            .control
+            .memory_budget_bytes()
+            .checked_sub(code.len())
+            .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        let exec = Execution::open(
+            ctx,
+            &path,
+            data,
+            variables.as_deref(),
+            &vars.arguments,
+            true,
+            budget,
+        )?;
+        let mut held = exec.reserve(self.branches.capacity() * size_of::<Branch>())?;
+        let mut current = if self.started {
+            None
+        } else {
+            self.started = true;
+            let Op::Chain(_, steps) = path.expr.read().map_err(invalid)? else {
+                return Err(Error::InvalidProgram);
+            };
+            Some((Document::root(data).map_err(invalid)?, steps, true))
+        };
+        loop {
+            exec.check()?;
+            let (node, steps, unwrap) = if let Some(item) = current.take() {
+                item
+            } else {
+                let Some(branch) = self.branches.last_mut() else {
+                    return Ok(None);
+                };
+                let parent = branch.container.resume(data).map_err(invalid)?;
+                if branch.index == parent.count() {
+                    self.branches.pop();
+                    continue;
+                }
+                let child = parent.child(branch.index).map_err(invalid)?;
+                branch.index += 1;
+                (
+                    child,
+                    branch.steps.resume(code).map_err(invalid)?,
+                    branch.unwrap,
+                )
+            };
+            let Some((step, tail)) = steps.split_first().map_err(invalid)? else {
+                return Ok(Some(ScalarValue::from_json_storage(
+                    Oid::JSONB,
+                    node.to_bytes(),
+                )?));
+            };
+            let implicit = exec.unwrap_step(node.kind(), &step, unwrap);
+            if implicit
+                || matches!(
+                    (&step, node.kind()),
+                    (Access::Elements, "array") | (Access::Fields, "object")
+                )
+            {
+                if self.branches.len() == self.branches.capacity() {
+                    let extra = self.branches.capacity().max(1);
+                    held.add(extra * size_of::<Branch>())?;
+                    self.branches.reserve_exact(extra);
+                }
+                self.branches.push(Branch {
+                    container: node.position(data).map_err(invalid)?,
+                    index: 0,
+                    steps: if implicit { steps } else { tail }
+                        .position(code)
+                        .map_err(invalid)?,
+                    unwrap: !implicit,
+                });
+                continue;
+            }
+            let child = match step {
+                Access::Field(key) => node.get(pg::Subscript::Field(key)).map_err(invalid)?,
+                Access::Elements if path.lax => Some(node),
+                Access::Fields | Access::Elements => None,
+                Access::Filter(test) => {
+                    let item = Item::from_node(node)?;
+                    if exec.test(
+                        test,
+                        Scope {
+                            current: Some(&item),
+                            last: None,
+                        },
+                    )? != Some(true)
+                    {
+                        continue;
+                    }
+                    Some(node)
+                }
+                _ => return Err(Error::InvalidProgram),
+            };
+            if let Some(child) = child {
+                current = Some((child, tail, true));
+            } else if !path.lax {
+                // No strict path admitted here can fail after emitting a row.
+                self.branches.clear();
+                return Ok(None);
+            }
+        }
+    }
+}

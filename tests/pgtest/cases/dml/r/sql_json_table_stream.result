@@ -1,0 +1,22 @@
+id	x	i	y
+1	2	1	NULL
+2	NULL	NULL	NULL
+3	2	1	NULL
+3	3	2	NULL
+3	NULL	NULL	4
+n
+4
+i	n
+1	2
+2	3
+3	4
+i	n
+1	1
+2	2
+3	3
+4	4
+5	5
+matches
+0
+n
+1

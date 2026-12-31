@@ -108,6 +108,21 @@ pub struct Program<'a> {
 pub struct Node<'a>(&'a [u8]);
 #[derive(Clone, Copy)]
 pub struct Steps<'a>(&'a [u8]);
+/// A suffix of the current chain, relative to the original program.
+#[derive(Clone, Copy)]
+pub struct StepPosition {
+    start: usize,
+    end: usize,
+}
+
+impl StepPosition {
+    pub fn resume(self, program: &[u8]) -> Result<Steps<'_>> {
+        Ok(Steps(
+            program.get(self.start..self.end).ok_or(Error::Syntax)?,
+        ))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Ranges<'a>(&'a [u8]);
 
@@ -240,6 +255,14 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Steps<'a> {
+    pub fn position(self, program: &[u8]) -> Result<StepPosition> {
+        let span = program.subslice_range(self.0).ok_or(Error::Syntax)?;
+        Ok(StepPosition {
+            start: span.start,
+            end: span.end,
+        })
+    }
+
     pub fn split_first(self) -> Result<Option<(Access<'a>, Self)>> {
         if self.0.is_empty() {
             return Ok(None);

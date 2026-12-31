@@ -366,15 +366,11 @@ pub fn json_response(
     }
 }
 
-/// A final [*] after object member lookups can read array elements by
-/// index. Other paths reuse the general visitor and its error policies.
+mod scan;
+
 pub struct JsonDocuments(Source);
 enum Source {
-    Array {
-        value: ScalarValue,
-        next: usize,
-        count: usize,
-    },
+    Scan(scan::Scan),
     Matches(std::vec::IntoIter<ScalarValue>),
 }
 
@@ -384,11 +380,11 @@ impl JsonDocuments {
         if input.is_null() {
             return Ok(Self(Source::Matches(Vec::new().into_iter())));
         }
-        if let Some(source) = Self::array(input.doc, input.path, ctx)? {
-            return Ok(Self(source));
+        if let Some(scan) = scan::Scan::open(input, strict, ctx)? {
+            return Ok(Self(Source::Scan(scan)));
         }
         let mut rows = Vec::new();
-        execute(
+        let outcome = execute(
             input,
             ctx,
             Mode::Documents(&mut |v| {
@@ -396,97 +392,27 @@ impl JsonDocuments {
                 Ok(())
             }),
             true,
-            !strict,
-        )?;
+            false,
+        );
+        if let Err(error) = outcome {
+            if strict || !soft(&error) {
+                return Err(error);
+            }
+            // EMPTY ON ERROR applies to the entire row path, including
+            // any siblings already visited before a structural error.
+            rows.clear();
+        }
         Ok(Self(Source::Matches(rows.into_iter())))
     }
 
-    fn array(
-        doc: &ScalarValue,
-        path: &ScalarValue,
+    pub fn next_document(
+        &mut self,
+        vars: &JsonVariables,
         ctx: FunctionContext<'_>,
-    ) -> Result<Option<Source>> {
-        let path = path.json_storage(Oid::JSONPATH)?;
-        let budget = ctx.control.memory_budget_bytes();
-        if path.len() > budget {
-            return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
-        }
-        let program = Program::read(&path).map_err(invalid)?;
-        let Op::Chain(base, mut steps) = program.expr.read().map_err(invalid)? else {
-            return Ok(None);
-        };
-        if !matches!(base.read().map_err(invalid)?, Op::Root) {
-            return Ok(None);
-        }
-        let bytes = doc.json_storage(Oid::JSONB)?;
-        let mut node = Document::root(&bytes).map_err(invalid)?;
-        let mut root = true;
-        while let Some((access, tail)) = steps.split_first().map_err(invalid)? {
-            match access {
-                Access::Field(key) if node.kind() == "object" => {
-                    let Some(child) = node.at(key).map_err(invalid)? else {
-                        return Ok(None);
-                    };
-                    node = child;
-                    root = false;
-                }
-                Access::Elements
-                    if node.kind() == "array" && tail.split_first().map_err(invalid)?.is_none() =>
-                {
-                    let value = if root && doc.packed_json(Oid::JSONB).is_some() {
-                        doc.clone()
-                    } else {
-                        if bytes.len() > budget {
-                            return Err(fail(
-                                SqlState::OUT_OF_MEMORY,
-                                "query memory limit exceeded",
-                            ));
-                        }
-                        ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?
-                    };
-                    return Ok(Some(Source::Array {
-                        value,
-                        next: 0,
-                        count: node.count(),
-                    }));
-                }
-                _ => return Ok(None),
-            }
-            steps = tail;
-        }
-        Ok(None)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        match &self.0 {
-            Source::Array { next, count, .. } => next == count,
-            Source::Matches(values) => values.len() == 0,
-        }
-    }
-}
-
-impl Iterator for JsonDocuments {
-    type Item = Result<ScalarValue>;
-    fn next(&mut self) -> Option<Self::Item> {
+    ) -> Result<Option<ScalarValue>> {
         match &mut self.0 {
-            Source::Matches(rows) => rows.next().map(Ok),
-            Source::Array { value, next, count } => {
-                if *next == *count {
-                    return None;
-                }
-                let index = *next;
-                *next += 1;
-                Some((|| {
-                    let data = value.packed_json(Oid::JSONB).ok_or(Error::InvalidProgram)?;
-                    let child = Document::root(data)
-                        .and_then(|n| n.child(index))
-                        .map_err(invalid)?;
-                    Ok(ScalarValue::from_json_storage(
-                        Oid::JSONB,
-                        child.to_bytes(),
-                    )?)
-                })())
-            }
+            Source::Matches(rows) => Ok(rows.next()),
+            Source::Scan(scan) => scan.next(vars, ctx),
         }
     }
 }

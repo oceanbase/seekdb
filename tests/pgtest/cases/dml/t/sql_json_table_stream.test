@@ -1,0 +1,21 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[{"x":[1,2],"y":[]},{"x":[0],"y":[]},{"x":[2,3],"y":[4]}]', '$[*]' COLUMNS (
+ id FOR ORDINALITY, NESTED '$.x[*]?(@ >= 2)' COLUMNS (x int PATH '$', i FOR ORDINALITY),
+ NESTED '$.y[*]?(@ > 1)' COLUMNS (y int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE('{"items":[{"price":1},{"price":5},{"price":4}]}',
+ '$.items[*]?(@.price > $min && @.price < $.items[1].price).price'
+ PASSING 1 AS min COLUMNS (n int PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[[1,2],[],[3,4]]', '$[*]?(@ >= 2)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$')) jt;
+SELECT * FROM JSON_TABLE('[{"a":[0,1],"b":[2,3]},{"k":[4,5]}]', '$[*].*[*]?(@ > 0)'
+ COLUMNS (i FOR ORDINALITY, n int PATH '$')) jt;
+SELECT count(*) AS matches FROM JSON_TABLE('[{"a":1},{},{"a":2}]', 'strict $[*].a'
+ COLUMNS (n int PATH '$')) jt;
+--error 2203A
+SELECT * FROM JSON_TABLE('[{"a":1},{},{"a":2}]', 'strict $[*].a'
+ COLUMNS (n int PATH '$') ERROR ON ERROR) jt LIMIT 1;
+--error 42704
+SELECT * FROM JSON_TABLE('[{"a":1},{"a":2}]', '$[*]?(@.a == 1 || @.a == $missing)'
+ COLUMNS (n int PATH '$.a')) jt LIMIT 1;
+SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]?(@.a == 1 || @.a == $missing)'
+ COLUMNS (n int PATH '$.a')) jt;
