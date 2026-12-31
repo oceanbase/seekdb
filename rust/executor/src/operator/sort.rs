@@ -259,7 +259,7 @@ impl Sort {
 
     pub(super) fn set_bound(&mut self, bound: Option<usize>) {
         debug_assert!(!self.loaded);
-        self.bound = bound.filter(|&n| n > 0 && self.prefix == 0 && !self.window_order);
+        self.bound = bound.filter(|&n| n > 0 && !self.window_order);
     }
 
     fn flush_run<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>) -> Result<(), E> {
@@ -368,12 +368,13 @@ impl Sort {
         context: &SortContext<'_, E>,
         rows: &mut Vec<SortRow>,
         row: SortRow,
+        heap: &mut bool,
     ) -> Result<(), E> {
         // Between N and 2N candidates, only memory pressure warrants a heap.
         // Use the exact retained charge after releasing an exhausted batch.
         if let Some(bound) = self
             .bound
-            .filter(|&bound| !self.stats.bounded && self.runs.is_none() && rows.len() >= bound)
+            .filter(|&bound| !*heap && self.runs.is_none() && rows.len() >= bound)
         {
             let additional = Self::extra_slots(rows.len(), rows.capacity())
                 .saturating_mul(size_of::<SortRow>())
@@ -382,14 +383,15 @@ impl Sort {
                 || additional > self.memory.remaining_bytes()
             {
                 self.start_top_n(context, rows, bound)?;
+                *heap = true;
                 if !compare(&row, &rows[0], &context.keys)?.is_lt() {
                     return Ok(());
                 }
                 self.discard_worst(rows);
             }
         }
-        self.retain(context, rows, row, self.stats.bounded)?;
-        if self.stats.bounded {
+        self.retain(context, rows, row, *heap)?;
+        if *heap {
             let last = rows.len() - 1;
             rows.swap(0, last);
             Self::sift_best(context, rows, 0)?;
@@ -429,6 +431,8 @@ impl Sort {
         // sorting each prefix separately would change peer permutations.
         // Non-window scans stay demand driven for an enclosing LIMIT.
         let minimum = if self.window_order { 32 } else { 1 };
+        // Statistics span the operator. Each prefix group owns a fresh heap.
+        let mut heap = false;
         let mut ordinal = rows.len();
         let mut batch = DataChunk::default();
         while input(self.input_rows, &mut batch)? == PullResult::Data {
@@ -438,20 +442,26 @@ impl Sort {
             }
             let mut materializer = None;
             let mut last = None;
+            let mut next_group = false;
             for (index, position) in batch.rows().iter(batch.physical_len()).enumerate() {
                 (context.check)()?;
                 let current = ordinal;
                 ordinal += 1;
-                // Start on the first candidate beyond 2N. From then on,
-                // read only the keys of losers, including later peers.
-                if let Some(bound) = self
-                    .bound
-                    .filter(|&bound| self.runs.is_none() && rows.len() >= bound.saturating_mul(2))
-                {
+                let candidate = SortEntry::Input(&batch, child_layout, position);
+                // The lookahead belongs to the next group. It must neither
+                // trigger the 2N threshold nor be discarded as a losing key.
+                next_group = self.prefix > 0
+                    && rows.len() >= minimum
+                    && !SortEntry::Stored(&rows[minimum - 1])
+                        .compare(candidate, &context.keys[..self.prefix])?
+                        .is_eq();
+                if let Some(bound) = self.bound.filter(|&bound| {
+                    !next_group && !heap && self.runs.is_none() && rows.len() >= bound.saturating_mul(2)
+                }) {
                     self.start_top_n(context, &mut rows, bound)?;
+                    heap = true;
                 }
-                if self.stats.bounded {
-                    let candidate = SortEntry::Input(&batch, child_layout, position);
+                if heap && !next_group {
                     let worst = SortEntry::Stored(&rows[0]);
                     if !candidate.compare(worst, &context.keys)?.is_lt() {
                         continue;
@@ -472,7 +482,7 @@ impl Sort {
                 if index + 1 == count {
                     last = Some(row);
                 } else {
-                    self.retain_candidate(context, &mut rows, row)?;
+                    self.retain_candidate(context, &mut rows, row, &mut heap)?;
                 }
             }
             // Release the source before charging its last retained row.
@@ -480,11 +490,7 @@ impl Sort {
             drop(materializer);
             batch.clear();
             let Some(mut next) = last else { continue };
-            if self.prefix > 0
-                && rows.len() >= minimum
-                && compare(&rows[minimum - 1], &next, &context.keys[..self.prefix])?
-                    != Ordering::Equal
-            {
+            if next_group {
                 // Prefix sorts request exactly one row, so this is
                 // the only unread row when the next group begins.
                 next.ordinal = 0;
@@ -498,7 +504,7 @@ impl Sort {
                 self.pending = Some(next);
                 return Ok(rows);
             }
-            self.retain_candidate(context, &mut rows, next)?;
+            self.retain_candidate(context, &mut rows, next, &mut heap)?;
         }
         Ok(rows)
     }

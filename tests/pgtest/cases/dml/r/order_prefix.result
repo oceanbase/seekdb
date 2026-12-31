@@ -16,6 +16,34 @@ a	b
 1	902
 1	903
 QUERY PLAN
+Limit (actual rows=25.00 loops=1)
+  ->  Incremental Sort (actual rows=25.00 loops=1)
+        Sort Key: s.a, s.b
+        Presorted Key: s.a
+        Sort Method: heapsort  Memory: NkB
+        ->  Subquery Scan on s (actual rows=51.00 loops=1)
+              ->  Sort (actual rows=51.00 loops=1)
+                    Sort Key: prefix_runs.a
+                    Sort Method: heapsort  Memory: NkB
+                    ->  Seq Scan on prefix_runs (actual rows=1000.00 loops=1)
+QUERY PLAN
+Limit (actual rows=5.00 loops=1)
+  ->  Incremental Sort (actual rows=5.00 loops=1)
+        Sort Key: s.a, s.b
+        Presorted Key: s.a
+        Sort Method: top-N heapsort  Memory: NkB
+        ->  Subquery Scan on s (actual rows=51.00 loops=1)
+              ->  Sort (actual rows=51.00 loops=1)
+                    Sort Key: prefix_runs.a
+                    Sort Method: heapsort  Memory: NkB
+                    ->  Seq Scan on prefix_runs (actual rows=1000.00 loops=1)
+a	b
+0	951
+0	952
+0	953
+0	954
+0	955
+QUERY PLAN
 Limit
   ->  Sort
         Sort Key: s.a, s.b
