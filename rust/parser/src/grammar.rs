@@ -693,6 +693,10 @@ peg::parser! {
                     Node::new(Kind::Case, vec![Node::optional(operand),Node::new(Kind::WhenList,branches),
                         default.unwrap_or_else(|| Node::new(Kind::DefaultNull,vec![]))]).expression(start,end+3)
                 }
+            / depth(level) start:position!() kw("json_array") "(" _ query:select(level+1)
+              target:json_returning() ")" end:position!() _ {?
+                Node::json_array_query(query,target.0,start,end)
+            }
             / depth(level) start:position!() kw("json_array") "(" _
                 args:((!kw("returning") pos:position!() v:expr(level+1)
                     fmt:(kw("format") kw("json") { () })? stop:position!() {?

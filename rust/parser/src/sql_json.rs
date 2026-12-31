@@ -14,7 +14,7 @@
 
 //! Parse trees retain default expressions separately from the path and
 //! variables. Their order is ON EMPTY followed by ON ERROR.
-use crate::node::{Kind, Node, Operator};
+use crate::node::{Kind, Name, Node, Operator};
 use sql_types::postgres::sql_json::{Behavior, Operation, Options, Wrapper};
 
 impl Node {
@@ -89,6 +89,56 @@ impl Node {
         }
         args.extend(defaults.into_iter().flatten());
         Ok(Self::json_expression(opt, target, args))
+    }
+
+    /// Aggregate the result of the entire subquery so ORDER BY, LIMIT,
+    /// and correlation stay inside it. Strict aggregation drops SQL nulls.
+    pub(crate) fn json_array_query(
+        query: Self,
+        target: Option<Self>,
+        start: usize,
+        end: usize,
+    ) -> Result<Self, &'static str> {
+        if crate::query::query_projection(&query).len() > 1 {
+            return Err("JSON_ARRAY subquery must return one column");
+        }
+        let name = |text: &str| Name {
+            text: text.to_owned(),
+            quoted: false,
+            start,
+            end,
+        };
+        let mut source = Self::table(query, Some(name("json_array_items")))?;
+        source.children.push(Self::new(
+            Kind::DerivedColumns,
+            vec![Self::name(name("item"))],
+        ));
+        let column = Self::column(
+            vec![name("json_array_items"), name("item")],
+            false,
+            start,
+            end,
+        )?;
+        let binary = target
+            .as_ref()
+            .is_some_and(|ty| ty.text.as_str() == "jsonb");
+        let aggregate = if binary {
+            "jsonb_agg_strict"
+        } else {
+            "json_agg_strict"
+        };
+        let value =
+            Self::named_function(vec![name(aggregate)], None, vec![column], None, start, end)?;
+        let subquery = Self::new(
+            Kind::Select,
+            vec![
+                Self::new(Kind::ProjectList, vec![Self::projection(value, None)]),
+                Self::new(Kind::FromList, vec![source]),
+            ],
+        )
+        .expression(start, end)?;
+        Self::json_expression(Options::new(Operation::ArrayQuery), target, vec![subquery])
+            .expression(start, end)
     }
 
     pub(crate) fn json_variables(vars: Option<Vec<(Node, Node)>>) -> Self {

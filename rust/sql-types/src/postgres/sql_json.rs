@@ -29,6 +29,7 @@ pub enum Operation {
     Serialize,
     Parse,
     IsJson,
+    ArrayQuery,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -104,6 +105,7 @@ impl Options {
             Operation::Serialize => "json_serialize",
             Operation::Parse => "json",
             Operation::IsJson => "is_json",
+            Operation::ArrayQuery => "json_array",
         }
     }
 }
@@ -130,6 +132,7 @@ impl Options {
         let mut sql = self.name().to_ascii_uppercase();
         let unique = if self.unique { " WITH UNIQUE KEYS" } else { "" };
         match self.op {
+            ArrayQuery => return Some(format!("COALESCE({}, '[]')::{target}", args.first()?)),
             IsJson => {
                 let kind = match self.shape {
                     Shape::Value => "",
@@ -157,6 +160,7 @@ impl Options {
             let [doc, path, passing, tail @ ..] = args else {
                 return None;
             };
+            let path = path.strip_suffix("::jsonpath").unwrap_or(path);
             sql.push_str(&format!("({doc}, {path}{passing}"));
             if matches!(self.op, Value | Query) {
                 sql.push_str(&format!(" RETURNING {target}"));
@@ -164,6 +168,7 @@ impl Options {
             tail.iter()
         } else {
             let [path, tail @ ..] = args else { return None };
+            let path = path.strip_suffix("::jsonpath").unwrap_or(path);
             let prefix = match self.op {
                 Nested => "NESTED".to_owned(),
                 Exists => format!("{target} EXISTS"),

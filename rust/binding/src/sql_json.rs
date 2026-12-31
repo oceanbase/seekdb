@@ -148,11 +148,14 @@ pub(crate) fn bind(
         )
         .into());
     }
-    if matches!(opt.op, Operation::Object | Operation::Serialize) {
+    if matches!(
+        opt.op,
+        Operation::Object | Operation::ArrayQuery | Operation::Serialize
+    ) {
         if let Some(target) = &ty {
             let oid = target.base_type().oid();
             if !(matches!(oid, Oid::TEXT | Oid::BYTEA | Oid::VARCHAR | Oid::BPCHAR)
-                || opt.op == Operation::Object && matches!(oid, Oid::JSON | Oid::JSONB))
+                || opt.op != Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB))
             {
                 return Err(Diagnostic::error(
                     SqlState::CANNOT_COERCE,

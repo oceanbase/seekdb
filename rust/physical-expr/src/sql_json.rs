@@ -156,6 +156,13 @@ fn construct<'a>(
             return Err(Error::InvalidProgram);
         };
         let value = eval(arg)?;
+        if opt.op == Operation::ArrayQuery && value.is_null() {
+            return Ok(sql_function::conversion::input_value(
+                Some(&ctx.functions),
+                "[]".into(),
+                ty,
+            )?);
+        }
         if value.is_null() {
             return Ok(value);
         }

@@ -146,6 +146,8 @@ impl<'a> Description<'a> {
                     .map(|member| expressions::term(access, &member.expression, slots, outer, 0))
                     .collect::<Option<Vec<_>>>()
                     .map(|calls| calls.join(", ")),
+                PhysicalExprKind::SessionCall { function: sql_types::postgres::routines::SessionFunction::SqlJson(_), .. } =>
+                    expressions::term(access, function, slots, outer, 0),
                 PhysicalExprKind::Call { arguments, .. } => call(arguments),
                 PhysicalExprKind::SessionCall { arguments, .. }
                 | PhysicalExprKind::SqlCall { arguments, .. } => call(arguments),
