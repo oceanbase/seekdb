@@ -1,0 +1,83 @@
+--disable_query_log
+SELECT name,default_version,installed_version FROM pg_available_extensions WHERE name='pg_trgm';
+--error 22023
+CREATE EXTENSION pg_trgm VERSION '9.9';
+--error 42601
+CREATE EXTENSION pg_trgm VERSION 'native-gin-1' VERSION 'native-gin-2';
+--error 42704
+ALTER EXTENSION no_such_ext UPDATE;
+--error 42704
+ALTER EXTENSION no_such_ext UPDATE TO '1.0';
+CREATE SCHEMA trig;
+CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+SELECT name,default_version,installed_version FROM pg_available_extensions WHERE name='pg_trgm';
+--enable_command_tag ONCE
+ALTER EXTENSION pg_trgm UPDATE;
+--enable_command_tag ONCE
+ALTER EXTENSION "pg_trgm" UPDATE TO 'native-gin-2';
+--error 22023
+ALTER EXTENSION pg_trgm UPDATE TO 'native-gin-1';
+--error 22023
+ALTER EXTENSION pg_trgm UPDATE TO '9.9';
+DROP EXTENSION pg_trgm;
+CREATE EXTENSION pg_trgm VERSION 'native-gin-1' SCHEMA trig;
+SELECT e.extversion,n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm';
+SELECT count(*) AS functions FROM pg_depend d JOIN pg_extension e ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid WHERE e.extname='pg_trgm' AND d.classid='pg_proc'::regclass;
+CREATE TABLE docs(id int PRIMARY KEY, body text);
+INSERT INTO docs VALUES (1,'OceanBase SeekDB'),(2,'alpha_beta'),(3,'SEEKDB trigram'),(4,NULL),(5,'unrelated'),(6,'测试搜索_seekdb');
+CREATE INDEX docs_body_trgm ON docs USING gin (body trig.gin_trgm_ops);
+CREATE TABLE index_identity AS SELECT oid::text AS id,relfilenode::text AS node FROM pg_class WHERE relname='docs_body_trgm';
+SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM docs WHERE body LIKE '%Seek%';
+SELECT id FROM docs WHERE body LIKE '%Seek%' ORDER BY id;
+SELECT id FROM docs WHERE body ILIKE '%seekdb%' ORDER BY id;
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+CREATE FUNCTION trig.similarity(text,text) RETURNS real LANGUAGE SQL AS 'SELECT 0.5::real';
+--error 42723
+ALTER EXTENSION pg_trgm UPDATE;
+SELECT extversion,trig.similarity('ocean','ocean') AS user_score FROM pg_extension WHERE extname='pg_trgm';
+DROP FUNCTION trig.similarity(text,text);
+CREATE ROLE unpriv_u;
+SET ROLE unpriv_u;
+--error 42501
+ALTER EXTENSION pg_trgm UPDATE;
+RESET ROLE;
+DROP ROLE unpriv_u;
+BEGIN;
+ALTER EXTENSION pg_trgm UPDATE TO 'native-gin-2';
+SELECT extversion,trig.similarity('ocean','ocean') AS score FROM pg_extension WHERE extname='pg_trgm';
+ROLLBACK;
+SELECT extversion FROM pg_extension WHERE extname='pg_trgm';
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+SET search_path TO public;
+--enable_command_tag ONCE
+ALTER EXTENSION pg_trgm UPDATE;
+RESET search_path;
+SELECT name,default_version,installed_version FROM pg_available_extensions WHERE name='pg_trgm';
+SELECT n.nspname,p.proname,d.deptype FROM pg_depend d JOIN pg_extension e ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace WHERE e.extname='pg_trgm';
+SELECT trig.similarity('ocean','ocean') AS same,trig.similarity(NULL,'ocean') AS missing;
+SELECT c.oid::text=i.id AND c.relfilenode::text=i.node AS unchanged FROM pg_class c,index_identity i WHERE c.relname='docs_body_trgm';
+EXPLAIN (COSTS OFF) SELECT id FROM docs WHERE body ILIKE '%seekdb%';
+INSERT INTO docs VALUES (7,'Post-Upgrade SeekDB');
+SELECT id FROM docs WHERE body ILIKE '%seekdb%' ORDER BY id;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT extversion,trig.similarity('ocean','ocean') AS score FROM pg_extension WHERE extname='pg_trgm';
+SELECT c.oid::text=i.id AND c.relfilenode::text=i.node AS unchanged FROM pg_class c,index_identity i WHERE c.relname='docs_body_trgm';
+EXPLAIN (COSTS OFF) SELECT id FROM docs WHERE body LIKE '%Seek%';
+SELECT id FROM docs WHERE body LIKE '%Seek%' ORDER BY id;
+SELECT id FROM docs WHERE body ILIKE '%seekdb%' ORDER BY id;
+--error 2BP01
+DROP EXTENSION pg_trgm;
+DROP EXTENSION pg_trgm CASCADE;
+--shutdown
+--start
+SELECT count(*) AS extensions FROM pg_extension WHERE extname='pg_trgm';
+SELECT count(*) AS indexes FROM pg_class WHERE relname='docs_body_trgm';
+--error 42883
+SELECT trig.similarity('ocean','ocean');
+DROP TABLE docs,index_identity;
+DROP SCHEMA trig;

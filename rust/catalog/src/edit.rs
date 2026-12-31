@@ -60,7 +60,7 @@ mod attribute_settings;
 pub use attribute_settings::{AttributeSetting, AttributeChange, AttributeColumn};
 mod type_name;
 mod extension;
-pub use extension::{NativeExtension, NATIVE_EXTENSIONS};
+pub use extension::{ExtensionUpdate, NativeExtension, NATIVE_EXTENSIONS};
 mod routine;
 mod aggregate;
 pub use aggregate::{AggregateSpec, TransitionSpec};

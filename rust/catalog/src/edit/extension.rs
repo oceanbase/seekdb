@@ -21,9 +21,11 @@ use std::collections::BTreeSet;
 
 pub struct NativeExtension {
     pub name: &'static str,
+    /// The default version, which is the last entry of `versions`.
     pub version: &'static str,
     pub description: &'static str,
-    members: Members,
+    /// Ordered oldest first. Each version keeps every function of the one before it.
+    versions: &'static [(&'static str, Members)],
 }
 
 enum Members {
@@ -31,20 +33,56 @@ enum Members {
     Trigram(&'static [Oid]),
 }
 
+pub enum ExtensionUpdate {
+    Updated,
+    Current(String),
+    NoPath(String),
+    Missing,
+}
+
 pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
     NativeExtension {
         name: "pgcrypto",
         version: "native-uuid-1",
         description: "Native cryptographic UUID generation (gen_random_uuid)",
-        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+        versions: &[("native-uuid-1", Members::Functions(&[Oid(3432)]))], // gen_random_uuid()
     },
     NativeExtension {
         name: "pg_trgm",
-        version: "native-gin-1",
+        version: "native-gin-2",
         description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops) and similarity",
-        members: Members::Trigram(&[procedure::SIMILARITY]),
+        versions: &[
+            ("native-gin-1", Members::Trigram(&[])),
+            ("native-gin-2", Members::Trigram(&[procedure::SIMILARITY])),
+        ],
     },
 ];
+
+impl NativeExtension {
+    fn position(&self, version: &str) -> Option<usize> {
+        self.versions.iter().position(|(name, _)| *name == version)
+    }
+
+    fn members(&self, version: &str) -> Option<&Members> {
+        self.position(version).map(|index| &self.versions[index].1)
+    }
+
+    pub fn has_version(&self, version: &str) -> bool {
+        self.position(version).is_some()
+    }
+
+    /// Functions to add when updating between two versions, or `None` without a forward path.
+    fn update_path(&self, from: &str, to: &str) -> Option<Vec<Oid>> {
+        let (from, to) = (self.position(from)?, self.position(to)?);
+        let ((Members::Functions(before), Members::Functions(after))
+        | (Members::Trigram(before), Members::Trigram(after))) = (&self.versions[from].1, &self.versions[to].1)
+        else {
+            return None;
+        };
+        (from < to && before.iter().all(|oid| after.contains(oid)))
+            .then(|| after.iter().copied().filter(|oid| !before.contains(oid)).collect())
+    }
+}
 
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
     let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
@@ -142,19 +180,25 @@ impl CatalogEdit<'_> {
         Ok(Some((oid, ns.oid)))
     }
 
-    pub fn install_extension(&self, module: &NativeExtension, schema: &str) -> Result<bool, Error> {
-        let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
+    pub fn install_extension(&self, module: &NativeExtension, schema: &str, version: &str) -> Result<bool, Error> {
+        let members = module.members(version).ok_or(Error::InvalidCatalog)?;
+        let Some((oid, namespace)) = self.register_extension(module.name, schema, version, true)? else {
             return Ok(false);
         };
-        let w = self.writer();
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
-        let functions = match module.members {
+        let functions = match *members {
             Members::Trigram(functions) => {
                 self.install_trigram(namespace, owner)?;
                 functions
             }
             Members::Functions(functions) => functions,
         };
+        self.install_extension_functions(schema, owner, functions)?;
+        Ok(true)
+    }
+
+    fn install_extension_functions(&self, schema: &str, owner: ObjectAddress, functions: &[Oid]) -> Result<(), Error> {
+        let w = self.writer();
         for &function in functions {
             let (table, def) = exported_function(function)?;
             let (member, _) = self.insert_function(TableName { schema, table }, def)?;
@@ -164,7 +208,33 @@ impl CatalogEdit<'_> {
                 DependencyKind::Extension,
             )?;
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// Adds the members a native version introduces in the extension's schema.
+    /// Existing members, including operator classes and the indexes using them, stay in place.
+    pub fn update_extension(&self, name: &str, target: Option<&str>) -> Result<ExtensionUpdate, Error> {
+        let Some(old) = self.owned_extension(name)? else {
+            return Ok(ExtensionUpdate::Missing);
+        };
+        let Some(target) = target else {
+            return Ok(ExtensionUpdate::NoPath(old.extversion));
+        };
+        if old.extversion == target {
+            return Ok(ExtensionUpdate::Current(old.extversion));
+        }
+        let Some(functions) = NATIVE_EXTENSIONS
+            .iter()
+            .find(|m| m.name == old.extname)
+            .and_then(|m| m.update_path(&old.extversion, target))
+        else {
+            return Ok(ExtensionUpdate::NoPath(old.extversion));
+        };
+        let w = self.writer();
+        let schema = w.read.require::<Namespace>(old.extnamespace)?.nspname;
+        self.install_extension_functions(&schema, ObjectAddress::whole(Extension::DEF.oid, old.oid), &functions)?;
+        w.change_owned(Some(&old), Some(&Extension { extversion: target.into(), ..old.clone() }))?;
+        Ok(ExtensionUpdate::Updated)
     }
 
     pub(super) fn lock_extension(&self, row: &Extension) -> Result<(), Error> {
@@ -175,7 +245,7 @@ impl CatalogEdit<'_> {
         )
     }
 
-    pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+    fn owned_extension(&self, name: &str) -> Result<Option<Extension>, Error> {
         let Some(row) = self
             .writer()
             .read
@@ -187,7 +257,11 @@ impl CatalogEdit<'_> {
             return Err(Error::NotOwner("extension", name.into()));
         }
         self.lock_extension(&row)?;
-        Ok(Some(ObjectAddress::whole(Extension::DEF.oid, row.oid)))
+        Ok(Some(row))
+    }
+
+    pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+        Ok(self.owned_extension(name)?.map(|row| ObjectAddress::whole(Extension::DEF.oid, row.oid)))
     }
 }
 
@@ -218,11 +292,10 @@ impl Reader<'_> {
     ) -> Result<(), Error> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
-            let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
-            if module.is_some_and(|m| m.version != row.extversion) {
-                return Err(Error::InvalidCatalog);
-            }
-            let members = module.map(|m| &m.members);
+            let members = match NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname) {
+                Some(module) => Some(module.members(&row.extversion).ok_or(Error::InvalidCatalog)?),
+                None => None,
+            };
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);

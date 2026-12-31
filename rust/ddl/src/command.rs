@@ -92,7 +92,8 @@ pub(crate) enum Operation<'sql> {
         actions: AlterTable<'sql>,
     },
     DropRelations(crate::DropRelations<'sql>),
-    CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
+    CreateExtension { name: &'sql str, schema: Option<&'sql str>, version: Option<&'sql str>, if_absent: bool },
+    AlterExtension { name: &'sql str, version: Option<&'sql str> },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
     CreateSchema {
@@ -371,15 +372,16 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         }
         NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer
         | NodeKind::DropForeignDataWrapper | NodeKind::DropServer => return Err(sql_error::unsupported()),
-        NodeKind::CreateExtension | NodeKind::DropExtension => {
+        NodeKind::CreateExtension | NodeKind::AlterExtension | NodeKind::DropExtension => {
             let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
             let name = std::str::from_utf8(node.as_text())?;
-            if node.kind() == NodeKind::CreateExtension {
-                Operation::CreateExtension {
-                    name, schema: schema.map(std::str::from_utf8).transpose()?, if_absent: optional,
-                }
-            } else {
-                Operation::DropExtension { name, if_exists: optional, behavior: drop_behavior(node) }
+            let version = node.extension_version().map(std::str::from_utf8).transpose()?;
+            match node.kind() {
+                NodeKind::CreateExtension => Operation::CreateExtension {
+                    name, schema: schema.map(std::str::from_utf8).transpose()?, version, if_absent: optional,
+                },
+                NodeKind::AlterExtension => Operation::AlterExtension { name, version },
+                _ => Operation::DropExtension { name, if_exists: optional, behavior: drop_behavior(node) },
             }
         }
         NodeKind::CreateIndex => Operation::CreateIndex(
