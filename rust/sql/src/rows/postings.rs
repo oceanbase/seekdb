@@ -32,6 +32,12 @@ impl Hits {
     }
 }
 
+struct TermScan<'a, Rows> {
+    value: &'a values::ScalarValue,
+    rows: Rows,
+    hits: Hits,
+}
+
 struct Scan<'a, R> {
     read: &'a R,
     target: &'a row_store::IndexTarget,
@@ -41,17 +47,62 @@ struct Scan<'a, R> {
 }
 
 impl<R: storage_row::RowRead> Scan<'_, R> {
+    fn entries(&mut self, value: &values::ScalarValue) -> error::Result<R::Rows> {
+        (self.check)()?;
+        let prefix = Some(std::slice::from_ref(value));
+        Ok(row_store::tuple_range(
+            self.read,
+            self.target,
+            prefix,
+            prefix,
+        )?)
+    }
+
+    // Only an exhausted posting list may restrict the candidate bitmap.
+    fn collect(&mut self, rows: &mut R::Rows, hits: &mut Hits, limit: u64) -> error::Result<bool> {
+        for _ in 0..limit {
+            (self.check)()?;
+            let Some(entry) = rows.next() else {
+                return Ok(true);
+            };
+            hits.charge
+                .grow(hits.bitmap.insert_entry(self.codec, entry?)?)?;
+        }
+        Ok(false)
+    }
+
+    fn term<'a>(&mut self, value: &'a values::ScalarValue) -> error::Result<TermScan<'a, R::Rows>> {
+        Ok(TermScan {
+            value,
+            rows: self.entries(value)?,
+            hits: Hits::new(self.memory),
+        })
+    }
+
+    // Term order says nothing about selectivity. Alternate small batches
+    // until one direct conjunct is complete. Only two cursors are live.
+    fn pair(&mut self, a: &values::ScalarValue, b: &values::ScalarValue) -> error::Result<Hits> {
+        let mut left = self.term(a)?;
+        let mut right = self.term(b)?;
+        let (mut first, mut other) = (&mut left, &mut right);
+        while !self.collect(&mut first.rows, &mut first.hits, 64)? {
+            std::mem::swap(&mut first, &mut other);
+        }
+        if !first.hits.bitmap.is_empty() {
+            self.restrict(&mut first.hits.bitmap, other)?;
+            first
+                .hits
+                .charge
+                .resize(first.hits.bitmap.retained_bytes())?;
+        }
+        Ok(std::mem::replace(&mut first.hits, Hits::new(self.memory)))
+    }
+
     fn add(&mut self, query: &PostingQuery, output: &mut Hits) -> error::Result<()> {
         match query {
             PostingQuery::Term(value) => {
-                (self.check)()?;
-                let prefix = Some(std::slice::from_ref(value));
-                for entry in row_store::tuple_range(self.read, self.target, prefix, prefix)? {
-                    (self.check)()?;
-                    output
-                        .charge
-                        .grow(output.bitmap.insert_entry(self.codec, entry?)?)?;
-                }
+                let mut rows = self.entries(value)?;
+                self.collect(&mut rows, output, u64::MAX)?;
             }
             PostingQuery::Any(items) => {
                 for item in items {
@@ -59,9 +110,17 @@ impl<R: storage_row::RowRead> Scan<'_, R> {
                 }
             }
             PostingQuery::All(items) => {
-                let (first, rest) = items.split_first().ok_or_else(sql_error::invalid_row)?;
-                let mut matches = Hits::new(self.memory);
-                self.add(first, &mut matches)?;
+                let (mut matches, rest) = match items.as_slice() {
+                    [PostingQuery::Term(a), PostingQuery::Term(b), rest @ ..] => {
+                        (self.pair(a, b)?, rest)
+                    }
+                    [first, rest @ ..] => {
+                        let mut hits = Hits::new(self.memory);
+                        self.add(first, &mut hits)?;
+                        (hits, rest)
+                    }
+                    [] => return Err(sql_error::invalid_row()),
+                };
                 for item in rest {
                     if matches.bitmap.is_empty() {
                         break;
@@ -81,21 +140,41 @@ impl<R: storage_row::RowRead> Scan<'_, R> {
         Ok(())
     }
 
+    fn restrict(
+        &mut self,
+        bitmap: &mut LocatorBitmap,
+        other: &mut TermScan<'_, R::Rows>,
+    ) -> error::Result<()> {
+        if bitmap.small() {
+            // Every posting ends with its complete primary key. Reuse the
+            // encoded term and the scan snapshot for the remaining IDs.
+            let mut key = Vec::new();
+            self.target.key_format(0).append(&mut key, other.value)?;
+            let prefix = key.len();
+            return bitmap.retain_keys(|locator| {
+                (self.check)()?;
+                key.truncate(prefix);
+                key.extend_from_slice(locator);
+                self.read.contains_key(&key)
+            });
+        }
+        // A broad conjunct can cost more than rechecking the current
+        // candidates. Never intersect with a partial bitmap. The heap
+        // always rechecks the entire JSON predicate, including this term.
+        if self.collect(
+            &mut other.rows,
+            &mut other.hits,
+            bitmap.cardinality().saturating_mul(4),
+        )? {
+            bitmap.intersect(&other.hits.bitmap);
+        }
+        Ok(())
+    }
+
     fn intersect(&mut self, query: &PostingQuery, bitmap: &mut LocatorBitmap) -> error::Result<()> {
         if let PostingQuery::Term(value) = query {
-            if bitmap.small() {
-                // Every posting ends with its complete primary key. Reuse the
-                // encoded term and the scan snapshot for the remaining IDs.
-                let mut key = Vec::new();
-                self.target.key_format(0).append(&mut key, value)?;
-                let prefix = key.len();
-                return bitmap.retain_keys(|locator| {
-                    (self.check)()?;
-                    key.truncate(prefix);
-                    key.extend_from_slice(locator);
-                    self.read.contains_key(&key)
-                });
-            }
+            let mut term = self.term(value)?;
+            return self.restrict(bitmap, &mut term);
         }
         let mut other = Hits::new(self.memory);
         self.add(query, &mut other)?;

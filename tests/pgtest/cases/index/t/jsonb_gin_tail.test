@@ -1,0 +1,14 @@
+--disable_query_log
+-- The short list contains only late rows. A partial intersection loses them.
+CREATE TABLE tail_docs(id int PRIMARY KEY, doc jsonb);
+INSERT INTO tail_docs SELECT i, jsonb_build_object('g',i%2,'s',CASE WHEN i>3900 THEN 'rare' ELSE 'usual' END)
+ FROM generate_series(1,4000) s(i);
+SET enable_seqscan=off;
+CREATE INDEX tail_ops ON tail_docs USING gin(doc jsonb_ops);
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi FROM tail_docs WHERE doc @> '{"s":"rare","g":1}';
+SELECT count(*) AS hits FROM tail_docs WHERE doc @@ '($.s == "rare" && $.g == 1) || ($.g == 0 && $.s == "rare")';
+DROP INDEX tail_ops;
+CREATE INDEX tail_path ON tail_docs USING gin(doc jsonb_path_ops);
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi FROM tail_docs WHERE doc @> '{"s":"rare","g":1}';
+SELECT count(*) AS hits FROM tail_docs WHERE doc @@ '($.s == "rare" && $.g == 1) || ($.g == 0 && $.s == "rare")';
+DROP TABLE tail_docs;
