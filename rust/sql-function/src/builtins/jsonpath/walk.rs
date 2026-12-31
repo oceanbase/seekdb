@@ -65,7 +65,11 @@ impl<'d> Execution<'d> {
         Ok(false)
     }
 
-    pub(super) fn child_count(&self, raw: &str) -> Result<usize> {
+    pub(super) fn child_count(&self, item: &Item<'_>) -> Result<usize> {
+        if let Content::Container(node) = item.value {
+            return Ok(node.count());
+        }
+        let raw = item.scalar()?;
         let mut count = 0;
         self.children(raw, |_, _| {
             count += 1;
@@ -79,11 +83,23 @@ impl<'d> Execution<'d> {
         value: &Item<'d>,
         visit: &mut dyn FnMut(Option<&str>, Item<'d>) -> Result<bool>,
     ) -> Result<bool> {
+        let raw = match &value.value {
+            Content::Container(node) => {
+                for i in 0..node.count() {
+                    self.check()?;
+                    if visit(None, Item::from_node(node.child(i).map_err(invalid)?)?)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            Content::Text(raw) => raw,
+        };
         let base = value.id / STRIDE * STRIDE;
         let mut offset = (value.id % STRIDE) as usize;
         if self.ids {
             offset += 4;
-            self.children(&value.raw, |key, _| {
+            self.children(raw, |key, _| {
                 offset += match key {
                     Some(k) => 8 + decode(k)?.len(),
                     None => 4,
@@ -99,7 +115,7 @@ impl<'d> Execution<'d> {
             }
             visit(key, next)
         };
-        match &value.raw {
+        match raw {
             Cow::Borrowed(source) => {
                 self.children(source, |k, v| emit(k, v, Cow::Borrowed(v.get())))
             }
@@ -111,23 +127,35 @@ impl<'d> Execution<'d> {
 
     pub(super) fn visit(
         &self,
-        expr: &Expr,
+        expr: Node<'d>,
         scope: Scope<'_, 'd>,
         emit: &mut Emit<'_, 'd>,
     ) -> Result<bool> {
         let _frame = self.enter()?;
-        match expr {
-            Expr::Root => emit(Item::new(self.root)),
-            Expr::Current => emit(scope.current.ok_or(Error::InvalidProgram)?.clone()),
-            Expr::Literal(v) => emit(Item::new(v.clone())),
-            Expr::Last => emit(Item::new(
+        match expr.read().map_err(invalid)? {
+            Op::Root => emit(self.root.clone()),
+            Op::Current => emit(scope.current.ok_or(Error::InvalidProgram)?.clone()),
+            Op::Literal(v) => emit(Item::new(v)),
+            Op::Last => emit(Item::new(
                 scope.last.ok_or(Error::InvalidProgram)?.to_string(),
             )),
-            Expr::Variable(name) => {
+            Op::Variable(name) => {
+                if let Content::Container(vars) = self.vars.value {
+                    let item = vars
+                        .get(pg::Subscript::Field(name))
+                        .map_err(invalid)?
+                        .ok_or_else(|| {
+                            fail(
+                                SqlState::UNDEFINED_OBJECT,
+                                format!(r#"could not find jsonpath variable "{name}""#),
+                            )
+                        })?;
+                    return emit(Item::from_node(item)?);
+                }
                 let wanted = quote(name);
                 let mut id = 0;
                 let mut var = None;
-                self.each(&Item::new(self.vars), &mut |key, mut value| {
+                self.each(&self.vars, &mut |key, mut value| {
                     id += 1;
                     if key == Some(&wanted) {
                         value.id = id * STRIDE;
@@ -144,10 +172,12 @@ impl<'d> Execution<'d> {
                     )
                 })?)
             }
-            Expr::Chain(base, steps) => self.visit(base, scope, &mut |item| {
+            Op::Chain(base, steps) => self.visit(base, scope, &mut |item| {
                 self.walk(item, steps, scope, emit, true)
             }),
-            _ if expr.predicate() => {
+            Op::Binary("&&" | "||" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with", ..)
+            | Op::Regex(..)
+            | Op::Unary("!" | "exists" | "is unknown", _) => {
                 let test = self.test(expr, scope)?;
                 emit(Item::new(match test {
                     Some(true) => "true",
@@ -155,7 +185,7 @@ impl<'d> Execution<'d> {
                     None => "null",
                 }))
             }
-            Expr::Unary(op, arg) => self.values(arg, scope, &mut |item| {
+            Op::Unary(op, arg) => self.values(arg, scope, &mut |item| {
                 let n = item.number().ok_or_else(|| {
                     fail(
                         SqlState::SQL_JSON_NUMBER_NOT_FOUND,
@@ -163,11 +193,11 @@ impl<'d> Execution<'d> {
                     )
                 })?;
                 emit(Item::new(
-                    if *op == "-" { n.negated() } else { n }.to_sql_text(),
+                    if op == "-" { n.negated() } else { n }.to_sql_text(),
                 ))
             }),
-            Expr::Binary(op, a, b) => {
-                let operand = |e: &Expr, side: &str| {
+            Op::Binary(op, a, b) => {
+                let operand = |e: Node<'d>, side: &str| {
                     self.singleton(e, scope, true)?.ok_or_else(|| {
                         fail(SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,
                             format!("{side} operand of jsonpath operator {op} is not a single numeric value"))
@@ -176,13 +206,12 @@ impl<'d> Execution<'d> {
                 let n = methods::calculate(op, &operand(a, "left")?, &operand(b, "right")?)?;
                 emit(Item::new(n.to_sql_text()))
             }
-            _ => Err(Error::InvalidProgram),
         }
     }
 
     pub(super) fn values(
         &self,
-        expr: &Expr,
+        expr: Node<'d>,
         scope: Scope<'_, 'd>,
         emit: &mut Emit<'_, 'd>,
     ) -> Result<bool> {
@@ -195,7 +224,12 @@ impl<'d> Execution<'d> {
         })
     }
 
-    fn singleton(&self, e: &Expr, scope: Scope<'_, 'd>, unwrap: bool) -> Result<Option<Decimal>> {
+    fn singleton(
+        &self,
+        e: Node<'d>,
+        scope: Scope<'_, 'd>,
+        unwrap: bool,
+    ) -> Result<Option<Decimal>> {
         let mut number = None;
         let mut count = 0;
         let mut accept = |item: Item<'d>| {
@@ -211,7 +245,7 @@ impl<'d> Execution<'d> {
         Ok(number.filter(|_| count == 1))
     }
 
-    fn subscript(&self, e: &Expr, scope: Scope<'_, 'd>) -> Result<i64> {
+    fn subscript(&self, e: Node<'d>, scope: Scope<'_, 'd>) -> Result<i64> {
         let n = self.singleton(e, scope, false)?.ok_or_else(|| {
             fail(
                 SqlState::INVALID_SQL_JSON_SUBSCRIPT,
@@ -233,7 +267,7 @@ impl<'d> Execution<'d> {
     fn select(
         &self,
         v: &Item<'d>,
-        indexes: &[(Expr, Option<Expr>)],
+        indexes: Ranges<'d>,
         scope: Scope<'_, 'd>,
         emit: &mut Emit<'_, 'd>,
     ) -> Result<bool> {
@@ -249,20 +283,26 @@ impl<'d> Execution<'d> {
         // the cardinality before the first result.
         let length = if !array {
             Some(1)
+        } else if let Content::Container(node) = v.value {
+            Some(node.count() as i64)
         } else if self.lax
-            && indexes.iter().all(|(lo, hi)| {
-                matches!(lo, Expr::Literal(_)) && matches!(hi, None | Some(Expr::Literal(_)))
+            && indexes.clone().all(|pair| {
+                pair.is_ok_and(|(lo, hi)| {
+                    matches!(lo.read(), Ok(Op::Literal(_)))
+                        && hi.is_none_or(|s| matches!(s.read(), Ok(Op::Literal(_))))
+                })
             })
         {
             None
         } else {
-            Some(self.child_count(&v.raw)? as i64)
+            Some(self.child_count(&v)? as i64)
         };
         let scope = Scope {
             last: length.map(|n| n - 1),
             ..scope
         };
-        for (start, end) in indexes {
+        for index in indexes {
+            let (start, end) = index.map_err(invalid)?;
             let lo = self.subscript(start, scope)?;
             let hi = if let Some(e) = end {
                 self.subscript(e, scope)?
@@ -281,6 +321,15 @@ impl<'d> Execution<'d> {
             if !array {
                 if emit(v.clone())? {
                     return Ok(true);
+                }
+                continue;
+            }
+            if let Content::Container(node) = v.value {
+                for i in lo.max(0)..=hi.min(node.count() as i64 - 1) {
+                    self.check()?;
+                    if emit(Item::from_node(node.child(i as usize).map_err(invalid)?)?)? {
+                        return Ok(true);
+                    }
                 }
                 continue;
             }
@@ -310,7 +359,11 @@ impl<'d> Execution<'d> {
     ) -> Result<bool> {
         let _frame = self.enter()?;
         let container = matches!(v.kind(), "object" | "array");
-        let leaf = !container || v.raw.len() == 2;
+        let leaf = !container
+            || match &v.value {
+                Content::Text(s) => s.len() == 2,
+                Content::Container(n) => n.count() == 0,
+            };
         if (level >= from || (from == u32::MAX && leaf)) && level <= to && emit(v.clone())? {
             return Ok(true);
         }
@@ -323,13 +376,13 @@ impl<'d> Execution<'d> {
     fn walk(
         &self,
         v: Item<'d>,
-        steps: &[Step],
+        steps: Steps<'d>,
         scope: Scope<'_, 'd>,
         emit: &mut Emit<'_, 'd>,
         unwrap: bool,
     ) -> Result<bool> {
         let _frame = self.enter()?;
-        let Some((step, tail)) = steps.split_first() else {
+        let Some((step, tail)) = steps.split_first().map_err(invalid)? else {
             return emit(v);
         };
         let kind = v.kind();
@@ -338,21 +391,25 @@ impl<'d> Execution<'d> {
             && kind == "array"
             && !matches!(
                 step,
-                Step::Elements
-                    | Step::Index(_)
-                    | Step::Descend(..)
-                    | Step::Method("size" | "type", _)
+                Access::Elements
+                    | Access::Index(_)
+                    | Access::Descend(..)
+                    | Access::Method("size" | "type", _)
             )
         {
             return self.each(&v, &mut |_, c| self.walk(c, steps, scope, emit, false));
         }
         let mut next = |item| self.walk(item, tail, scope, emit, true);
         match step {
-            Step::Field(key) => {
-                let wanted = quote(key);
+            Access::Field(key) => {
                 let mut seen = false;
                 let mut done = false;
-                if kind == "object" {
+                if let Content::Container(node) = v.value {
+                    if let Some(child) = node.get(pg::Subscript::Field(key)).map_err(invalid)? {
+                        return next(Item::from_node(child)?);
+                    }
+                } else if kind == "object" {
+                    let wanted = quote(key);
                     self.each(&v, &mut |k, child| {
                         if k != Some(&wanted) {
                             return Ok(false);
@@ -376,21 +433,21 @@ impl<'d> Execution<'d> {
                 }
                 Ok(done)
             }
-            Step::Fields if kind == "object" => self.each(&v, &mut |_, c| next(c)),
-            Step::Fields if self.lax => Ok(false),
-            Step::Fields => Err(fail(
+            Access::Fields if kind == "object" => self.each(&v, &mut |_, c| next(c)),
+            Access::Fields if self.lax => Ok(false),
+            Access::Fields => Err(fail(
                 SqlState::SQL_JSON_OBJECT_NOT_FOUND,
                 "jsonpath wildcard member accessor can only be applied to an object",
             )),
-            Step::Elements if kind == "array" => self.each(&v, &mut |_, c| next(c)),
-            Step::Elements if self.lax => next(v),
-            Step::Elements => Err(fail(
+            Access::Elements if kind == "array" => self.each(&v, &mut |_, c| next(c)),
+            Access::Elements if self.lax => next(v),
+            Access::Elements => Err(fail(
                 SqlState::SQL_JSON_ARRAY_NOT_FOUND,
                 "jsonpath wildcard array accessor can only be applied to an array",
             )),
-            Step::Index(indices) => self.select(&v, indices, scope, &mut next),
-            Step::Descend(from, to) => self.descend(v, *from, *to, 0, &mut next),
-            Step::Filter(p) => {
+            Access::Index(indices) => self.select(&v, indices, scope, &mut next),
+            Access::Descend(from, to) => self.descend(v, from, to, 0, &mut next),
+            Access::Filter(p) => {
                 if self.test(
                     p,
                     Scope {
@@ -404,7 +461,7 @@ impl<'d> Execution<'d> {
                     Ok(false)
                 }
             }
-            Step::Method("keyvalue", _) => {
+            Access::Method("keyvalue", _) => {
                 if kind != "object" {
                     return Err(fail(
                         SqlState::SQL_JSON_OBJECT_NOT_FOUND,
@@ -416,14 +473,14 @@ impl<'d> Execution<'d> {
                     let key = key.ok_or(Error::InvalidProgram)?;
                     let mut pair = Item::new(format!(
                         r#"{{"id": {id}, "key": {key}, "value": {}}}"#,
-                        c.raw
+                        c.text()?
                     ));
                     pair.id = self.next_id.get() as u64 * STRIDE;
                     self.next_id.set(self.next_id.get() + 1);
                     next(pair)
                 })
             }
-            Step::Method(name, args) => next(self.method(v, name, args)?),
+            Access::Method(name, args) => next(self.method(v, name, &args)?),
         }
     }
 }

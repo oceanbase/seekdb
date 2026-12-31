@@ -70,7 +70,9 @@ pub(super) fn validate(e: &Expr) -> Result<()> {
 fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
     if op == "starts with" {
         return if a.kind() == "string" && b.kind() == "string" {
-            Ok(Some(decode(&a.raw)?.starts_with(&decode(&b.raw)?)))
+            Ok(Some(
+                decode(a.scalar()?)?.starts_with(&decode(b.scalar()?)?),
+            ))
         } else {
             Ok(None)
         };
@@ -85,7 +87,9 @@ fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<O
     } else {
         match (a.date, b.date) {
             (Some(l), Some(r)) => l.compare(r, cx)?,
-            (None, None) => Some(pg::compare(&a.raw, &b.raw).map_err(|_| Error::InvalidText)?),
+            (None, None) => {
+                Some(pg::compare(a.scalar()?, b.scalar()?).map_err(|_| Error::InvalidText)?)
+            }
             _ => None,
         }
     };
@@ -101,10 +105,10 @@ fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<O
 }
 
 impl<'d> Execution<'d> {
-    pub(super) fn exists(&self, expr: &Expr, scope: Scope<'_, 'd>) -> Result<bool> {
+    pub(super) fn exists(&self, expr: Node<'d>, scope: Scope<'_, 'd>) -> Result<bool> {
         // In lax mode unary +/- can satisfy an existence test with any
         // numeric operand, even if earlier items were not numbers.
-        if let Expr::Unary("+" | "-", arg) = expr {
+        if let Op::Unary("+" | "-", arg) = expr.read().map_err(invalid)? {
             if self.lax {
                 return self.values(arg, scope, &mut |item| Ok(item.kind() == "number"));
             }
@@ -117,20 +121,20 @@ impl<'d> Execution<'d> {
         Ok(found)
     }
 
-    pub(super) fn test(&self, e: &Expr, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
+    pub(super) fn test(&self, e: Node<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
         let _frame = self.enter()?;
         match self.predicate(e, scope) {
             Err(err) if soft(&err) => Ok(None),
             other => other,
         }
     }
-    fn predicate(&self, e: &Expr, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
-        match e {
-            Expr::Unary("!", p) => Ok(self.test(p, scope)?.map(|v| !v)),
-            Expr::Unary("is unknown", p) => Ok(Some(self.test(p, scope)?.is_none())),
-            Expr::Unary("exists", p) => self.exists(p, scope).map(Some),
-            Expr::Binary(op @ ("||" | "&&"), a, b) => {
-                let decisive = *op == "||";
+    fn predicate(&self, e: Node<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
+        match e.read().map_err(invalid)? {
+            Op::Unary("!", p) => Ok(self.test(p, scope)?.map(|v| !v)),
+            Op::Unary("is unknown", p) => Ok(Some(self.test(p, scope)?.is_none())),
+            Op::Unary("exists", p) => self.exists(p, scope).map(Some),
+            Op::Binary(op @ ("||" | "&&"), a, b) => {
+                let decisive = op == "||";
                 let l = self.test(a, scope)?;
                 if l == Some(decisive) {
                     return Ok(l);
@@ -138,25 +142,25 @@ impl<'d> Execution<'d> {
                 let r = self.test(b, scope)?;
                 Ok(if r == Some(decisive) { r } else { l.and(r) })
             }
-            Expr::Regex(arg, source, flags) => {
+            Op::Regex(arg, source, flags) => {
                 let re = pattern(source, flags)?;
                 self.any(arg, scope, &mut |v| {
                     if v.kind() != "string" {
                         return Ok(None);
                     }
-                    re.is_match(&decode(&v.raw)?)
+                    re.is_match(&decode(v.scalar()?)?)
                         .map(Some)
                         .map_err(|d| Error::Function(Box::new(d)))
                 })
             }
-            Expr::Binary(op, left, right) => {
+            Op::Binary(op, left, right) => {
                 let mut held = self.reserve(0)?;
                 let mut rhs = Vec::new();
                 let mut save = |v: Item<'d>| {
                     held.add(
                         size_of::<Item>()
-                            + if matches!(v.raw, Cow::Owned(_)) {
-                                v.raw.len()
+                            + if let Content::Text(Cow::Owned(ref s)) = v.value {
+                                s.len()
                             } else {
                                 0
                             },
@@ -164,7 +168,7 @@ impl<'d> Execution<'d> {
                     rhs.push(v);
                     Ok(false)
                 };
-                if *op == "starts with" {
+                if op == "starts with" {
                     self.visit(right, scope, &mut save)?;
                 } else {
                     self.values(right, scope, &mut save)?;
@@ -186,7 +190,7 @@ impl<'d> Execution<'d> {
     }
     fn any(
         &self,
-        arg: &Expr,
+        arg: Node<'d>,
         scope: Scope<'_, 'd>,
         apply: &mut dyn FnMut(&Item<'d>) -> Result<Option<bool>>,
     ) -> Result<Option<bool>> {

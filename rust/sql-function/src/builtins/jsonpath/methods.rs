@@ -153,19 +153,19 @@ impl<'d> Execution<'d> {
         let is_text = kind == "string";
         let mut scratch =
             self.reserve(if is_text && !matches!(name, "type" | "string" | "size") {
-                v.raw.len()
+                v.scalar()?.len()
             } else {
                 0
             })?;
         let raw = match name {
             "type" => quote(v.date.map_or(kind, |d| d.name())),
-            "size" if kind == "array" => self.child_count(&v.raw)?.to_string(),
+            "size" if kind == "array" => self.child_count(&v)?.to_string(),
             "size" if self.lax => "1".into(),
             "size" => return Err(wrong(SqlState::SQL_JSON_ARRAY_NOT_FOUND, "an array")),
             "abs" | "floor" | "ceiling" => {
                 let n = v.number().ok_or_else(|| wrong(number, "a numeric value"))?;
                 if name == "abs" {
-                    v.raw.trim_start_matches('-').to_string()
+                    v.scalar()?.trim_start_matches('-').to_string()
                 } else {
                     let i = n.rescale(0, false).map_err(overflow)?;
                     if n.compare(&i).is_ne() && n.is_negative() == (name == "floor") {
@@ -181,7 +181,7 @@ impl<'d> Execution<'d> {
                 }
             }
             "string" if is_text => return Ok(Item { date: None, ..v }),
-            "string" if matches!(kind, "boolean" | "number") => quote(&v.raw),
+            "string" if matches!(kind, "boolean" | "number") => quote(v.scalar()?),
             "string" => {
                 return Err(wrong(
                     number,
@@ -202,10 +202,10 @@ impl<'d> Execution<'d> {
                 }
                 let decoded;
                 let text = if is_text {
-                    decoded = decode(&v.raw)?;
+                    decoded = decode(v.scalar()?)?;
                     &decoded
                 } else {
-                    &*v.raw
+                    v.scalar()?
                 };
                 numeric(name, text, is_text, args)?
             }
@@ -216,10 +216,10 @@ impl<'d> Execution<'d> {
                         "a string",
                     ));
                 }
-                let d = datetime::parse(&decode(&v.raw)?, name, args, self)?;
+                let d = datetime::parse(&decode(v.scalar()?)?, name, args, self)?;
                 return Ok(Item {
                     date: Some(d),
-                    raw: quote(&d.render()).into(),
+                    value: Content::Text(quote(&d.render()).into()),
                     id: 0,
                 });
             }
@@ -227,7 +227,7 @@ impl<'d> Execution<'d> {
                 if !is_text {
                     return Err(wrong(invalid, "a string"));
                 }
-                let s = decode(&v.raw)?;
+                let s = decode(v.scalar()?)?;
                 let set = args.first().map_or(" ", String::as_str);
                 match name {
                     "lower" => quote(&s.to_ascii_lowercase()),

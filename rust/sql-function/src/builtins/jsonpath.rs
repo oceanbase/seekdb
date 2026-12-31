@@ -18,7 +18,12 @@ use super::extended::stored_text;
 use crate::{FunctionCall, FunctionContext, FunctionError as Error, SetRows};
 use json::postgres::{
     self as pg,
-    jsonpath::{self, Expr, ParseError, Step},
+    jsonb::Node as Document,
+    jsonpath::{
+        self,
+        program::{Access, Node, Op, Program, Ranges, Steps},
+        Expr, ParseError, Step,
+    },
 };
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::builtins::procedure::*, Oid};
@@ -129,22 +134,72 @@ pub(super) fn input(raw: &str) -> Result<ScalarValue> {
     Ok(ScalarValue::from_json_storage(Oid::JSONPATH, data)?)
 }
 
+fn invalid(_: pg::Error) -> Error {
+    Error::InvalidText
+}
+
+#[derive(Clone)]
+enum Content<'d> {
+    Text(Cow<'d, str>),
+    Container(Document<'d>),
+}
+
 #[derive(Clone)]
 struct Item<'d> {
-    raw: Cow<'d, str>,
+    value: Content<'d>,
     id: u64,
     date: Option<datetime::Temporal>,
 }
 impl<'d> Item<'d> {
     fn new(raw: impl Into<Cow<'d, str>>) -> Self {
         Self {
-            raw: raw.into(),
+            value: Content::Text(raw.into()),
             id: 0,
             date: None,
         }
     }
+    fn from_node(node: Document<'d>) -> Result<Self> {
+        Ok(match node.scalar().map_err(invalid)? {
+            Some(raw) => Self::new(raw),
+            None => Self {
+                value: Content::Container(node),
+                id: 0,
+                date: None,
+            },
+        })
+    }
+
+    fn argument(value: &'d ScalarValue, ids: bool) -> Result<Self> {
+        // keyvalue() reports byte positions in PostgreSQL's layout. Its
+        // offset calculation uses the canonical spelling of the whole datum.
+        if !ids {
+            if let Some(data) = value.packed_json(Oid::JSONB) {
+                return Self::from_node(Document::root(data).map_err(invalid)?);
+            }
+        }
+        Ok(Self::new(stored_text(value)?))
+    }
+
+    fn scalar(&self) -> Result<&str> {
+        match &self.value {
+            Content::Text(s) => Ok(s),
+            Content::Container(_) => Err(Error::InvalidProgram),
+        }
+    }
+
+    fn text(&self) -> Result<Cow<'_, str>> {
+        match &self.value {
+            Content::Text(s) => Ok(Cow::Borrowed(s)),
+            Content::Container(n) => Ok(Cow::Owned(n.text().map_err(invalid)?)),
+        }
+    }
+
     fn kind(&self) -> &'static str {
-        match self.raw.as_bytes()[0] {
+        let raw = match &self.value {
+            Content::Container(node) => return node.kind(),
+            Content::Text(s) => s,
+        };
+        match raw.as_bytes().first().copied().unwrap_or_default() {
             b'[' => "array",
             b'{' => "object",
             b'"' => "string",
@@ -155,7 +210,7 @@ impl<'d> Item<'d> {
     }
     fn number(&self) -> Option<Decimal> {
         if self.kind() == "number" {
-            Decimal::postgres_input(&self.raw).ok()
+            Decimal::postgres_input(self.scalar().ok()?).ok()
         } else {
             None
         }
@@ -170,8 +225,8 @@ struct Scope<'a, 'd> {
 
 struct Execution<'a> {
     context: FunctionContext<'a>,
-    root: &'a str,
-    vars: &'a str,
+    root: Item<'a>,
+    vars: Item<'a>,
     lax: bool,
     tz: bool,
     ids: bool,
@@ -264,40 +319,44 @@ fn run(
 ) -> Result<ScalarValue> {
     context.control.check()?;
     let (doc, path, vars, silent) = match args {
-        [doc, path] => (doc, path, "{}", true),
-        [doc, path, vars, silent] => (doc, path, stored_text(vars)?, silent.as_i64()? == Some(1)),
+        [doc, path] => (doc, path, None, true),
+        [doc, path, vars, silent] => (doc, path, Some(vars), silent.as_i64()? == Some(1)),
         _ => return Err(Error::InvalidProgram),
     };
-    if !vars.starts_with('{') {
+    let budget = context.control.memory_budget_bytes();
+    let bytes = path.json_storage(Oid::JSONPATH)?;
+    if bytes.len() > budget {
+        return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+    }
+    let path = Program::read(&bytes).map_err(invalid)?;
+    let vars = match vars {
+        Some(v) => Item::argument(v, path.needs_ids)?,
+        None => Item::new("{}"),
+    };
+    if vars.kind() != "object" {
         return Err(input_detail(
             SqlState::INVALID_PARAMETER_VALUE,
             r#""vars" argument is not an object"#,
             r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#,
         ));
     }
-    let source = stored_text(path)?;
-    let budget = context.control.memory_budget_bytes();
-    if source.len().saturating_mul(2) > budget {
-        return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
-    }
-    let path = parsed(source)?;
     let exec = Execution {
         context,
-        root: stored_text(doc)?,
+        root: Item::argument(doc, path.needs_ids)?,
         vars,
         lax: path.lax,
         tz,
         ids: path.needs_ids,
         next_id: Cell::new(1),
-        available: Cell::new(budget - source.len() * 2),
+        available: Cell::new(budget - bytes.len()),
         ticks: Cell::new(0),
         depth: Cell::new(0),
     };
     if exec.ids {
-        exec.next_id.set(1 + exec.child_count(vars)?);
+        exec.next_id.set(1 + exec.child_count(&exec.vars)?);
     }
     if matches!(mode, Mode::Exists) {
-        return match exec.exists(&path.expr, Scope::default()) {
+        return match exec.exists(path.expr, Scope::default()) {
             Ok(found) => Ok(ScalarValue::boolean(found)),
             Err(e) if silent && soft(&e) => Ok(ScalarValue::NULL),
             Err(e) => Err(e),
@@ -310,11 +369,11 @@ fn run(
     if matches!(mode, Mode::Array) {
         array.push('[')
     }
-    let outcome = exec.visit(&path.expr, Scope::default(), &mut |value| {
+    let outcome = exec.visit(path.expr, Scope::default(), &mut |value| {
         count += 1;
         match &mut mode {
             Mode::Match if count == 1 => {
-                first = match &*value.raw {
+                first = match value.scalar().unwrap_or_default() {
                     "true" => ScalarValue::boolean(true),
                     "false" => ScalarValue::boolean(false),
                     "null" => ScalarValue::NULL,
@@ -325,19 +384,22 @@ fn run(
                 }
             }
             Mode::First if count == 1 => {
-                held.add(value.raw.len())?;
-                first = output(&value.raw)?;
+                let raw = value.text()?;
+                held.add(raw.len())?;
+                first = output(&raw)?;
             }
             Mode::Array => {
-                held.add(value.raw.len() + 2)?;
+                let raw = value.text()?;
+                held.add(raw.len() + 2)?;
                 if count != 1 {
                     array.push_str(", ")
                 }
-                array.push_str(&value.raw);
+                array.push_str(&raw);
             }
             Mode::Rows(push) => {
-                held.add(size_of::<ScalarValue>() + value.raw.len())?;
-                push(&value.raw)?;
+                let raw = value.text()?;
+                held.add(size_of::<ScalarValue>() + raw.len())?;
+                push(&raw)?;
             }
             _ => {}
         }
