@@ -47,6 +47,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) return_old_xmin: bool,
     pub(crate) return_xids: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
+    pub(crate) view_images: Option<executor::Reservation>,
 }
 
 /// Preserve the actual relation after partition routing. The value image
@@ -238,7 +239,7 @@ impl Writer<'_> {
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
-            returned: None, return_old_xmin: false, return_xids: false, return_images: false,
+            returned: None, view_images: None, return_old_xmin: false, return_xids: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),

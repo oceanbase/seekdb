@@ -69,4 +69,21 @@ create temp view late_image as select n,repeat('x',1048576+n) as p from generate
 create trigger late_change instead of update on late_image for each row execute function accept_image();
 update late_image set p=repeat('y',case when n=56 then 10485760 else 1 end);
 select currval('image_calls') as after_images;
+-- RETURNING projects one integer but the trigger returns a complete new row.
+create temp view tiny as select n,''::text as p from generate_series(1,70) n;
+create trigger growing instead of update on tiny for each row execute function accept_image();
+-- NEW shares the trigger result payload. Counting it twice would reject 40 MiB.
+with changed as (update tiny set p=repeat('y',1048576+n) where n<=40 returning new.n)
+select count(*) as small_return from changed;
+-- DELETE returns the old tuple. Its second occurrence also shares storage.
+--delimiter //
+create function accept_delete() returns trigger language plpgsql as $$
+begin return old; end;
+$$//
+--delimiter ;
+create trigger removing instead of delete on late_image for each row execute function accept_delete();
+with gone as (delete from late_image where n<=40 returning old.n)
+select count(*) as old_return from gone;
+--error 53200
+update tiny set p=repeat('y',1048576+n) returning n;
 rollback;

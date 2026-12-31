@@ -35,6 +35,19 @@ pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub control: ExecContext<'a>,
 }
 
+// The result aliases NEW on insert/update and OLD on delete. Charge
+// the extra slots, but only count the payload again if it is distinct.
+pub(super) fn image_bytes(values: &Vec<ScalarValue>, width: usize, versions: bool) -> usize {
+    let mut bytes = values.capacity() * size_of::<ScalarValue>();
+    for (slot, value) in values.iter().enumerate() {
+        if versions && (width..3 * width).contains(&slot) && value.shares_payload(&values[slot % width]) {
+            continue;
+        }
+        bytes = bytes.saturating_add(value.retained_payload_bytes());
+    }
+    bytes
+}
+
 impl ViewRows<'_, '_, '_> {
     fn apply(
         &mut self,
@@ -93,6 +106,9 @@ impl ViewRows<'_, '_, '_> {
                 }
             }
             values.extend_from_slice(self.captured);
+            let held = writer.view_images.get_or_insert_with(|| self.access.memory.for_execution(self.control).reserve());
+            held.reserve_slot(output)?;
+            held.grow(image_bytes(&values, view.metadata.columns.len(), writer.return_images))?;
             output.push(ReturnedRow {
                 row: Row::from_values(values),
                 event,

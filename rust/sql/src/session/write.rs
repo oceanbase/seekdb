@@ -1653,6 +1653,7 @@ impl Session {
             after_rows: Vec::new(),
             merge: false,
             returned: None,
+            view_images: None,
             return_old_xmin: false,
             return_xids: false,
             return_images: false,
@@ -2155,11 +2156,19 @@ impl Session {
         }
         let returned = if let Some(output) = plan.returning.as_mut() {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
+            let mut view_images = writer.view_images.take();
+            let mut project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
                 control.check()?;
                 let crate::rows::write::ReturnedRow { row: image, event: action, old_xmin, table: leaf, old_table } = image;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
+                // A subquery holds the images until its final scan. A direct
+                // projection consumes each one before advancing to the next.
+                if !system {
+                    if let Some(held) = &mut view_images {
+                        held.release(view::image_bytes(&values, width, !output.versions.is_empty()));
+                    }
+                }
                 let xmin = if output.needs_xmin {
                     let xid = match action {
                         catalog::TriggerEvent::Delete => old_xmin.ok_or_else(sql_error::invalid_row)?,
