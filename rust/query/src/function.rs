@@ -296,8 +296,9 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         if let FunctionBody::NativeScalar(oid) = self.body {
+            // ALTER FUNCTION changes the catalog declaration, not the kernel.
             return Some(Expr::Call {
-                function: routine(oid)?.into(),
+                function: Routine { volatility: self.volatility, ..routine(oid)? }.into(),
                 operands: args.into(),
                 return_type: self.result.clone(),
                 nullable: args.iter().any(Expr::nullable),

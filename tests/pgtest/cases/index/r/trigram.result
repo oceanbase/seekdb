@@ -7,7 +7,7 @@ similarity
 similarity
 1
 similarity
-0.375
+0.5
 similarity	similarity
 0	NULL
 result_type	null_right
@@ -26,13 +26,19 @@ foo foo bar	foo	0.5	t	t
 ---	####---	0	t	t
 	ocean	0	t	t
 CAFÉ	café	1	t	t
-海洋	海洋店	0.4	t	t
-测试搜索	测试	0.33333334	t	t
+海洋	海洋店	0	t	t
+测试搜索	测试	0	t	t
 a😀b	a b	1	t	t
 a1	a 1	0.16666667	t	t
-İ	i	1	t	t
-ΟΣ	ος	0.2	t	t
-年测试	搜知库	0.14285715	t	t
+İ	i	0	t	t
+ΟΣ	ος	0	t	t
+年测试	搜知库	0	t	t
+word_break	database_ctype
+1	0.16666667
+score
+1
+0
+NULL
 relname	amname	opcname	opcintype	opckeytype	atttypid
 test_gin	gin	gin_trgm_ops	25	23	23
 test_gin_body	gin	gin_trgm_ops	25	23	23

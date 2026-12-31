@@ -24,7 +24,6 @@ SELECT similarity('Ocean Base', 'ocean-base');
 SELECT similarity('café', 'caffè');
 SELECT similarity('', ''), similarity(NULL::text, 'ocean');
 SELECT pg_typeof(similarity('a', 'b')) AS result_type, similarity('ocean', NULL::text) AS null_right;
--- The final pair shares one compact multibyte trigram (0xb3c054) in PostgreSQL.
 SELECT lhs, rhs, similarity(lhs, rhs) AS score,
        similarity(lhs, rhs) = similarity(rhs, lhs) AS symmetric,
        similarity(lhs, rhs) BETWEEN 0 AND 1 AS in_range
@@ -36,7 +35,25 @@ FROM (VALUES (1, 'ocean', 'ocen'), (2, 'ocean', 'xyz'), (3, 'OCEAN', 'ocean'),
              (17, 'a1', 'a 1'), (18, 'İ', 'i'), (19, 'ΟΣ', 'ος'),
              (20, '年测试', '搜知库')) AS pairs(n, lhs, rhs)
 ORDER BY n;
+-- Word boundaries follow the database C locale even with explicit COLLATE.
+SELECT similarity('a海洋b', 'a b') AS word_break,
+       similarity('a海洋b' COLLATE pg_unicode_fast, 'ab') AS database_ctype;
 RESET search_path;
+ALTER FUNCTION trig.similarity(text, text) VOLATILE;
+--error 42P17
+CREATE INDEX title_score ON text_items ((trig.similarity(title, 'abc')));
+--error 42P17
+CREATE INDEX matching_titles ON text_items (title) WHERE trig.similarity(title, 'abc') > 0;
+ALTER FUNCTION trig.similarity(text, text) STABLE;
+--error 42P17
+CREATE TABLE scored_titles(title text, score real GENERATED ALWAYS AS (trig.similarity(title, 'abc')) STORED);
+ALTER FUNCTION trig.similarity(text, text) IMMUTABLE;
+CREATE INDEX title_score ON text_items ((trig.similarity(title, 'abc')));
+DROP INDEX title_score;
+CREATE TABLE scored_titles(title text, score real GENERATED ALWAYS AS (trig.similarity(title, 'abc')) STORED);
+INSERT INTO scored_titles(title) VALUES ('ABC'), ('xyz'), (NULL);
+SELECT score FROM scored_titles ORDER BY score DESC NULLS LAST;
+DROP TABLE scored_titles;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
