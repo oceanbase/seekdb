@@ -790,3 +790,12 @@ ROLLBACK;
 SELECT nextval('probe_effect') AS after_probe;
 RESET enable_hashjoin;
 RESET enable_mergejoin;
+
+-- Leave no temporary objects or routines for the next session on this instance.
+DROP AGGREGATE advanced(int), window_sum(bigint), peer_sum(int), marked_group(int), seen_marks(bigint);
+DROP FUNCTION advance_count(bigint,int), collect_lateral(), first_lateral(),
+  window_step(bigint,bigint), peer_step(bigint,int), final_add(bigint,int),
+  final_mark(bigint), final_observe(bigint,bigint);
+DISCARD TEMP;
+DROP TYPE small_pair,wide_pair;
+DROP SEQUENCE transition_ticks,q_s,fail_probe,fail_join,window_probe,peer_ticks,final_ticks,probe_effect;
