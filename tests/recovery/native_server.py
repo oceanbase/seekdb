@@ -1354,6 +1354,15 @@ def check_portal_lifetime(sock, reader):
     expect([(b"E", b"22012"), failed], execute_frame(b"paused", 1), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
+    # A materialized input may be drained. Execute(1) must still stop the outer SELECT.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    delayed = parse_frame(b"materialized", b"WITH t AS MATERIALIZED "
+                          b"(SELECT i FROM generate_series(1,2) g(i)) SELECT $1::int/(2-i) FROM t")
+    expect([parsed, bound, row[0], suspended, active],
+           delayed, bind_frame(b"materialized", b"cte_read", [b"7"]), execute_frame(b"cte_read", 1), sync)
+    expect([(b"E", b"22012"), failed], execute_frame(b"cte_read", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
     # A suspension can split delivery of RETURNING, never the write itself.
     expect([(b"C", b"BEGIN\0"), active], begin)
     expect([(b"C", b"CREATE TABLE\0"), active],

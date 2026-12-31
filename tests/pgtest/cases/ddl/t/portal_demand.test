@@ -826,6 +826,31 @@ FETCH 3 FROM ranked;
 CLOSE ranked;
 ROLLBACK;
 
+-- Repeating the current absolute position requires a rewind even from the end.
+BEGIN;
+DECLARE negative NO SCROLL CURSOR FOR SELECT i FROM generate_series(1,2) g(i);
+FETCH 1 FROM negative;
+--error 55000
+FETCH ABSOLUTE -2 FROM negative;
+ROLLBACK;
+
+-- Materializing an input never grants permission to evaluate the outer rows.
+BEGIN;
+CREATE SEQUENCE lazy_cte;
+DECLARE unopened NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte')) SELECT nextval('lazy_cte') FROM t;
+CLOSE unopened;
+SELECT nextval('lazy_cte') AS after_close;
+DECLARE deferred NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT i,nextval('lazy_cte') AS n FROM generate_series(1,2) g(i)),
+ u AS MATERIALIZED (SELECT * FROM t)
+ SELECT i,n,nextval('lazy_cte') AS projected FROM u;
+FETCH 1 FROM deferred;
+SELECT currval('lazy_cte') AS after_first;
+FETCH 1 FROM deferred;
+CLOSE deferred;
+ROLLBACK;
+
 -- Leave no temporary objects or routines for the next session on this instance.
 DROP AGGREGATE advanced(int), window_sum(bigint), peer_sum(int), marked_group(int), seen_marks(bigint);
 DROP FUNCTION advance_count(bigint,int), collect_lateral(), first_lateral(),

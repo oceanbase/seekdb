@@ -51,6 +51,34 @@ impl Delivery<'_> {
     }
 }
 
+// The declaration owns bound plans. On the first pull the definitions
+// become shared inputs, while the main plan keeps its normal pull cursor.
+struct CursorDefinitions {
+    inputs: Vec<crate::rows::CommonRows>,
+    plans: Vec<(usize, super::ReadPlan, Vec<crate::rows::Binding>)>,
+    retained: executor::Reservation,
+}
+
+impl CursorDefinitions {
+    fn materialize(
+        &mut self, session: &Session, access: &super::Access<'_>, arguments: &[ScalarValue],
+        control: executor::ExecContext<'_>, checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
+    ) -> error::Result<()> {
+        let mut pending = crate::rows::DeferredChecks::default();
+        for (slot, plan, bindings) in self.plans.drain(..) {
+            let scope = access.with_common(&self.inputs[..slot]);
+            scope.bindings.replace(bindings);
+            session.check_worker_read(&scope, &plan)?;
+            let (_, rows) = session.collect_plan(&scope, control, &mut pending, &plan, arguments, None)?;
+            self.retained.grow(rows.capacity() * size_of::<Vec<ScalarValue>>())?;
+            for row in &rows { self.retained.retain_row(row)?; }
+            self.inputs[slot].rows = rows.into();
+        }
+        if let Some(checks) = checks { checks.borrow_mut().append(pending); }
+        Ok(())
+    }
+}
+
 struct ActiveRead {
     guests: super::functions::GuestInstances,
     execution: Execution,
@@ -79,6 +107,7 @@ pub(super) struct Cursor {
     relations: Vec<catalog::Oid>,
     pending: Option<Box<PendingRead>>,
     active: Option<Box<ActiveRead>>,
+    definitions: Option<Box<CursorDefinitions>>,
     batches: Option<batches::Batches>,
     columns: Vec<crate::SelectColumn>,
     rows: Vec<Vec<ScalarValue>>,
@@ -199,13 +228,14 @@ impl Cursor {
             Traverse(n) => return self.move_by(n.unsigned_abs() as usize, n < 0),
             Relative(n) => self.at.saturating_add_signed(n as isize),
             Absolute(n) if n < 0 => (self.len() + 1).saturating_add_signed(n as isize),
-            // ABSOLUTE re-fetches the target from its preceding position.
-            // Even a repeated positive position requires a rewind.
-            Absolute(n) if !self.scroll && n > 0 && n as usize == self.at && self.at <= self.len() => {
-                return Err(Self::forward_only());
-            }
             Absolute(n) => n as usize,
         };
+        // Both spellings of ABSOLUTE re-fetch the target from its predecessor.
+        if !self.scroll && matches!(motion, Absolute(_)) && target == self.at
+            && (1..=self.len()).contains(&target)
+        {
+            return Err(Self::forward_only());
+        }
         self.move_by(self.at.abs_diff(target), target < self.at)?;
         self.move_by(0, false)
     }
@@ -599,6 +629,62 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn cursor_definitions(query: crate::QuerySource<'_>) -> bool {
+        let clause = query.node.materialized_with_clause();
+        !clause.is_recursive() && !query.node.contains_query_lock()
+            && !super::write::commands::has_commands(query)
+            && clause.definitions().all(|def| def.query.as_query().is_some()
+                && !def.query.requires_cte_materialization())
+    }
+
+    fn declare_with_inputs(
+        &mut self, query: crate::QuerySource<'_>, scroll: Option<bool>,
+        prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
+    ) -> error::Result<Cursor> {
+        let (types, values) = super::execution_parameters(prepared);
+        self.with_read_access(
+            |access, _| {
+                let mut casts = super::record::RecordCasts::default();
+                let mut plans = Vec::new();
+                let inputs = super::write::cte::walk_definitions(
+                    access, query, types, executor::ExecContext::default(), &query.node.required_ctes(),
+                    |scope, part| {
+                        let plan = super::compile_read(scope, part, types)?;
+                        casts.include(scope.resolver()?, &plan, true)?;
+                        let columns = plan.columns().to_vec();
+                        plans.push((scope.common.len(), plan, scope.bindings.take()));
+                        Ok((columns, Vec::new()))
+                    },
+                )?;
+                let body = query.node.without_with_clause();
+                let scope = access.with_common(&inputs);
+                let plan = super::compile_read(&scope, crate::QuerySource { node: &body, ..query }, types)?;
+                if let Some((metadata, _)) = prepared {
+                    metadata.records.validate(access.resolver()?, true)?;
+                    metadata.validate_result(plan.columns())?;
+                }
+                casts.include(scope.resolver()?, &plan, true)?;
+                let arguments = crate::relation_names::bind(access, types, values)?.into_owned();
+                Ok((plan, arguments, scope.bindings.take(), inputs, plans, casts))
+            },
+            |session, access, (plan, arguments, bindings, inputs, plans, casts)| {
+                session.check_worker_read(access, &plan)?;
+                let columns = plan.columns().to_vec();
+                let pending = PendingRead { plan, arguments, bindings, snapshot: access.snapshot.clone() };
+                let mut cursor = Self::ready_cursor(access, query.node, scroll, None,
+                    Some(Box::new(pending)), columns, Vec::new())?;
+                for (_, _, tables) in &plans {
+                    cursor.relations.extend(tables.iter().map(|table| table.table.oid()));
+                }
+                cursor.casts = casts;
+                cursor.definitions = Some(Box::new(CursorDefinitions {
+                    inputs, plans, retained: access.memory.reserve(),
+                }));
+                Ok(cursor)
+            },
+        )
+    }
+
     /// Bind owns typed values until the first Execute. A limited read then
     /// owns the same plan, snapshot and operator state as a SQL cursor.
     pub(super) fn open_bound_read(
@@ -606,6 +692,10 @@ impl Session {
         metadata: &super::PreparedMetadata, values: &[ScalarValue],
     ) -> error::Result<()> {
         self.mode_fixed = true;
+        if query.node.requires_cte_materialization() {
+            let cursor = self.declare_with_inputs(query, Some(false), Some((metadata, values)));
+            return self.activity.cursors.get_mut().finish(name, cursor);
+        }
         let types = metadata.binding_parameters();
         let cursor = self.with_read_access(
             |access, _| {
@@ -978,6 +1068,9 @@ impl Session {
             node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
         };
         self.mode_fixed = true;
+        if node.requires_cte_materialization() && Self::cursor_definitions(query) {
+            return self.declare_with_inputs(query, scroll, None);
+        }
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let mut eager_casts = None;
@@ -1132,6 +1225,7 @@ impl Session {
             relations,
             pending,
             active: None,
+            definitions: None,
             batches: None,
             columns,
             rows,
@@ -1268,6 +1362,11 @@ impl Session {
                 Some(read) => read,
                 None => {
                     let pending = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
+                    if let Some(definitions) = &mut cursor.definitions {
+                        let mut scope = access.with_common(&[]);
+                        scope.snapshot = pending.snapshot.clone();
+                        definitions.materialize(self, &scope, &pending.arguments, control, checks)?;
+                    }
                     let execution = Execution::start_retained(pending.plan.into_physical(), pending.arguments,
                         &access.memory.for_execution(control));
                     cursor.batches = Some(batches::Batches::new(execution.layout().clone(), access.memory.for_execution(control)));
@@ -1297,7 +1396,8 @@ impl Session {
                 _ => cursor.at,
             };
             if discard { batches.discard_before(first(batches.len())); }
-            let mut view = access.with_common(&[]);
+            let common = cursor.definitions.as_ref().map_or(&[][..], |defs| defs.inputs.as_slice());
+            let mut view = access.with_common(common);
             let acquire = |target, key: &[u8], mode, wait| {
                 let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
                 self.lock_cursor_row(owner, target, key, mode, wait)
@@ -1342,7 +1442,9 @@ impl Session {
                 read.bindings = view.bindings.take();
                 cursor.active = Some(read);
             }
-            Ok(functions.changes())
+            let changes = functions.changes();
+            if !suspended { cursor.definitions = None; }
+            Ok(changes)
         })();
         let mut portals = self.activity.cursors.borrow_mut();
         let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;

@@ -1393,7 +1393,8 @@ impl Session {
                 ).map_err(|err| parsed.locate(err))?;
                 self.emit_rows(rows, &mut emit)
             }
-            Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
+            Statement::Select { query, explain: None } if query.node.requires_cte_materialization()
+                && (result_portal.is_none() || !Self::cursor_definitions(query)) => {
                 self.materialized_query(query, prepared, result_portal, &mut emit).map_err(|err| parsed.locate(err))
             }
             Statement::Select { query, explain: None } if result_portal.is_some() => {

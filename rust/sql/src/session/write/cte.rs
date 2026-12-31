@@ -293,7 +293,7 @@ impl Session {
         self.collect_plan(access, control, pending, &plan, parameters, None)
     }
 
-    pub(super) fn collect_plan(
+    pub(in crate::session) fn collect_plan(
         &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
         plan: &crate::session::ReadPlan, parameters: &[ScalarValue],
         check_tail: Option<&mut RecordTail<'_>>,
