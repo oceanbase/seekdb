@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import struct
@@ -19,7 +20,7 @@ from threading import Barrier
 from uuid import UUID
 
 import psycopg
-from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
+from psycopg.pq import DiagnosticField, ExecStatus, PGconn, PollingStatus, TransactionStatus
 
 from postgres_copy import check_copy_protocol
 
@@ -72,8 +73,8 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=())
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password, database=None, **startup):
-    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
+def connect(port, password, database=None, *, user="root", **startup):
+    return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
                            dbname=database or "test", sslmode="disable",
                            autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
 
@@ -317,6 +318,179 @@ def run_role_login(binary, work):
         with closing(connect(port, root)) as admin:
             admin.execute("ALTER USER app_login PASSWORD NULL")
             rejected(port, second)
+
+
+def poll_login(pending, *, stop_at_read=False):
+    while True:
+        state = pending.connect_poll()
+        if state == PollingStatus.WRITING:
+            assert select.select([], [pending.socket], [], 5)[1]
+        elif state == PollingStatus.READING and not stop_at_read:
+            assert select.select([pending.socket], [], [], 5)[0]
+        else:
+            return state
+
+
+@contextmanager
+def scram_challenge(client, password):
+    # Pause another client at AuthenticationSASLContinue, before libpq sends
+    # the proof. Peek only at the message header and authentication code.
+    info = psycopg.conninfo.make_conninfo(client.info.dsn, password=password)
+    pending = PGconn.connect_start(info.encode())
+    try:
+        while poll_login(pending, stop_at_read=True) == PollingStatus.READING:
+            assert select.select([pending.socket], [], [], 5)[0]
+            with socket.fromfd(pending.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
+                header = sock.recv(9, socket.MSG_PEEK)
+            if header[:1] == b"R" and header[5:] == struct.pack("!I", 11):
+                yield pending
+                return
+        raise AssertionError("expected a SCRAM challenge")
+    finally:
+        pending.finish()
+
+
+def run_role_connection_limits(binary, work):
+    directory = work / "role-limits"
+    log = work / "role-limits.log"
+    password = secrets.token_hex(16)
+
+    def login(user="limited"):
+        return connect(port, password, user=user)
+
+    def try_login(user="limited"):
+        try:
+            return login(user)
+        except psycopg.OperationalError as error:
+            assert f'too many connections for role "{user}"' in str(error), error
+            return None
+
+    with ExitStack() as live, server(binary, directory, password, log) as port, \
+            closing(connect(port, password)) as admin:
+        admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+        admin.execute(f"CREATE USER independent PASSWORD '{password}'")
+        admin.execute(f"CREATE USER exempt SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+        with closing(login()):
+            admin.execute("ALTER ROLE limited SUPERUSER")
+            with closing(login()) as promoted:
+                assert promoted.info.parameter_status("is_superuser") == "on"
+                admin.execute("ALTER ROLE limited NOSUPERUSER")
+                assert try_login() is None
+            assert try_login() is None
+        admin.execute("SET ROLE limited")
+        with closing(login()) as first:
+            admin.execute("RESET ROLE")
+            assert try_login() is None
+            with closing(login("independent")), closing(login("independent")), \
+                    closing(login("exempt")), closing(login("exempt")):
+                admin.execute("ALTER ROLE independent CONNECTION LIMIT 2")
+                assert try_login("independent") is None
+                admin.execute("ALTER ROLE exempt NOSUPERUSER CONNECTION LIMIT 2")
+                assert try_login("exempt") is None
+                assert first.execute("SELECT current_user").fetchone() == ("limited",)
+            admin.execute("ALTER ROLE limited RENAME TO renamed")
+            assert try_login("renamed") is None
+            admin.execute("ALTER ROLE renamed RENAME TO limited")
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+            with closing(login()) as second:
+                assert try_login() is None
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                assert try_login() is None
+                assert second.execute("SELECT 1").fetchone() == (1,)
+                admin.execute("ALTER USER limited CONNECTION LIMIT -1")
+                with closing(login()):
+                    admin.execute("ALTER ROLE limited CONNECTION LIMIT 3")
+                    assert try_login() is None
+            assert first.execute("SELECT 1").fetchone() == (1,)
+
+        # Keep a nontrivial role default while the last occupied slot is released.
+        old_path = "ALTER ROLE limited SET search_path = " + ", ".join(["public"] * 8000)
+        admin.execute(old_path)
+        for _ in range(12):
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+            with closing(login()) as first, scram_challenge(first, password) as pending:
+                # Send the proof, then commit and observe zero before freeing the slot.
+                assert poll_login(pending, stop_at_read=True) == PollingStatus.READING
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                assert admin.execute("SELECT rolconnlimit FROM pg_roles WHERE rolname='limited'").fetchone() == (0,)
+                first.close()
+                assert poll_login(pending) == PollingStatus.FAILED, "login accepted after the limit became zero"
+                assert b'too many connections for role "limited"' in pending.error_message
+
+        # The only committed snapshot that admits this login also sets pg_catalog.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        for _ in range(6):
+            with closing(login()) as first, scram_challenge(first, password) as pending:
+                first.close()
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                admin.execute(old_path)
+                with admin.transaction():
+                    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+                    admin.execute("ALTER ROLE limited SET search_path = pg_catalog")
+                    assert poll_login(pending, stop_at_read=True) == PollingStatus.READING
+                status = poll_login(pending)
+                if status == PollingStatus.FAILED:
+                    assert b'too many connections for role "limited"' in pending.error_message
+                else:
+                    assert status == PollingStatus.OK
+                    assert pending.exec_(b"SHOW search_path").get_value(0, 0) == b"pg_catalog"
+        with closing(login()) as client:
+            assert client.execute("SHOW search_path").fetchone() == ("pg_catalog",)
+        admin.execute("ALTER ROLE limited RESET search_path")
+
+        # Authentication binds the identity, not the privileges at challenge time.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+        with closing(login()) as first:
+            for attribute, expected in [("SUPERUSER", b"on"), ("NOSUPERUSER", b"off")]:
+                with scram_challenge(first, password) as pending:
+                    admin.execute(f"ALTER ROLE limited {attribute}")
+                    assert poll_login(pending) == PollingStatus.OK
+                    assert pending.parameter_status(b"is_superuser") == expected
+            with scram_challenge(first, password) as pending:
+                admin.execute("ALTER ROLE limited NOLOGIN")
+                assert poll_login(pending) == PollingStatus.FAILED
+                assert b'role "limited" is not permitted to log in' in pending.error_message
+        admin.execute("ALTER ROLE limited LOGIN CONNECTION LIMIT 1")
+        for credential, options, message in [
+            ("wrong", None, "authentication failed"),
+            (password, "-c client_encoding=unknown", "client_encoding"),
+        ]:
+            try:
+                connect(port, credential, user="limited", options=options).close()
+            except psycopg.OperationalError as error:
+                assert message in str(error), error
+            else:
+                raise AssertionError("invalid startup was accepted")
+            with closing(login()) as client:
+                assert client.execute("SELECT 1").fetchone() == (1,)
+        for _ in range(5):
+            with closing(login()) as client:
+                with socket.fromfd(client.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+                    fd.shutdown(socket.SHUT_RDWR)
+
+        # Keep all winners open until every simultaneous attempt has finished.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 3")
+        barrier = Barrier(8)
+
+        def race(_):
+            barrier.wait(timeout=10)
+            return try_login()
+
+        with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
+            for _ in range(3):
+                with ExitStack() as held:
+                    results = pool.map(race, range(barrier.parties))
+                    clients = [held.enter_context(closing(c)) for c in results if c is not None]
+                    assert len(clients) == 3, len(clients)
+                    for client in clients:
+                        assert client.execute("SELECT 1").fetchone() == (1,)
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        live.enter_context(closing(login()))
+
+    # Crash with the slot occupied. Only the configured limit survives recovery.
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port, closing(login()) as first:
+        assert first.execute("SELECT rolconnlimit FROM pg_roles WHERE rolname='limited'").fetchone() == (1,)
+        assert try_login() is None
 
 
 def run_streamed_lobs(binary, work):
@@ -2631,6 +2805,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_role_connection_limits(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))

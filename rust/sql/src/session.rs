@@ -524,30 +524,32 @@ impl Session {
         self.settings.take_reports()
     }
 
+    pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
         self.start_login(database, None)
     }
 
-    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
+    pub fn start_login(&mut self, database: Option<&str>, login: Option<(&LoginRole, Instant)>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
+            let mut connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
                 Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
                 ).into()),
                 result => result?,
             };
-            let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication").into());
-                }
-                self.settings.set_login(login.id, login.name.clone(), login.superuser);
+            let (authenticated, deadline) = match login {
+                Some((LoginRole(role), deadline)) => (Some(role), deadline),
+                None => (None, Instant::now() + Self::STARTUP_TIMEOUT),
+            };
+            let (defaults, superuser) = connection.login(
+                self.instance.engine().as_ref(), authenticated, Oid(self.settings.session_role()),
+                || Instant::now() >= deadline || (self.disconnected)(),
+            )?;
+            if let Some(role) = authenticated {
+                self.settings.set_login(role.id, role.name.clone(), superuser);
             }
-            let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),

@@ -1,22 +1,50 @@
 --disable_query_log
 CREATE ROLE db_builder CREATEDB CREATEROLE BYPASSRLS NOLOGIN;
---error 0A000
-CREATE ROLE forbidden CONNECTION LIMIT 1;
---error 0A000
-ALTER ROLE db_builder CONNECTION LIMIT 1;
+CREATE USER attr_login CONNECTION LIMIT 1;
+ALTER ROLE db_builder CONNECTION LIMIT +2;
+--error 22023
+CREATE ROLE forbidden CONNECTION LIMIT -2;
+--error 22023
+ALTER ROLE db_builder CONNECTION LIMIT -2;
+--error 42601
+ALTER ROLE db_builder CONNECTION LIMIT 1 CONNECTION LIMIT 2;
 --error 0A000
 ALTER DATABASE test CONNECTION LIMIT 1;
 --error 0A000
 CREATE ROLE forbidden REPLICATION;
 --error 0A000
 ALTER ROLE db_builder REPLICATION;
+
+-- The login OID shares its limit across databases. Authenticate before checking it.
+--let $login_password = `SELECT gen_random_uuid()`
+--eval ALTER USER attr_login PASSWORD '$login_password'
+--connect (first,,attr_login,$login_password,test)
+--error 22023
+ALTER ROLE attr_login CONNECTION LIMIT -2;
+--error 42501
+ALTER ROLE attr_login CONNECTION LIMIT -1;
+--error 28P01
+--connect (wrong,,attr_login,wrong,test)
+--error 53300
+--connect (full,,attr_login,$login_password,postgres)
+SELECT current_user;
+--switch default
+--disconnect first
+--connect (reconnected,,attr_login,$login_password,test)
+--switch default
+--disconnect reconnected
+ALTER USER attr_login CONNECTION LIMIT 0;
+--error 53300
+--connect (blocked,,attr_login,$login_password,test)
+DROP USER attr_login;
+
 CREATE ROLE db_member IN ROLE db_builder;
 BEGIN;
-ALTER ROLE db_builder NOCREATEDB LOGIN;
-SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin
+ALTER ROLE db_builder NOCREATEDB LOGIN CONNECTION LIMIT -1;
+SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin, rolconnlimit
 FROM pg_roles WHERE rolname = 'db_builder';
 ROLLBACK;
-SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin
+SELECT rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin, rolconnlimit
 FROM pg_authid WHERE rolname = 'db_builder';
 
 -- Membership alone does not confer CREATEDB.
@@ -28,6 +56,7 @@ CREATE DATABASE attr_db;
 RESET SESSION AUTHORIZATION;
 --kill
 --start
+SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname IN ('db_builder', 'db_member') ORDER BY rolname;
 SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = 'attr_db';
 --error 2BP01
 DROP ROLE db_builder;
