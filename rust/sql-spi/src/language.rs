@@ -116,6 +116,13 @@ pub trait Language: Sync {
     fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()>;
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned>;
 
+    /// Reject a body whose result depends on anything but its arguments, or
+    /// that needs more than expression evaluation. Index maintenance calls the
+    /// function for each row, outside any statement of its caller.
+    fn check_stored(&self, _host: &dyn Host, _call: &Call<'_>) -> Result<()> {
+        Err(sql_error::unsupported())
+    }
+
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
         format!("function {signature} line {line} at {label}")
     }

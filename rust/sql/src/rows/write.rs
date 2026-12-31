@@ -230,7 +230,8 @@ impl Writer<'_> {
             details: Default::default(),
             date_style: self.date_style,
             sequences: self.sequences,
-            rows: row_store::RowWriter::new(self.engine.statement_writes(self.tx, self.statement)),
+            rows: row_store::RowWriter::new(self.engine.statement_writes(self.tx, self.statement))
+                .with_calls(Box::new(self.session.index_calls(self.tx, Some(self.snapshot)))),
             engine: self.engine,
             tx: self.tx,
             statement: self.statement,

@@ -21,7 +21,7 @@ use super::{
 use std::ops::ControlFlow;
 
 impl LoopKind {
-    pub(super) fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Loop => "LOOP",
             Self::Foreach(_) => "FOREACH over array",

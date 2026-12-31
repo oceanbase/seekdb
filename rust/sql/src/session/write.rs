@@ -1535,7 +1535,8 @@ impl Session {
             transitions: Default::default(),
             statement,
             rows: row_store::RowWriter::new(engine.statement_writes(tx, statement))
-                .as_role(self.execution_settings().current_user()),
+                .as_role(self.execution_settings().current_user())
+                .with_calls(Box::new(self.index_calls(tx, Some(&access.snapshot)))),
             engine,
             tx,
             snapshot: &access.snapshot,

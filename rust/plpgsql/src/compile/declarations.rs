@@ -66,17 +66,17 @@ impl Compiler<'_, '_> {
     }
 
     fn reference_type(
-        &self,
+        &mut self,
         scope: Scope,
         path: &[String],
         offset: usize,
     ) -> error::Result<(Oid, Option<SqlType>)> {
+        let line = self.line(offset);
         let error = |state, message| {
             let mut report = Diagnostic::error(state, message);
             report.context = Some(format!(
                 r#"compilation of PL/pgSQL function "{}" near line {}"#,
-                self.name,
-                self.line(offset)
+                self.name, line
             ));
             report
         };
@@ -114,6 +114,7 @@ impl Compiler<'_, '_> {
             }
             _ => return Err(sql_error::invalid_row()),
         };
+        self.namespace.column_types = true;
         use sql_spi::ColumnType;
         match self.resolver.column_type(schema, table, column)? {
             ColumnType::System(oid) => Ok((oid, None)),
@@ -188,7 +189,7 @@ impl Compiler<'_, '_> {
     }
 
     fn declaration_type(
-        &self,
+        &mut self,
         scope: Scope,
         var: &BlockVariable,
         offset: usize,

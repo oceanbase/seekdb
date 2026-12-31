@@ -106,6 +106,14 @@ impl Raise {
         })
     }
 
+    pub(super) fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        let arguments = match &self.source {
+            Source::Format { arguments, .. } => arguments.as_slice(),
+            Source::Condition { .. } | Source::Using => &[],
+        };
+        arguments.iter().chain(self.options.iter().map(|(_, value)| value))
+    }
+
     pub(super) fn stored_notice(
         &self,
         found: usize,

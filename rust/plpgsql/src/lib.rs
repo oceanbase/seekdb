@@ -22,6 +22,7 @@ mod extra;
 mod params;
 mod raise;
 mod read;
+mod stored;
 mod syntax;
 mod trigger;
 
@@ -116,6 +117,10 @@ impl Language for Handler {
         }
         .run()?;
         Ok(())
+    }
+
+    fn check_stored(&self, host: &dyn Host, call: &Call<'_>) -> error::Result<()> {
+        stored::check(host, call)
     }
 
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
