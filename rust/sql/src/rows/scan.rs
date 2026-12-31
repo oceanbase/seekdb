@@ -565,6 +565,16 @@ impl executor::ResumableReader for Access<'_> {
         // the index on the same snapshot and fetch heap rows only on demand.
         let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
         let mut keys = match (probe, key) {
+            (Probe::Secondary(read, _, id, _), IndexSearch::Tuple(physical_plan::TupleSearch {
+                heap: Some(HeapFetch::Inverted { query, .. }), ..
+            })) => {
+                let (bitmap, charge) = super::postings::scan(read, leaf, *id, query, memory, check)?;
+                let mut keys = bitmap.keys();
+                return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                    let _keep = &charge;
+                    keys.next().map(Ok)
+                }));
+            }
             (Probe::Secondary(read, IndexEncoding::Tuple, id, _), IndexSearch::Tuple(bounds))
                 if bounds.bitmap && matches!(bounds.heap, Some(
                     HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
@@ -613,7 +623,7 @@ impl executor::ResumableReader for Access<'_> {
                 if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
                     Some(HeapFetch::Member { position: 0, covered: true }), [value],
                     sql_types::postgres::Comparison::Eq, false) =
-                    (probe, bounds.heap, bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
+                    (probe, bounds.heap.as_ref(), bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
                 {
                     let read = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
                     let rows = covered_signed_point(&read, leaf, *id, format.clone(), value, extended.as_ref())?;
@@ -1108,6 +1118,24 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let Probe::Secondary(index, encoding, id, format) = probe else { return Err(sql_error::invalid_row()) };
+        let fetch_bitmap = |bitmap: row_store::LocatorBitmap, charge: executor::Reservation,
+                            bitmap_rows: Option<&mut Option<u64>>| -> error::Result<_> {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(bitmap.cardinality());
+            }
+            let rows = bitmap.keys().map(move |id| {
+                let _keep = &charge;
+                let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            });
+            Ok(Box::new(rows) as Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>)
+        };
+        if let Some(HeapFetch::Inverted { query, .. }) = &key.heap {
+            let (bitmap, charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
+            return fetch_bitmap(bitmap, charge, bitmap_rows);
+        }
         if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
             fn collect<T>(iter: impl Iterator<Item = T>, mut insert: impl FnMut(T) -> error::Result<()>,
                 count: Option<&mut u64>) -> error::Result<()> {
@@ -1216,7 +1244,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         if let Some(physical_plan::HeapFetch::Member { position, covered }) =
-            key.heap.filter(|_| !key.bound.is_empty() && !before && !signed_range)
+            key.heap.as_ref().filter(|_| !key.bound.is_empty() && !before && !signed_range).cloned()
         {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let value = bound.clone();
@@ -1278,7 +1306,7 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         // A subplan can request all system columns. Fetch its writers in
         // index order because a locator bitmap destroys the requested order.
-        let ordered_heap = key.heap.is_some_and(|action| !matches!(action, HeapFetch::BitmapRecheck { .. }));
+        let ordered_heap = key.heap.as_ref().is_some_and(|action| !matches!(action, HeapFetch::BitmapRecheck { .. }));
         if !key_only && (ordered_heap || (need_xid && !key.bitmap)) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
@@ -1297,16 +1325,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 check()?;
                 charge.grow(bitmap.insert_entry(leaf.codec(), row?)?)?;
             }
-            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
-            if let Some(rows) = bitmap_rows {
-                *rows = Some(bitmap.cardinality());
-            }
-            return Ok(Box::new(bitmap.keys().map(move |id| {
-                let _keep = &charge;
-                let mut point = scan(table, leaf, read, ScanBounds::Encoded(&id))?;
-                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
-                finish(row.into_values(), writer)
-            })));
+            return fetch_bitmap(bitmap, charge, bitmap_rows);
         }
         let target = leaf.index_target(*id)?;
         if *encoding == IndexEncoding::Signed && (key.bound.is_empty() || signed_range) {

@@ -378,6 +378,22 @@ impl LocatorBitmap {
         (self.0.len() - before) * size_of::<(i64, u64)>()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.0.len() * size_of::<(i64, u64)>()
+            + self.1.iter().map(|key| size_of::<crate::RowKey>() + key.len()).sum::<usize>()
+    }
+
+    pub fn union(&mut self, other: Self) {
+        for (block, bits) in other.0 {
+            *self.0.entry(block).or_default() |= bits;
+        }
+        self.1.extend(other.1);
+    }
+
     pub fn intersect(&mut self, other: &Self) {
         self.1.retain(|key| other.1.contains(key));
         self.0.retain(|block, bits| {

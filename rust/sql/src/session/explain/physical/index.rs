@@ -229,7 +229,7 @@ impl Index {
                     index.condition_slot = Some(predicate);
                     (false, false)
                 }
-                Some(HeapFetch::BitmapRecheck { predicate, .. }) => {
+                Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }) => {
                     index.bitmap = true;
                     index.condition_slot = Some(predicate);
                     index.bind_recheck(access, tests.get(predicate)?, labels, outer)?;

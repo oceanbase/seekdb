@@ -53,8 +53,17 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
-#[derive(Clone, Copy)]
+/// Boolean combinations of exact point probes on one inverted index.
+#[derive(Clone)]
+pub enum PostingQuery {
+    Term(values::ScalarValue),
+    All(Vec<Self>),
+    Any(Vec<Self>),
+}
+
+#[derive(Clone)]
 pub enum HeapFetch {
+    Inverted { predicate: usize, query: Box<PostingQuery> },
     Condition(usize),
     /// The two bounds are inclusive endpoints of the same signed tuple key.
     BoundedRange,
@@ -1087,11 +1096,11 @@ impl<T, I> Operator<T, I> {
         match self {
             Self::Scan { access: ScanAccess::Secondary {
                 key: IndexSearch::Tuple(TupleSearch {
-                    heap: Some(HeapFetch::BitmapRecheck { predicate, .. }), ..
+                    heap: Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }), ..
                 }), ..
             }, .. } => Some(*predicate),
             Self::Scan { access: ScanAccess::BitmapOr(paths), .. } => match paths.first()?.1.heap {
-                Some(HeapFetch::BitmapRecheck { predicate, .. }) => Some(predicate),
+                Some(HeapFetch::BitmapRecheck { predicate, .. } | HeapFetch::Inverted { predicate, .. }) => Some(predicate),
                 _ => None,
             },
             _ => None,

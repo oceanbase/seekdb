@@ -136,7 +136,7 @@ impl Reservation {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }
 
-    pub(super) fn resize(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
+    pub fn resize(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         if bytes > self.bytes {
             let extra = bytes - self.bytes;
             self.budget.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
