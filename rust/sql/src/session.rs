@@ -1426,7 +1426,7 @@ impl Session {
                     let compile = |access: &Access<'_>| prepared::ExplainedRead::compile(
                         access, query, &statement.metadata, &values, output,
                     );
-                    let rows = if output.options.analyze {
+                    let (rows, choice) = if output.options.analyze {
                         self.mode_fixed = true;
                         let implicit = self.active.is_none();
                         self.with_statement(implicit, |session, access, _, control, pending| {
@@ -1438,6 +1438,8 @@ impl Session {
                             |_, access, plan| plan.describe(access),
                         )?
                     };
+                    // A lock wait can discard a complete planning attempt.
+                    choice.record();
                     return self.emit_rows(rows, emit);
                 }
                 let source = plan_cache::Source::parsed(query, &statement.metadata);

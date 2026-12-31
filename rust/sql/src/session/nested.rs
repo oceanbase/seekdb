@@ -373,7 +373,7 @@ impl<'a> NestedSql<'a> {
             NamedWrite::new(query.analyzed_write(options), metadata, params.1,
                 Session::force_generic_plan_for(settings), options)
         }).transpose()?;
-        let (result, checks) = self.statement(|access, checks| {
+        let ((result, choice), checks) = self.statement(|access, checks| {
             self.check_parallel_query(access, query, params.0, options.analyze)?;
             let output = explain::PlanOutput::new(access, query.node, options);
             let rewritten = if read && metadata.is_none() {
@@ -387,11 +387,12 @@ impl<'a> NestedSql<'a> {
                 if self.can_rebind() && access.needs_rebind(&plan)? {
                     return Err(error::transaction::Failure::StaleWrite.into());
                 }
-                return if options.analyze {
+                let (rows, choice) = if options.analyze {
                     plan?.analyze(self.session, access, self.statement_control(access), checks)
                 } else {
                     plan?.describe(access)
-                };
+                }?;
+                return Ok((rows, Some(choice)));
             }
             if !options.analyze {
                 if let Some(named) = &named {
@@ -399,15 +400,15 @@ impl<'a> NestedSql<'a> {
                         access, query.analyzed_write(options), params.0, output, Some(named),
                     )?;
                     named.record();
-                    return Ok(result);
+                    return Ok((result, None));
                 }
-                return explain::describe(access, query, params, output);
+                return Ok((explain::describe(access, query, params, output)?, None));
             }
             let notice = |message| self.session.function_notice(message);
             let mut writer = self
                 .session
                 .statement_writer(access, &notice, self.can_rebind())?;
-            if read {
+            let rows = if read {
                 self.session.analyze_query(
                     access,
                     &mut writer,
@@ -430,8 +431,10 @@ impl<'a> NestedSql<'a> {
                     Some((output, named.as_ref())),
                 )?;
                 rows.ok_or_else(sql_error::invalid_row)
-            }
+            }?;
+            Ok((rows, None))
         })?;
+        if let Some(choice) = choice { choice.record(); }
         if let Some(pending) = pending {
             pending.append(checks);
         }
