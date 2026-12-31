@@ -1,0 +1,24 @@
+--disable_query_log
+-- Use enough postings to cross several sorted runs during index creation.
+CREATE TABLE logs_json(id int PRIMARY KEY, doc jsonb);
+INSERT INTO logs_json SELECT i, jsonb_build_object('id',i,'g',i%10,'tags',jsonb_build_array(i%100,'x'))
+  FROM generate_series(1,20000) s(i);
+CREATE INDEX logs_ops ON logs_json USING gin(doc jsonb_ops);
+SET enable_seqscan=off;
+SELECT count(*) AS hits FROM logs_json WHERE doc @> '{"g":7,"tags":[7]}';
+UPDATE logs_json SET doc='{"id":7,"g":1,"tags":[7]}' WHERE id=7;
+DELETE FROM logs_json WHERE id=107;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT count(*) AS hits FROM logs_json WHERE doc @> '{"g":7,"tags":[7]}';
+SELECT id FROM logs_json WHERE doc @@ '$.id == 7 || $.id == 107' ORDER BY id;
+DROP INDEX logs_ops;
+CREATE INDEX logs_path ON logs_json USING gin(doc jsonb_path_ops);
+REINDEX INDEX logs_path;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT count(*) AS hits FROM logs_json WHERE doc @> '{"g":7,"tags":[7]}';
+SELECT id FROM logs_json WHERE doc @? '$.id ? (@ == 20000)';
+DROP TABLE logs_json;

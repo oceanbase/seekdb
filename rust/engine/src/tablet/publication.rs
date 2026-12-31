@@ -150,13 +150,12 @@ impl super::TabletView {
     pub(super) fn baseline_value(&self, key: &[u8], version: NonZeroU64) -> Result<Option<Arc<[u8]>>, Error> {
         let mut encoded = super::row_prefix(self.tablet, key);
         encoded.extend_from_slice(&(!version.get()).to_be_bytes());
-        let range = crate::kv::Range {
-            start: std::ops::Bound::Included(encoded.clone()),
-            end: std::ops::Bound::Included(encoded),
-        };
+        // Backfill checks millions of exact versions against older runs.
+        // Reuse the point reader without widening the bound to other SCNs.
         for table in &self.tables {
-            if let Some(row) = table.version_rows(range.clone(), false).next() {
-                let row = row.map_err(Error::sstable)?;
+            if let Some(row) = table.first_from(
+                &encoded, std::ops::Bound::Included(&encoded), &storage::sstable::Projection::All,
+            ).map_err(Error::sstable)? {
                 if let FrozenTabletData::Value(value) = row.data {
                     return Ok(Some(value));
                 }

@@ -497,6 +497,8 @@ impl Sstable {
         if self.inline.is_none() {
             let point = match end {
                 Bound::Excluded(hi) => super::bloom::point_prefix(lo, hi),
+                // A closed singleton identifies just one physical version.
+                Bound::Included(hi) if hi == lo => super::bloom::prefix(lo),
                 _ => None,
             };
             let mut result = None;
