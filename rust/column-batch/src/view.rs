@@ -25,41 +25,6 @@ impl RowSet {
         physical_len <= MAX_ROWS && DataChunk::valid_rows(self, physical_len)
     }
 
-    pub fn from_positions(
-        positions: &[u32],
-        physical_len: usize,
-        cache: &VectorCache,
-    ) -> Result<Self, BatchError> {
-        if physical_len > MAX_ROWS
-            || positions.len() > physical_len
-            || positions
-                .last()
-                .is_some_and(|&last| last as usize >= physical_len)
-            || positions.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(Error::InvalidRow.into());
-        }
-        if positions.len() == physical_len {
-            return Ok(Self::All);
-        }
-        let Some(&first) = positions.first() else {
-            return Ok(Self::Range(0..0));
-        };
-        let start = first as usize;
-        if positions.last().copied().unwrap() as usize + 1 == start + positions.len() {
-            return Ok(Self::Range(start..start + positions.len()));
-        }
-        let mut block = cache.borrow(std::mem::size_of_val(positions))?;
-        for position in positions {
-            block.extend(&position.to_ne_bytes())?;
-        }
-        Ok(Self::Selection(ScalarBuffer::new(
-            block.seal(),
-            0,
-            positions.len(),
-        )))
-    }
-
     /// Keep source positions in order. A contiguous result needs no scratch
     /// allocation, even when it starts in the middle of a large batch.
     pub fn filter<E: From<BatchError>>(
@@ -317,8 +282,15 @@ impl RowMaterializer<'_> {
         output.reserve_exact(slots.len());
         for slot in slots {
             let source = self.sources.get(slot).copied().unwrap_or(slot);
-            let value = if (first..slot).contains(&source) {
-                output[base + (source - first)].clone()
+            // The first alias may precede a requested subrange. Use the
+            // first copy inside the range in that case.
+            let prior = if source < first {
+                (first..slot).find(|&prior| self.sources[prior] == source)
+            } else {
+                (source < slot).then_some(source)
+            };
+            let value = if let Some(prior) = prior {
+                output[base + (prior - first)].clone()
             } else {
                 self.chunk.columns[slot].read(&self.layout.columns()[slot].sql_type, position)?
             };
@@ -328,9 +300,17 @@ impl RowMaterializer<'_> {
     }
 
     pub fn retain(&self, position: usize) -> Result<Vec<ScalarValue>, Error> {
-        let mut result = Vec::new();
-        self.append(position, 0..self.layout.len(), &mut result)?;
-        Ok(result)
+        self.retain_range(position, 0..self.layout.len())
+    }
+
+    pub fn retain_range(
+        &self,
+        position: usize,
+        slots: std::ops::Range<usize>,
+    ) -> Result<Vec<ScalarValue>, Error> {
+        let mut values = Vec::new();
+        self.append(position, slots, &mut values)?;
+        Ok(values)
     }
 }
 
@@ -356,6 +336,27 @@ impl DataChunk {
             }
             *seen.entry(Arc::as_ptr(array).cast::<()>()).or_insert(slot)
         })
+    }
+
+    /// Append a one-position view, preserving repeated projections when
+    /// slicing creates a new Arrow array object.
+    pub fn share_position(&self, position: usize, output: &mut Vec<Vector>) -> Result<(), Error> {
+        if !self.rows.contains(position, self.physical_len) {
+            return Err(Error::InvalidRow);
+        }
+        if self.physical_len == 1 {
+            output.extend_from_slice(&self.columns);
+        } else {
+            let base = output.len();
+            for (slot, source) in self.sources().enumerate() {
+                output.push(if slot == source {
+                    self.columns[slot].slice(position, 1)
+                } else {
+                    output[base + source].clone()
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn distinct_columns(&self) -> impl Iterator<Item = &Vector> {
@@ -398,26 +399,6 @@ impl DataChunk {
         self.rows
             .iter(self.physical_len)
             .map(move |position| reader.as_ref().map_err(|error| *error)?.retain(position))
-    }
-
-    pub fn retain_row(
-        &self,
-        layout: &RowLayout,
-        position: usize,
-    ) -> Result<Vec<ScalarValue>, Error> {
-        self.materializer(layout)?.retain(position)
-    }
-
-    pub fn retain_prefix(
-        &self,
-        layout: &RowLayout,
-        position: usize,
-        width: usize,
-    ) -> Result<Vec<ScalarValue>, Error> {
-        let mut result = Vec::new();
-        self.materializer(layout)?
-            .append(position, 0..width, &mut result)?;
-        Ok(result)
     }
 
     /// Preserve contiguity by slicing. Sparse selections require one gather

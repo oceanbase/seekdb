@@ -178,15 +178,39 @@ impl DataChunk {
         Ok(())
     }
 
-    /// Additional storage held when a consumer queues this chunk. The
-    /// vector cache already accounts for Arrow data and selection buffers.
-    pub fn retained_metadata_bytes(&self) -> usize {
-        let slots = self.columns.capacity().saturating_mul(size_of::<Vector>());
-        self.columns
-            .iter()
-            .fold(slots, |bytes, vector| match vector {
-                Vector::Constant(value) => bytes.saturating_add(value.retained_payload_bytes()),
-                Vector::Array(_) => bytes,
+    /// A FIFO retains a projected literal once for a run of shared owners.
+    /// Pass the previous batch on append and the next on removal. A batch
+    /// that can be released independently must account for its own values.
+    pub fn retained_metadata_bytes(&self, adjacent: Option<&Self>) -> usize {
+        let mut bytes = self.columns.capacity().saturating_mul(size_of::<Vector>());
+        for (slot, column) in self.columns.iter().enumerate() {
+            let Vector::Constant(value) = column else {
+                continue;
+            };
+            let size = value.retained_payload_bytes();
+            if size == 0 {
+                continue;
+            }
+            let shared = |other: &Vector| {
+                matches!(other,
+                Vector::Constant(prior) if value.shares_payload(prior))
+            };
+            if !self.columns[..slot].iter().any(shared)
+                && !adjacent.is_some_and(|batch| batch.columns.iter().any(shared))
+            {
+                bytes = bytes.saturating_add(size);
+            }
+        }
+        bytes
+    }
+
+    /// Arrow buffers already have a reservation. A local cache also
+    /// needs their visible size to decide whether an entry fits.
+    pub fn array_bytes(&self) -> usize {
+        self.distinct_columns()
+            .filter(|column| matches!(column, Vector::Array(_)))
+            .fold(0usize, |bytes, column| {
+                bytes.saturating_add(column.buffer_bytes())
             })
     }
 

@@ -176,11 +176,11 @@ fn consecutive_filters_compose_positions_without_resurrecting_rows() {
     input.select(RowSet::Range(1..10)).unwrap();
     let (sliced, _) = input.compact(&layout, &cache).unwrap();
     input
-        .select(RowSet::from_positions(&[1, 2, 5, 9], 10, &cache).unwrap())
+        .select(RowSet::Selection(vec![1, 2, 5, 9].into()))
         .unwrap();
     assert!(input.select(RowSet::Range(1..4)).is_err());
     assert!(input.select(RowSet::All).is_err());
-    assert!(input.retain_row(&layout, 4).is_err());
+    assert!(input.materializer(&layout).unwrap().retain(4).is_err());
     let accepted = input
         .rows()
         .filter(10, &cache, |position| {
@@ -210,7 +210,7 @@ fn consecutive_filters_compose_positions_without_resurrecting_rows() {
 fn mapped_output_requires_one_result_for_each_destination() {
     let cache = VectorCache::new(1024);
     let text = Oid::TEXT.sql_type();
-    let destinations = RowSet::from_positions(&[0, 3, 5], 6, &cache).unwrap();
+    let destinations = RowSet::Selection(vec![0, 3, 5].into());
     let make = || ColumnWriter::for_rows(&text, 6, destinations.clone(), &cache).unwrap();
     let mut duplicate = ColumnWriter::new(&text, 2, &cache).unwrap();
     duplicate.append_at(0, &ScalarValue::NULL).unwrap();
@@ -244,7 +244,7 @@ fn mapped_output_requires_one_result_for_each_destination() {
     zero.replace(&empty, 6, [], destinations).unwrap();
     assert_eq!(zero.compact(&empty, &cache).unwrap().0.physical_len(), 3);
     for bad in [&[1, 1], &[2, 0], &[3, 6]] {
-        assert!(RowSet::from_positions(bad, 6, &cache).is_err());
+        assert!(!RowSet::Selection(bad.to_vec().into()).is_valid(6));
     }
 }
 
@@ -278,7 +278,7 @@ fn record_array_preserves_an_unresolved_null_descriptor() {
 fn segmented_content_commits_lengths_after_complete_multibyte_characters() {
     let cache = VectorCache::new(8192);
     let text = Oid::TEXT.sql_type();
-    let positions = RowSet::from_positions(&[1, 3, 4, 8], 10, &cache).unwrap();
+    let positions = RowSet::Selection(vec![1, 3, 4, 8].into());
     let mut writer = ColumnWriter::for_rows(&text, 10, positions, &cache).unwrap();
     let mut content = writer.take_content().unwrap();
     content.append(&[0xc3]).unwrap();
@@ -349,7 +349,7 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
         .unwrap();
     let (dense, _) = slices.copy_to(&layout, &cache).unwrap();
     assert_eq!(
-        dense.retain_row(&layout, 0).unwrap(),
+        dense.materializer(&layout).unwrap().retain(0).unwrap(),
         [ScalarValue::NULL, value.clone()]
     );
     let mut writer = ColumnWriter::for_rows(&text, 3, chunk.rows().clone(), &cache).unwrap();
@@ -360,7 +360,11 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     assert!(selected.is_null(1).unwrap() && selected.is_null(2).unwrap());
     for (batch, position) in [(&chunk, 2), (&compact, 1)] {
         assert_eq!(batch.buffer_bytes(), batch.columns()[0].buffer_bytes());
-        let row = batch.retain_row(&layout, position).unwrap();
+        let row = batch
+            .materializer(&layout)
+            .unwrap()
+            .retain(position)
+            .unwrap();
         assert_eq!(row, [value.clone(), value.clone()]);
         let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
         assert_eq!(payload(0), payload(1));
@@ -374,7 +378,7 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     let (collector, bytes) = collector.append(&chunk).unwrap();
     assert!(bytes < 3 * 8192);
     collector.finish(&mut shared).unwrap();
-    let row = shared.retain_row(&layout, 1).unwrap();
+    let row = shared.materializer(&layout).unwrap().retain(1).unwrap();
     let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
     assert_eq!(payload(0), payload(1));
 
@@ -395,9 +399,9 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     assert!(collector.append_bytes(&changed) >= 2 * 8192);
     let (collector, _) = collector.append(&changed).unwrap();
     collector.finish(&mut shared).unwrap();
-    let row = shared.retain_row(&layout, 0).unwrap();
+    let row = shared.materializer(&layout).unwrap().retain(0).unwrap();
     assert_eq!(row, [value.clone(), value.clone()]);
-    let row = shared.retain_row(&layout, 1).unwrap();
+    let row = shared.materializer(&layout).unwrap().retain(1).unwrap();
     assert_eq!(row, [ScalarValue::NULL, value]);
 
     // Only the first slot changes ownership at an Append boundary.
@@ -412,13 +416,33 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
         RowSet::Range(0..1),
     )
     .unwrap();
+    let subset = step
+        .materializer(&triple)
+        .unwrap()
+        .retain_range(0, 1..3)
+        .unwrap();
+    assert!(subset[0].shares_payload(&subset[1]));
+    let mut constants = DataChunk::default();
+    constants
+        .replace(
+            &triple,
+            1,
+            vec![column_batch::Vector::Constant(subset[0].clone()); 3],
+            RowSet::All,
+        )
+        .unwrap();
+    assert_eq!(
+        constants.retained_metadata_bytes(None)
+            - constants.retained_metadata_bytes(Some(&constants)),
+        subset[0].retained_payload_bytes()
+    );
     let collector = column_batch::RowCollector::new(&triple, &cache, 2);
     let (collector, _) = collector.append(&step).unwrap();
     step.replace(&triple, 2, [first, last.clone(), last], RowSet::Range(1..2))
         .unwrap();
     let (collector, _) = collector.append(&step).unwrap();
     collector.finish(&mut shared).unwrap();
-    let row = shared.retain_row(&triple, 1).unwrap();
+    let row = shared.materializer(&triple).unwrap().retain(1).unwrap();
     assert!(row[0].is_null());
     let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
     assert_eq!(payload(1), payload(2));

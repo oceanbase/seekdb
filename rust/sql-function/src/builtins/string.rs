@@ -43,27 +43,23 @@ pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
 }
 
 pub(crate) fn reverse_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let mut bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?.to_vec();
+    let mut bytes = call.bytes(0)?.to_vec();
     bytes.reverse();
     Ok(ScalarValue::binary(bytes.into()))
 }
 
 pub(crate) fn bit_length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    let bytes = call.bytes(0)?;
     size_result(bytes.len().checked_mul(8).ok_or(FunctionError::StringTooLong)?)
 }
 
 pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let bytes = call
-        .value(0)?
-        .as_bytes()?
-        .ok_or(FunctionError::TypeMismatch)?;
-    size_result(bytes.len())
+    size_result(call.bytes(0)?.len())
 }
 
 pub(crate) fn length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let text = call.text(0)?;
-    let mut rest = if call.argument_type(0)?.oid() == Oid::BPCHAR {
+    let mut rest = if call.argument_type(0)?.base_type().oid() == Oid::BPCHAR {
         text.trim_end_matches(' ')
     } else {
         text.as_ref()
@@ -130,17 +126,17 @@ pub(crate) fn concat(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
 /// Variadic concat ignores NULLs and uses each argument's own output format.
 pub(crate) fn concat_values(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let mut result = String::new();
-    for (index, argument) in call.arguments().iter().enumerate() {
+    for index in 0..call.argument_count() {
         if index.is_multiple_of(64) {
             call.context().control.check()?;
         }
         let source = call.argument_type(index)?;
-        append_output(
-            call.context(),
-            &mut result,
-            argument.output_view(source)?,
-            source.oid(),
-        )?;
+        let view = if column_batch::has_raw_bytes(source) {
+            call.view(index)?
+        } else {
+            call.value(index)?.output_view(source)?
+        };
+        append_output(call.context(), &mut result, view, source.oid())?;
         if result.len() > i32::MAX as usize {
             return Err(FunctionError::StringTooLong);
         }
@@ -213,8 +209,8 @@ pub(crate) fn overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
 }
 
 pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-    let needle = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    let bytes = call.bytes(0)?;
+    let needle = call.bytes(1)?;
     size_result(if needle.is_empty() {
         1
     } else {
@@ -266,8 +262,8 @@ pub(crate) fn rtrim_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
 }
 
 fn trim_bytes(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {
-    let mut bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-    let set = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    let mut bytes = call.bytes(0)?;
+    let set = call.bytes(1)?;
     while left && bytes.first().is_some_and(|b| set.contains(b)) { bytes = &bytes[1..]; }
     while right && bytes.last().is_some_and(|b| set.contains(b)) { bytes = &bytes[..bytes.len()-1]; }
     Ok(ScalarValue::binary(bytes.into()))

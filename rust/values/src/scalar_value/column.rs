@@ -31,6 +31,11 @@ pub trait ColumnBytes {
 }
 
 impl ScalarValue {
+    /// A raw byte payload alone cannot reconstruct these per-value layouts.
+    pub fn has_column_descriptor(&self) -> bool {
+        matches!(&self.0, Repr::TypedBytes(_))
+    }
+
     /// A signed storage width matches the scalar representation. Zero is a
     /// freshly formed byte string. It does not affect equality or ordering.
     pub fn column_storage_width(&self) -> i32 {

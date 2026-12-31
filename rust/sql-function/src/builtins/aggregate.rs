@@ -94,7 +94,7 @@ enum Program {
     CombineMoments { paired: bool, finish: Oid },
     PackAverageInputs,
     ReplayAverageInputs,
-    CountPair,
+    Count { partial: bool },
 }
 
 impl FunctionManager {
@@ -124,7 +124,7 @@ impl FunctionManager {
             return Some(AggregateInfo {
                 initial: AggregateState::Integer(i128::from(definition.initial_value?.parse::<i64>().ok()?)),
                 strict: true,
-                program: Program::CountPair,
+                program: Program::Count { partial: false },
             });
         }
         if arity > 1 { return None; }
@@ -240,13 +240,16 @@ impl FunctionManager {
             FunctionRegistry::final_function(definition.final_function)?
         };
         let step = FunctionRegistry::transition(definition.transition)?;
-        let program = if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM
-            || state == Oid::INT8 && definition.final_function == Oid::INVALID
-                && (matches!(definition.transition, procedure::INT8INC | procedure::INT8INC_ANY) && initial == Some(0)
-                    || matches!(definition.transition, procedure::INT2_SUM | procedure::INT4_SUM) && initial.is_none())
+        let program = if state == Oid::INT8 && definition.final_function == Oid::INVALID
+            && matches!(definition.transition, procedure::INT8INC | procedure::INT8INC_ANY)
+            && initial == Some(0)
         {
-            // The validated exact accumulators and zero-seeded row counts
-            // combine by adding their intermediate totals.
+            Program::Count { partial: false }
+        } else if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM
+            || state == Oid::INT8 && definition.final_function == Oid::INVALID
+                && matches!(definition.transition, procedure::INT2_SUM | procedure::INT4_SUM)
+                && initial.is_none()
+        {
             Program::Exact(step, finalize)
         } else {
             Program::Unary(step, finalize)
@@ -280,20 +283,26 @@ impl AggregateInfo {
     }
 
     pub fn split_exact(&self) -> Option<(Self, Self)> {
-        let (step, finish) = match self.program {
-            Program::Exact(step, finish) => (step, finish),
-            Program::CountPair if matches!(self.initial, AggregateState::Integer(0)) =>
-                (increment_rows as Transition, int8_result as Finalize),
+        let (partial, finish) = match self.program {
+            Program::Exact(step, finish) => (Program::PartialExact(step), finish),
+            Program::Count { partial: false } if matches!(self.initial, AggregateState::Integer(0)) =>
+                (Program::Count { partial: true }, int8_result as Finalize),
             _ => return None,
         };
         Some((
-            Self { initial: self.initial.clone(), strict: self.strict, program: Program::PartialExact(step) },
+            Self { initial: self.initial.clone(), strict: self.strict, program: partial },
             Self { initial: self.initial.clone(), strict: true, program: Program::CombineExact(finish) },
         ))
     }
 
+    /// For a prepared strict count, only NULL arguments suppress the step.
+    /// A combine step still reads the binary state produced by each worker.
+    pub fn uses_only_validity(&self) -> bool {
+        self.strict && matches!(self.program, Program::Count { .. })
+    }
+
     pub fn is_partial(&self) -> bool {
-        matches!(self.program, Program::PartialMoments { .. } | Program::PartialExact(_) | Program::PackAverageInputs)
+        matches!(self.program, Program::PartialMoments { .. } | Program::PartialExact(_) | Program::Count { partial: true } | Program::PackAverageInputs)
     }
 
     pub fn is_combine(&self) -> bool {
@@ -358,7 +367,7 @@ impl AggregateInfo {
                         }
                     };
                     let result = crate::execute(
-                        call.as_ref(), context, &[(&prior, declaration), (&input, declaration)],
+                        call.as_ref(), context, [(&prior, declaration), (&input, declaration)],
                         declaration, &column_batch::RowSet::All, 1, cache,
                     )?;
                     result.read(declaration, 0).map_err(FunctionError::from)
@@ -369,7 +378,7 @@ impl AggregateInfo {
                 }?;
                 Ok(AggregateState::Scalar(result))
             }
-            Program::CountPair => change_count(state, 1),
+            Program::Count { .. } => change_count(state, 1),
             Program::PackAverageInputs => {
                 let AggregateState::FloatInputs(mut bytes) = state else { return Err(FunctionError::InvalidRow) };
                 let sample = value.ok_or(FunctionError::MissingInput)?.as_float()?.ok_or(FunctionError::InvalidRow)?;
@@ -401,7 +410,7 @@ impl AggregateInfo {
     pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, FunctionError> {
         match self.program {
             Program::Unary(_, finish) | Program::Exact(_, finish) | Program::CombineExact(finish) => finish(state),
-            Program::PartialExact(_) => {
+            Program::PartialExact(_) | Program::Count { partial: true } => {
                 let bytes = match state {
                     AggregateState::Empty => return Ok(ScalarValue::NULL),
                     AggregateState::Integer(n) => [ &[0][..], &n.to_le_bytes() ].concat(),
@@ -415,7 +424,7 @@ impl AggregateInfo {
                 AggregateState::Scalar(v) => Ok(v),
                 _ => Err(FunctionError::InvalidRow),
             },
-            Program::CountPair => int8_result(state),
+            Program::Count { partial: false } => int8_result(state),
             Program::PackAverageInputs => {
                 let AggregateState::FloatInputs(bytes) = state else { return Err(FunctionError::InvalidRow) };
                 if bytes.is_empty() { return Ok(ScalarValue::NULL); }

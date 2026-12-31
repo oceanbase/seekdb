@@ -500,8 +500,8 @@ pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     }
     // bpchar and varchar take an isExplicit argument. An implicit
     // coercion may discard only trailing spaces, never other characters.
-    if let ([_, _, explicit], Some(limit)) = (call.arguments(), result.max_chars()) {
-        if explicit.as_i64()? == Some(0)
+    if let (3, Some(limit)) = (call.arguments().len(), result.max_chars()) {
+        if call.value(2)?.as_i64()? == Some(0)
             && call
                 .text(0)?
                 .chars()

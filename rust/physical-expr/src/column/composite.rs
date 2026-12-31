@@ -190,7 +190,7 @@ impl<'a> ColumnEvaluation<'a> {
                     .invoke(
                         result_type,
                         &active,
-                        &[(&values, left), (&member, right)],
+                        [(&values, left), (&member, right)],
                         function,
                     )?
                     .read(result_type, position)?

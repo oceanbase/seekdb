@@ -620,9 +620,21 @@ impl PhysicalExpr {
         self.expanding_operand
     }
 
+    /// The binder represents an ordinary string literal as VARCHAR. An
+    /// unbounded TEXT cast with the same encoding can keep its allocation.
+    pub(super) fn borrows_text_literal(&self) -> bool {
+        let PhysicalExprKind::Convert { input } = self.kind() else { return false };
+        matches!(input.kind(), PhysicalExprKind::Constant(_))
+            && matches!(input.result_type().builtin(), Some(Oid::TEXT | Oid::VARCHAR))
+            && self.result_type.builtin() == Some(Oid::TEXT)
+            && self.result_type.text_collation() == input.result_type().text_collation()
+    }
+
     pub fn produces_payload(&self) -> bool {
         use PhysicalExprKind::*;
-        if matches!(self.kind(), Input(_) | OuterInput(_) | Parameter { .. } | Constant(_)) {
+        if matches!(self.kind(), Input(_) | OuterInput(_) | Parameter { .. } | Constant(_))
+            || self.borrows_text_literal()
+        {
             return false;
         }
         let base = self.result_type.base_type();

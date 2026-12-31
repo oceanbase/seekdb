@@ -28,6 +28,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let Implementation::Session(function) = call.info.implementation else {
         return Err(Error::InvalidProgram);
     };
+    let arguments = call.session_arguments()?;
     let function = match function {
         SessionFunction::RangeBound { upper, .. } => {
             SessionFunction::RangeBound { upper, subtype: call.return_type().oid() }
@@ -49,7 +50,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             if array.enum_element().is_some() {
                 // The session search kernel consumes canonical element text.
                 // Enum elements are stored as member IDs, including after a rename.
-                let mut args = call.arguments().to_vec();
+                let mut args = arguments.to_vec();
                 if let Some(id) = args[1].enum_member() {
                     args[1] = text(id.0.to_string());
                 }
@@ -60,8 +61,8 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         SessionFunction::HashPartition { .. } => {
             // Preserve the type of each key, including typed NULLs, across
             // the untyped session service interface.
-            let mut args = call.arguments()[..3].to_vec();
-            for (i, value) in call.arguments().iter().enumerate().skip(3) {
+            let mut args = arguments[..3].to_vec();
+            for (i, value) in arguments.iter().enumerate().skip(3) {
                 args.push(ScalarValue::bigint(call.argument_type(i)?.base_type().oid().0.into()));
                 args.push(value.clone());
             }
@@ -70,11 +71,11 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         }
         SessionFunction::JsonBuild { object, binary } => {
             // Report an unmatched key before attempting any key conversion.
-            if object && !call.arguments().len().is_multiple_of(2) {
-                return call.context().call_service(function, call.arguments());
+            if object && !arguments.len().is_multiple_of(2) {
+                return call.context().call_service(function, arguments);
             }
-            let mut values = Vec::with_capacity(call.arguments().len());
-            for (i, value) in call.arguments().iter().enumerate() {
+            let mut values = Vec::with_capacity(arguments.len());
+            for (i, value) in arguments.iter().enumerate() {
                 if value.is_null() {
                     values.push(ScalarValue::NULL);
                     continue;
@@ -95,9 +96,9 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     };
     let context = call.context();
     let Some(start) = function.variadic_start() else {
-        return context.call_service(function, call.arguments());
+        return context.call_service(function, arguments);
     };
-    let mut arguments = call.arguments().to_vec();
+    let mut arguments = arguments.to_vec();
     for (index, value) in arguments.iter_mut().enumerate().skip(start) {
         if value.is_null() {
             continue;
@@ -122,10 +123,8 @@ pub(crate) fn serial_sequence(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
 }
 
 pub(crate) fn view_definition(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let pretty = match call.arguments().get(1) {
-        Some(value) => value.as_i64()?.ok_or(Error::TypeMismatch)? != 0,
-        None => false,
-    };
+    let pretty = call.arguments().len() > 1
+        && call.value(1)?.as_i64()?.ok_or(Error::TypeMismatch)? != 0;
     call.context()
         .services
         .view_definition(call.value(0)?, pretty)
@@ -152,11 +151,10 @@ fn integer(call: &FunctionCall<'_>, index: usize) -> Result<i64, Error> {
 pub(crate) fn count_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let nulls =
         call.info.description.function_oid == sql_types::postgres::builtins::procedure::NUM_NULLS;
-    let count = call
-        .arguments()
-        .iter()
-        .filter(|value| value.is_null() == nulls)
-        .count();
+    let mut count = 0usize;
+    for index in 0..call.arguments().len() {
+        count += usize::from(call.is_null(index)? == nulls);
+    }
     Ok(ScalarValue::integer(
         i32::try_from(count).map_err(|_| Error::ProgramLimit)?,
     ))

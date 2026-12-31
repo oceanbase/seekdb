@@ -632,6 +632,31 @@ impl DataChunk {
     /// Selected and physical variable-width bytes, without decoding any values.
     /// Constant vectors stay shared and cannot benefit from compaction.
     pub fn variable_bytes(&self) -> (usize, usize) {
+        self.variable_bytes_for(&self.rows)
+    }
+
+    /// Compare a merge winner with the source storage it would keep alive.
+    pub fn position_bytes(&self, position: usize) -> (usize, usize) {
+        if position >= self.physical_len {
+            return (0, 0);
+        }
+        let (visible, total) = self.variable_bytes_for(&RowSet::Range(position..position + 1));
+        // Writing a constant into a builder expands its payload. A one-row
+        // view can instead carry the original shared scalar.
+        let constants = self
+            .columns()
+            .iter()
+            .fold(0usize, |bytes, column| match column {
+                Vector::Constant(value) => bytes.saturating_add(value.retained_payload_bytes()),
+                Vector::Array(_) => bytes,
+            });
+        (
+            visible.saturating_add(constants),
+            total.saturating_add(constants),
+        )
+    }
+
+    fn variable_bytes_for(&self, rows: &RowSet) -> (usize, usize) {
         fn sizes<O: arrow_array::OffsetSizeTrait>(
             values: &arrow_array::GenericBinaryArray<O>,
             rows: &RowSet,
@@ -658,9 +683,9 @@ impl DataChunk {
                 .map_or(array, |a| a.column(0));
             let (visible, physical) =
                 if let Some(values) = value.as_any().downcast_ref::<BinaryArray>() {
-                    sizes(values, &self.rows)
+                    sizes(values, rows)
                 } else if let Some(values) = value.as_any().downcast_ref::<LargeBinaryArray>() {
-                    sizes(values, &self.rows)
+                    sizes(values, rows)
                 } else {
                     continue;
                 };

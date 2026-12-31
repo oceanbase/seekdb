@@ -65,7 +65,7 @@ impl<'a> FunctionInput<'a> {
         self.source.position(row, self.physical_len)
     }
 
-    fn argument_sources(
+    pub(super) fn argument_sources(
         self,
         control: &dyn ExecutionControl,
     ) -> Result<Vec<Option<usize>>, FunctionError> {
@@ -147,11 +147,24 @@ impl<'a> FunctionInput<'a> {
     ) -> Result<(), FunctionError> {
         let sources = self.argument_sources(control)?;
         let mut slots = Vec::new();
+        self.map_rows(control, output, |row, position| {
+            self.read_into(row, &sources, &mut slots)?;
+            body(position, &slots)
+        })
+    }
+
+    /// The ordinal addresses each argument through its own selection. The
+    /// original position is for diagnostics and can differ even on one row.
+    pub(super) fn map_rows(
+        self,
+        control: &dyn ExecutionControl,
+        output: &mut ColumnWriter<'_>,
+        mut body: impl FnMut(usize, usize) -> Result<ScalarValue, FunctionError>,
+    ) -> Result<(), FunctionError> {
         for row in 0..self.row_count() {
             control.check()?;
-            self.read_into(row, &sources, &mut slots)?;
-            let value = body(self.position(row).ok_or(FunctionError::InvalidRow)?, &slots)?;
-            output.append(&value)?;
+            let position = self.position(row).ok_or(FunctionError::InvalidRow)?;
+            output.append(&body(row, position)?)?;
         }
         Ok(())
     }
@@ -160,10 +173,10 @@ impl<'a> FunctionInput<'a> {
 /// Run a prepared scalar over the selected input. All argument expressions
 /// have finished before strictness removes positions containing SQL NULL.
 /// A dense singleton can retain its original source index for diagnostics.
-pub fn execute(
+pub fn execute<'a>(
     function: &dyn ScalarFunction,
     context: &FunctionContext<'_>,
-    arguments: &[(&Vector, &SqlType)],
+    arguments: impl IntoIterator<Item = (&'a Vector, &'a SqlType)> + Clone,
     result: &SqlType,
     rows: &RowSet,
     physical_len: usize,
@@ -175,7 +188,7 @@ pub fn execute(
     }
     let selected = if function.strict() {
         rows.filter(physical_len, cache, |position| {
-            for (argument, _) in arguments {
+            for (argument, _) in arguments.clone() {
                 if argument.is_null(position)? {
                     return Ok::<_, FunctionError>(false);
                 }
@@ -189,7 +202,7 @@ pub fn execute(
         return Ok(Vector::Constant(ScalarValue::NULL));
     }
     let views = arguments
-        .iter()
+        .into_iter()
         .map(|(column, declaration)| VectorRef::new(column, declaration, &selected, physical_len))
         .collect::<Result<Vec<_>, _>>()?;
     let original;

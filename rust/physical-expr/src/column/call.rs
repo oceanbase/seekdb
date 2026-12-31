@@ -38,6 +38,17 @@ impl Drop for Arguments<'_> {
 }
 
 impl Arguments<'_> {
+    // All operand expressions have already run. A skipped STRICT call
+    // doesn't need to decode the other arguments into a retained row.
+    fn has_null(&self, position: usize) -> Result<bool, Error> {
+        for column in &self.columns {
+            if column.is_null(position)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn read(
         &self,
         evaluation: &ColumnEvaluation<'_>,
@@ -97,16 +108,15 @@ impl<'a> ColumnEvaluation<'a> {
         let arguments = frame
             .columns
             .iter()
-            .zip(arguments.iter().map(|argument| argument.result_type()))
-            .collect::<Vec<_>>();
-        self.invoke(result, rows, &arguments, function)
+            .zip(arguments.iter().map(|argument| argument.result_type()));
+        self.invoke(result, rows, arguments, function)
     }
 
-    pub(super) fn invoke(
+    pub(super) fn invoke<'v>(
         &self,
         result: &SqlType,
         rows: &RowSet,
-        arguments: &[(&Vector, &SqlType)],
+        arguments: impl IntoIterator<Item = (&'v Vector, &'v SqlType)> + Clone,
         function: &dyn ScalarFunction,
     ) -> Result<Vector, Error> {
         let context = sql_function::FunctionContext {
@@ -140,11 +150,11 @@ impl<'a> ColumnEvaluation<'a> {
     ) -> Result<Vector, Error> {
         let frame = self.arguments(arguments, rows)?;
         self.collect(result, rows, |position| {
-            let inputs = &frame.read(self, arguments, position)?;
-            let context = self.at(position);
-            if strict && inputs.iter().any(|v| v.is_null()) {
+            if strict && frame.has_null(position)? {
                 return Ok(ScalarValue::NULL);
             }
+            let inputs = &frame.read(self, arguments, position)?;
+            let context = self.at(position);
             let body_input = ColumnEvaluation::values(inputs, &[], context);
             for check in assertions {
                 check.check(&body_input)?;
@@ -235,10 +245,8 @@ impl<'a> ColumnEvaluation<'a> {
             };
             return Ok(Box::new(std::iter::once(Ok(row))));
         };
-        let args = self
-            .arguments(arguments, self.rows())?
-            .read(self, arguments, position)?;
-        if function.strict() && args.iter().any(ScalarValue::is_null) {
+        let frame = self.arguments(arguments, self.rows())?;
+        if function.strict() && frame.has_null(position)? {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
@@ -246,6 +254,8 @@ impl<'a> ColumnEvaluation<'a> {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
+        let args = frame.read(self, arguments, position)?;
+        drop(frame);
         let rows = context.functions.services.call_set(
             function,
             &args,

@@ -31,7 +31,7 @@ impl<'a> ColumnEvaluation<'a> {
         left: (&Vector, &SqlType),
         right: (&Vector, &SqlType),
     ) -> Result<Vector, Error> {
-        let arguments = &[left, right];
+        let arguments = [left, right];
         match operator {
             PreparedComparison::UserComparison(procedure) => self.invoke(
                 &BOOLEAN,
@@ -46,17 +46,35 @@ impl<'a> ColumnEvaluation<'a> {
                 self.invoke(&BOOLEAN, rows, arguments, function.as_ref())
             }
             PreparedComparison::Native(operation, collation) => {
+                let strings =
+                    column_batch::has_raw_bytes(left.1) && column_batch::has_raw_bytes(right.1);
                 self.collect(&BOOLEAN, rows, |position| {
-                    Ok(evaluate::native_comparison(
-                        *operation,
-                        *collation,
-                        &left.0.read(left.1, position)?,
-                        right.0.read(right.1, position)?,
-                        left.1,
-                        right.1,
-                        self.at(position),
-                    )?
-                    .into())
+                    let left_null = left.0.is_null(position)?;
+                    let right_null = right.0.is_null(position)?;
+                    if left_null || right_null {
+                        return Ok(if *operation == Comparison::NullSafeEq {
+                            ScalarValue::boolean(left_null && right_null)
+                        } else {
+                            ScalarValue::NULL
+                        });
+                    }
+                    let order = if strings {
+                        evaluate::compare_choice(
+                            Self::byte_view(left.0, left.1, position)?,
+                            Self::byte_view(right.0, right.1, position)?,
+                            *collation,
+                        )?
+                    } else {
+                        evaluate::native_order(
+                            *collation,
+                            &left.0.read(left.1, position)?,
+                            &right.0.read(right.1, position)?,
+                            left.1,
+                            right.1,
+                            self.at(position),
+                        )?
+                    };
+                    Ok(ScalarValue::boolean(operation.test(order)))
                 })
             }
         }
@@ -76,7 +94,7 @@ impl<'a> ColumnEvaluation<'a> {
         };
         let converted = match &cast.function {
             Some(function) => {
-                self.invoke(&cast.target, rows, &[(value, source)], function.as_ref())?
+                self.invoke(&cast.target, rows, [(value, source)], function.as_ref())?
             }
             None => self.collect(&cast.target, rows, |position| {
                 Ok(sql_function::conversion::convert_value(
@@ -181,12 +199,15 @@ impl<'a> ColumnEvaluation<'a> {
                 lhs
             });
         }
-        self.collect(result, rows, |position| {
+        self.write_rows(result, rows, |output, position| {
             if is_equal(position)? {
-                Ok(ScalarValue::NULL)
+                output.append(&ScalarValue::NULL)?;
+            } else if left.result_type() == result {
+                output.append_from(&lhs, position)?;
             } else {
-                Ok(lhs.read(left.result_type(), position)?)
+                output.append(&lhs.read(left.result_type(), position)?)?;
             }
+            Ok(())
         })
     }
 
@@ -528,25 +549,34 @@ impl<'a> ColumnEvaluation<'a> {
             }
             _ => return Err(Error::InvalidProgram),
         };
-        if let [(column, declaration)] = columns.as_slice() {
-            if *declaration == expr.result_type()
+        let direct = |declaration: &SqlType| {
+            declaration == expr.result_type()
                 && text_type.is_none_or(|target| {
                     declaration
                         .text_collation()
                         .is_some_and(|source| source.charset() == target.charset())
                 })
-                && rows.iter(length).all(|position| winners[position] == 0)
-            {
+        };
+        if let [(column, declaration)] = columns.as_slice() {
+            if direct(declaration) && rows.iter(length).all(|position| winners[position] == 0) {
                 return Ok(column.clone());
             }
         }
-        self.collect(expr.result_type(), rows, |position| {
+        self.write_rows(expr.result_type(), rows, |output, position| {
             match columns.get(winners[position] as usize) {
-                None => Ok(ScalarValue::NULL),
+                None => output.append(&ScalarValue::NULL)?,
+                Some((column, declaration))
+                    if column_batch::has_raw_bytes(declaration) && direct(declaration) =>
+                {
+                    output.append_from(column, position)?;
+                }
                 Some((column, declaration)) => {
-                    text_result(column.read(declaration, position)?, declaration, text_type)
+                    let value =
+                        text_result(column.read(declaration, position)?, declaration, text_type)?;
+                    output.append(&value)?;
                 }
             }
+            Ok(())
         })
     }
 }

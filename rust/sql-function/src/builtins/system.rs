@@ -38,7 +38,7 @@ pub(crate) fn current_schema(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     if let Some(result) = call
         .context()
         .services
-        .session_value(SessionFunction::CurrentSchema, call.arguments(), call.context())
+        .session_value(SessionFunction::CurrentSchema, call.session_arguments()?, call.context())
     {
         return result;
     }
@@ -100,7 +100,7 @@ fn setting(call: &FunctionCall<'_>, missing_ok: bool) -> Result<ScalarValue, Fun
     if let Some(result) = call
         .context()
         .services
-        .session_value(SessionFunction::CurrentSetting, call.arguments(), call.context())
+        .session_value(SessionFunction::CurrentSetting, call.session_arguments()?, call.context())
     {
         return result;
     }
@@ -115,7 +115,7 @@ pub(crate) fn set_config(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     if let Some(result) = call
         .context()
         .services
-        .session_value(SessionFunction::SetConfig, call.arguments(), call.context())
+        .session_value(SessionFunction::SetConfig, call.session_arguments()?, call.context())
     {
         return result;
     }

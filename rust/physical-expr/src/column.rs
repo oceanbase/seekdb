@@ -99,6 +99,7 @@ impl PhysicalExpr {
             AssignSqlValue { input, target } => {
                 input.independent() && target == input.result_type()
             }
+            Convert { .. } if self.borrows_text_literal() => true,
             Convert { input } => {
                 input.independent()
                     && !self.result_type().is_domain()
@@ -191,8 +192,9 @@ impl<'a> ColumnEvaluation<'a> {
         // order. Narrow the domain before evaluating any child.
         let rows = self.rows();
         if rows.len(self.length()) > 1 && !expr.independent() {
-            return self.collect(expr.result_type(), rows, |position| {
-                self.single(position)?.value(expr)
+            return self.write_rows(expr.result_type(), rows, |output, position| {
+                let column = self.single(position)?.evaluate(expr)?;
+                Ok(output.append_from(&column, 0)?)
             });
         }
         self.evaluate_on(expr, rows)
@@ -278,13 +280,41 @@ impl<'a> ColumnEvaluation<'a> {
         rows: &RowSet,
         mut value: impl FnMut(usize) -> Result<ScalarValue, Error>,
     ) -> Result<Vector, Error> {
+        self.write_rows(declaration, rows, |output, position| {
+            Ok(output.append(&value(position)?)?)
+        })
+    }
+
+    fn write_rows(
+        &self,
+        declaration: &SqlType,
+        rows: &RowSet,
+        mut write: impl FnMut(&mut ColumnWriter<'_>, usize) -> Result<(), Error>,
+    ) -> Result<Vector, Error> {
         let length = self.length();
         let mut output = ColumnWriter::for_rows(declaration, length, rows.clone(), &self.cache)?;
         for (ordinal, position) in rows.iter(length).enumerate() {
             self.context.check_iteration(ordinal)?;
-            output.append(&value(position)?)?;
+            write(&mut output, position)?;
         }
         Ok(output.seal()?)
+    }
+
+    /// Content predicates have no use for the source's storage width. Keep
+    /// the resolved type for validation, including bounded strings and domains.
+    fn byte_view<'v>(
+        column: &'v Vector,
+        declaration: &'v SqlType,
+        position: usize,
+    ) -> Result<ScalarValueView<'v>, Error> {
+        let base = declaration.base_type();
+        if let Vector::Constant(value) = column {
+            return Ok(value.view(base)?);
+        }
+        Ok(match column.bytes(declaration, position)? {
+            Some(bytes) => ScalarValueView::try_bytes(base, bytes)?,
+            None => ScalarValueView::Null(base),
+        })
     }
 
     fn unary(
@@ -305,6 +335,9 @@ impl<'a> ColumnEvaluation<'a> {
             // Release a wide source before reserving the destination.
             let position = rows.iter(self.length()).next().ok_or(Error::InvalidRow)?;
             let converted = convert(&values, position)?;
+            if matches!(&values, Vector::Constant(value) if value.shares_payload(&converted)) {
+                return Ok(Vector::Constant(converted));
+            }
             drop(values);
             let mut writer =
                 ColumnWriter::for_rows(result, self.length(), rows.clone(), &self.cache)?;
@@ -370,11 +403,9 @@ impl<'a> ColumnEvaluation<'a> {
         // Wide sibling intermediates can be released between positions. A
         // guest must keep its original call domain and aggregate output cap.
         if expr.expanding_operand && !expr.guest && rows.len(length) > 1 {
-            return self.collect(result, rows, |position| {
-                Ok(self
-                    .single(position)?
-                    .compute(expr, &RowSet::All)?
-                    .read(result, 0)?)
+            return self.write_rows(result, rows, |output, position| {
+                let column = self.single(position)?.compute(expr, &RowSet::All)?;
+                Ok(output.append_from(&column, 0)?)
             });
         }
         match expr.kind() {
@@ -384,10 +415,9 @@ impl<'a> ColumnEvaluation<'a> {
             OuterInput(slot) => self
                 .context
                 .outer
-                .and_then(|row| row.get(slot.0))
-                .cloned()
-                .map(Vector::Constant)
-                .ok_or(Error::MissingInput),
+                .ok_or(Error::MissingInput)?
+                .value(slot.0)
+                .map(Vector::Constant),
             Constant(value) => Ok(Vector::Constant(value.clone())),
             Parameter { slot } => self
                 .parameters
@@ -502,11 +532,18 @@ impl<'a> ColumnEvaluation<'a> {
                 let value = self.operand(input, rows)?;
                 let patterns = self.operand(pattern, rows)?;
                 let escapes = self.operand(escape, rows)?;
+                let bytes = |column, declaration, position| {
+                    let view = Self::byte_view(column, declaration, position)?;
+                    match view {
+                        ScalarValueView::Null(_) => Ok::<_, Error>(None),
+                        _ => Ok(view.as_bytes()?),
+                    }
+                };
                 self.collect(result, rows, |position| {
                     Ok(sql_function::match_like(
-                        &value.read(input.result_type(), position)?,
-                        &patterns.read(pattern.result_type(), position)?,
-                        &escapes.read(escape.result_type(), position)?,
+                        bytes(&value, input.result_type(), position)?,
+                        bytes(&patterns, pattern.result_type(), position)?,
+                        bytes(&escapes, escape.result_type(), position)?,
                         *binary,
                         *insensitive,
                         *collation,
@@ -577,6 +614,7 @@ impl<'a> ColumnEvaluation<'a> {
                 function,
                 all,
             } => self.array_compare(result, rows, input, array, function, *all),
+            Convert { input } if expr.borrows_text_literal() => self.operand(input, rows),
             Convert { input } => self.unary(result, rows, input, |value, context| {
                 if result.record_fields() == Some(&[])
                     && input.result_type().record_fields().is_some()

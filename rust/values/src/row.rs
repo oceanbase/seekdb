@@ -80,17 +80,9 @@ impl Row {
         }
     }
 
-    pub fn materialize(layout: &RowLayout, row: &impl RowAccess) -> Result<Self, Error> {
-        if row.column_count() != layout.len() {
-            return Err(Error::InvalidRow);
-        }
-        let values = layout
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(slot, column)| row.owned_value(slot, &column.sql_type))
-            .collect::<Result<_, _>>()?;
-        Self::new(layout, values)
+    /// Consume the source so an already owned tuple can transfer its values.
+    pub fn materialize(layout: &RowLayout, row: impl RowAccess) -> Result<Self, Error> {
+        Self::new(layout, row.into_row_values(layout)?)
     }
 
     pub fn into_values(self) -> Vec<ScalarValue> {

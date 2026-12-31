@@ -376,7 +376,7 @@ fn array_push(
 pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(text(format!(
         "{:x}",
-        md5::compute(call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?)
+        md5::compute(call.bytes(0)?)
     )))
 }
 
@@ -391,13 +391,13 @@ pub(crate) fn hash_integer(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 }
 
 pub(crate) fn hash_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let bytes = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let bytes = call.bytes(0)?;
     let hash = sql_types::postgres::hash_bytes_extended(bytes, 0);
     Ok(ScalarValue::bigint(hash as i32 as i64))
 }
 
 pub(crate) fn hash_text_extended(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let bytes = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let bytes = call.bytes(0)?;
     let hash = sql_types::postgres::hash_bytes_extended(
         bytes,
         call.value(1)?.as_i64()?.ok_or(Error::TypeMismatch)? as u64,
@@ -600,7 +600,7 @@ pub(crate) fn sha512(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 }
 
 pub(crate) fn get_byte(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    bytea::get_byte(call.value(0)?, call.value(1)?)
+    bytea::get_byte(call.bytes(0)?, call.value(1)?)
 }
 
 pub(crate) fn decode(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -949,7 +949,12 @@ pub(crate) fn jsonb_delete_keys(call: &FunctionCall<'_>) -> Result<ScalarValue, 
         array = key_array(call)?;
         array.elements.iter().filter_map(Option::as_deref).collect::<Vec<_>>()
     } else {
-        call.arguments()[1..].iter().filter(|v| !v.is_null()).map(stored_text).collect::<Result<Vec<_>, _>>()?
+        let mut keys = Vec::new();
+        for value in call.arguments().skip(1) {
+            let value = value?;
+            if !value.is_null() { keys.push(stored_text(value)?); }
+        }
+        keys
     };
     json::postgres::delete_keys(input, &keys).map(text).map_err(|err| match err {
         json::postgres::MutationError::Scalar => Error::Function(Box::new(sql_error::Diagnostic::error(

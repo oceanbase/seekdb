@@ -162,7 +162,7 @@ fn strict_addition_skips_inactive_and_null_inputs() {
             execute(
                 &add,
                 &context,
-                &[(&left, &declaration), (&right, &declaration)],
+                [(&left, &declaration), (&right, &declaration)],
                 &declaration,
                 &rows,
                 4,
@@ -181,6 +181,114 @@ fn strict_addition_skips_inactive_and_null_inputs() {
             );
         }
         assert!(run(RowSet::All).is_err());
+    });
+}
+
+#[test]
+fn selected_string_calls_keep_domains_storage_and_binary_contents_distinct() {
+    use column_batch::Vector;
+    use sql_function::{execute, CallDescription, FunctionError, FunctionManager};
+    use sql_types::postgres::{builtins::procedure::*, routines::NullBehavior};
+
+    let cache = VectorCache::new(4096);
+    let text = Oid::TEXT.sql_type();
+    let domain = SqlType::domain(Oid(1000000), text.clone()).unwrap();
+    let binary = Oid::BYTEA.sql_type();
+    let mut strings = ColumnWriter::new(&domain, 4, &cache).unwrap();
+    let mut bytes = ColumnWriter::new(&binary, 4, &cache).unwrap();
+    let wide = "é".repeat(32768);
+    for (value, encoded) in [
+        (
+            ScalarValue::stored_bytes(&text, wide.as_bytes().into(), 37, true).unwrap(),
+            Some(0xe9),
+        ),
+        (ScalarValue::from_bytes(&text, b"skip").unwrap(), Some(0)),
+        (ScalarValue::NULL, None),
+        (ScalarValue::from_bytes(&text, b"a").unwrap(), Some(0x61)),
+    ] {
+        strings.append(&value).unwrap();
+        bytes
+            .append(&encoded.map_or(ScalarValue::NULL, |byte| ScalarValue::binary([byte].into())))
+            .unwrap();
+    }
+    let strings = strings.seal().unwrap();
+    let bytes = bytes.seal().unwrap();
+    let rows = RowSet::Selection(vec![0, 2, 3].into());
+    with_standalone_context(|context| {
+        let run = |function_oid, args: &[(&Vector, &SqlType)], result: Oid| {
+            let function = FunctionManager::prepare(CallDescription {
+                function_oid,
+                operator_oid: None,
+                variadic_array: false,
+                argument_types: args
+                    .iter()
+                    .map(|(_, declaration)| (*declaration).clone())
+                    .collect(),
+                return_type: result.sql_type(),
+                input_collation: None,
+                null_behavior: NullBehavior::Strict,
+            })
+            .unwrap();
+            execute(
+                &function,
+                &context,
+                args.iter().copied(),
+                &result.sql_type(),
+                &rows,
+                4,
+                &cache,
+            )
+        };
+        let input = (&strings, &domain);
+        let pattern = Vector::Constant(ScalarValue::from_bytes(&text, b"_").unwrap());
+        for (function, arguments, result, expected) in [
+            (OCTET_LENGTH_TEXT, vec![input], Oid::INT4, [65536, 1]),
+            (LENGTH_TEXT, vec![input], Oid::INT4, [32768, 1]),
+            (PG_COLUMN_SIZE, vec![input], Oid::INT4, [37, 5]),
+            (TEXTEQ, vec![input, input], Oid::BOOL, [1, 1]),
+            (TEXTLIKE, vec![input, (&pattern, &text)], Oid::BOOL, [0, 1]),
+            (BYTEAEQ, vec![(&bytes, &binary); 2], Oid::BOOL, [1, 1]),
+        ] {
+            let output = run(function, &arguments, result).unwrap();
+            for (position, value) in [Some(expected[0]), None, None, Some(expected[1])]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    output
+                        .read(&result.sql_type(), position)
+                        .unwrap()
+                        .as_i64()
+                        .unwrap(),
+                    value
+                );
+            }
+        }
+
+        // Text and bytea can use the same Arrow layout. A text operation
+        // must still validate the source declaration before using its length.
+        assert!(matches!(
+            run(OCTET_LENGTH_TEXT, &[(&bytes, &text)], Oid::INT4),
+            Err(FunctionError::TypeMismatch)
+        ));
+        let name = Oid::NAME.sql_type();
+        let convert = |encoding: &[u8]| {
+            let encoding = Vector::Constant(ScalarValue::from_bytes(&name, encoding).unwrap());
+            run(
+                CONVERT_FROM,
+                &[(&bytes, &binary), (&encoding, &name)],
+                Oid::TEXT,
+            )
+        };
+        let converted = convert(b"LATIN1").unwrap();
+        assert_eq!(
+            converted.read(&text, 0).unwrap().as_bytes().unwrap(),
+            Some("é".as_bytes())
+        );
+        assert!(matches!(
+            convert(b"UTF8"),
+            Err(FunctionError::Function(report)) if report.state == sql_error::SqlState::CHARACTER_NOT_IN_REPERTOIRE
+        ));
     });
 }
 

@@ -22,11 +22,11 @@ use super::{
 use charset::{EncodingError, TextCollation};
 use sql_function::{conversion, FunctionContext};
 use sql_types::{
-    postgres::{routines::SessionFunction, Comparison, NoticeArgument},
+    postgres::{routines::SessionFunction, NoticeArgument},
     IntegerWidth, Oid, SqlType,
 };
 use std::{cmp::Ordering, sync::Arc};
-use values::{Decimal, OverflowPolicy, ScalarValue, ScalarValueView, Truth};
+use values::{Decimal, OverflowPolicy, ScalarValue, ScalarValueView};
 
 pub(super) fn compare_with_collation(
     left: ScalarValueView<'_>,
@@ -84,22 +84,14 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
     }
 }
 
-pub(super) fn native_comparison(
-    operation: Comparison,
+pub(super) fn native_order(
     collation: Option<TextCollation>,
     left: &ScalarValue,
-    right: ScalarValue,
+    right: &ScalarValue,
     left_type: &SqlType,
     right_type: &SqlType,
     context: EvalContext<'_>,
-) -> Result<Truth, Error> {
-    if left.is_null() || right.is_null() {
-        return Ok(if operation == Comparison::NullSafeEq {
-            Truth::from(left.is_null() && right.is_null())
-        } else {
-            Truth::Unknown
-        });
-    }
+) -> Result<Ordering, Error> {
     let ordering = if let Some(fields) = left_type.record_fields() {
         record::anonymous_order(
             left.as_bytes()?.ok_or(Error::TypeMismatch)?,
@@ -134,7 +126,7 @@ pub(super) fn native_comparison(
     } else {
         compare_choice(left.view(left_type)?, right.view(right_type)?, collation)?
     };
-    Ok(Truth::from(operation.test(ordering)))
+    Ok(ordering)
 }
 
 fn checked_floating_range(

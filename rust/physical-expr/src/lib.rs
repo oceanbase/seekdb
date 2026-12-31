@@ -36,7 +36,7 @@ mod workspace;
 
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use column::{matches_filter, ColumnEvaluation};
-pub use context::{with_standalone_context, EvalContext, Warning};
+pub use context::{with_standalone_context, EvalContext, OuterBindings, Warning};
 pub use control::ExecControl;
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;

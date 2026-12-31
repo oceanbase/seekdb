@@ -33,7 +33,7 @@ fn timestamp_range() -> FunctionError {
 
 pub(crate) fn uuid_v7(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let now = uuid_generator::v7_timestamp().map_err(|_| timestamp_range())?;
-    let timestamp = if call.arguments().is_empty() {
+    let timestamp = if call.argument_count() == 0 {
         now
     } else {
         if interval::infinity(&interval::parse(&call.text(0)?)?).is_some() {
@@ -61,9 +61,7 @@ pub(crate) fn uuid_v7(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
 }
 
 fn bytes<'a>(call: &FunctionCall<'a>) -> Result<&'a [u8; 16], FunctionError> {
-    call.value(0)?
-        .as_bytes()?
-        .ok_or(FunctionError::TypeMismatch)?
+    call.bytes(0)?
         .try_into()
         .map_err(|_| FunctionError::TypeMismatch)
 }

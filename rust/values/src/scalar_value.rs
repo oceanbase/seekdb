@@ -408,6 +408,18 @@ impl ScalarValue {
         }
     }
 
+    /// Equal values can occupy different allocations. This checks whether
+    /// retaining another copy keeps exactly the same payload alive.
+    pub fn shares_payload(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::SharedBytes(a), Repr::SharedBytes(b))
+            | (Repr::StoredBytes(_, a), Repr::StoredBytes(_, b)) => Arc::ptr_eq(a, b),
+            (Repr::TypedBytes(a), Repr::TypedBytes(b)) => Arc::ptr_eq(a, b),
+            (Repr::Decimal(a), Repr::Decimal(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     /// Conservative retained heap charge for blocking operators. Shared
     /// buffers are charged per retained value. Inline payloads cost no extra.
     pub fn retained_payload_bytes(&self) -> usize {
