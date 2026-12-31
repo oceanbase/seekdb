@@ -506,7 +506,13 @@ impl RowCodec {
                 }
             }
             let decimal;
-            let bytes: Option<&[u8]> = match (
+            let json;
+            let bytes: Option<&[u8]> = if !value.is_null()
+                && matches!(sql_type.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH)
+            {
+                json = value.json_storage(sql_type.oid()).map_err(|_| Error::InvalidRow)?;
+                Some(json.as_ref())
+            } else { match (
                 storage_type_for(sql_type).ok_or(Error::Unsupported)?,
                 value.view(sql_type).map_err(|_| Error::InvalidRow)?,
             ) {
@@ -552,7 +558,7 @@ impl RowCodec {
                     Some(value)
                 }
                 _ => return Err(Error::InvalidRow),
-            };
+            }};
             // The ordered primary key already travels with every mutation.
             if self.key_only(slot) {
                 continue;
@@ -799,6 +805,9 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue
             } else {
                 Some(ScalarValue::double(stored))
             }
+        }
+        (Some(bytes), StorageType::Bytes) if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
+            ScalarValue::from_json_storage(declaration.oid(), bytes.to_vec()).ok()
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),
         (Some(bytes), StorageType::Bytes) => {

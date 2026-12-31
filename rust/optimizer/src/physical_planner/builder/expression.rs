@@ -260,7 +260,19 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
-        Ok(PhysicalExpr::try_new(kind, result_type)?)
+        let expr = PhysicalExpr::try_new(kind, result_type)?;
+        // Literal JSON conversions are independent of session state. Share the
+        // encoded value across rows, leaving errors in their original branch.
+        if matches!(expr.result_type().oid(), Oid::JSONPATH | Oid::JSONB)
+            && matches!(expr.kind(), PhysicalExprKind::Convert { input }
+                if matches!(input.kind(), PhysicalExprKind::Constant(_))
+                && matches!(input.result_type().oid(), Oid::TEXT | Oid::UNKNOWN | Oid::VARCHAR))
+        {
+            if let Ok(value) = expr.evaluate(&[]) {
+                return Ok(PhysicalExpr::constant(value, expr.result_type().clone()));
+            }
+        }
+        Ok(expr)
     }
 
     fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {

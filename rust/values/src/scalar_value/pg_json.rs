@@ -1,0 +1,111 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A scalar owns the same binary image as its column. Consumers such as
+//! PostgreSQL output, arrays and text casts share a lazily rendered spelling.
+use super::{Repr, ScalarValue};
+use crate::Error;
+use json::postgres::{jsonb, jsonpath};
+use sql_types::Oid;
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
+
+#[derive(Debug)]
+pub(super) struct Packed {
+    pub(super) oid: Oid,
+    data: Vec<u8>,
+    text: OnceLock<Result<String, Error>>,
+}
+
+impl PartialEq for Packed {
+    fn eq(&self, other: &Self) -> bool {
+        self.oid == other.oid && self.data == other.data
+    }
+}
+
+impl Packed {
+    pub(super) fn text(&self) -> Result<&[u8], Error> {
+        self.text
+            .get_or_init(|| {
+                match self.oid {
+                    Oid::JSONB => jsonb::Node::root(&self.data).and_then(|root| root.text()),
+                    Oid::JSONPATH => {
+                        jsonpath::program::Program::read(&self.data).and_then(|p| p.text())
+                    }
+                    _ => return Err(Error::TypeMismatch),
+                }
+                .map_err(|_| Error::InvalidRow)
+            })
+            .as_ref()
+            .map(String::as_bytes)
+            .map_err(|err| *err)
+    }
+
+    pub(super) fn retained(&self) -> usize {
+        size_of::<Self>()
+            + self.data.capacity()
+            + self
+                .text
+                .get()
+                .and_then(|text| text.as_ref().ok())
+                .map_or(0, String::capacity)
+    }
+}
+
+impl ScalarValue {
+    pub fn from_json_storage(oid: Oid, data: Vec<u8>) -> Result<Self, Error> {
+        match oid {
+            Oid::JSONB => {
+                jsonb::Node::root(&data).map_err(|_| Error::InvalidRow)?;
+            }
+            Oid::JSONPATH => {
+                jsonpath::program::Program::read(&data).map_err(|_| Error::InvalidRow)?;
+            }
+            _ => return Err(Error::TypeMismatch),
+        }
+        Ok(Self(Repr::Json(Arc::new(Packed {
+            oid,
+            data,
+            text: OnceLock::new(),
+        }))))
+    }
+
+    pub fn packed_json(&self, oid: Oid) -> Option<&[u8]> {
+        match &self.0 {
+            Repr::Json(value) if value.oid == oid => Some(&value.data),
+            _ => None,
+        }
+    }
+
+    /// Computed results may arrive as textual scalars. Encode those at
+    /// the storage boundary without changing the representation of SQL text.
+    pub fn json_storage(&self, oid: Oid) -> Result<Cow<'_, [u8]>, Error> {
+        if let Some(bytes) = self.packed_json(oid) {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        let text = std::str::from_utf8(self.as_bytes()?.ok_or(Error::TypeMismatch)?)
+            .map_err(|_| Error::InvalidRow)?;
+        let bytes = match oid {
+            Oid::JSONB => jsonb::encode(text),
+            Oid::JSONPATH => {
+                jsonpath::program::encode(&jsonpath::parse(text).map_err(|_| Error::InvalidRow)?)
+            }
+            _ => return Err(Error::TypeMismatch),
+        }
+        .map_err(|_| Error::InvalidRow)?;
+        Ok(Cow::Owned(bytes))
+    }
+}

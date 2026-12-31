@@ -21,6 +21,8 @@ use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
 use std::sync::Arc;
 
+mod pg_json;
+
 const INLINE_BYTE_CAPACITY: usize = 14;
 
 #[derive(Clone, Debug)]
@@ -29,6 +31,8 @@ pub struct ScalarValue(Repr);
 impl PartialEq for ScalarValue {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
+            (Repr::Json(a), Repr::Json(b)) => a == b,
+            (Repr::Json(_), _) | (_, Repr::Json(_)) |
             (Repr::StoredBytes(..), _) | (_, Repr::StoredBytes(..)) => self.as_bytes() == other.as_bytes(),
             _ => self.0 == other.0,
         }
@@ -44,6 +48,7 @@ enum Repr {
     Float64(f64),
     NamedEnum(Oid),
     Decimal(Arc<Decimal>),
+    Json(Arc<pg_json::Packed>),
     InlineBytes {
         len: u8,
         bytes: [u8; INLINE_BYTE_CAPACITY],
@@ -398,6 +403,7 @@ impl ScalarValue {
 
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
+            Repr::Json(v) => Ok(v.text()?.into()),
             Repr::TypedBytes(row) => Ok(row.1.clone()),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
@@ -410,6 +416,7 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
+            Repr::Json(v) => HEADER + v.retained(),
             Repr::TypedBytes(row) => {
                 let extra = match &row.0 {
                     ValueLayout::Record(ty) => ty.record_heap_bytes(),
@@ -459,6 +466,7 @@ impl ScalarValue {
         match &self.0 {
             Repr::Null => Ok(None),
             Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
+            Repr::Json(v) => Ok(Some(v.text()?)),
             Repr::TypedBytes(row) => Ok(Some(&row.1)),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(Some(bytes)),
             _ => Err(Error::TypeMismatch),
@@ -504,6 +512,7 @@ impl ScalarValue {
                 Ok(V::Decimal { value, declaration })
             }
             Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize], ByteStorage::default()),
+            Repr::Json(v) => V::from_bytes(declaration, v.text()?, ByteStorage::default()),
             Repr::StoredBytes(storage, data) => V::from_bytes(declaration, data, *storage),
             Repr::TypedBytes(row) => V::from_bytes(declaration, &row.1, ByteStorage::default()),
             Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes, ByteStorage::default()),
@@ -525,6 +534,7 @@ impl ScalarValue {
             Repr::InlineBytes { len, bytes } => {
                 Self::validate_bytes(declaration, &bytes[..*len as usize])
             }
+            Repr::Json(v) if declaration.oid() == v.oid => Ok(()),
             Repr::TypedBytes(row) => Self::validate_bytes(declaration, &row.1),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
             _ => self.view(declaration).map(|_| ()),

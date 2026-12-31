@@ -122,10 +122,11 @@ fn parsed(raw: &str) -> Result<jsonpath::Path> {
     })
 }
 
-pub(super) fn input(raw: &str) -> Result<String> {
+pub(super) fn input(raw: &str) -> Result<ScalarValue> {
     let path = parsed(raw)?;
     predicate::validate(&path.expr)?;
-    Ok(path.to_string())
+    let data = jsonpath::program::encode(&path).map_err(|_| Error::ProgramLimit)?;
+    Ok(ScalarValue::from_json_storage(Oid::JSONPATH, data)?)
 }
 
 #[derive(Clone)]

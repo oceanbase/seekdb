@@ -999,7 +999,7 @@ fn convert_representation(
             Ok(ScalarValue::bigint(oid.into()))
         }
         Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
-        Oid::JSONPATH => super::jsonpath::input(&render(context, view, source)?).map(text),
+        Oid::JSONPATH => super::jsonpath::input(&render(context, view, source)?),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),
@@ -1024,8 +1024,8 @@ fn convert_representation(
         Oid::JSONB => {
             let raw = render(context, view, source)?;
             check_json_stack(context, &raw)?;
-            let normalized = json::postgres::normalize(&raw).map_err(|err| json_error(&raw, err))?;
-            Ok(text(normalized))
+            let data = json::postgres::jsonb::encode(&raw).map_err(|err| json_error(&raw, err))?;
+            Ok(ScalarValue::from_json_storage(Oid::JSONB, data)?)
         }
         Oid::XML => {
             let input = render(context, view, source)?;
