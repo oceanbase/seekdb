@@ -191,9 +191,11 @@ impl Session {
             .as_role(self.execution_settings().current_user());
         let mut count = 0;
         let functions = super::super::functions::Calls::new(self, access);
+        let probe = self.cancellation_probe();
         let result = functions.evaluate(|eval| {
             let effective = access.settings.map_or_else(|| self.execution_settings(), |(_, current)| current);
-            let control = self.statement_limits(executor::ExecContext::default(), effective, &self.instance.active_workers);
+            let control = self.nested_control(tx, &probe)?;
+            let control = self.statement_limits(control, effective, &self.instance.active_workers);
             let control = metrics.map_or(control, |m| control.with_metrics(m));
             plan.execute(values, access, control, eval, |mut batches| {
                 let mut batch = executor::RowBatch::new(NonZeroUsize::new(128).unwrap());

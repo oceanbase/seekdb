@@ -309,7 +309,9 @@ pub struct Session {
     routine_stack: RefCell<Vec<RoutineLocation>>,
     state: sql_session::SessionState,
     instance: RowStore,
+    // Also set once another session terminates this one.
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
+    termination: Arc<crate::Termination>,
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
@@ -416,10 +418,13 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let termination = Arc::<crate::Termination>::default();
+        let terminated = Arc::clone(&termination);
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
-            disconnected: Arc::new(disconnected),
+            disconnected: Arc::new(move || terminated.requested() || disconnected()),
+            termination,
             client_id,
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
@@ -479,21 +484,28 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
+    /// Publish an authenticated session under its backend PID. Returns false
+    /// if another live session has the same PID.
+    pub fn register_backend(&mut self, pid: i32) -> bool {
+        // Login opens the database before pgwire assigns the backend PID.
         // Never publish the temporary session ID as a backend.
+        let connection = self.instance.connection.as_ref().expect("login opens the database");
+        let activity = Arc::default();
+        let backend = crate::system_view::Backend::new(
+            connection, &self.settings, Arc::clone(&activity), Arc::clone(&self.termination),
+        );
+        if !self.instance.backends.register(pid, backend) {
+            return false;
+        }
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
+        self.backend_activity = Some(activity);
+        true
     }
 
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
-            );
-        }
+    /// Lets the server end the connection while no statement is running.
+    pub fn termination(&self) -> Arc<crate::Termination> {
+        Arc::clone(&self.termination)
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -563,7 +575,6 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
         }
         Ok(())
     }
@@ -2151,9 +2162,6 @@ impl Drop for Session {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
         }
@@ -2162,6 +2170,11 @@ impl Drop for Session {
             if let Err(error) = self.instance.catalog().and_then(|db| self.instance.discard_temporary(db, namespace)) {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
+        }
+        // pg_terminate_backend reports success only after everything above.
+        if self.backend_activity.is_some() {
+            self.instance.backends.remove(self.client_id as i32);
+            self.termination.finish();
         }
     }
 }

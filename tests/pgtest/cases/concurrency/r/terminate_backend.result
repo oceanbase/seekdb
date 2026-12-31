@@ -1,0 +1,34 @@
+no_pid	no_timeout
+t	t
+missing
+f
+Warnings:
+WARNING	01000	PID 0 is not a PostgreSQL backend process
+missing
+f
+Warnings:
+WARNING	01000	PID 0 is not a PostgreSQL backend process
+locked
+t
+seen
+2
+idle_in_transaction
+t
+sessions
+0
+lock_released	unlocked
+t	t
+temporary_tables
+0
+id	v
+1	11
+2	20
+running
+t
+already_gone
+f
+Warnings:
+WARNING	01000	PID N is not a PostgreSQL backend process
+id	v
+1	11
+2	21

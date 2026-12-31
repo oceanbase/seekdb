@@ -61,6 +61,8 @@ pub use relation_names::RelationNames;
 mod settings;
 mod statement;
 mod system_view;
+mod termination;
+pub use termination::Termination;
 mod extensions;
 mod temporal;
 pub use temporal::StatementClock;

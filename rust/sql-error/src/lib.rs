@@ -204,6 +204,7 @@ INVALID_FUNCTION_DEFINITION => "42P13";
     LOCK_NOT_AVAILABLE => "55P03";
     UNSAFE_NEW_ENUM_VALUE_USAGE => "55P04";
     QUERY_CANCELED => "57014";
+    ADMIN_SHUTDOWN => "57P01";
     IO_ERROR => "58030";
     INTERNAL_ERROR => "XX000";
     DATA_CORRUPTED => "XX001";
@@ -294,6 +295,11 @@ impl Diagnostic {
     pub fn transaction_timeout() -> Self {
         Self::new(Severity::Fatal, SqlState::TRANSACTION_TIMEOUT,
             "terminating connection due to transaction timeout")
+    }
+
+    pub fn admin_shutdown() -> Self {
+        Self::new(Severity::Fatal, SqlState::ADMIN_SHUTDOWN,
+            "terminating connection due to administrator command")
     }
 
     pub fn error(state: SqlState, message: impl Into<String>) -> Self {

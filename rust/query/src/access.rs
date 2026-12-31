@@ -185,7 +185,7 @@ impl Expr {
                 Implementation::Session(LoOpen | LoClose | LoRead | LoWrite | LoTruncate | LoGet | LoPut | LoImport | LoExport |
                     LoCreate | LoUnlink | DomainInput(..) | RecordInput(_) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
-                    TryAdvisoryXactLock(_)))))
+                    TryAdvisoryXactLock(_) | TerminateBackend))))
             || self.case_functions().next().is_some()
             || matches!(self, Self::Predicate(p) if p.operator_calls().next().is_some())
             || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserComparison(_)), .. })
