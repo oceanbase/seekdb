@@ -234,7 +234,11 @@ impl JsonTableRows {
                 let ty = column.result_type();
                 match opt.op {
                     Operation::Ordinality => {
-                        self.row[index] = ScalarValue::bigint(frame.ordinal as i64)
+                        let ordinal = i32::try_from(frame.ordinal).map_err(|_| Error::SignedOutOfRange {
+                            width: sql_types::IntegerWidth::I32,
+                            value: frame.ordinal as i128,
+                        })?;
+                        self.row[index] = ScalarValue::integer(ordinal);
                     }
                     Operation::Nested => break,
                     _ => {

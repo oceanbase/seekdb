@@ -331,7 +331,7 @@ pub(crate) fn bind(
         }
     }
     let result = match opt.op {
-        Operation::Ordinality => Oid::INT8.sql_type(),
+        Operation::Ordinality => Oid::INT4.sql_type(),
         Operation::Nested => {
             input(catalog, &mut values[0], Oid::JSONPATH)?;
             SqlType::anonymous_record(columns(&syntax[1..], &values[1..])?)
