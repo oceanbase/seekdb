@@ -1499,7 +1499,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let inner = self.predicate(p)?;
                 format!("NOT {}", inner.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(&inner))
             }
-            Not(e) if self.write_params.is_some() => format!("(NOT {})", self.expr(e)?),
+            Not(e) if self.rebind || self.write_params.is_some() => format!("(NOT {})", self.expr(e)?),
             Not(e) => format!("NOT ({})", self.expr(e)?),
             Compare { left, right, operator, .. } => {
                 let lhs = self.comparison_arg(left, right)?;
@@ -1679,7 +1679,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn expr(&mut self, e: &'a Expr) -> Result<String> {
-        if let Some((symbol, [left, right])) = e.pattern_operator() {
+        // ALTER must round-trip the bound operator and its normalized RHS.
+        // Rendering LIKE ... ESCAPE would normalize it again during binding.
+        if let Some((symbol, [left, right])) = e.pattern_operator().filter(|_| !self.rebind) {
             let positive = symbol.trim_start_matches('!');
             let test = if self.show_operators {
                 let cast = if matches!(right, Expr::Literal(l) if l.form == LiteralForm::Text) {

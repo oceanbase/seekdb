@@ -13,3 +13,15 @@ INSERT INTO pending_item VALUES(1,'b',NULL,9) ON CONFLICT (k) WHERE done IS NULL
 INSERT INTO pending_item VALUES(2,'a',NULL,9) ON CONFLICT (id) DO UPDATE SET n=excluded.n WHERE false;
 SELECT id,k,done,n FROM pending_item ORDER BY id;
 DROP TABLE pending_item;
+
+CREATE TABLE pattern_key(k smallint, s text, p text);
+CREATE UNIQUE INDEX matches_key ON pattern_key(k) WHERE s ~~ p;
+INSERT INTO pattern_key VALUES (1, 'abc', 'a%') ON CONFLICT (k) WHERE s ~~ p DO NOTHING;
+ALTER TABLE pattern_key ALTER COLUMN k TYPE int;
+INSERT INTO pattern_key VALUES (1, 'abc', 'a%') ON CONFLICT (k) WHERE s ~~ p DO NOTHING;
+ALTER TABLE pattern_key ALTER COLUMN k TYPE bigint;
+INSERT INTO pattern_key VALUES (1, 'abc', 'a%') ON CONFLICT (k) WHERE s ~~ p DO NOTHING;
+--error 42P10
+INSERT INTO pattern_key VALUES (1, 'abc', 'a%') ON CONFLICT (k) WHERE s ~~* p DO NOTHING;
+SELECT count(*) AS matched FROM pattern_key;
+DROP TABLE pattern_key;
