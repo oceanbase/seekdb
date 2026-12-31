@@ -745,7 +745,10 @@ impl Snapshot {
         let reader = self.reader();
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, self)?;
-        state.check_key_versions(tablet, std::iter::once(key), Some(self.version()))
+        if self.version() < state.latest_version && state.rows.committed_after(tablet, key, self.version()) {
+            return Err(TxFailure::StaleWrite.into());
+        }
+        Ok(())
     }
 
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {

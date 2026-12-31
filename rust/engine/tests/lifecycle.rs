@@ -1862,7 +1862,14 @@ fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_index
     db.abort(&rival).unwrap();
     db.rollback_to_named(&owner, b"keep").unwrap();
     assert_eq!(read(&db, id, &db.snapshot(Some(&owner)).unwrap()).unwrap(), b"keep");
+    let reader = begin(&db);
+    let old = db.snapshot(Some(&reader)).unwrap();
     db.commit(&owner).unwrap();
+    // A pending image may have been flushed before the lock wait ended.
+    assert!(matches!(old.validate_locked_row(id, b"k"),
+        Err(engine::TransactionError::Outcome(TxFailure::StaleWrite))));
+    db.abort(&reader).unwrap();
+    drop(old);
     db.checkpoint().unwrap();
     drop(db);
     let db = open(dir.path(), false);
