@@ -584,6 +584,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
                 use sql_types::postgres::routines::SessionFunction;
+                let index_block = self.standalone.then(|| expression.index_block()).flatten();
                 let call = if matches!(def.body, query::FunctionBody::Wasm { .. }) {
                     Some(SessionFunction::Wasm(def.oid))
                 } else {
@@ -593,7 +594,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                         .filter(|call| {
                             !self.standalone
                                 || !call.language.is_procedural()
-                                || matches!(def.body, query::FunctionBody::Block { .. })
+                                || matches!(def.body, query::FunctionBody::Block { .. }) && index_block.is_none()
                         })
                         .map(|mut call| {
                             // Stored expressions and aggregate support functions load
@@ -621,11 +622,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                         result_type,
                     );
                 };
-                let query::FunctionBody::Expression(expr) = &def.body else {
-                    return Err(PlanBuildError::Unsupported);
+                let (expr, perform) = match (&def.body, index_block) {
+                    (query::FunctionBody::Expression(expr), _) => (expr.as_ref(), &[][..]),
+                    (_, Some(program)) => program,
+                    _ => return Err(PlanBuildError::Unsupported),
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
-                let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
+                let mut body = std::borrow::Cow::Borrowed(expr);
                 if def.args.iter().any(|ty| ty.oid() == Oid::ANYENUM) {
                     body.to_mut().substitute_columns(&mut |mut var, _| {
                         let i = usize::try_from(var.catalog_id()?.0.checked_sub(1)?).ok()?;
@@ -637,6 +640,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                 PhysicalExprKind::SqlCall {
                     function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
+                    perform: perform.iter().map(|expr| PhysicalExprBuilder::standalone(&ids).expression(expr))
+                        .collect::<Result<_, _>>()?,
                     body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
                         let mut bindings = PhysicalExprBuilder::new(&ids);

@@ -433,12 +433,19 @@ impl Session {
             })?;
         }
         // Index keys and stored constraints run without session services.
-        let projection = |source: &[u8], target: &SqlType| -> error::Result<Option<query::Expr>> {
+        let projection = |source: &[u8], target: Option<&SqlType>| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
                 source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
+            // PERFORM 丢弃结果，不能把它强制转换成函数的返回类型。
+            let Some(target) = target else {
+                let binder = binding::state::Binder::simple(resolver);
+                let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
+                return binding::bind_table_expression(expr, scope.clone(), name.table.as_bytes(), context, &binder)
+                    .map(Some);
+            };
             // PL checks the returned row against the result descriptor at call
             // time. An assignment cast would silently convert mismatched fields.
             if target.is_composite() {
@@ -737,7 +744,7 @@ impl Session {
             let mut values = Vec::with_capacity(fields.len());
             for (sql, (_, ty)) in columns.into_iter().zip(fields) {
                 values.push(match sql {
-                    Some(sql) => projection(&sql, &ty)?.ok_or_else(sql_error::unsupported)?,
+                    Some(sql) => projection(&sql, Some(&ty))?.ok_or_else(sql_error::unsupported)?,
                     None => query::Expr::Null,
                 });
             }
@@ -750,6 +757,34 @@ impl Session {
             }))
         } else if handler.is_some() {
             let mut stored = None;
+            let mut index_program = Vec::new();
+            if let Some(sql_spi::Projection::Performed { steps, result: sql }) = &offered {
+                if volatility == Volatility::Immutable && !procedure && !body.returns_set
+                    && outputs.is_empty() && !has_defaults && !polymorphic_block
+                    && result.builtin().is_some() && result.oid() != Oid::VOID
+                    && args.iter().all(|arg| arg.builtin().is_some())
+                {
+                    let bind = || -> error::Result<Option<Vec<query::Expr>>> {
+                        let mut program = Vec::with_capacity(steps.len() + 1);
+                        for (source, target) in steps.iter().map(|s| (s, None)).chain([(sql, Some(result))]) {
+                            let Some(value) = projection(source, target)? else { return Ok(None) };
+                            if !value.is_immutable() || value.contains_set_returning_call()
+                                || needs_session(&value) || value.contains_aggregate() || value.contains_window()
+                            {
+                                return Ok(None);
+                            }
+                            program.push(value);
+                        }
+                        Ok(Some(program))
+                    };
+                    match bind() {
+                        Ok(Some(program)) => index_program = program,
+                        Ok(None) => (),
+                        Err(error) if deferred_binding(&error) => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
             if let Some(sql_spi::Projection::Scalar {
                 sql, assertions: checks, notices: messages,
             }) = offered.filter(|_| {
@@ -758,15 +793,15 @@ impl Session {
                     && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {
                 let bind = || -> error::Result<Option<_>> {
-                    let Some(expr) = projection(&sql, result)? else { return Ok(None) };
+                    let Some(expr) = projection(&sql, Some(result))? else { return Ok(None) };
                     if calls_user_function(&expr) { return Ok(None); }
                     let mut bound = Vec::with_capacity(checks.len());
                     for check in checks {
-                        let Some(condition) = projection(&check.condition, &Oid::BOOL.sql_type())? else {
+                        let Some(condition) = projection(&check.condition, Some(&Oid::BOOL.sql_type()))? else {
                             return Ok(None);
                         };
                         let message = if let Some(sql) = check.message {
-                            let Some(value) = projection(&sql, &Oid::TEXT.sql_type())? else {
+                            let Some(value) = projection(&sql, Some(&Oid::TEXT.sql_type()))? else {
                                 return Ok(None);
                             };
                             Some(value)
@@ -792,7 +827,7 @@ impl Session {
             match stored {
                 Some(body) => body,
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
-                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
+                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings, index_program },
             }
         } else if let Some(bound) = bound_body { bound } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
@@ -1150,6 +1185,14 @@ fn parameter_scope(
         columns,
     };
     Ok((scope, aliases))
+}
+
+fn needs_session(expr: &query::Expr) -> bool {
+    use sql_types::postgres::routines::Implementation;
+    matches!(expr, query::Expr::Call { sql: Some(_), .. })
+        || matches!(expr, query::Expr::Call { function, .. }
+            if matches!(function.implementation(), Some(Implementation::Session(_))))
+        || expr.any_child(needs_session)
 }
 
 fn calls_user_function(expr: &query::Expr) -> bool {

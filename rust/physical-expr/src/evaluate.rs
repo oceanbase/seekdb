@@ -722,10 +722,14 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, plpgsql, .. } =>
+            PhysicalExprKind::SqlCall { arguments, body, perform, strict, assertions, notices, function, plpgsql, .. } =>
                 evaluation.invoke(arguments, child, context, |inputs| {
                     if *strict && inputs.iter().any(|v| v.is_null()) {
                         return Ok(ScalarValue::NULL);
+                    }
+                    // PERFORM 与 RETURN 共用已求值的参数。丢弃返回值，但保留算术错误等异常。
+                    for step in perform {
+                        step.evaluate_with_context(inputs, context)?;
                     }
                     for check in assertions {
                         check.check(inputs, context)?;

@@ -127,6 +127,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// arguments are children in the caller's expression tree.
     SqlCall {
         function: Oid, plpgsql: bool,
+        perform: Box<[Arc<PhysicalExpr>]>,
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
@@ -271,8 +272,8 @@ impl<T> PhysicalExprKind<T> {
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
-                function, plpgsql,
+            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql, perform } => PhysicalExprKind::SqlCall {
+                function, plpgsql, perform,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, assertions, notices,
             },
@@ -587,9 +588,11 @@ impl PhysicalExpr {
             depth = depth.max(child.depth + 1);
             size = size.saturating_add(child.size);
         });
-        if let PhysicalExprKind::SqlCall { body, .. } = &kind {
-            depth = depth.max(body.depth + 1);
-            size = size.saturating_add(body.size);
+        if let PhysicalExprKind::SqlCall { body, perform, .. } = &kind {
+            for step in perform.iter().chain([body]) {
+                depth = depth.max(step.depth + 1);
+                size = size.saturating_add(step.size);
+            }
         }
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
@@ -623,7 +626,10 @@ impl PhysicalExpr {
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
         }
-        if let PhysicalExprKind::SqlCall { body, assertions, notices, .. } = &self.kind {
+        if let PhysicalExprKind::SqlCall { body, perform, assertions, notices, .. } = &self.kind {
+            for step in perform {
+                bytes += size_of::<Arc<Self>>() + step.retained_bytes_if(include);
+            }
             bytes += assertions.capacity() * size_of::<FunctionAssertion>();
             for check in assertions {
                 bytes += check.condition.retained_bytes_if(include);
