@@ -144,6 +144,41 @@ expansion, filtered window aggregation, default evaluation and savepoint
 recovery. Seeds 190731 and 194820 each matched on 128 cases at
 `09124946a3`.
 
+### Streaming and full scans
+
+JSON_TABLE and the two jsonb_path_query functions can pause between
+matches on root-based member, wildcard and filter chains. The cursor keeps
+the two packed inputs and a stack of sibling positions. It borrows statement
+services again on each pull. Nested outer rows emit a null-extended row
+only after all their child branches have finished without matches.
+
+Keep the complete visitor for paths that need generated objects, methods,
+ranges or recursive descent. Strict paths that can invalidate earlier rows
+and filters with unresolved variables also need full evaluation. Preserve
+the distinction between JSON_TABLE's EMPTY ON ERROR and a silent
+jsonb_path_query returning earlier matches. Explicit column error policies,
+defaults and domains can require checking rows beyond a LIMIT.
+
+Use [the stream benchmark](../../../tests/pg_regress/json_stream_bench.py)
+with the same PostgreSQL 19 client, CPU placement and isolated databases.
+Build with `./build.py build seekdb --release`. Run both commands again in
+reverse order to check for drift.
+
+```sh
+python3 tests/pg_regress/json_stream_bench.py --psql "$PG_BIN/psql" \
+  --database "service=pg19" --items 100000 --samples 7
+python3 tests/pg_regress/json_stream_bench.py --psql "$PG_BIN/psql" \
+  --database "service=candidate" --items 100000 --samples 7
+```
+
+Each invocation creates a table inside a transaction, stores a single
+ordered JSONB array and a JSONPath column, then sets work_mem to 64 kB.
+It checks every result, excludes setup and one warmup round, reports client
+elapsed times in milliseconds, and rolls back. Compare LIMIT 1 and count(*)
+separately. The former measures startup and early termination. The latter
+includes row construction, lateral join processing and aggregation. This
+workload does not measure index maintenance or concurrent clients.
+
 ### SQL/JSON response handling
 
 The [response cases](../../../tests/pgtest/cases/dml/t/sql_json_behavior.test)

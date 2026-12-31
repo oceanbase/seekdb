@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Time first-row and full scans of the same stored JSONB array with psql."""
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--psql", default="psql")
+    parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
+    parser.add_argument("--items", type=int, default=100000)
+    parser.add_argument("--samples", type=int, default=7)
+    args = parser.parse_args()
+    if args.items < 4 or args.samples < 1:
+        parser.error("expected at least four items and one measured sample")
+
+    setup = f"""BEGIN;
+CREATE TABLE json_stream_sample(doc jsonb, path jsonpath);
+INSERT INTO json_stream_sample
+SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
+SET LOCAL work_mem = '64kB';
+"""
+    table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
+    filtered = table.format("$[*]?(@ > 3)")
+    lateral = "FROM json_stream_sample s, LATERAL jsonb_path_query(s.doc, s.path) p(v)"
+    queries = {
+        "table_first": ("SELECT n " + table.format("$[*]") + " LIMIT 1", 1),
+        "table_filter_first": ("SELECT n " + filtered + " LIMIT 1", 4),
+        "path_target_first": ("SELECT jsonb_path_query(doc, path) FROM json_stream_sample LIMIT 1", 4),
+        "path_lateral_first": ("SELECT v " + lateral + " LIMIT 1", 4),
+        "table_filter_all": ("SELECT count(*) " + filtered, args.items - 3),
+        "path_lateral_all": ("SELECT count(*) " + lateral, args.items - 3),
+    }
+    block = "".join(query + ";\n" for query, _ in queries.values())
+    script = setup + "\\timing on\n" + block * (args.samples + 1) + "\\timing off\nROLLBACK;\n"
+    result = subprocess.run(
+        [args.psql, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", args.database, "-f", "-"],
+        input=script, env=dict(os.environ, LC_ALL="C"), text=True, stdout=subprocess.PIPE, check=True,
+    )
+    lines = iter(result.stdout.splitlines())
+    samples = {name: [] for name in queries}
+    for index in range(args.samples + 1):
+        for name, (_, expected) in queries.items():
+            row, elapsed = next(lines, None), next(lines, "")
+            match = re.fullmatch(r"Time: ([0-9.]+) ms(?: \(.*\))?", elapsed)
+            if row != str(expected) or not match:
+                raise SystemExit(f"Unexpected {name} sample {index}: {row!r}, {elapsed!r}")
+            if index:
+                samples[name].append(float(match[1]))
+    if next(lines, None) is not None:
+        raise SystemExit("Unexpected extra results")
+    print(json.dumps({
+        "items": args.items,
+        "samples_ms": samples,
+        "median_ms": {key: statistics.median(values) for key, values in samples.items()},
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()
