@@ -1,5 +1,13 @@
+transactional
+1
 installed
 0
+exposed_kernels
+0
+punctuation	digits	separated	short_word
+0	1	1	0.25
+long_word	long_gap	split_utf8
+1	1	0.42857143
 identical	unrelated	folded	boundary
 1	0	1	1
 partial_score	reversed_score	repeated
@@ -8,6 +16,9 @@ accented	non_ascii	empty_score	null_input
 0.5	0	0	t
 score_type	in_range	similarity_empty	null_rhs
 real	t	0	t
+score
+1
+NULL
 relname	amname	opcname	opcintype	opckeytype	atttypid
 test_gin	gin	gin_trgm_ops	25	23	23
 test_gin_body	gin	gin_trgm_ops	25	23	23

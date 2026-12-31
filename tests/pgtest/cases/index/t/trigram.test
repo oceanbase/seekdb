@@ -1,14 +1,35 @@
 --disable_query_log
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('abc','abc');
+--error 42883
+SELECT similarity('abc','abc');
 CREATE SCHEMA trig;
 BEGIN;
 CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+SELECT trig.similarity('Cafe','cafe') AS transactional;
 ROLLBACK;
+--error 42883
+SELECT trig.similarity('abc','abc');
 SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
 CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
 INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
 --error 42704
 CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('abc','abc');
+--error 42883
+SELECT similarity('abc','abc');
+--error 2BP01
+DROP FUNCTION trig.similarity(text,text);
+SELECT count(*) AS exposed_kernels FROM pg_proc WHERE proname='pg_trgm_similarity';
+SET search_path TO trig, public;
+SELECT similarity('###','-') AS punctuation, similarity('42A','42a') AS digits,
+       similarity('x😀y','x y') AS separated, similarity('a','ab') AS short_word;
+SELECT similarity(repeat('a',4096) || 'bc','aaabc') AS long_word,
+       similarity('x' || repeat('-',8192) || 'y','x y') AS long_gap,
+       similarity('a b',repeat('a',4095) || 'éB') AS split_utf8;
+RESET search_path;
 SELECT trig.similarity('ocean','ocean') AS identical, trig.similarity('abc','xyz') AS unrelated,
        trig.similarity('Ocean Base','ocean-base') AS folded, trig.similarity('a_b','A b') AS boundary;
 SELECT trig.similarity('word','two words') AS partial_score,
@@ -21,6 +42,21 @@ SELECT pg_typeof(score) AS score_type, score BETWEEN 0 AND 1 AS in_range,
 FROM (SELECT trig.similarity('ocean','ocen') AS score,
              trig.similarity('ocean','') AS similarity_empty,
              trig.similarity('ocean',NULL::text) IS NULL AS null_rhs) AS scores;
+ALTER FUNCTION trig.similarity(text,text) VOLATILE;
+--error 42P17
+CREATE INDEX score_idx ON text_items ((trig.similarity(title,'abc')));
+--error 42P17
+CREATE INDEX score_filter ON text_items (id) WHERE trig.similarity(title,'abc') > 0;
+ALTER FUNCTION trig.similarity(text,text) STABLE;
+--error 42P17
+CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
+ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
+CREATE INDEX score_idx ON text_items ((trig.similarity(title,'abc')));
+DROP INDEX score_idx;
+CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
+INSERT INTO scores(t) VALUES ('abc'), (NULL);
+SELECT score FROM scores ORDER BY score NULLS LAST;
+DROP TABLE scores;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
@@ -62,6 +98,8 @@ DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
 --error 42883
 SELECT trig.similarity('abc','abc');
+--error 42883
+SELECT pg_catalog.pg_trgm_similarity('abc','abc');
 SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';
 INSERT INTO text_items VALUES (9,'abc',NULL);
 SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;
