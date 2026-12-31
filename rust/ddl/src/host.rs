@@ -66,10 +66,6 @@ pub trait Execution {
         name: parser::TableNameSyntax<'_>,
         args: &[Node],
     ) -> error::Result<Option<Self::Output>>;
-    fn with_row_calls<T>(
-        &mut self,
-        run: impl FnOnce(&row_store::RowCall<'_>) -> error::Result<T>,
-    ) -> error::Result<T>;
     fn with_maintenance(
         &self,
         owner: catalog::Oid,
@@ -154,6 +150,7 @@ pub trait StatementAccess {
 /// Programs can borrow the function and security context of this statement.
 /// No transform can outlive the call to with_evaluator.
 pub trait Evaluator {
+    fn row_calls(&self) -> &row_store::RowCall<'_>;
     fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue>;
     fn default_assignment(
         &self,

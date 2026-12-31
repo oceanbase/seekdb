@@ -26,6 +26,13 @@ SELECT shift_by(1);
 SELECT * FROM shifted;
 DROP VIEW shifted;
 DROP FUNCTION shift_by(int);
+-- A call can supply the changed argument and still omit an unchanged suffix.
+CREATE TABLE partial_default(n int CHECK (shift_by(n, 10) > 0));
+CREATE OR REPLACE FUNCTION shift_by(x int, inc int DEFAULT 6, bias int = 3) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+--error 2BP01
+CREATE OR REPLACE FUNCTION shift_by(x int, inc int DEFAULT 6, bias int = 4) RETURNS int LANGUAGE SQL IMMUTABLE AS $$SELECT x + inc + bias$$;
+SELECT shift_by(1) AS changed, shift_by(1, 10) AS retained;
+DROP TABLE partial_default;
 DROP FUNCTION shift_by(int,int,int);
 --error 42P13
 CREATE FUNCTION bad(a int DEFAULT 1,b int) RETURNS int LANGUAGE SQL AS 'select b';

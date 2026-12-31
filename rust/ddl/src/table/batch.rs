@@ -35,7 +35,7 @@ pub(crate) fn plan(
     let mut dropped_checks = std::collections::BTreeMap::new();
     let mut added = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
     let mut drops = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
-    let outcome = ddl.alter_table(owner, expected, actions.mode(), |locked, plan| {
+    let outcome = ddl.alter_table(owner, expected, actions.mode(), Some(evaluator.row_calls()), |locked, plan| {
         let root = locked.target.oid() == expected.oid;
         let relname = owner.table;
         let mut edits = ColumnEdits::default();

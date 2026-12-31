@@ -59,6 +59,25 @@ pub struct FunctionDefinition {
     pub body: query::FunctionBody,
 }
 
+enum CallChange {
+    Session,
+    Defaults { through: usize },
+}
+
+impl CallChange {
+    fn affects(&self, expr: &query::Expr, oid: Oid) -> bool {
+        match self {
+            Self::Session => expr.called_functions().contains(&oid),
+            Self::Defaults { through } => {
+                matches!(expr, query::Expr::Call {
+                    function: query::Function::Sql { oid: callee, supplied, .. }, ..
+                } if *callee == oid && supplied < through)
+                    || expr.any_child(|child| self.affects(child, oid))
+            }
+        }
+    }
+}
+
 impl Reader<'_> {
     // Stored calls retain only explicit arguments. On reload an omitted
     // argument can pull in another function, including through several
@@ -90,23 +109,27 @@ impl Reader<'_> {
         Ok(self.require::<Attribute>(key)?.attgenerated.is_empty())
     }
 
-    fn needs_standalone_call(self, dep: &Dependency, proc: &Proc) -> Result<bool, Error> {
+    fn affected_expression(self, dep: &Dependency, proc: &Proc, change: &CallChange) -> Result<bool, Error> {
         // Indirect users can supply the argument explicitly. Inspect calls
         // after the descriptor's decoder has expanded only omitted defaults.
-        let direct = dep.refobjid == proc.oid;
-        let uses = |expr: &query::Expr| expr.called_functions().contains(&proc.oid);
+        let session = matches!(change, CallChange::Session);
+        let direct = session && dep.refobjid == proc.oid;
+        let uses = |expr: &query::Expr| change.affects(expr, proc.oid);
         if dep.classid == Constraint::DEF.oid {
             let check = self.require::<Constraint>(dep.objid)?;
             // Domain checks have row-call services for both DML and DDL.
-            if check.contypid != Oid::INVALID { return Ok(proc.prolang != Proc::SQL); }
+            if check.contypid != Oid::INVALID {
+                if session { return Ok(proc.prolang != Proc::SQL); }
+                return Ok(uses(&self.domain_check(&check)?));
+            }
             return Ok(direct || uses(&self.check_expression(&check)?.0));
         }
         if dep.classid == DefaultExpr::DEF.oid {
             let expr = self.require::<DefaultExpr>(dep.objid)?;
-            if self.ordinary_column_default(&expr)? { return Ok(proc.prosqlbody.is_none()); }
+            if self.ordinary_column_default(&expr)? { return Ok(session && proc.prosqlbody.is_none()); }
             return Ok(direct || uses(&self.resolver().generation_expression(expr.adrelid, expr.adbin.as_bytes())?));
         }
-        if dep.classid == TypeDefinition::DEF.oid {
+        if session && dep.classid == TypeDefinition::DEF.oid {
             return Ok(direct || self.resolver().domain_default(dep.objid)?.as_ref().is_none_or(uses));
         }
         if dep.classid != Class::DEF.oid { return Ok(false); }
@@ -340,15 +363,17 @@ impl CatalogEdit<'_> {
             // Refresh physical keys before publishing that change. Views
             // and ordinary column defaults are evaluated on demand.
             if old.proargdefaults != row.proargdefaults {
+                // Omitted arguments form a suffix. A supplied prefix reaching
+                // the last changed position leaves the entire call unaffected.
+                let resolver = w.read.resolver();
+                let before = resolver.parameter_defaults(&old)?.0;
+                let after = resolver.parameter_defaults(&row)?.0;
+                let unchanged = before.iter().rev().zip(after.iter().rev()).take_while(|(a, b)| a == b).count();
+                let change = CallChange::Defaults { through: def.args.len() - unchanged };
                 for dep in w.read.function_users(oid)? {
-                    if indexes.include_index(w.read, &dep, None)? {
-                        continue;
-                    }
-                    if dep.classid == DefaultExpr::DEF.oid {
-                        let expr = w.read.require::<DefaultExpr>(dep.objid)?;
-                        if w.read.ordinary_column_default(&expr)? { continue; }
-                    }
-                    if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid].contains(&dep.classid) {
+                    if w.read.affected_expression(&dep, &row, &change)?
+                        && !indexes.include_index(w.read, &dep, None)?
+                    {
                         return Err(Error::DependentObjects);
                     }
                 }
@@ -437,7 +462,7 @@ impl CatalogEdit<'_> {
     fn check_session_dependencies(&self, proc: &Proc) -> Result<(), Error> {
         let read = self.writer().read;
         for dep in read.function_users(proc.oid)? {
-            if read.needs_standalone_call(&dep, proc)? {
+            if read.affected_expression(&dep, proc, &CallChange::Session)? {
                 return Err(Error::UnsupportedConstraint);
             }
         }

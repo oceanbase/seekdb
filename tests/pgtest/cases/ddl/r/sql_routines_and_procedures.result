@@ -93,10 +93,26 @@ invoker	result
 atomic_caller/atomic_caller	42
 current_user	session_user
 atomic_caller	atomic_caller
+shadow	builtin
+-99	8
+updated	current_user
+t	atomic_caller
+price
+8
+merged	current_user
+t	atomic_caller
+price
+9
+6
+7
 def_v1
+1
+unchanged
 1
 def_v2
 2
+supplied
+3
 rec_ok
 3
 Warnings:

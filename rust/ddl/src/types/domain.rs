@@ -177,7 +177,7 @@ fn bind_domain_default(
 }
 
 pub(crate) fn alter_domain(
-    runtime: &mut impl Execution,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,

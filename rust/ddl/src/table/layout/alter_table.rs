@@ -376,9 +376,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         mode: AlterMode,
+        calls: Option<&row_store::RowCall<'_>>,
         mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<AlterNotices> {
-        self.alter_table_with(name, expected, mode, &mut prepare)
+        self.alter_table_with(name, expected, mode, calls, &mut prepare)
     }
 
     fn alter_table_with<'bind>(
@@ -386,6 +387,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         expected: RelationVersion,
         mode: AlterMode,
+        calls: Option<&row_store::RowCall<'_>>,
         prepare: &mut dyn FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<AlterNotices> {
         self.execute(|catalog| {
@@ -440,7 +442,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             if !changes.options.is_empty() {
                 self.with_catalog(|edit| Ok(edit.alter_options(name, &changes.options)?))?;
             }
-            let notices = self.finish_alter(work)?;
+            let notices = self.finish_alter(work, calls)?;
             for requirement in changes.required_validations {
                 self.validate_required(requirement)?;
             }
@@ -618,9 +620,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    fn finish_alter(&self, work: RowPhase<'_>) -> error::Result<AlterNotices> {
+    fn finish_alter(&self, work: RowPhase<'_>, calls: Option<&row_store::RowCall<'_>>) -> error::Result<AlterNotices> {
         for task in work.rows {
-            self.apply_rows(task)?;
+            self.copy_rows(task, false, calls)?;
         }
         self.populate_indexes(work.indexes)?;
         self.rebuild_record_indexes(work.record_indexes)?;

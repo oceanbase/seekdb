@@ -59,6 +59,18 @@ SELECT convalidated FROM pg_constraint WHERE conname = 'guarded';
 INSERT INTO domain_data VALUES (-2);
 INSERT INTO domain_data VALUES (2);
 SELECT n FROM domain_data ORDER BY n;
+-- ALTER TYPE validates existing rows with the same domain predicate.
+CREATE TABLE to_convert(n int);
+INSERT INTO to_convert VALUES (-1), (1);
+--error 23514
+ALTER TABLE to_convert ALTER COLUMN n TYPE checked_value;
+SELECT pg_typeof(n), n FROM to_convert ORDER BY n;
+DELETE FROM to_convert WHERE n < 0;
+ALTER TABLE to_convert ALTER COLUMN n TYPE checked_value;
+SELECT pg_typeof(n), n FROM to_convert;
+--error 23514
+INSERT INTO to_convert VALUES (-2);
+DROP TABLE to_convert;
 DROP TABLE domain_data;
 DROP DOMAIN checked_value;
 DROP FUNCTION guarded_positive(int);

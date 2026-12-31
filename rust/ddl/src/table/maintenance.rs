@@ -144,11 +144,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let retired = self.stage_altered_layout(&catalog, &mut edit, &schema, action)?;
             let target = edit.table().clone().into_descriptor()?;
             catalog.stage_table(edit, TableChange::Storage)?;
-            self.apply_rows(crate::rewrite::RowWork {
+            self.copy_rows(crate::rewrite::RowWork {
                 source, target, schema, action, retired,
                 checks: Vec::new(), transforms: Default::default(),
                 generated: Vec::new(), identities: Vec::new(),
-            })
+            }, false, None)
         })
     }
 }

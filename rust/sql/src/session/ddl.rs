@@ -257,8 +257,10 @@ impl Session {
             },
         };
         let input = crate::temporal::Input::new(current, statement.session.transaction_timestamp);
-        let mut runtime = runtime::Runtime { env: &statement, input, pending };
-        Ok(match command.execute(&ddl, env, &mut runtime, notices)? {
+        let mut runtime = runtime::Runtime { env: &statement, input, pending, checks: Default::default() };
+        let result = command.execute(&ddl, env, &mut runtime, notices)?;
+        runtime.pending.append(runtime.checks.into_inner());
+        Ok(match result {
             Outcome::Command(tag) => (super::Reply::Command(tag, None), None),
             Outcome::Index(build) => (super::Reply::Command("CREATE INDEX", None), build),
             Outcome::Query(reply) => (reply, None),

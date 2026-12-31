@@ -193,8 +193,9 @@ impl Check {
         table: &crate::Relation,
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
+        calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
-        self.verify_row(&table.name, row, notice, Some(&table.schema_name), None)
+        self.verify_row(&table.name, row, notice, Some(&table.schema_name), calls)
     }
 
     pub fn accepts_domain_value(

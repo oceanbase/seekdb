@@ -125,6 +125,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     identities: Vec::new(),
                 },
                 preserve_locator,
+                None,
             )?;
         }
         Ok(change.indexes)

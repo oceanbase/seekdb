@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::host::Execution;
+use crate::host::{Execution, StatementAccess};
 use crate::{Ddl, DropBehavior};
 use catalog::{Oid, TableName};
 use sql_types::SqlType;
@@ -48,7 +48,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn add_domain_check(
-        &self, runtime: &mut impl Execution, oid: Oid, check: catalog::DomainCheck,
+        &self, runtime: &impl Execution, oid: Oid, check: catalog::DomainCheck,
     ) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(runtime, catalog.stage_domain_check(oid, check)?))
     }
@@ -58,7 +58,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn validate_domain_check(
-        &self, runtime: &mut impl Execution, oid: Oid, name: &str,
+        &self, runtime: &impl Execution, oid: Oid, name: &str,
     ) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(runtime, catalog.stage_domain_validation(oid, name)?))
     }
@@ -76,12 +76,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     fn scan_domain(
-        &self, runtime: &mut impl Execution, validation: Option<catalog::DomainValidation>,
+        &self, runtime: &impl Execution, validation: Option<catalog::DomainValidation>,
     ) -> error::Result<()> {
         let Some(validation) = validation else { return Ok(()) };
         // Reuse the statement's identity and routine services for every row,
         // just as when enforcing the same constraint on new writes.
-        runtime.with_row_calls(|calls| {
+        runtime.access()?.with_evaluator(|evaluator| {
+            let calls = evaluator.row_calls();
             for (table, slots) in validation.scans {
                 let source = self.storage.read(table.leaf()?.base.tablet)?;
                 let mut rows = row_store::scan(table.codec(), &source, None, None)?;

@@ -244,6 +244,41 @@ SELECT current_user, session_user;
 RESET SESSION AUTHORIZATION;
 --error 2BP01
 DROP TABLE atomic_private;
+-- Rebinding a write must preserve the built-in even when pg_catalog is last.
+CREATE FUNCTION atomic_owner.abs(int) RETURNS int LANGUAGE sql RETURN -99;
+GRANT SELECT ON atomic_in TO atomic_owner;
+INSERT INTO atomic_in VALUES (3, -7);
+GRANT SELECT, INSERT, UPDATE ON atomic_out TO atomic_owner;
+--delimiter //
+CREATE FUNCTION update_abs() RETURNS void LANGUAGE sql BEGIN ATOMIC
+  UPDATE atomic_out SET price = pg_catalog.abs(amount) WHERE id = 1;
+END//
+CREATE FUNCTION merge_abs() RETURNS void LANGUAGE sql BEGIN ATOMIC
+  MERGE INTO atomic_out t USING atomic_in s ON t.id = s.id
+  WHEN MATCHED THEN UPDATE SET price = pg_catalog.abs(s.qty + 1)
+  WHEN NOT MATCHED THEN INSERT (id, price) VALUES (s.id, pg_catalog.abs(s.qty));
+END//
+--delimiter ;
+ALTER FUNCTION update_abs() OWNER TO atomic_owner;
+ALTER FUNCTION merge_abs() OWNER TO atomic_owner;
+ALTER FUNCTION update_abs() SECURITY DEFINER;
+ALTER FUNCTION merge_abs() SECURITY DEFINER;
+SET search_path TO "$user", public, pg_catalog;
+SET ROLE atomic_owner;
+SELECT abs(-8) AS shadow, pg_catalog.abs(-8) AS builtin;
+SET ROLE atomic_caller;
+SELECT update_abs() IS NULL AS updated, current_user;
+RESET ROLE;
+SELECT price FROM atomic_out WHERE id = 1;
+SET ROLE atomic_caller;
+SELECT merge_abs() IS NULL AS merged, current_user;
+RESET ROLE;
+SELECT price FROM atomic_out ORDER BY id;
+RESET search_path;
+DROP FUNCTION update_abs(), merge_abs(), atomic_owner.abs(int);
+REVOKE SELECT ON atomic_in FROM atomic_owner;
+REVOKE SELECT, INSERT, UPDATE ON atomic_out FROM atomic_owner;
+
 DROP TABLE atomic_default, atomic_indirect;
 DROP FUNCTION atomic_row(), default_actor(text), atomic_ops();
 DROP OPERATOR public.~@ (int, int);
@@ -269,8 +304,20 @@ DROP TABLE quoted_dep;
 CREATE FUNCTION first_def(x int DEFAULT 1) RETURNS int LANGUAGE sql AS 'SELECT x';
 CREATE FUNCTION second_def(y int DEFAULT first_def()) RETURNS int LANGUAGE sql AS 'SELECT y';
 SELECT second_def() AS def_v1;
+-- Only a call which omits the changed argument consumes its new default.
+CREATE TABLE supplied_arg(n int CHECK (second_def(n) > 0 AND first_def(n) > 0));
+CREATE TABLE omitted_arg(n int CHECK (second_def() > 0));
+--error 2BP01
+CREATE OR REPLACE FUNCTION first_def(x int DEFAULT -1) RETURNS int LANGUAGE sql AS 'SELECT x';
+SELECT second_def() AS unchanged;
+DROP TABLE omitted_arg;
 CREATE OR REPLACE FUNCTION first_def(x int DEFAULT 2) RETURNS int LANGUAGE sql AS 'SELECT x';
 SELECT second_def() AS def_v2;
+--error 23514
+INSERT INTO supplied_arg VALUES (-1);
+INSERT INTO supplied_arg VALUES (3);
+SELECT second_def(n) AS supplied FROM supplied_arg;
+DROP TABLE supplied_arg;
 --error 42P13
 CREATE OR REPLACE FUNCTION first_def(x int DEFAULT second_def()) RETURNS int LANGUAGE sql AS 'SELECT x';
 --error 2BP01

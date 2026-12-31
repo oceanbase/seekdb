@@ -21,6 +21,8 @@ pub(super) struct Runtime<'a, 'db> {
     pub env: &'a crate::session::environment::Environment<'db>,
     pub input: crate::temporal::Input,
     pub pending: &'a mut crate::rows::DeferredChecks,
+    // Nested invocations publish their effects only after the statement succeeds.
+    pub checks: std::cell::RefCell<crate::rows::DeferredChecks>,
 }
 
 impl Effects for Runtime<'_, '_> {
@@ -59,29 +61,15 @@ impl Execution for Runtime<'_, '_> {
         args: &[Node],
     ) -> error::Result<Option<Self::Output>> {
         let access = self.env.access()?;
-        let checks = std::cell::RefCell::default();
         let output = self.env.session.call_procedure(
             &access,
             &name,
             args,
             (binding::state::Parameters::Simple, &[]),
-            &checks,
+            &self.checks,
         )?;
-        self.pending.append(checks.into_inner());
         Ok(output.map(super::super::Reply::Plan))
     }
-    fn with_row_calls<T>(
-        &mut self,
-        run: impl FnOnce(&row_store::RowCall<'_>) -> error::Result<T>,
-    ) -> error::Result<T> {
-        let access = self.env.access()?;
-        let checks = std::cell::RefCell::default();
-        let calls = crate::session::functions::Calls::new(self.env.session, &access).with_checks(&checks);
-        let result = run(&|function, args| calls.invoke(function, args))?;
-        self.pending.append(checks.into_inner());
-        Ok(result)
-    }
-
     fn with_maintenance(
         &self,
         owner: catalog::Oid,
@@ -112,6 +100,7 @@ impl Execution for Runtime<'_, '_> {
         Ok(super::access::Binding {
             env: self.env,
             access: self.env.access()?,
+            checks: &self.checks,
             argument_settings: Default::default(),
         })
     }

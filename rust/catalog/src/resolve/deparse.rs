@@ -2136,7 +2136,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 _ => return Err(Error::InvalidCatalog),
                             },
                             n => {
-                                let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
+                                let prefix = if !self.rebind && (self.fields.is_some() || self.pretty || self.show_operators) {
+                                    ""
+                                } else {
+                                    "pg_catalog."
+                                };
                                 let name = super::identifier::quote(n.into());
                                 let args = if p.variadic_array {
                                     let (last, fixed) = operands.split_last().ok_or(Error::InvalidCatalog)?;
