@@ -187,8 +187,12 @@ impl Session {
         let engine = self.instance.engine();
         let statement = engine.begin_statement(tx)?;
         let temporary_id = self.temporary_row_id(engine, tx, table)?;
+        let index_calls = |function, args: &[ScalarValue]| {
+            self.index_call(tx, Some(&access.snapshot), function, args)
+        };
         let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
-            .as_role(self.execution_settings().current_user());
+            .as_role(self.execution_settings().current_user())
+            .with_calls(Some(&index_calls));
         let mut count = 0;
         let functions = super::super::functions::Calls::new(self, access);
         let result = functions.evaluate(|eval| {
@@ -209,6 +213,7 @@ impl Session {
                             table.leaf()?,
                             &row,
                             temporary_id.as_ref().map(|f| f as &_),
+                            None,
                         )?;
                         count += 1;
                     }

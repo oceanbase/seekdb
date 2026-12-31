@@ -370,6 +370,50 @@ impl ::ddl::routine::Compiler for super::runtime::Runtime<'_, '_> {
     ) -> error::Result<CompiledBody<'a, Validation>> {
         self.env.session.compile_routine(self.env, resolver, name, input, notices)
     }
+
+    fn validate_index_routine(
+        &self,
+        resolver: Resolver<'_, '_>,
+        name: &str,
+        definition: &catalog::FunctionDefinition,
+    ) -> error::Result<()> {
+        if definition.volatility != Volatility::Immutable || definition.returns_set {
+            return Err(catalog::Error::DependentObjects.into());
+        }
+        if definition.security_definer
+            || !definition.config.is_empty()
+            || definition.language
+                != RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
+        {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        }
+        let query::FunctionBody::Block {
+            outputs, bindings, ..
+        } = &definition.body
+        else {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        };
+        if !outputs.is_empty() || !bindings.is_empty() {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        }
+        let eligible = self.env.session.validate_index_plpgsql_body(
+            resolver,
+            sql_spi::Definition {
+                name,
+                source: definition.source.as_bytes(),
+                names: &definition.names,
+                args: &definition.args,
+                result: &definition.result,
+                returns_set: false,
+                outputs: &[],
+                bindings: &[],
+            },
+        )?;
+        if !eligible {
+            return Err(catalog::Error::UnsupportedConstraint.into());
+        }
+        Ok(())
+    }
 }
 
 impl Session {

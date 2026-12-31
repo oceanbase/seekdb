@@ -233,6 +233,13 @@ impl Definition<'_> {
             source,
             body: compiled,
         };
+        if let Some(oid) = previous {
+            if resolver.has_index_dependency(oid)?
+                && matches!(&definition.body, query::FunctionBody::Block { .. })
+            {
+                compiler.validate_index_routine(resolver, name.table, &definition)?;
+            }
+        }
         ddl.create_function(name, definition, extension)?;
         if let Some(oid) = previous {
             compiler.invalidate(oid);

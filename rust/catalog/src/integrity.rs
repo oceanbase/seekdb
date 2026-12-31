@@ -1320,6 +1320,11 @@ impl Reader<'_> {
         }
         let descriptor = table.clone().into_descriptor()?;
         for index in table.indexes.iter().filter(|i| i.valid) {
+            if index.parts.iter().any(|part| {
+                matches!(part, crate::IndexPart::Expression(e, _) if e.value.requires_session_routine())
+            }) {
+                continue;
+            }
             let mut keys = BTreeMap::new();
             records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor

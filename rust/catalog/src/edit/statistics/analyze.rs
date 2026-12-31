@@ -143,6 +143,7 @@ impl CatalogEdit<'_> {
         edit: &mut MaintenanceTarget,
         sample: StatisticsSample,
         notice: Option<&dyn Fn(String)>,
+        calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
         let w = self.writer();
         // Use the same predicate and key projection as the index build.
@@ -153,7 +154,7 @@ impl CatalogEdit<'_> {
             let mut matches = 0u64;
             for row in &sample.rows {
                 let primary = row_store::row_key(codec, row)?;
-                let entries = target.entries_with_notice(codec, &primary, row, notice)?;
+                let entries = target.entries_with_calls(codec, &primary, row, notice, calls)?;
                 matches += u64::from(!entries.is_empty());
             }
             let old = w.read.require::<Class>(*id)?;
@@ -209,7 +210,7 @@ impl CatalogEdit<'_> {
                 w.change(prior.as_ref(), Some(&data))?;
             }
         }
-        edit.ranges = Some(sample.integer_ranges()?);
+        edit.ranges = Some(sample.integer_ranges(calls)?);
         Ok(())
     }
 }
@@ -217,7 +218,10 @@ impl CatalogEdit<'_> {
 impl StatisticsSample {
     // Positive keys are storage column IDs. Negative keys identify expression
     // indexes by OID, never by a column number or by their current name.
-    fn integer_ranges(&self) -> error::Result<Vec<u8>> {
+    fn integer_ranges(
+        &self,
+        calls: Option<&row_store::RowCall<'_>>,
+    ) -> error::Result<Vec<u8>> {
         let mut bounds = std::collections::BTreeMap::new();
         let mut observe = |key: i64, value: &ScalarValue| {
             if let Ok(Some(n)) = value.as_i64() {
@@ -234,7 +238,9 @@ impl StatisticsSample {
         for index in self.relation.indexes().iter().filter(|i| !i.partial) {
             let target = self.relation.index_target(index.oid)?;
             if let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() {
-                for row in &self.rows { observe(-i64::from(index.oid), &expr.evaluate(row)?); }
+                for row in &self.rows {
+                    observe(-i64::from(index.oid), &expr.evaluate_as(row, None, None, calls)?);
+                }
             }
         }
         serde_json::to_vec(&bounds).map_err(|_| Error::InvalidCatalog.into())

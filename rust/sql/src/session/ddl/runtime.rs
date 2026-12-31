@@ -113,6 +113,20 @@ impl Execution for Runtime<'_, '_> {
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
     }
+    fn validate_index_expression(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        expr: &query::Expr,
+    ) -> error::Result<()> {
+        let mut oids = std::collections::BTreeSet::new();
+        expr.block_routine_oids(&mut oids);
+        for oid in oids {
+            if !self.env.session.validate_index_plpgsql(resolver, oid)? {
+                return Err(catalog::Error::UnsupportedConstraint.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl crate::session::environment::Environment<'_> {

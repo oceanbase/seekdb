@@ -458,6 +458,55 @@ impl crate::Expr {
         self.any_child(Self::requires_session_routine)
     }
 
+    /// Reject routines that cannot be evaluated as expression index keys.
+    /// Simple IMMUTABLE PL/pgSQL scalar block functions pass here and have
+    /// their bodies validated separately by the language host.
+    pub fn requires_unsupported_index_routine(&self) -> bool {
+        if let Self::Call { sql: Some(def), .. } = self {
+            match &def.body {
+                FunctionBody::Block { outputs, bindings, .. } => {
+                    if def.language
+                        != sql_types::postgres::routines::RoutineLanguage::Procedural(
+                            sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                        )
+                        || !outputs.is_empty()
+                        || !bindings.is_empty()
+                        || def.returns_set
+                        || def.result.oid().pseudo()
+                        || def.result.is_composite()
+                        || def.result.is_domain()
+                        || def.result.record_element().is_some()
+                    {
+                        return true;
+                    }
+                }
+                FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
+                FunctionBody::Expression(body)
+                    if (def.language.is_procedural() && body.has_setting_sensitive_cast())
+                        || body.requires_unsupported_index_routine() =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        self.any_child(Self::requires_unsupported_index_routine)
+    }
+
+    /// Collect OIDs of block-bodied routines referenced anywhere in this expression.
+    pub fn block_routine_oids(&self, out: &mut std::collections::BTreeSet<Oid>) {
+        if let Self::Call { sql: Some(def), .. } = self {
+            match &def.body {
+                FunctionBody::Block { .. } => {
+                    out.insert(def.oid);
+                }
+                FunctionBody::Expression(body) => body.block_routine_oids(out),
+                _ => {}
+            }
+        }
+        self.for_each_child(|child| child.block_routine_oids(out));
+    }
+
     pub fn contains_set_returning_call(&self) -> bool {
         self.returns_set() || self.any_child(Self::contains_set_returning_call)
     }

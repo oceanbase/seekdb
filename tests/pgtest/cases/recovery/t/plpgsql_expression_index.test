@@ -1,0 +1,84 @@
+--disable_query_log
+CREATE TABLE rec_ledger(id int PRIMARY KEY, n int, code text);
+INSERT INTO rec_ledger VALUES (1, 2, '  Alpha '), (2, 5, 'BETA'), (3, 10, NULL);
+
+--delimiter //
+CREATE FUNCTION rec_checked_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM n + 1;
+  RETURN n;
+END $$//
+
+CREATE FUNCTION rec_norm_code(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE
+  v text;
+BEGIN
+  IF s IS NULL THEN
+    RETURN NULL;
+  END IF;
+  v := lower(btrim(s));
+  IF v = '' THEN
+    RETURN NULL;
+  END IF;
+  RETURN v;
+END $$//
+--delimiter ;
+
+CREATE INDEX rec_ledger_ix ON rec_ledger (rec_checked_key(n));
+CREATE UNIQUE INDEX rec_ledger_code_ux ON rec_ledger (rec_norm_code(code));
+
+INSERT INTO rec_ledger VALUES (4, 7, '  Gamma  ');
+UPDATE rec_ledger SET n = 9, code = 'gamma2' WHERE id = 4;
+DELETE FROM rec_ledger WHERE id = 2;
+REINDEX INDEX rec_ledger_ix;
+
+-- Clean shutdown + restart
+--shutdown
+--start
+
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 9;
+SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 9;
+EXPLAIN (COSTS OFF) SELECT code, id FROM rec_ledger WHERE rec_norm_code(code) = 'alpha';
+SELECT code, id FROM rec_ledger WHERE rec_norm_code(code) = 'alpha';
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 9;
+SELECT code, id FROM rec_ledger WHERE rec_norm_code(code) = 'alpha';
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+
+-- Post-restart DML and unique constraint check
+--error 23505
+INSERT INTO rec_ledger VALUES (5, 20, 'ALPHA');
+INSERT INTO rec_ledger VALUES (5, 20, '  Delta ');
+UPDATE rec_ledger SET n = 25 WHERE id = 1;
+
+-- Crash recovery (--kill + --start)
+--kill
+--start
+
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 25;
+SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 25;
+SELECT code, id FROM rec_ledger WHERE rec_norm_code(code) = 'delta';
+SET enable_seqscan = on;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 25;
+SELECT code, id FROM rec_ledger WHERE rec_norm_code(code) = 'delta';
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+
+REINDEX INDEX rec_ledger_ix;
+REINDEX INDEX rec_ledger_code_ux;
+SET enable_seqscan = off;
+SELECT id, n FROM rec_ledger WHERE rec_checked_key(n) = 20;
+RESET enable_seqscan;
+
+DROP FUNCTION rec_checked_key(int) CASCADE;
+DROP FUNCTION rec_norm_code(text) CASCADE;
+DROP TABLE rec_ledger;

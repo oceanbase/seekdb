@@ -548,6 +548,74 @@ impl Expr {
         self.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
     }
 
+    /// Detect casts whose output or parsing depends on mutable session GUCs
+    /// (DateStyle, TimeZone, IntervalStyle, bytea_output, search_path).
+    pub fn has_setting_sensitive_cast(&self) -> bool {
+        if let Self::Call {
+            function:
+                crate::Function::Cast
+                | crate::Function::AssignmentCast
+                | crate::Function::CatalogCast { .. },
+            operands,
+            return_type,
+            ..
+        } = self
+        {
+            let source = operands
+                .first()
+                .and_then(Self::try_return_type)
+                .and_then(|ty| ty.base_type().builtin());
+            let target = return_type.base_type().builtin();
+            let is_text = |oid: Oid| {
+                matches!(
+                    oid,
+                    Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::CSTRING
+                )
+            };
+            let is_setting_type = |oid: Oid| {
+                matches!(
+                    oid,
+                    Oid::DATE
+                        | Oid::TIMESTAMP
+                        | Oid::TIMESTAMPTZ
+                        | Oid::INTERVAL
+                        | Oid::BYTEA
+                        | Oid::MONEY
+                        | Oid::DATE_ARRAY
+                        | Oid::TIMESTAMP_ARRAY
+                        | Oid::TIMESTAMPTZ_ARRAY
+                        | Oid::INTERVAL_ARRAY
+                        | Oid::BYTEA_ARRAY
+                        | Oid::REGCLASS
+                        | Oid::REGPROC
+                        | Oid::REGPROCEDURE
+                        | Oid::REGOPER
+                        | Oid::REGOPERATOR
+                        | Oid::REGTYPE
+                        | Oid::REGNAMESPACE
+                        | Oid::REGROLE
+                        | Oid::REGCONFIG
+                        | Oid::REGDICTIONARY
+                        | Oid::REGCOLLATION
+                        | Oid::REGDATABASE
+                )
+            };
+            if let (Some(src), Some(dst)) = (source, target) {
+                if (is_text(src) && is_setting_type(dst))
+                    || (is_setting_type(src) && is_text(dst))
+                    || matches!(
+                        (src, dst),
+                        (Oid::TIMESTAMPTZ, Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
+                            | (Oid::TIMESTAMP | Oid::DATE | Oid::TIME, Oid::TIMESTAMPTZ)
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        self.any_child(Self::has_setting_sensitive_cast)
+    }
+
     /// Return the declaration of an already resolved scalar. Use
     /// try_return_type during binding, including for row-valued expressions.
     pub fn return_type(&self) -> &SqlType {

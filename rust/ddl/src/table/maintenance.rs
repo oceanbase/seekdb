@@ -127,7 +127,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     targets[index].count += target.count;
                 }
                 if let Some(sample) = target.sample.take() {
-                    catalog.publish_statistics(&mut target, sample, self.notice)?;
+                    catalog.publish_statistics(&mut target, sample, self.notice, self.calls)?;
                 }
                 catalog.publish_cardinality(target)?;
             }

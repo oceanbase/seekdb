@@ -35,7 +35,7 @@ fn compile_row_expression(
             })
         };
         let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
-            let stored = session::StoredCalls(owner);
+            let stored = session::StoredCalls(owner, calls.is_some().then_some(&dispatch));
             let functions = sql_function::FunctionContext {
                 services: if owner.is_some() { &stored } else { functions.services },
                 ..functions

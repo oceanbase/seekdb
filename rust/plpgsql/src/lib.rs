@@ -105,6 +105,26 @@ impl Language for Handler {
         diagnostics::unresolved_argument(name, ty)
     }
 
+    fn index_expressions(
+        &self,
+        types: &dyn sql_spi::TypeCatalog,
+        def: Definition<'_>,
+    ) -> error::Result<Option<sql_spi::IndexBody>> {
+        if def.returns_set
+            || !def.outputs.is_empty()
+            || !def.bindings.is_empty()
+            || def.result.oid().pseudo()
+            || def.result.is_composite()
+            || def.result.is_domain()
+            || def.result.record_element().is_some()
+            || def.args.iter().any(|ty| ty.oid().family().is_some())
+        {
+            return Ok(None);
+        }
+        let program = compile(types, &def)?;
+        program.index_body(types)
+    }
+
     fn inline(&self, host: &dyn Host, source: &[u8]) -> error::Result<()> {
         let name = "inline_code_block";
         let program = Program::compile(host.types(), source, name, &[], &[], Oid::VOID, false)?;

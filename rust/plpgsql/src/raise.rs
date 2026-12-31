@@ -106,6 +106,15 @@ impl Raise {
         })
     }
 
+    pub(super) fn expressions(&self) -> Vec<&Expression> {
+        let mut exprs = Vec::new();
+        if let Source::Format { arguments, .. } = &self.source {
+            exprs.extend(arguments.iter());
+        }
+        exprs.extend(self.options.iter().map(|(_, expr)| expr));
+        exprs
+    }
+
     pub(super) fn stored_notice(
         &self,
         found: usize,

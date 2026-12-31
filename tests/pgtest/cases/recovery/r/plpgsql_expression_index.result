@@ -1,0 +1,31 @@
+QUERY PLAN
+Index Scan using rec_ledger_ix on rec_ledger
+  Index Cond: (rec_checked_key(n) = 9)
+id	n
+4	9
+QUERY PLAN
+Index Scan using rec_ledger_code_ux on rec_ledger
+  Index Cond: (rec_norm_code(code) = 'alpha'::text)
+code	id
+  Alpha 	1
+id	n
+4	9
+code	id
+  Alpha 	1
+QUERY PLAN
+Index Scan using rec_ledger_ix on rec_ledger
+  Index Cond: (rec_checked_key(n) = 25)
+id	n
+1	25
+code	id
+  Delta 	5
+id	n
+1	25
+code	id
+  Delta 	5
+id	n
+5	20
+Warnings:
+NOTICE	00000	drop cascades to index rec_ledger_ix
+Warnings:
+NOTICE	00000	drop cascades to index rec_ledger_code_ux

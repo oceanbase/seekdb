@@ -36,9 +36,14 @@ pub(crate) fn bind_row(
         }
         _ => resolver,
     };
+    let is_index = matches!(usage, ExpressionUse::Index);
     let context = runtime.binding(name.schema);
     let lookup = binding::state::Binder::simple(resolver);
-    binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)
+    let expr = binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)?;
+    if is_index && expr.requires_session_routine() {
+        runtime.validate_index_expression(resolver, &expr)?;
+    }
+    Ok(expr)
 }
 
 pub(crate) fn parse_stored(runtime: &impl Execution, schema: &str, sql: &str) -> error::Result<parser::Parsed> {

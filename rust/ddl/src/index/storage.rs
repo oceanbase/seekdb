@@ -48,7 +48,7 @@ impl IndexBuild {
             };
             let target = ddl.storage.registered_index(index.tablet)?;
             ddl.backfill_index(target, input, index.unique, index.unique.then_some(table), None,
-                &mut checked_projection(&relation, index, ddl.notice))?;
+                &mut checked_projection(&relation, index, ddl.notice, ddl.calls))?;
             ddl.storage.stage_index_revision(table.tablet, table.revision)?;
             catalog.publish_rebuilt_index(self.id)?;
             catalog.stage_table(edit, TableChange::Storage)?;
@@ -84,7 +84,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             let exclusion = gist_exclusion(&source, index)?;
-            let mut project = checked_projection(&source, index, self.notice);
+            let mut project = checked_projection(&source, index, self.notice, self.calls);
             let input = IndexSource {
                 tablet: table.tablet,
                 revision: table.revision,
@@ -154,7 +154,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.backfill_index(target, IndexSource {
                     tablet: source, revision, online: None,
                 }, index.unique, None, gist_exclusion(&relation, index)?,
-                    &mut checked_projection(&relation, index, self.notice))?;
+                    &mut checked_projection(&relation, index, self.notice, self.calls))?;
             }
         }
         Ok(())
@@ -200,7 +200,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
             &mut |primary, row| {
                 let row = codec.decode(primary, row, None)?;
-                Ok(target.entries_with_notice(codec, primary, row.values(), self.notice)?)
+                Ok(target.entries_with_calls(codec, primary, row.values(), self.notice, self.calls)?)
             },
         )
     }
@@ -273,7 +273,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
                     let index = relation.index_target(oid)?;
-                    self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice))?;
+                    self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice, self.calls))?;
                 } else {
                     self.backfill_index(target, source, unique, unique.then_some(table), exclusion, project)?;
                 }
@@ -305,18 +305,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 }
 
 fn checked_projection<'a>(
-    table: &'a catalog::Relation, index: &'a row_store::IndexTarget, notice: Option<&'a dyn Fn(String)>,
+    table: &'a catalog::Relation,
+    index: &'a row_store::IndexTarget,
+    notice: Option<&'a dyn Fn(String)>,
+    calls: Option<&'a row_store::RowCall<'a>>,
 ) -> impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a {
     let mut seen = table.deferred_index(index.tablet).then(BTreeSet::new);
     move |primary, bytes| {
         let row = table.codec().decode(primary, bytes, None)?;
         if let Some(keys) = &mut seen {
-            if index.constraint_key(table.codec(), row.values())?.is_some_and(|key| !keys.insert(key)) {
+            if index
+                .constraint_key_with_calls(table.codec(), row.values(), calls)?
+                .is_some_and(|key| !keys.insert(key))
+            {
                 return Err(crate::index::backfill::index_build_error(table,
                     row_store::Error::DuplicateKey { tablet: index.tablet }, row.values()));
             }
         }
-        Ok(index.entries_with_notice(table.codec(), primary, row.values(), notice)?)
+        Ok(index.entries_with_calls(table.codec(), primary, row.values(), notice, calls)?)
     }
 }
 

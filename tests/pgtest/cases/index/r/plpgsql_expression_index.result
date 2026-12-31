@@ -1,0 +1,88 @@
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 2)
+id	n
+1	2
+id	n
+1	2
+id	n	tag
+1	2	a
+5	2	e
+id	n	tag
+2	5	b2
+id	n	tag
+id	n	tag
+4	9	d
+7	9	g
+id	n	tag
+id	n	tag
+6	12	f
+id	n	tag
+1	2	a
+5	2	e
+id	n	tag
+2	5	b2
+id	n	tag
+id	n	tag
+4	9	d
+7	9	g
+id	n	tag
+id	n	tag
+6	12	f
+QUERY PLAN
+Index Scan using ledger_expr_ix on ledger
+  Index Cond: ((n + checked_key(0)) = 12)
+id	n
+6	12
+id	n
+4	9
+7	9
+id	n
+6	12
+id	n
+4	9
+7	9
+QUERY PLAN
+Index Scan using norm_items_code_ux on norm_items
+  Index Cond: (norm_code(code) = 'abc'::text)
+code	id
+  AbC  	1
+id	qty
+4	4
+code	id
+  AbC  	1
+id	qty
+4	4
+id	code
+4	XyZ
+id	qty
+1	1
+id	code
+4	XyZ
+id	qty
+1	1
+id	n
+1	5
+id	n
+1	5
+guarded_count
+1
+id
+id
+1
+id
+1
+id	n
+2	5
+id	n
+id	n
+2	5
+id	n
+id
+1
+id	n
+2	5
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+remaining_ledger_indexes
+0

@@ -37,6 +37,23 @@ pub struct Assertion {
     pub message: Option<Vec<u8>>,
 }
 
+/// Embedded SQL statements extracted from a simple procedural scalar function
+/// for expression-index immutability and purity validation.
+pub struct IndexBody {
+    /// Declared parameter and local variable types indexed by slot.
+    /// `None` slots are synthetic CASE operands inferred when binding.
+    pub types: Vec<Option<SqlType>>,
+    pub statements: Vec<IndexStatement>,
+}
+
+pub struct IndexStatement {
+    pub sql: Vec<u8>,
+    /// Visible lexical bindings in scope order: `(optional_label, name, slot)`.
+    pub bindings: Vec<(Option<String>, String, usize)>,
+    /// Synthetic CASE-operand slot whose type is defined by this statement.
+    pub defines_slot: Option<usize>,
+}
+
 /// A language may offer SQL projections for use without a live session
 /// (for example, in index expressions). Fields are in result-column order.
 pub enum Projection {
@@ -121,5 +138,12 @@ pub trait Language: Sync {
     }
     fn unresolved_argument(&self, _name: &str, _ty: Oid) -> error::Error {
         sql_error::unsupported()
+    }
+    fn index_expressions(
+        &self,
+        _types: &dyn crate::TypeCatalog,
+        _definition: Definition<'_>,
+    ) -> Result<Option<IndexBody>> {
+        Ok(None)
     }
 }
