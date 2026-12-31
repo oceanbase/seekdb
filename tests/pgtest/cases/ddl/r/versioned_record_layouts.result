@@ -49,6 +49,11 @@ NOTICE	00000	extracted null ("(,42)",43)
 Warnings:
 NOTICE	00000	text checked
 NOTICE	00000	binary checked
+Warnings:
+NOTICE	00000	full {"item":{"id":7,"label":"x"},"k":42}
+NOTICE	00000	added {"item":{"id":7,"label":"x","flag":null},"k":42}
+NOTICE	00000	nulls {"item":{"id":8,"label":null,"flag":true},"missing":null}
+NOTICE	00000	dropped {"item":{"id":8,"flag":true},"missing":null}
 inside_sp
 (1,2)
 cached_v1	caller_schema
