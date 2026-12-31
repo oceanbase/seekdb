@@ -2644,20 +2644,29 @@ def run_native_extension(binary, work, library):
         expect_error(db, "SELECT native_add(1, 2)", "42883")
         db.execute("SET check_function_bodies = off")
         expect_error(db, "CREATE FUNCTION bad(float8) RETURNS float8 "
-                     "AS '$libdir/math', 'add' LANGUAGE extension IMMUTABLE STRICT", "38000")
+                     "AS '$libdir/math', 'add' LANGUAGE C IMMUTABLE STRICT", "38000")
         declaration = "CREATE FUNCTION test_add(float8,float8) RETURNS float8 AS '$libdir/math', 'add' "
-        for language in ("wasm", "native"):
+        for language in ("wasm", "native", "extension"):
             expect_error(db, declaration + f"LANGUAGE {language} IMMUTABLE STRICT", "42601")
-        expect_error(db, declaration.replace("'add'", "'missing'") + "LANGUAGE extension IMMUTABLE STRICT", "38000")
+        expect_error(db, declaration.replace("'add'", "'missing'") + "LANGUAGE C IMMUTABLE STRICT", "38000")
         db.execute("CREATE ROLE limited")
         db.execute("SET ROLE limited")
-        expect_error(db, declaration + "LANGUAGE extension IMMUTABLE STRICT", "42501")
+        expect_error(db, declaration + "LANGUAGE C IMMUTABLE STRICT", "42501")
         db.execute("RESET ROLE")
+        db.execute(declaration + "LANGUAGE C IMMUTABLE STRICT COST 5")
+        assert db.execute("SELECT procost FROM pg_proc WHERE proname='test_add'").fetchone() == (5,)
+        db.execute("ALTER FUNCTION test_add(float8,float8) COST 7")
+        assert db.execute("SELECT procost FROM pg_proc WHERE proname='test_add'").fetchone() == (7,)
+        db.execute("CREATE FUNCTION public.sub(float8,float8) RETURNS float8 "
+                   "LANGUAGE c IMMUTABLE STRICT AS '$libdir/math'")
+        assert db.execute("SELECT test_add(2,3), public.sub(5,3)").fetchone() == (5, 2)
+        db.execute("DROP FUNCTION test_add(float8,float8), public.sub(float8,float8)")
         db.execute("CREATE EXTENSION math")
         assert db.execute(
-            "SELECT l.lanname FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang "
+            "SELECT l.oid, l.lanname, p.prosrc, p.probin, p.procost FROM pg_proc p "
+            "JOIN pg_language l ON l.oid = p.prolang "
             "WHERE p.proname = 'native_add'"
-        ).fetchall() == [("extension",)]
+        ).fetchall() == [(13, "c", "add", "$libdir/math", 1)]
         expect_error(db, "ALTER FUNCTION native_add(float8,float8) VOLATILE", "0A000")
         expect_error(db, "ALTER FUNCTION native_add(float8,float8) CALLED ON NULL INPUT", "0A000")
         assert db.execute("SELECT native_add(2,3), native_sub(2,3), native_in_range(3,1,3), "

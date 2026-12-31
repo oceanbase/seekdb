@@ -394,7 +394,7 @@ impl Session {
             }
             self.function_role(resolver, name, Some(messages))?;
         }
-        let extension = !body.plpgsql && body.language == Some(b"extension");
+        let extension = !body.plpgsql && body.language == Some(b"c");
         let sql_source = !extension && !body.internal && !body.plpgsql && !body.standard;
         let defer = sql_source && !env.settings().boolean(variables::Key::CheckFunctionBodies);
         let stack = super::language::stack_bounds;
@@ -473,7 +473,7 @@ impl Session {
                 b"MODULE_PATHNAME" => module.ok_or_else(sql_error::unsupported)?,
                 path => std::str::from_utf8(path)?,
             };
-            source = body.symbol.ok_or_else(sql_error::unsupported)?;
+            source = body.symbol.unwrap_or_else(|| name.table.as_bytes());
             bound_body = Some(self.bind_extension(module, std::str::from_utf8(source)?, args, result.oid())?);
             None
         } else if body.window {

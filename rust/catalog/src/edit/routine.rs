@@ -93,7 +93,7 @@ impl CatalogEdit<'_> {
         let ns = self.creation_namespace(w.read, name.schema)?;
         let language = if matches!(&def.body, query::FunctionBody::Extension { .. }) {
             if !def.strict || def.volatility != Volatility::Immutable || !self.superuser()? { return Err(Error::UnsupportedConstraint); }
-            Proc::EXTENSION
+            Proc::C
         } else if def.internal { Oid(12) } else {
             match def.language {
                 sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
@@ -243,7 +243,7 @@ impl CatalogEdit<'_> {
                 .any(|s| !s.is_empty())
                 .then(|| sql_types::postgres::encode_text_array(names)),
             proisstrict: def.strict.into(),
-            procost: (if language == Oid(12) { 1.0f32 } else { 100.0 }).into(),
+            procost: def.cost.into(),
             prorows: (if def.returns_set { 1000.0f32 } else { 0.0 }).into(),
             protrftypes: None,
             proretset: def.returns_set.into(),
@@ -459,6 +459,7 @@ impl CatalogEdit<'_> {
                     query::codec::decode_body(bytes, &declaration.args, &resolver)
                         .map_err(|_| Error::InvalidCatalog)?;
                 program.cost = Some(cost);
+                next.procost = cost.into();
                 let (body, _) = query::codec::encode_body(program, &declaration.args, &resolver)
                     .map_err(|_| Error::InvalidCatalog)?;
                 if old.prosqlbody.is_some() {
@@ -477,13 +478,13 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
-                if old.prolang == Proc::EXTENSION && volatility != Volatility::Immutable { return Err(Error::UnsupportedConstraint); }
+                if old.prolang == Proc::C && volatility != Volatility::Immutable { return Err(Error::UnsupportedConstraint); }
                 if old.provolatile == volatility { return Ok(()); }
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
-                if old.prolang == Proc::EXTENSION && !strict { return Err(Error::UnsupportedConstraint); }
+                if old.prolang == Proc::C && !strict { return Err(Error::UnsupportedConstraint); }
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;

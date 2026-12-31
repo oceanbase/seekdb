@@ -135,7 +135,13 @@ pub(crate) fn execute(
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, message).into());
             }
             if body.language == Some(b"c") {
-                return Err(unsupported_c_function(superuser));
+                // Only managed packages implement our C ABI. Reject arbitrary
+                // libraries before resolving types or creating shell objects.
+                let managed = body.source.starts_with(b"$libdir/")
+                    || (body.source == b"MODULE_PATHNAME" && installation.is_some());
+                if !superuser || !managed {
+                    return Err(unsupported_c_function(superuser));
+                }
             }
             change::validate_attributes(syntax.invalid_attribute)?;
             let config = compiler.settings(body.settings)?;
@@ -198,7 +204,7 @@ pub(crate) fn execute(
     }
     let cost = match body.cost {
         Some(text) => function_cost(text)?,
-        None if body.internal => 1.0,
+        None if body.internal || body.language == Some(b"c") => 1.0,
         None => 100.0,
     };
     let procedure = syntax.target == RoutineTarget::Procedure;

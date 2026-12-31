@@ -45,7 +45,6 @@ impl Proc {
         identifier::quote(self.proname.clone())
     }
 
-    pub(crate) const EXTENSION: Oid = Oid(15991);
     pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
@@ -65,7 +64,7 @@ impl Proc {
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (matches!(self.prolang, Oid(12) | Self::EXTENSION) && self.oid >= Oid(crate::FIRST))
+            || (matches!(self.prolang, Oid(12) | Self::C) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
@@ -344,7 +343,7 @@ impl Resolver<'_, '_> {
         }
         if matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
                 p.prolang != Proc::SQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty())
-            || matches!(&body, query::FunctionBody::Extension { .. }) != (p.prolang == Proc::EXTENSION)
+            || matches!(&body, query::FunctionBody::Extension { .. }) != (p.prolang == Proc::C)
             || matches!(&body, query::FunctionBody::Extension { library, .. } if
                 p.provolatile != sql_types::postgres::routines::Volatility::Immutable || library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0
                 || p.proisstrict == 0 || !notices.is_empty())

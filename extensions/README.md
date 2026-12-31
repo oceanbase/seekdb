@@ -25,13 +25,32 @@ OS privileges, even during initialization. A crash, panic or infinite loop can
 bring down or stall the server. Keep dependencies on trusted system paths.
 Linux must permit loading sealed memfds through `/proc/self/fd`.
 
+## Declaring a function
+
+The SQL declaration uses PostgreSQL's `LANGUAGE C` syntax and catalog language
+(OID 13). The binary must implement this project's versioned plugin ABI.
+PostgreSQL `fmgr` libraries cannot be loaded directly.
+
+Once the package files are deployed, a superuser can also register a single
+function without installing the extension.
+
+```sql
+CREATE FUNCTION sum_pair(float8, float8) RETURNS float8
+AS '$libdir/math', 'add' LANGUAGE C IMMUTABLE STRICT;
+```
+
+The module name selects a managed package under `SEEKDB_PLUGIN_DIR`. Absolute
+library paths are rejected. The second string names an SDK export. If omitted,
+the SQL function name selects the export. Extension installation scripts can
+use `MODULE_PATHNAME` to reference the control file's module.
+
 ## Writing a function
 
 See [math](math/src/lib.rs) and its [installation script](math/math--1.0.sql).
 Use `plugin_sdk::export!` to publish a name, arity, output type and kernel.
 The SDK emits `plugin_query_v1` and the [C ABI descriptors](abi/src/lib.rs).
 V1 supports one to three float8 inputs and a float8 or boolean result.
-Declare functions `LANGUAGE extension IMMUTABLE STRICT`. Use pure synchronous
+Declare functions `LANGUAGE C IMMUTABLE STRICT`. Use pure synchronous
 kernels that can run concurrently. Never retain borrowed data or start background
 work. Write every output on success, encoding booleans as 0 or 1. On error
 report the first failing zero-based index in the supplied batch when known.

@@ -2746,7 +2746,6 @@ peg::parser! {
             / kw("language") language_name("sql") { (0,None) }
             / kw("language") language_name("internal") { (9,None) }
             / kw("language") language_name("c") { (10,None) }
-            / kw("language") language_name("extension") { (20,None) }
             / name:language_clause() { (5,Some(name)) }
             / kw("language") name:string() { (5,Some(name)) }
             / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {
@@ -3304,7 +3303,7 @@ peg::parser! {
                 let mut handler = None;
                 for (key, value) in options {
                     match key {
-                        0 | 5 | 9 | 10 | 20 if language.is_none() => {
+                        0 | 5 | 9 | 10 if language.is_none() => {
                             language = Some(key);
                             handler = value;
                         }
@@ -3325,8 +3324,7 @@ peg::parser! {
                 let duplicate = body.is_some() && standard.is_some();
                 let extra_item = language == Some(0) && body.as_ref().is_some_and(|source| !source.children.is_empty());
                 let body = match (body, standard) {
-                    (Some(source), None) if language == Some(20) && source.children.len() == 1 => source.value(0),
-                    (Some(source), _) if language.is_some() && language != Some(20) && (source.children.is_empty() || matches!(language, Some(0 | 10))) => source.value(0),
+                    (Some(source), _) if language.is_some() && (source.children.is_empty() || matches!(language, Some(0 | 10))) => source.value(0),
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
@@ -3336,7 +3334,7 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);
-                let flags = mode | u64::from(language == Some(20)) << 15 | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
+                let flags = mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
                     | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13
                     | u64::from(duplicate) << 16 | u64::from(extra_item) << 17;
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
