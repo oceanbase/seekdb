@@ -568,6 +568,11 @@ impl Datum {
             // Its field names survive only in the enclosing descriptor.
             let field = match parameter.record_type() {
                 Some(actual) if ty.oid() == Oid::RECORD => actual.clone(),
+                // An existing record field can hold a named row.
+                None if ty.oid() == Oid::RECORD => parameter
+                    .named_record()
+                    .and_then(|row| SqlType::composite(row.oid))
+                    .unwrap_or_else(|| ty.clone()),
                 _ => ty.clone(),
             };
             layout.push((name, field));

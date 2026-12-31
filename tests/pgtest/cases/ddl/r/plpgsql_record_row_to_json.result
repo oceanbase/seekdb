@@ -30,6 +30,12 @@ NOTICE	00000	function: {"obj":{"f1":1,"f2":"f"},"k":1}
 NOTICE	00000	field assigned: {"f":{"f1":1,"f2":2},"k":1}
 NOTICE	00000	field assigned text: ("(1,2)",1)
 NOTICE	00000	field assigned equal: t
+NOTICE	00000	field assigned named: {"f":{"a":1,"b":"x"},"k":1}
+NOTICE	00000	field assigned named text: ("(1,x)",1)
+NOTICE	00000	field assigned named equal: t
+NOTICE	00000	field reassigned named: {"f":{"m":"ok"},"k":1}
+NOTICE	00000	field assigned null: {"f":null,"k":1}
+NOTICE	00000	field assigned named function: {"f":{"a":1,"b":"g"},"k":1}
 NOTICE	00000	named function: {"obj":{"a":1,"b":"g"},"k":1}
 NOTICE	00000	named result: {"a":1,"b":"g"}
 NOTICE	00000	zero columns: {}

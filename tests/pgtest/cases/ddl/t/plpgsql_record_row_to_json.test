@@ -68,6 +68,17 @@ BEGIN
   RAISE NOTICE 'field assigned: %', row_to_json(s);
   RAISE NOTICE 'field assigned text: %', s::text;
   RAISE NOTICE 'field assigned equal: %', s = s;
+  SELECT NULL::record AS f, 1 AS k INTO s;
+  s.f := ROW(1, 'x')::rj_inner;
+  RAISE NOTICE 'field assigned named: %', row_to_json(s);
+  RAISE NOTICE 'field assigned named text: %', s::text;
+  RAISE NOTICE 'field assigned named equal: %', s = s;
+  s.f := ROW('ok'::rj_mood)::rj_enum;
+  RAISE NOTICE 'field reassigned named: %', row_to_json(s);
+  s.f := NULL;
+  RAISE NOTICE 'field assigned null: %', row_to_json(s);
+  s.f := rj_g();
+  RAISE NOTICE 'field assigned named function: %', row_to_json(s);
   SELECT rj_g() AS obj, 1 AS k INTO s;
   RAISE NOTICE 'named function: %', row_to_json(s);
   s := rj_g();
