@@ -278,6 +278,7 @@ impl Command {
                     let calls =
                         crate::session::functions::Calls::new(session, access).with_checks(&checks);
                     let mut nested = writer.nested();
+                    let mut retained = access.memory.for_execution(control).reserve();
                     let images = calls.evaluate(|eval| match &plan.target.table {
                         ModifyTarget::Table(id) => {
                             let table = access.resolve(id)?;
@@ -293,6 +294,7 @@ impl Command {
                         }
                         ModifyTarget::View(view) => {
                             let mut rows = super::ViewRows {
+                                images: &mut retained,
                                 terms: plan.target.terms.as_deref(),
                                 writer: &mut nested,
                                 access,
@@ -313,7 +315,7 @@ impl Command {
                         }
                     })?;
                     pending.append(checks.into_inner());
-                    Producer::Images(images)
+                    Producer::Images { rows: images, _retained: retained }
                 }
             }
         };
@@ -374,7 +376,7 @@ impl Command {
 enum Producer {
     Whole,
     Values(usize),
-    Images(Vec<values::Row>),
+    Images { rows: Vec<values::Row>, _retained: executor::Reservation },
     Source(Vec<Vec<ScalarValue>>),
 }
 
@@ -383,7 +385,7 @@ impl Producer {
         match self {
             Self::Whole => 1,
             Self::Values(count) => *count,
-            Self::Images(rows) => rows.len(),
+            Self::Images { rows, .. } => rows.len(),
             Self::Source(rows) => rows.len(),
         }
     }
@@ -396,7 +398,7 @@ impl Producer {
             match self {
                 Self::Whole => {}
                 Self::Values(_) => input.batch = WriteBatch::Values(index),
-                Self::Images(rows) => input.batch = WriteBatch::Image(index, &rows[index]),
+                Self::Images { rows, .. } => input.batch = WriteBatch::Image(index, &rows[index]),
                 Self::Source(rows) => input.source = Some(&rows[index]),
             }
         }

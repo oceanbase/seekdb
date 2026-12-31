@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use physical_plan::write::{Assignment, WriteOperation, WriteRows, WriteValue};
-use crate::operator::{ExecContext, ReadInterruption, ScanBounds};
+use crate::operator::{ExecContext, MemoryLimit, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
 use sql_types::RowLayout;
 use physical_expr::{AssignmentSite, Error, EvalContext, ExpressionWorkspace};
@@ -22,7 +22,7 @@ use physical_expr::{AssignmentSite, Error, EvalContext, ExpressionWorkspace};
 /// batch until the qualifying before-images have been retained.
 pub enum WriteInput<'a> {
     Stored(Row),
-    Batch(&'a column_batch::DataChunk, &'a RowLayout),
+    Batch(&'a column_batch::DataChunk, &'a RowLayout, &'a mut crate::Reservation),
 }
 
 /// Writes through a statement-owned snapshot and savepoint.
@@ -270,7 +270,6 @@ pub fn read_images<W: StatementWriter>(
         return Ok(rows);
     };
     let sample = writer.image_stats().map(|_| std::cell::Cell::new(ImageStats::default()));
-    let mut retained = 0;
     writer.visit_images(storage, selection, sample.as_ref(), |input| {
         control.check()?;
         let before = rows.len();
@@ -284,23 +283,25 @@ pub fn read_images<W: StatementWriter>(
                 }
                 1
             }
-            WriteInput::Batch(chunk, layout) => {
+            WriteInput::Batch(chunk, layout, retained) => {
                 // A volatile predicate may change a sequence. Check the
                 // entire delivery fits before its first observable effect.
                 // Only matched images continue to count on the next pull.
                 let materializer = chunk.materializer(layout).map_err(Error::from)?;
                 if condition.iter().any(|expr| !expr.independent()) {
-                    let mut admission = retained;
+                    let mut admission = 0;
                     for position in chunk.rows().iter(chunk.physical_len()) {
                         let row = materializer.retain(position).map_err(Error::from)?;
                         control.account_rows(&mut admission, std::slice::from_ref(&row))?;
                     }
+                    if admission > retained.remaining_bytes() { return Err(MemoryLimit.into()); }
                 }
                 let selected = workspace.batch(chunk, parameters, eval, eval.column_cache())?
                     .select(&condition, |_, _| {})?;
                 for position in selected.iter(chunk.physical_len()) {
                     let values = materializer.retain(position).map_err(Error::from)?;
-                    control.account_rows(&mut retained, std::slice::from_ref(&values))?;
+                    retained.reserve_slot(&mut rows)?;
+                    retained.retain_row(&values)?;
                     rows.push(Row::new(W::layout(storage), values).map_err(Error::from)?);
                 }
                 chunk.logical_len()

@@ -105,30 +105,43 @@ struct MutationInput<'a> {
 /// Joined UPDATE and DELETE use the first match per physical target.
 /// Read its key first so a later match never needs the assignment payload.
 /// MERGE defers duplicate detection until a trigger has accepted a change.
-#[derive(Default)]
 struct JoinedTargets {
     seen: std::collections::HashSet<(catalog::Oid, Vec<u8>)>,
+    keys: executor::Reservation,
     fields: Vec<ScalarValue>,
 }
 
 impl JoinedTargets {
+    fn new(budget: &executor::MemoryBudget) -> Self {
+        Self { seen: Default::default(), keys: budget.reserve(), fields: Vec::new() }
+    }
+
     fn retain(
         &mut self,
         input: &column_batch::RowMaterializer<'_>,
         position: usize,
         width: usize,
         identity: Option<(catalog::Oid, usize)>,
-    ) -> error::Result<Option<Vec<ScalarValue>>> {
+        rows: &mut Vec<Vec<ScalarValue>>,
+        retained: &mut executor::Reservation,
+    ) -> error::Result<()> {
         self.fields.clear();
-        self.fields.reserve_exact(width);
+        self.fields.try_reserve_exact(width).map_err(|_| executor::MemoryLimit)?;
         if let Some((table, key_width)) = identity {
             input.append(position, 0..key_width, &mut self.fields).map_err(physical_expr::Error::from)?;
-            if !self.seen.insert((table, row_store::not_distinct_key(&self.fields)?)) {
-                return Ok(None);
-            }
+            let key = (table, row_store::not_distinct_key(&self.fields)?);
+            if self.seen.contains(&key) { return Ok(()); }
+            let before = self.seen.capacity();
+            self.seen.try_reserve(1).map_err(|_| executor::MemoryLimit)?;
+            self.keys.grow((self.seen.capacity() - before).saturating_mul(size_of_val(&key)))?;
+            self.keys.grow(key.1.capacity())?;
+            self.seen.insert(key);
         }
         input.append(position, self.fields.len()..width, &mut self.fields).map_err(physical_expr::Error::from)?;
-        Ok(Some(std::mem::take(&mut self.fields)))
+        retained.reserve_slot(rows)?;
+        retained.retain_row(&self.fields)?;
+        rows.push(std::mem::take(&mut self.fields));
+        Ok(())
     }
 }
 
@@ -1197,7 +1210,7 @@ impl WritePlan {
 
     fn route_inherited_rows(
         &self, access: &Access<'_>, parameters: &[ScalarValue], eval: physical_expr::EvalContext<'_>,
-        control: ExecContext<'_>, merging: bool,
+        control: ExecContext<'_>, merging: bool, retained: &mut executor::Reservation,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
         let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
@@ -1206,7 +1219,7 @@ impl WritePlan {
             if let Some(input) = observation { input.skipped(access, source, parameters)?; }
             return Ok(routed);
         }
-        let mut targets = JoinedTargets::default();
+        let mut targets = JoinedTargets::new(&access.memory.for_execution(control));
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
@@ -1219,9 +1232,7 @@ impl WritePlan {
                     let relation = chunk.value(batches.layout(), position, width).map_err(physical_expr::Error::from)?;
                     let oid = crate::write::routed_oid(&relation)?;
                     let identity = (!merging).then_some((oid, self.key_width));
-                    if let Some(fields) = targets.retain(&input, position, width, identity)? {
-                        routed.entry(oid).or_default().push(fields);
-                    }
+                    targets.retain(&input, position, width, identity, routed.entry(oid).or_default(), retained)?;
                 }
             }
             Ok(())
@@ -1349,7 +1360,9 @@ impl WritePlan {
         }
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let mut targets = JoinedTargets::default();
+        let budget = access.memory.for_execution(control);
+        let mut targets = JoinedTargets::new(&budget);
+        let mut retained = budget.reserve();
         let mut pending = Vec::new();
         let mut changed = 0;
         let partitioned = self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned());
@@ -1392,9 +1405,7 @@ impl WritePlan {
                         };
                         Some((oid, self.key_width))
                     };
-                    if let Some(fields) = targets.retain(&input, position, width, identity)? {
-                        pending.push(fields);
-                    }
+                    targets.retain(&input, position, width, identity, &mut pending, &mut retained)?;
                 }
             }
             Ok(())
@@ -1410,6 +1421,7 @@ impl WritePlan {
             changed += MergeRows::apply(merge.as_deref_mut(), oid, &row[..self.key_width], || {
                 Ok(self.target.affected(apply(&row)?))
             })?;
+            retained.release_row(&row);
         }
         Ok(changed)
     }
@@ -2089,6 +2101,7 @@ impl Session {
             let mut merge = if let ActionRows::Scan(seen) = rows { Some(seen) } else { None };
             let catalog = self.instance.catalog()?;
             let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+            let mut retained = access.memory.for_execution(control).reserve();
             let inherited_join = !plan.children.is_empty() && plan.source.is_some();
             for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
                 let child;
@@ -2108,15 +2121,19 @@ impl Session {
                 changed += functions.evaluate(|eval| {
                     let result = if inherited_join {
                         if index == 0 {
-                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.is_some())?;
+                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.is_some(), &mut retained)?;
                         }
                         let mut count = 0;
                         let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
-                        for row in routed.remove(&relation.oid()).unwrap_or_default() {
+                        let rows = routed.remove(&relation.oid()).unwrap_or_default();
+                        let directory = rows.capacity() * size_of::<Vec<ScalarValue>>();
+                        for row in rows {
                             count += MergeRows::apply(merge.as_deref_mut(), relation.oid(), &row[..plan.key_width], || {
                                 Ok(target.affected(target.execute_joined(writer, relation, &row, captured, eval, control)?))
                             })?;
+                            retained.release_row(&row);
                         }
+                        retained.release(directory);
                         Ok(count)
                     } else if index == 0 {
                         plan.execute(access, writer, destination, input, eval, control, merge.as_deref_mut(), pending, after)
