@@ -3464,7 +3464,10 @@ peg::parser! {
             }
 
         rule alter_ddl() -> Node
-            = kw("aggregate") name:expression_name()
+            = kw("extension") name:ident() kw("update") {
+                Node::new(Kind::UpdateExtension, vec![]).text(name.text)
+            }
+            / kw("aggregate") name:expression_name()
               input:aggregate_signature() kw("rename") kw("to") dest:ident() {?
                 let mut args = vec![Node::relation(name)?, Node::name(dest)];
                 args.extend(input);

@@ -133,6 +133,7 @@ impl<'sql> Command<'sql> {
             | Privileges(_)
             | Database(DatabaseCommand::Owner(..))
             | CreateExtension { .. }
+            | UpdateExtension(_)
             | DropExtension { .. }
             | Comment(..)
             | CommentSchema(..)

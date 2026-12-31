@@ -26,6 +26,7 @@ pub struct NativeExtension {
     members: Members,
 }
 
+#[derive(Clone, Copy)]
 enum Members {
     Functions(&'static [(&'static str, Oid)]),
     Trigram(&'static [(&'static str, Oid)]),
@@ -40,11 +41,22 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
     },
     NativeExtension {
         name: "pg_trgm",
-        version: "native-gin-1",
+        version: "native-gin-2",
         description: "Native trigram similarity and GIN indexing for LIKE and ILIKE (gin_trgm_ops)",
         members: Members::Trigram(&[("similarity", PG_TRGM_SIMILARITY)]),
     },
 ];
+
+impl NativeExtension {
+    // Each installed version has an exact membership contract, including on restart.
+    fn members_at(&self, version: &str) -> Result<Members, Error> {
+        match (self.name, version) {
+            (_, v) if v == self.version => Ok(self.members),
+            ("pg_trgm", "native-gin-1") => Ok(Members::Trigram(&[])),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+}
 
 fn exported_function(oid: Oid) -> Result<FunctionDefinition, Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
@@ -134,23 +146,31 @@ impl CatalogEdit<'_> {
         let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
             return Ok(false);
         };
-        let w = self.writer();
-        let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
-        let functions = match module.members {
-            Members::Trigram(functions) => {
-                self.install_trigram(namespace, owner)?;
-                functions
-            }
-            Members::Functions(functions) => functions,
-        };
+        if let Members::Trigram(_) = module.members {
+            self.install_trigram(namespace, ObjectAddress::whole(Extension::DEF.oid, oid))?;
+        }
+        self.install_functions(module, oid, schema)?;
+        Ok(true)
+    }
+
+    fn install_functions(&self, module: &NativeExtension, oid: Oid, schema: &str) -> Result<(), Error> {
+        let (Members::Functions(functions) | Members::Trigram(functions)) = module.members;
         for &(table, function) in functions {
-            let def = exported_function(function)?;
-            let (member, _) = self.insert_function(TableName { schema, table }, def)?;
-            w.record_dependency(
-                ObjectAddress::procedure(member),
-                owner,
-                DependencyKind::Extension,
-            )?;
+            self.stage_function(TableName { schema, table }, exported_function(function)?, Some(oid))?;
+        }
+        Ok(())
+    }
+
+    pub fn update_extension(&self, module: &NativeExtension) -> Result<bool, Error> {
+        let Some(row) = self.locked_extension(module.name)? else { return Ok(false) };
+        if row.extversion != module.version {
+            // The only upgrade adds functions to the original GIN-only installation.
+            module.members_at(&row.extversion)?;
+            let w = self.writer();
+            let ns = w.read.require::<Namespace>(row.extnamespace)?;
+            self.install_functions(module, row.oid, &ns.nspname)?;
+            let updated = Extension { extversion: module.version.into(), ..row.clone() };
+            w.change_owned(Some(&row), Some(&updated))?;
         }
         Ok(true)
     }
@@ -164,6 +184,10 @@ impl CatalogEdit<'_> {
     }
 
     pub fn extension_for_drop(&self, name: &str) -> Result<Option<ObjectAddress>, Error> {
+        Ok(self.locked_extension(name)?.map(|row| ObjectAddress::whole(Extension::DEF.oid, row.oid)))
+    }
+
+    fn locked_extension(&self, name: &str) -> Result<Option<Extension>, Error> {
         let Some(row) = self
             .writer()
             .read
@@ -175,7 +199,7 @@ impl CatalogEdit<'_> {
             return Err(Error::NotOwner("extension", name.into()));
         }
         self.lock_extension(&row)?;
-        Ok(Some(ObjectAddress::whole(Extension::DEF.oid, row.oid)))
+        Ok(Some(row))
     }
 }
 
@@ -187,10 +211,7 @@ impl Reader<'_> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
             let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
-            if module.is_some_and(|m| m.version != row.extversion) {
-                return Err(Error::InvalidCatalog);
-            }
-            let members = module.map(|m| &m.members);
+            let members = module.map(|m| m.members_at(&row.extversion)).transpose()?;
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);

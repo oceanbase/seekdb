@@ -93,6 +93,7 @@ pub(crate) enum Operation<'sql> {
     },
     DropRelations(crate::DropRelations<'sql>),
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
+    UpdateExtension(&'sql str),
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
     CreateSchema {
@@ -371,6 +372,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         }
         NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer
         | NodeKind::DropForeignDataWrapper | NodeKind::DropServer => return Err(sql_error::unsupported()),
+        NodeKind::UpdateExtension => Operation::UpdateExtension(std::str::from_utf8(node.as_text())?),
         NodeKind::CreateExtension | NodeKind::DropExtension => {
             let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
             let name = std::str::from_utf8(node.as_text())?;
