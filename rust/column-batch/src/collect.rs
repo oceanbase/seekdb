@@ -47,7 +47,8 @@ impl<'a> RowCollector<'a> {
         if self.slots.is_empty() {
             return row.buffer_bytes();
         }
-        let incoming = |slot| row.alias(self.layout, slot).unwrap_or(slot);
+        let sources = row.shared_slots(self.layout);
+        let incoming = |slot| sources.get(slot).copied().unwrap_or(slot);
         let mut bytes = 0usize;
         let mut detached = std::collections::HashSet::new();
         for (slot, (owner, target)) in self.slots.iter().enumerate() {
@@ -87,17 +88,18 @@ impl<'a> RowCollector<'a> {
                 self.cache,
             )
         };
+        let sources = row.shared_slots(self.layout);
+        let incoming = |slot| sources.get(slot).copied().unwrap_or(slot);
         if self.count == 0 {
             for slot in 0..self.layout.len() {
-                self.slots.push(match row.alias(self.layout, slot) {
-                    Some(owner) => (owner, None),
-                    None => (slot, Some(writer(slot)?)),
+                self.slots.push(match incoming(slot) {
+                    owner if owner != slot => (owner, None),
+                    _ => (slot, Some(writer(slot)?)),
                 });
             }
         }
         // Another Append branch may have different aliases. Detach the
         // shared prefix before either slot receives the new value.
-        let incoming = |slot| row.alias(self.layout, slot).unwrap_or(slot);
         let mut detached = std::collections::HashMap::new();
         for slot in 0..self.slots.len() {
             let owner = self.slots[slot].0;

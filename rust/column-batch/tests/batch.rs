@@ -37,12 +37,11 @@ fn coexisting_results_keep_their_buffers_after_filtering_and_slicing() {
         )
         .unwrap();
     let receiver = VectorCache::new(0);
-    let mut copied = batch.copy_to(&layout, &receiver).unwrap();
+    let (copied, written) = batch.copy_to(&layout, &receiver).unwrap();
     // Values, three i64 offsets, two storage widths and one validity byte.
-    assert_eq!(copied.take_copied_bytes(), 2 * 768 + 24 + 8 + 1);
-    assert_eq!(copied.take_copied_bytes(), 0);
-    let mut contiguous = copied.compact(&layout, &receiver).unwrap();
-    assert_eq!(contiguous.take_copied_bytes(), 0);
+    assert_eq!(written, 2 * 768 + 24 + 8 + 1);
+    let (contiguous, written) = copied.compact(&layout, &receiver).unwrap();
+    assert_eq!(written, 0);
     drop(contiguous);
     assert_eq!(copied.logical_len(), 2);
     assert_eq!(
@@ -175,13 +174,13 @@ fn consecutive_filters_compose_positions_without_resurrecting_rows() {
         )
         .unwrap();
     input.select(RowSet::Range(1..10)).unwrap();
-    let sliced = input.compact(&layout, &cache).unwrap();
+    let (sliced, _) = input.compact(&layout, &cache).unwrap();
     input
         .select(RowSet::from_positions(&[1, 2, 5, 9], 10, &cache).unwrap())
         .unwrap();
     assert!(input.select(RowSet::Range(1..4)).is_err());
     assert!(input.select(RowSet::All).is_err());
-    assert!(input.row(&layout, 4, &mut Vec::new()).is_err());
+    assert!(input.retain_row(&layout, 4).is_err());
     let accepted = input
         .rows()
         .filter(10, &cache, |position| {
@@ -191,7 +190,7 @@ fn consecutive_filters_compose_positions_without_resurrecting_rows() {
     input.select(accepted).unwrap();
     let argument = VectorRef::new(&input.columns()[0], &bytes, input.rows(), 10).unwrap();
     assert_eq!(argument.bytes(1).unwrap().unwrap(), &[0xff, 9]);
-    let gathered = input.compact(&layout, &cache).unwrap();
+    let (gathered, _) = input.compact(&layout, &cache).unwrap();
     input.clear();
     assert_eq!(gathered.logical_len(), 2);
     assert_eq!(gathered.physical_len(), 2);
@@ -243,7 +242,7 @@ fn mapped_output_requires_one_result_for_each_destination() {
     let mut zero = DataChunk::default();
     let empty = RowLayout::new(vec![]);
     zero.replace(&empty, 6, [], destinations).unwrap();
-    assert_eq!(zero.compact(&empty, &cache).unwrap().physical_len(), 3);
+    assert_eq!(zero.compact(&empty, &cache).unwrap().0.physical_len(), 3);
     for bad in [&[1, 1], &[2, 0], &[3, 6]] {
         assert!(RowSet::from_positions(bad, 6, &cache).is_err());
     }
@@ -333,11 +332,35 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
             RowSet::Selection(vec![0, 2].into()),
         )
         .unwrap();
-    let compact = chunk.compact(&layout, &cache).unwrap();
+    let (compact, copied) = chunk.compact(&layout, &cache).unwrap();
+    assert_eq!(copied, 8192 + 24 + 8 + 1);
+    // Distinct slices share the allocation but have different values.
+    let mut slices = DataChunk::default();
+    slices
+        .replace(
+            &layout,
+            1,
+            [
+                chunk.columns()[0].slice(0, 1),
+                chunk.columns()[0].slice(2, 1),
+            ],
+            RowSet::All,
+        )
+        .unwrap();
+    let (dense, _) = slices.copy_to(&layout, &cache).unwrap();
+    assert_eq!(
+        dense.retain_row(&layout, 0).unwrap(),
+        [ScalarValue::NULL, value.clone()]
+    );
+    let mut writer = ColumnWriter::for_rows(&text, 3, chunk.rows().clone(), &cache).unwrap();
+    writer.append_from(&dense.columns()[1], 0).unwrap();
+    writer.append_from(&dense.columns()[0], 0).unwrap();
+    let selected = writer.seal().unwrap();
+    assert_eq!(selected.read(&text, 0).unwrap(), value);
+    assert!(selected.is_null(1).unwrap() && selected.is_null(2).unwrap());
     for (batch, position) in [(&chunk, 2), (&compact, 1)] {
         assert_eq!(batch.buffer_bytes(), batch.columns()[0].buffer_bytes());
-        let mut row = Vec::new();
-        batch.row(&layout, position, &mut row).unwrap();
+        let row = batch.retain_row(&layout, position).unwrap();
         assert_eq!(row, [value.clone(), value.clone()]);
         let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
         assert_eq!(payload(0), payload(1));
@@ -351,8 +374,7 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     let (collector, bytes) = collector.append(&chunk).unwrap();
     assert!(bytes < 3 * 8192);
     collector.finish(&mut shared).unwrap();
-    let mut row = Vec::new();
-    shared.row(&layout, 1, &mut row).unwrap();
+    let row = shared.retain_row(&layout, 1).unwrap();
     let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
     assert_eq!(payload(0), payload(1));
 
@@ -373,9 +395,9 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
     assert!(collector.append_bytes(&changed) >= 2 * 8192);
     let (collector, _) = collector.append(&changed).unwrap();
     collector.finish(&mut shared).unwrap();
-    shared.row(&layout, 0, &mut row).unwrap();
+    let row = shared.retain_row(&layout, 0).unwrap();
     assert_eq!(row, [value.clone(), value.clone()]);
-    shared.row(&layout, 1, &mut row).unwrap();
+    let row = shared.retain_row(&layout, 1).unwrap();
     assert_eq!(row, [ScalarValue::NULL, value]);
 
     // Only the first slot changes ownership at an Append boundary.
@@ -396,7 +418,7 @@ fn duplicate_columns_share_payloads_across_selection_and_row_delivery() {
         .unwrap();
     let (collector, _) = collector.append(&step).unwrap();
     collector.finish(&mut shared).unwrap();
-    shared.row(&triple, 1, &mut row).unwrap();
+    let row = shared.retain_row(&triple, 1).unwrap();
     assert!(row[0].is_null());
     let payload = |index: usize| row[index].as_bytes().unwrap().unwrap().as_ptr();
     assert_eq!(payload(1), payload(2));
@@ -482,7 +504,7 @@ fn projected_types_round_trip_through_slices_and_sparse_materialization() {
         batch
             .replace(&layout, 3, [vector], RowSet::Selection(vec![0, 2].into()))
             .unwrap();
-        let dense = batch.copy_to(&layout, &cache).unwrap();
+        let (dense, _) = batch.copy_to(&layout, &cache).unwrap();
         drop(batch);
         assert_eq!(dense.physical_len(), 2);
         let column = &dense.columns()[0];

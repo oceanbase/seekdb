@@ -158,6 +158,10 @@ impl RowSet {
         match self {
             Self::All => Some(0..physical_len),
             Self::Range(range) => Some(range.clone()),
+            Self::Selection(indices) if indices.len() == 1 => {
+                let index = indices[0] as usize;
+                Some(index..index + 1)
+            }
             Self::Selection(_) => None,
         }
     }
@@ -244,6 +248,13 @@ impl<'a> VectorRef<'a> {
         ))
     }
 
+    pub fn constant(self) -> Option<&'a ScalarValue> {
+        match self.vector {
+            Vector::Constant(value) => Some(value),
+            Vector::Array(_) => None,
+        }
+    }
+
     pub fn sql_type(self) -> &'a SqlType {
         self.declaration
     }
@@ -266,11 +277,7 @@ impl<'a> VectorRef<'a> {
     }
 
     pub fn bytes(self, logical: usize) -> Result<Option<&'a [u8]>, Error> {
-        let index = self.position(logical)?;
-        match self.vector {
-            Vector::Constant(value) => value.as_bytes(),
-            Vector::Array(array) => crate::column::bytes(array.as_ref(), self.declaration, index),
-        }
+        self.vector.bytes(self.declaration, self.position(logical)?)
     }
 
     pub fn doubles(self) -> Option<&'a [f64]> {
@@ -284,22 +291,152 @@ impl<'a> VectorRef<'a> {
     }
 }
 
+/// Preparing a row for a consumer that keeps it is an explicit boundary.
+/// Keep the projection map here, only for the lifetime of this read.
+pub struct RowMaterializer<'a> {
+    chunk: &'a DataChunk,
+    layout: &'a RowLayout,
+    sources: Vec<usize>,
+}
+
+impl RowMaterializer<'_> {
+    pub fn append(
+        &self,
+        position: usize,
+        slots: std::ops::Range<usize>,
+        output: &mut Vec<ScalarValue>,
+    ) -> Result<(), Error> {
+        if !self.chunk.rows.contains(position, self.chunk.physical_len)
+            || slots.end > self.layout.len()
+            || slots.start > slots.end
+        {
+            return Err(Error::InvalidRow);
+        }
+        let base = output.len();
+        let first = slots.start;
+        output.reserve_exact(slots.len());
+        for slot in slots {
+            let source = self.sources.get(slot).copied().unwrap_or(slot);
+            let value = if (first..slot).contains(&source) {
+                output[base + (source - first)].clone()
+            } else {
+                self.chunk.columns[slot].read(&self.layout.columns()[slot].sql_type, position)?
+            };
+            output.push(value);
+        }
+        Ok(())
+    }
+
+    pub fn retain(&self, position: usize) -> Result<Vec<ScalarValue>, Error> {
+        let mut result = Vec::new();
+        self.append(position, 0..self.layout.len(), &mut result)?;
+        Ok(result)
+    }
+}
+
 impl DataChunk {
-    pub(super) fn alias(&self, layout: &RowLayout, slot: usize) -> Option<usize> {
-        let owner = *self.aliases.get(slot)?;
+    // Sharing an array is free. Only consumers about to charge, decode or
+    // rewrite it need to identify repeated sources. Different slices of
+    // the same buffer are distinct arrays and can hold different values.
+    fn sources(&self) -> impl Iterator<Item = usize> + '_ {
+        use std::sync::Arc;
+        let mut seen = std::collections::HashMap::new();
+        self.columns.iter().enumerate().map(move |(slot, column)| {
+            let Vector::Array(array) = column else {
+                return slot;
+            };
+            if self.columns.len() == 1 || Arc::strong_count(array) == 1 {
+                return slot;
+            }
+            if self.columns.len() <= 8 {
+                return self.columns[..slot]
+                    .iter()
+                    .position(|prior| matches!(prior, Vector::Array(a) if Arc::ptr_eq(a, array)))
+                    .unwrap_or(slot);
+            }
+            *seen.entry(Arc::as_ptr(array).cast::<()>()).or_insert(slot)
+        })
+    }
+
+    pub(super) fn distinct_columns(&self) -> impl Iterator<Item = &Vector> {
+        self.sources()
+            .enumerate()
+            .filter(|(slot, source)| slot == source)
+            .map(|(slot, _)| &self.columns[slot])
+    }
+
+    pub(super) fn shared_slots(&self, layout: &RowLayout) -> Vec<usize> {
+        let mut slots = Vec::new();
         let declaration = |i: usize| ArgumentType::of(&layout.columns()[i].sql_type);
-        (owner != slot && declaration(owner) == declaration(slot)).then_some(owner)
+        for (slot, source) in self.sources().enumerate() {
+            if slot != source && declaration(source) == declaration(slot) {
+                if slots.is_empty() {
+                    slots.extend(0..self.columns.len());
+                }
+                slots[slot] = source;
+            }
+        }
+        slots
+    }
+
+    pub fn materializer<'a>(&'a self, layout: &'a RowLayout) -> Result<RowMaterializer<'a>, Error> {
+        if self.columns.len() != layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        Ok(RowMaterializer {
+            chunk: self,
+            layout,
+            sources: self.shared_slots(layout),
+        })
+    }
+
+    pub fn retained_rows<'a>(
+        &'a self,
+        layout: &'a RowLayout,
+    ) -> impl ExactSizeIterator<Item = Result<Vec<ScalarValue>, Error>> + 'a {
+        let reader = self.materializer(layout);
+        self.rows
+            .iter(self.physical_len)
+            .map(move |position| reader.as_ref().map_err(|error| *error)?.retain(position))
+    }
+
+    pub fn retain_row(
+        &self,
+        layout: &RowLayout,
+        position: usize,
+    ) -> Result<Vec<ScalarValue>, Error> {
+        self.materializer(layout)?.retain(position)
+    }
+
+    pub fn retain_prefix(
+        &self,
+        layout: &RowLayout,
+        position: usize,
+        width: usize,
+    ) -> Result<Vec<ScalarValue>, Error> {
+        let mut result = Vec::new();
+        self.materializer(layout)?
+            .append(position, 0..width, &mut result)?;
+        Ok(result)
     }
 
     /// Preserve contiguity by slicing. Sparse selections require one gather
-    /// into the result buffers; all columns use the same physical positions.
-    pub fn compact(&self, layout: &RowLayout, cache: &VectorCache) -> Result<Self, BatchError> {
+    /// into the result buffers. Return the logical bytes rewritten here.
+    pub fn compact(
+        &self,
+        layout: &RowLayout,
+        cache: &VectorCache,
+    ) -> Result<(Self, usize), BatchError> {
         self.collect_columns(layout, cache, true)
     }
 
     /// Copy to a different memory account. Even a contiguous slice must
     /// release the sender's buffers before the next worker request.
-    pub fn copy_to(&self, layout: &RowLayout, cache: &VectorCache) -> Result<Self, BatchError> {
+    pub fn copy_to(
+        &self,
+        layout: &RowLayout,
+        cache: &VectorCache,
+    ) -> Result<(Self, usize), BatchError> {
         self.collect_columns(layout, cache, false)
     }
 
@@ -308,7 +445,7 @@ impl DataChunk {
         layout: &RowLayout,
         cache: &VectorCache,
         share: bool,
-    ) -> Result<Self, BatchError> {
+    ) -> Result<(Self, usize), BatchError> {
         if layout.len() != self.columns.len() {
             return Err(Error::InvalidRow.into());
         }
@@ -318,8 +455,9 @@ impl DataChunk {
         columns
             .try_reserve_exact(layout.len())
             .map_err(|_| BatchError::MemoryLimit)?;
+        let sources = self.shared_slots(layout);
         for (slot, (column, vector)) in layout.columns().iter().zip(&self.columns).enumerate() {
-            if let Some(owner) = self.alias(layout, slot) {
+            if let Some(&owner) = sources.get(slot).filter(|&&owner| owner != slot) {
                 columns.push(columns[owner].clone());
                 continue;
             }
@@ -339,13 +477,13 @@ impl DataChunk {
                 }
             });
         }
-        let mut result = Self {
+        Ok((
+            Self {
+                columns,
+                physical_len: count,
+                rows: RowSet::All,
+            },
             copied_bytes,
-            columns,
-            physical_len: count,
-            ..Self::default()
-        };
-        result.find_aliases();
-        Ok(result)
+        ))
     }
 }

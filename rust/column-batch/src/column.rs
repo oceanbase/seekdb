@@ -76,8 +76,10 @@ fn has_storage_width(base: &SqlType) -> bool {
     )
 }
 
-// Binary arrays can also contain encoded numerics and tagged records.
-fn has_raw_bytes(base: &SqlType) -> bool {
+/// True when byte access exposes the SQL value without decoding a tagged
+/// record or a numeric coefficient.
+pub fn has_raw_bytes(declaration: &SqlType) -> bool {
+    let base = declaration.base_type();
     has_storage_width(base)
         || base.is_binary_string()
         || matches!(base.oid(), Oid::CHAR | Oid::NAME)
@@ -208,56 +210,67 @@ impl<'a> ColumnWriter<'a> {
     }
 
     pub fn append_at(&mut self, index: usize, value: &ScalarValue) -> Result<(), BatchError> {
-        self.write(self.destinations.is_none().then_some(index), value)
+        self.write(self.destinations.is_none().then_some(index), |writer| {
+            writer.push(value)
+        })
     }
 
     pub fn append(&mut self, value: &ScalarValue) -> Result<(), BatchError> {
-        let index = match &self.destinations {
+        self.write(self.destination(), |writer| writer.push(value))
+    }
+
+    fn destination(&self) -> Option<usize> {
+        match &self.destinations {
             Some(rows) => rows.position(self.produced, self.capacity),
             None => Some(self.len),
-        };
-        self.write(index, value)
+        }
     }
 
     /// A compact copy stays within the same SQL declaration. Borrow
     /// large fields directly from the source until the append completes.
     pub fn append_from(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if self.destinations.is_some() {
-            return Err(Error::InvalidRow.into());
-        }
-        let result = self.copy_value(vector, index);
-        self.failure = result.err();
-        result
+        self.write(self.destination(), |writer| {
+            writer.copy_value(vector, index)
+        })
+    }
+
+    /// Scatter the value of a single-position expression back to its source row.
+    pub fn append_from_at(
+        &mut self,
+        target: usize,
+        vector: &Vector,
+        source: usize,
+    ) -> Result<(), BatchError> {
+        self.write(self.destinations.is_none().then_some(target), |writer| {
+            writer.copy_value(vector, source)
+        })
     }
 
     fn copy_value(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
         if let Vector::Array(array) = vector {
             if has_raw_bytes(self.declaration.base_type()) {
-                if self.len >= self.capacity || index >= array.len() {
+                if index >= array.len() {
                     return Err(Error::InvalidRow.into());
                 }
                 if array.is_null(index) {
-                    return self.append(&ScalarValue::NULL);
+                    return self.push(&ScalarValue::NULL);
                 }
                 let (bytes, width) = byte_field(array.as_ref(), index, self.data_type)?;
                 ScalarValue::validate_bytes(self.declaration.base_type(), bytes)?;
-                self.prefix.resume(&mut self.values);
                 self.values
                     .append_bytes(bytes, self.capacity - self.len - 1)?;
                 self.validity.bytes_mut()[self.len / 8] |= 1 << (self.len % 8);
-                self.finish_value(width, self.values.len())?;
-                self.suspend_prefix();
-                self.produced += 1;
-                return Ok(());
+                return self.finish_value(width, self.values.len());
             }
         }
-        self.append(&vector.read(self.declaration, index)?)
+        self.push(&vector.read(self.declaration, index)?)
     }
 
-    fn write(&mut self, index: Option<usize>, value: &ScalarValue) -> Result<(), BatchError> {
+    fn write(
+        &mut self,
+        index: Option<usize>,
+        append: impl FnOnce(&mut Self) -> Result<(), BatchError>,
+    ) -> Result<(), BatchError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -267,7 +280,7 @@ impl<'a> ColumnWriter<'a> {
             return Err(error);
         };
         self.prefix.resume(&mut self.values);
-        let result = self.fill_to(index).and_then(|_| self.push(value));
+        let result = self.fill_to(index).and_then(|_| append(self));
         self.failure = result.err();
         if result.is_ok() {
             self.suspend_prefix();
@@ -634,20 +647,23 @@ impl DataChunk {
 
         let mut selected = 0usize;
         let mut total = 0usize;
-        for (slot, vector) in self.columns.iter().enumerate() {
-            let Vector::Array(array) = vector else { continue };
-            if self.aliases.get(slot).is_some_and(|owner| *owner != slot) {
-                continue;
-            }
-            // Text and bytea store their payload beside the storage width.
-            let value = array.as_any().downcast_ref::<StructArray>().map_or(array, |a| a.column(0));
-            let (visible, physical) = if let Some(values) = value.as_any().downcast_ref::<BinaryArray>() {
-                sizes(values, &self.rows)
-            } else if let Some(values) = value.as_any().downcast_ref::<LargeBinaryArray>() {
-                sizes(values, &self.rows)
-            } else {
+        for vector in self.distinct_columns() {
+            let Vector::Array(array) = vector else {
                 continue;
             };
+            // Text and bytea store their payload beside the storage width.
+            let value = array
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .map_or(array, |a| a.column(0));
+            let (visible, physical) =
+                if let Some(values) = value.as_any().downcast_ref::<BinaryArray>() {
+                    sizes(values, &self.rows)
+                } else if let Some(values) = value.as_any().downcast_ref::<LargeBinaryArray>() {
+                    sizes(values, &self.rows)
+                } else {
+                    continue;
+                };
             selected = selected.saturating_add(visible);
             total = total.saturating_add(physical);
         }
@@ -710,8 +726,7 @@ pub(super) fn bytes<'a>(
     if base.is_decimal() {
         return Err(Error::TypeMismatch);
     }
-    // VectorRef validated the array against the declaration at construction.
-    let (payload, _) = byte_field(array, index, array.data_type())?;
+    let (payload, _) = byte_field(array, index, arrow_data_type(declaration))?;
     if has_raw_bytes(base) {
         Ok(Some(payload))
     } else {

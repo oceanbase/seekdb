@@ -20,14 +20,14 @@ mod column;
 mod view;
 
 pub use collect::RowCollector;
-pub use view::VectorRef;
+pub use view::{RowMaterializer, VectorRef};
 
 pub use arrow_array::ArrayRef;
 pub use cache::{
     BufferWriter, CacheStats, CapacityReservation, IdleCache, MemoryAccount, VectorCache,
     DEFAULT_IDLE_BYTES,
 };
-pub use column::{arrow_data_type, ColumnWriter, Content};
+pub use column::{arrow_data_type, has_raw_bytes, ColumnWriter, Content};
 
 use arrow_array::Array;
 use arrow_buffer::ScalarBuffer;
@@ -85,6 +85,15 @@ impl Vector {
         }
     }
 
+    /// Borrow a byte payload for this operation. The caller supplies the
+    /// source SQL declaration, including its character set.
+    pub fn bytes(&self, declaration: &SqlType, index: usize) -> Result<Option<&[u8]>, Error> {
+        match self {
+            Self::Array(array) => column::bytes(array.as_ref(), declaration, index),
+            Self::Constant(value) => value.as_bytes(),
+        }
+    }
+
     /// Visible buffer sizes for deciding whether to keep a shared result.
     /// Custom Arrow owners can report zero capacity. The actual reservation
     /// always belongs to the owner and is independent of this estimate.
@@ -123,7 +132,7 @@ impl RowSet {
         }
     }
 
-    pub fn iter(&self, physical_len: usize) -> impl ExactSizeIterator<Item = usize> + '_ {
+    pub fn iter(&self, physical_len: usize) -> impl ExactSizeIterator<Item = usize> + Clone + '_ {
         let start = match self {
             Self::Range(range) => range.start,
             _ => 0,
@@ -137,11 +146,8 @@ impl RowSet {
 
 #[derive(Default)]
 pub struct DataChunk {
-    copied_bytes: usize,
     physical_len: usize,
     columns: Vec<Vector>,
-    // Indices only. Never retain a plan declaration or an extra array here.
-    aliases: Vec<usize>,
     rows: RowSet,
 }
 
@@ -169,41 +175,13 @@ impl DataChunk {
         }
         self.physical_len = physical_len;
         self.rows = rows;
-        self.find_aliases();
         Ok(())
-    }
-
-    fn find_aliases(&mut self) {
-        use std::sync::Arc;
-        if self.columns.len() <= 1 {
-            return;
-        }
-        let mut seen = std::collections::HashMap::new();
-        for (slot, vector) in self.columns.iter().enumerate() {
-            let Vector::Array(array) = vector else {
-                continue;
-            };
-            if Arc::strong_count(array) < 2 {
-                continue;
-            }
-            let owner = *seen.entry(Arc::as_ptr(array).cast::<()>()).or_insert(slot);
-            if owner != slot {
-                if self.aliases.is_empty() {
-                    self.aliases.extend(0..self.columns.len());
-                }
-                self.aliases[slot] = owner;
-            }
-        }
     }
 
     /// Additional storage held when a consumer queues this chunk. The
     /// vector cache already accounts for Arrow data and selection buffers.
     pub fn retained_metadata_bytes(&self) -> usize {
-        let slots = self
-            .columns
-            .capacity()
-            .saturating_mul(size_of::<Vector>())
-            .saturating_add(self.aliases.capacity().saturating_mul(size_of::<usize>()));
+        let slots = self.columns.capacity().saturating_mul(size_of::<Vector>());
         self.columns
             .iter()
             .fold(slots, |bytes, vector| match vector {
@@ -215,27 +193,12 @@ impl DataChunk {
     /// Physical payload for this batch. Repeated projection slots
     /// referencing the same array contribute just once.
     pub fn buffer_bytes(&self) -> usize {
-        self.columns
-            .iter()
-            .enumerate()
-            .fold(0usize, |bytes, (slot, column)| {
-                if self.aliases.get(slot).is_some_and(|owner| *owner != slot) {
-                    bytes
-                } else {
-                    bytes.saturating_add(column.buffer_bytes())
-                }
-            })
-    }
-
-    /// Consume the logical bytes copied to make this delivery dense.
-    /// Slices and forwarded aliases contribute no additional bytes.
-    pub fn take_copied_bytes(&mut self) -> usize {
-        std::mem::take(&mut self.copied_bytes)
+        self.distinct_columns().fold(0usize, |bytes, column| {
+            bytes.saturating_add(column.buffer_bytes())
+        })
     }
 
     pub fn clear(&mut self) {
-        self.copied_bytes = 0;
-        self.aliases.clear();
         self.columns.clear();
         self.rows = RowSet::All;
         self.physical_len = 0;
@@ -284,34 +247,19 @@ impl DataChunk {
 
     /// Read a requested field using its source declaration, even when a
     /// comparison uses a different (e.g. anonymous record) descriptor.
-    pub fn value(&self, layout: &RowLayout, position: usize, slot: usize) -> Result<ScalarValue, Error> {
+    pub fn value(
+        &self,
+        layout: &RowLayout,
+        position: usize,
+        slot: usize,
+    ) -> Result<ScalarValue, Error> {
         if !self.rows.contains(position, self.physical_len) {
             return Err(Error::InvalidRow);
         }
         let field = layout.column(slot).ok_or(Error::MissingInput)?;
-        self.columns.get(slot).ok_or(Error::MissingInput)?.read(&field.sql_type, position)
-    }
-
-    pub fn row(
-        &self,
-        layout: &RowLayout,
-        index: usize,
-        output: &mut Vec<ScalarValue>,
-    ) -> Result<(), Error> {
-        if !self.rows.contains(index, self.physical_len)
-            || layout.columns().len() != self.columns.len()
-        {
-            return Err(Error::InvalidRow);
-        }
-        output.clear();
-        output.reserve_exact(self.columns.len());
-        for (slot, (column, vector)) in layout.columns().iter().zip(&self.columns).enumerate() {
-            let value = match self.alias(layout, slot) {
-                Some(owner) => output[owner].clone(),
-                None => vector.read(&column.sql_type, index)?,
-            };
-            output.push(value);
-        }
-        Ok(())
+        self.columns
+            .get(slot)
+            .ok_or(Error::MissingInput)?
+            .read(&field.sql_type, position)
     }
 }
