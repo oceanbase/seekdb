@@ -699,6 +699,12 @@ impl RowCodec {
                     sql_type if sql_type.is_f32() => f64::from(f32::from_le_bytes(
                         raw.as_slice().try_into().map_err(|_| Error::InvalidRow)?
                     )).to_le_bytes().to_vec(),
+                    // Catalog defaults are text. Missing fields must have
+                    // the same physical encoding as newly written rows.
+                    ty if matches!(ty.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
+                        decode_default(ty, raw)?.json_storage(ty.oid())
+                            .map_err(|_| Error::InvalidRow)?.into_owned()
+                    }
                     sql_type if sql_type.text_collation().is_some() => {
                         stored_text(sql_type, raw)?.to_vec()
                     }
