@@ -1,0 +1,180 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Assemble the versioned image from parser events. At a closing delimiter
+//! the child count and sorted key order become known. Link the new directory
+//! ahead of its already encoded children, then copy each live piece just once.
+//! No subtree has to be moved for each of its ancestors.
+use super::{size, Error, ARRAY, FALSE, NULL, NUMBER, OBJECT, STRING, TRUE, VERSION};
+use crate::postgres::{
+    quoted,
+    syntax::{self, Event},
+    write_number,
+};
+use std::borrow::Cow;
+
+pub fn encode(input: &str) -> Result<Vec<u8>, Error> {
+    encode_with_budget(input, usize::MAX)
+}
+
+pub fn encode_with_budget(input: &str, budget: usize) -> Result<Vec<u8>, Error> {
+    let mut builder = Builder::default();
+    syntax::parse(input, budget, true, |event| builder.emit(event))?;
+    builder.finish()
+}
+
+struct Piece {
+    end: usize,
+    next: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Chain {
+    first: usize,
+    last: usize,
+    len: usize,
+}
+
+#[derive(Default)]
+struct Builder<'a> {
+    bytes: Vec<u8>,
+    pieces: Vec<Piece>,
+    values: Vec<Chain>,
+    keys: Vec<Cow<'a, str>>,
+    fields: Vec<(Cow<'a, str>, Chain)>,
+    scratch: String,
+}
+
+impl<'a> Builder<'a> {
+    fn emit(&mut self, event: Event<'a>) -> Result<(), Error> {
+        match event {
+            Event::Key(key) => self.keys.push(key),
+            Event::Container { object, count } => self.close(object, count)?,
+            Event::String(s) => {
+                self.bytes.push(STRING);
+                if let Cow::Borrowed(raw) = s {
+                    // The lexer borrows the contents only when no escapes occur.
+                    self.bytes.push(b'"');
+                    self.bytes.extend_from_slice(raw.as_bytes());
+                    self.bytes.push(b'"');
+                } else {
+                    self.scratch.clear();
+                    quoted(&s, &mut self.scratch)?;
+                    self.bytes.extend_from_slice(self.scratch.as_bytes());
+                }
+                self.seal();
+            }
+            Event::Scalar(raw) => {
+                match raw {
+                    "null" => self.bytes.push(NULL),
+                    "true" => self.bytes.push(TRUE),
+                    "false" => self.bytes.push(FALSE),
+                    _ => {
+                        self.bytes.push(NUMBER);
+                        self.scratch.clear();
+                        write_number(raw, &mut self.scratch)?;
+                        self.bytes.extend_from_slice(self.scratch.as_bytes());
+                    }
+                }
+                self.seal();
+            }
+        }
+        Ok(())
+    }
+
+    fn piece(&mut self) -> Chain {
+        let first = self.pieces.len();
+        let end = self.bytes.len();
+        let len = end - self.pieces.last().map_or(0, |p| p.end);
+        self.pieces.push(Piece {
+            end,
+            next: usize::MAX,
+        });
+        Chain {
+            first,
+            last: first,
+            len,
+        }
+    }
+
+    fn seal(&mut self) {
+        let chain = self.piece();
+        self.values.push(chain);
+    }
+
+    fn close(&mut self, object: bool, count: usize) -> Result<(), Error> {
+        let start = self.values.len() - count;
+        let mut offset = 0;
+        if object {
+            let keys = self.keys.drain(self.keys.len() - count..);
+            self.fields.extend(keys.zip(self.values.drain(start..)));
+            // Keep the last spelling of a duplicate after validating every
+            // value. Piece indices increase in input order for siblings.
+            self.fields.sort_unstable_by(|(a, x), (b, y)| {
+                (a.len(), a)
+                    .cmp(&(b.len(), b))
+                    .then_with(|| y.first.cmp(&x.first))
+            });
+            self.fields.dedup_by(|a, b| a.0 == b.0);
+            self.bytes.push(OBJECT);
+            self.bytes.extend_from_slice(&size(self.fields.len())?);
+            for (key, value) in &self.fields {
+                offset += key.len();
+                self.bytes.extend_from_slice(&size(offset)?);
+                self.values.push(*value);
+            }
+        } else {
+            self.bytes.push(ARRAY);
+            self.bytes.extend_from_slice(&size(count)?);
+        }
+        for child in &self.values[start..] {
+            offset += child.len;
+            self.bytes.extend_from_slice(&size(offset)?);
+        }
+        for (key, _) in self.fields.drain(..) {
+            self.bytes.extend_from_slice(key.as_bytes());
+        }
+        let mut chain = self.piece();
+        for child in self.values.drain(start..) {
+            self.pieces[chain.last].next = child.first;
+            chain.last = child.last;
+            chain.len += child.len;
+        }
+        self.values.push(chain);
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, Error> {
+        let [root] = self.values.as_slice() else {
+            return Err(Error::Syntax);
+        };
+        let mut out = Vec::with_capacity(root.len + 1);
+        out.push(VERSION);
+        let mut index = root.first;
+        loop {
+            let start = if index == 0 {
+                0
+            } else {
+                self.pieces[index - 1].end
+            };
+            let piece = &self.pieces[index];
+            out.extend_from_slice(&self.bytes[start..piece.end]);
+            if index == root.last {
+                break;
+            }
+            index = piece.next;
+        }
+        Ok(out)
+    }
+}

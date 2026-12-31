@@ -219,25 +219,31 @@ pub(super) fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -
     }
 }
 
-fn check_json_stack(context: Option<&FunctionContext<'_>>, input: &str) -> Result<(), FunctionError> {
+fn json_input<T>(
+    context: Option<&FunctionContext<'_>>,
+    input: &str,
+    parse: impl FnOnce(&str, usize) -> Result<T, json::postgres::Error>,
+) -> Result<T, FunctionError> {
     let kb = context.map_or(2048, |ctx| ctx.services.max_stack_depth_kb());
-    if json::postgres::exceeds_stack_budget(input, kb.saturating_mul(1024)) {
+    parse(input, kb.saturating_mul(1024)).map_err(|err| {
+        if !matches!(err, json::postgres::Error::Depth) {
+            return json_error(input, err);
+        }
         let mut report = sql_error::Diagnostic::error(
             sql_error::SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded",
         );
         report.hint = Some(format!(
             r#"Increase the configuration parameter "max_stack_depth" (currently {kb}kB), after ensuring the platform's stack depth limit is adequate."#
         ));
-        return Err(FunctionError::Function(Box::new(report)));
-    }
-    Ok(())
+        FunctionError::Function(Box::new(report))
+    })
 }
 
 pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
     use json::postgres::{Error, EscapeError};
     use sql_error::{Diagnostic, SqlState};
     let (state, reason) = match error {
-        Error::Syntax | Error::Escape { kind: EscapeError::HexDigits | EscapeError::HighSurrogate | EscapeError::LowSurrogate, .. } =>
+        Error::Syntax | Error::Invalid { .. } | Error::Escape { kind: EscapeError::HexDigits | EscapeError::HighSurrogate | EscapeError::LowSurrogate, .. } =>
             (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type json"),
         Error::NullCharacter | Error::Escape { kind: EscapeError::Null, .. } =>
             (SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
@@ -252,6 +258,7 @@ pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionE
             EscapeError::LowSurrogate => "Unicode low surrogate must follow a high surrogate.",
             EscapeError::Null => r"\u0000 cannot be converted to text.",
         }.to_owned())),
+        Error::Invalid { end, detail } => Some((end, detail)),
         Error::Syntax => json::postgres::syntax_detail(input),
         _ => None,
     };
@@ -1023,8 +1030,7 @@ fn convert_representation(
         Oid::JSONB if source == Oid::JSONB => Ok(value),
         Oid::JSONB => {
             let raw = render(context, view, source)?;
-            check_json_stack(context, &raw)?;
-            let data = json::postgres::jsonb::encode(&raw).map_err(|err| json_error(&raw, err))?;
+            let data = json_input(context, &raw, json::postgres::jsonb::encode_with_budget)?;
             Ok(ScalarValue::from_json_storage(Oid::JSONB, data)?)
         }
         Oid::XML => {
@@ -1034,8 +1040,7 @@ fn convert_representation(
         }
         Oid::JSON => {
             let raw = render(context, view, source)?;
-            check_json_stack(context, &raw)?;
-            json::postgres::validate(&raw).map_err(|e| json_error(&raw, e))?;
+            json_input(context, &raw, json::postgres::validate_with_budget)?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))
         }

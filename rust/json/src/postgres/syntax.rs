@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Recover the PostgreSQL token and grammar expectation on a failed JSON
-//! input conversion. The normal input path remains in the JSON reader.
+//! One iterative grammar for PostgreSQL JSON validation and JSONB input.
+use super::{escape, Error};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 enum Expect {
@@ -83,38 +84,25 @@ fn number(bytes: &[u8], mut at: usize) -> (usize, bool) {
     (at, valid)
 }
 
-fn token(input: &str, start: usize) -> Result<usize, (usize, String)> {
+/// Containers arrive after their children. A consumer can finish the
+/// directory once the count is known without revisiting the input.
+pub(super) enum Event<'a> {
+    Key(Cow<'a, str>),
+    String(Cow<'a, str>),
+    Scalar(&'a str),
+    Container { object: bool, count: usize },
+}
+
+struct Frame {
+    object: bool,
+    count: usize,
+}
+
+fn token(input: &str, start: usize) -> Result<usize, Error> {
     let bytes = input.as_bytes();
     let mut end = start + 1;
     match bytes[start] {
         b'[' | b']' | b'{' | b'}' | b',' | b':' => return Ok(end),
-        b'"' => {
-            while let Some(&byte) = bytes.get(end) {
-                match byte {
-                    b'"' => return Ok(end + 1),
-                    0..=31 => {
-                        return Err((
-                            end,
-                            format!("Character with value 0x{byte:02x} must be escaped."),
-                        ))
-                    }
-                    b'\\' => {
-                        end += 1;
-                        let Some(escape) = input[end..].chars().next() else {
-                            break;
-                        };
-                        end += escape.len_utf8();
-                        if !matches!(escape, '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') {
-                            return Err((
-                                end,
-                                format!(r#"Escape sequence "\{escape}" is invalid."#),
-                            ));
-                        }
-                    }
-                    _ => end += 1,
-                }
-            }
-        }
         b'-' | b'0'..=b'9' => {
             let (next, valid) = number(bytes, start);
             if valid {
@@ -132,36 +120,43 @@ fn token(input: &str, start: usize) -> Result<usize, (usize, String)> {
         }
         _ => {}
     }
-    Err((
+    Err(Error::Invalid {
         end,
-        format!(r#"Token "{}" is invalid."#, &input[start..end]),
-    ))
+        detail: format!(r#"Token "{}" is invalid."#, &input[start..end]),
+    })
 }
 
-/// The byte after the offending token (before an unescaped control character)
-/// and the corresponding DETAIL. Use an explicit stack even on malformed input.
 pub fn syntax_detail(input: &str) -> Option<(usize, String)> {
-    walk(input, usize::MAX).ok().flatten()
-}
-
-/// Charge one borrowed opening token for each unfinished container. Avoid
-/// walking inputs too short to exhaust even a stack of only opening tokens.
-pub fn exceeds_stack_budget(input: &str, bytes: usize) -> bool {
-    let frames = bytes / size_of::<&str>();
-    input.len() > frames && walk(input, frames).is_err()
-}
-
-struct StackLimit;
-
-fn after(parents: &[&str]) -> Expect {
-    match parents.last() {
-        Some(&"[") => Expect::ArrayNext,
-        Some(_) => Expect::ObjectNext,
-        None => Expect::End,
+    match validate_with_budget(input, usize::MAX) {
+        Err(Error::Invalid { end, detail }) => Some((end, detail)),
+        _ => None,
     }
 }
 
-fn walk(input: &str, frames: usize) -> Result<Option<(usize, String)>, StackLimit> {
+pub fn validate_with_budget(input: &str, bytes: usize) -> Result<(), Error> {
+    parse(input, bytes, false, |_| Ok(()))
+}
+
+fn complete(parents: &mut [Frame]) -> Expect {
+    match parents.last_mut() {
+        None => Expect::End,
+        Some(parent) => {
+            parent.count += 1;
+            if parent.object {
+                Expect::ObjectNext
+            } else {
+                Expect::ArrayNext
+            }
+        }
+    }
+}
+
+pub(super) fn parse<'a>(
+    input: &'a str,
+    budget: usize,
+    decode: bool,
+    mut emit: impl FnMut(Event<'a>) -> Result<(), Error>,
+) -> Result<(), Error> {
     use Expect::*;
     let bytes = input.as_bytes();
     let mut at = 0;
@@ -172,42 +167,61 @@ fn walk(input: &str, frames: usize) -> Result<Option<(usize, String)>, StackLimi
             at += 1;
         }
         let Some(&byte) = bytes.get(at) else {
-            return Ok((!matches!(expected, End))
-                .then(|| (at, "The input string ended unexpectedly.".into())));
+            return if matches!(expected, End) {
+                Ok(())
+            } else {
+                Err(Error::Invalid {
+                    end: at,
+                    detail: "The input string ended unexpectedly.".into(),
+                })
+            };
         };
-        let end = match token(input, at) {
-            Ok(end) => end,
-            Err(error) => return Ok(Some(error)),
+        let (end, string) = if byte == b'"' {
+            escape::string(input, at, decode)?
+        } else {
+            (token(input, at)?, Cow::Borrowed(""))
         };
         expected = match (expected, byte) {
             (ArrayStart | ArrayNext, b']') | (ObjectStart | ObjectNext, b'}') => {
-                parents.pop();
-                after(&parents)
+                let Frame { object, count } = parents.pop().ok_or(Error::Syntax)?;
+                emit(Event::Container { object, count })?;
+                complete(&mut parents)
             }
             (ArrayNext, b',') | (Colon, b':') => Value,
             (ObjectNext, b',') => Key,
-            (ObjectStart | Key, b'"') => Colon,
+            (ObjectStart | Key, b'"') => {
+                emit(Event::Key(string))?;
+                Colon
+            }
             (Value | ArrayStart, b'[' | b'{') => {
-                if parents.len() == frames {
-                    return Err(StackLimit);
+                if parents.len() >= budget / size_of::<Frame>() {
+                    return Err(Error::Depth);
                 }
-                parents.push(&input[at..end]);
-                if byte == b'[' {
-                    ArrayStart
-                } else {
+                let object = byte == b'{';
+                parents.push(Frame { object, count: 0 });
+                if object {
                     ObjectStart
+                } else {
+                    ArrayStart
                 }
             }
-            (Value | ArrayStart, b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => after(&parents),
+            (Value | ArrayStart, b'"') => {
+                emit(Event::String(string))?;
+                complete(&mut parents)
+            }
+            (Value | ArrayStart, b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => {
+                emit(Event::Scalar(&input[at..end]))?;
+                complete(&mut parents)
+            }
             _ => {
-                return Ok(Some((
+                return Err(Error::Invalid {
                     end,
-                    format!(
+                    detail: format!(
                         r#"Expected {}, but found "{}"."#,
                         expected.label(),
                         &input[at..end]
                     ),
-                )))
+                })
             }
         };
         at = end;

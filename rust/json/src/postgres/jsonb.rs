@@ -15,10 +15,9 @@
 //! Versioned, self-contained JSONB. Container entries are little-endian end
 //! offsets relative to the payload. Objects store sorted keys before values.
 //! Scalars retain their exact JSON spelling so reading a decimal never rounds it.
-use super::{Error, ObjectFields, Subscript};
-use serde::Deserializer;
-use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+mod builder;
+use super::{Error, Subscript};
+pub use builder::{encode, encode_with_budget};
 
 const VERSION: u8 = 1;
 const NULL: u8 = 0;
@@ -43,106 +42,17 @@ fn size(n: usize) -> Result<[u8; 4], Error> {
         .to_le_bytes())
 }
 
-pub fn encode(input: &str) -> Result<Vec<u8>, Error> {
-    let mut out = vec![VERSION];
-    let result = serde_json::from_str::<&RawValue>(input)
-        .map_err(Error::from)
-        .and_then(|root| write(root, &mut out, 0));
-    if let Err(e) = result {
-        super::escape::check(input, true)?;
-        return Err(e);
-    }
-    Ok(out)
-}
-
-struct Directory {
-    slot: usize,
-    base: usize,
-}
-
-impl Directory {
-    fn start(out: &mut Vec<u8>, kind: u8, count: usize) -> Result<Self, Error> {
-        out.push(kind);
-        out.extend_from_slice(&size(count)?);
-        let slot = out.len();
-        let width = if kind == OBJECT { 8 } else { 4 };
-        let base = slot + width * count;
-        out.resize(base, 0);
-        Ok(Self { slot, base })
-    }
-
-    fn finish_child(&mut self, out: &mut [u8]) -> Result<(), Error> {
-        let end = size(out.len() - self.base)?;
-        out[self.slot..self.slot + 4].copy_from_slice(&end);
-        self.slot += 4;
-        Ok(())
-    }
-}
-
-fn write(value: &RawValue, out: &mut Vec<u8>, depth: u32) -> Result<(), Error> {
-    if depth > crate::DEFAULT_MAX_DEPTH {
-        return Err(Error::Depth);
-    }
-    let raw = value.get();
-    match raw.as_bytes()[0] {
-        b'{' => {
-            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
-            let mut sorted = BTreeMap::new();
-            for (key, child) in fields {
-                if key.contains('\0') {
-                    return Err(Error::NullCharacter);
-                }
-                if let Some(previous) = sorted.insert((key.len(), key), child) {
-                    // An invalid overwritten value must still reject the input.
-                    let mark = out.len();
-                    write(previous, out, depth + 1)?;
-                    out.truncate(mark);
-                }
-            }
-            let mut dir = Directory::start(out, OBJECT, sorted.len())?;
-            for (_, key) in sorted.keys() {
-                out.extend_from_slice(key.as_bytes());
-                dir.finish_child(out)?;
-            }
-            for child in sorted.into_values() {
-                write(child, out, depth + 1)?;
-                dir.finish_child(out)?;
-            }
-        }
-        b'[' => {
-            let items = serde_json::from_str::<Vec<&RawValue>>(raw)?;
-            let mut dir = Directory::start(out, ARRAY, items.len())?;
-            for child in items {
-                write(child, out, depth + 1)?;
-                dir.finish_child(out)?;
-            }
-        }
-        b'n' => out.push(NULL),
-        b'f' => out.push(FALSE),
-        b't' => out.push(TRUE),
-        b'"' => {
-            out.push(STRING);
-            let s: std::borrow::Cow<'_, str> = serde_json::from_str(raw)?;
-            if s.contains('\0') {
-                return Err(Error::NullCharacter);
-            }
-            serde_json::to_writer(out, &s)?;
-        }
-        _ => {
-            out.push(NUMBER);
-            let mut n = String::new();
-            super::write_number(raw, &mut n)?;
-            out.extend_from_slice(n.as_bytes());
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Node<'a> {
     tag: u8,
     data: &'a [u8],
     count: usize,
+}
+
+enum Visit<'a> {
+    Value(Node<'a>),
+    Child(Node<'a>, usize),
+    End(Node<'a>),
 }
 
 impl<'a> Node<'a> {
@@ -284,7 +194,7 @@ impl<'a> Node<'a> {
                 }
                 Ok(false)
             }
-            STRING => Ok(serde_json::from_slice::<String>(self.data)? == key),
+            STRING => Ok(self.string()? == key),
             _ => Ok(false),
         }
     }
@@ -292,7 +202,7 @@ impl<'a> Node<'a> {
     pub fn extract_text(self) -> Result<Option<String>, Error> {
         match self.tag {
             NULL => Ok(None),
-            STRING => Ok(Some(serde_json::from_slice(self.data)?)),
+            STRING => Ok(Some(self.string()?.into_owned())),
             _ => self.text().map(Some),
         }
     }
@@ -324,27 +234,34 @@ impl<'a> Node<'a> {
         }
     }
 
-    pub fn pg_end(self, offset: usize) -> Result<usize, Error> {
-        self.pg_end_at(offset, 0)
+    pub fn pg_end(self, mut offset: usize) -> Result<usize, Error> {
+        self.walk(|event| {
+            if let Visit::Value(node) = event {
+                offset = match node.tag {
+                    OBJECT | ARRAY => node.pg_values_start(offset)?,
+                    NUMBER => {
+                        offset.next_multiple_of(4)
+                            + super::numeric_size(node.scalar()?.ok_or(Error::Syntax)?)
+                    }
+                    STRING => offset + node.string()?.len(),
+                    _ => offset,
+                };
+            }
+            Ok(())
+        })?;
+        Ok(offset)
     }
 
-    fn pg_end_at(self, offset: usize, depth: u32) -> Result<usize, Error> {
-        if depth > crate::DEFAULT_MAX_DEPTH {
-            return Err(Error::Depth);
+    fn string(self) -> Result<std::borrow::Cow<'a, str>, Error> {
+        let raw = self.scalar()?.ok_or(Error::Syntax)?;
+        if !raw.starts_with('"') {
+            return Err(Error::Syntax);
         }
-        match self.tag {
-            OBJECT | ARRAY => {
-                let mut end = self.pg_values_start(offset)?;
-                for i in 0..self.count {
-                    end = self.child(i)?.pg_end_at(end, depth + 1)?;
-                }
-                Ok(end)
-            }
-            NUMBER => Ok(offset.next_multiple_of(4)
-                + super::numeric_size(self.scalar()?.ok_or(Error::Syntax)?)),
-            STRING => Ok(offset + serde_json::from_slice::<String>(self.data)?.len()),
-            _ => Ok(offset),
+        let (end, s) = super::escape::string(raw, 0, true)?;
+        if end != raw.len() {
+            return Err(Error::Syntax);
         }
+        Ok(s)
     }
 
     pub fn to_bytes(self) -> Vec<u8> {
@@ -355,33 +272,54 @@ impl<'a> Node<'a> {
     }
 
     pub fn text(self) -> Result<String, Error> {
-        let mut out = String::new();
-        self.render(&mut out, 0)?;
+        let mut out = String::with_capacity(self.data.len());
+        self.walk(|event| {
+            match event {
+                Visit::Value(n) => match n.scalar()? {
+                    Some(s) => out.push_str(s),
+                    None => out.push(if n.tag == OBJECT { '{' } else { '[' }),
+                },
+                Visit::Child(n, i) => {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    if n.tag == OBJECT {
+                        super::quoted(n.key(i)?, &mut out)?;
+                        out.push_str(": ");
+                    }
+                }
+                Visit::End(n) => out.push(if n.tag == OBJECT { '}' } else { ']' }),
+            }
+            Ok(())
+        })?;
         Ok(out)
     }
 
-    fn render(self, out: &mut String, depth: u32) -> Result<(), Error> {
-        if depth > crate::DEFAULT_MAX_DEPTH {
-            return Err(Error::Depth);
-        }
-        if let Some(s) = self.scalar()? {
-            out.push_str(s);
-            return Ok(());
-        }
-        let object = self.tag == OBJECT;
-        out.push(if object { '{' } else { '[' });
-        for i in 0..self.count {
-            if i > 0 {
-                out.push_str(", ");
+    // Output and PostgreSQL offset calculation must be able to walk any
+    // accepted image, including one deeper than the native call stack.
+    fn walk(self, mut emit: impl FnMut(Visit<'a>) -> Result<(), Error>) -> Result<(), Error> {
+        let mut parents = Vec::new();
+        let mut node = self;
+        loop {
+            emit(Visit::Value(node))?;
+            if matches!(node.tag, OBJECT | ARRAY) {
+                parents.push((node, 0));
             }
-            if object {
-                super::quoted(self.key(i)?, out)?;
-                out.push_str(": ");
+            loop {
+                let Some((parent, next)) = parents.last_mut() else {
+                    return Ok(());
+                };
+                if *next == parent.count {
+                    emit(Visit::End(*parent))?;
+                    parents.pop();
+                } else {
+                    emit(Visit::Child(*parent, *next))?;
+                    node = parent.child(*next)?;
+                    *next += 1;
+                    break;
+                }
             }
-            self.child(i)?.render(out, depth + 1)?;
         }
-        out.push(if object { '}' } else { ']' });
-        Ok(())
     }
 }
 

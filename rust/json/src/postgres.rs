@@ -22,7 +22,7 @@ mod containment;
 pub mod jsonpath;
 mod escape;
 mod syntax;
-pub use syntax::{exceeds_stack_budget, syntax_detail};
+pub use syntax::{syntax_detail, validate_with_budget};
 pub use escape::EscapeError;
 mod ordering;
 pub use ordering::compare;
@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 #[derive(Debug)]
 pub enum Error {
     Syntax,
+    Invalid { end: usize, detail: String },
     Escape { kind: EscapeError, end: usize },
     NullCharacter,
     NumberRange,
@@ -207,11 +208,7 @@ pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
 /// A PostgreSQL json datum is validated text. In particular, an exponent
 /// outside the machine floating-point range is still syntactically valid.
 pub fn validate(input: &str) -> Result<(), Error> {
-    if serde_json::from_str::<&RawValue>(input).is_err() {
-        escape::check(input, false)?;
-        return Err(Error::Syntax);
-    }
-    Ok(())
+    validate_with_budget(input, usize::MAX)
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {
