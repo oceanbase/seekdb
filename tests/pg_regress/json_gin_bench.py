@@ -15,18 +15,24 @@
 
 """Check and time JSONB GIN on an isolated database using psql.
 
-Run load, scan, build, read and write in order. Use a fresh database
-or drop the benchmark index before building the other operator class.
+Run load, scan, build, read, concurrent, write and maintain in order.
+Use a dedicated empty database for each operator class.
 The write trial always rolls back. Load and build persist their objects.
+The maintain phase commits three changes on a dedicated fixture.
+The concurrent phase checks indexed lookups across persistent sessions.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 import re
 import statistics
 import subprocess
 import tempfile
+import threading
+import time
 
 PREDICATES = {
     "ids": """doc @@ '$.id == 8 || $.id == 17'""",
@@ -101,12 +107,19 @@ def load(args):
 
 
 def build(args):
-    lines = execute(args, f"""\\timing on
+    lines = execute(args, f"""SELECT pg_current_wal_lsn();
+\\timing on
 CREATE INDEX ix ON gin_docs USING gin(doc {args.opclass});
 \\timing off
+SELECT pg_current_wal_lsn();
 SELECT pg_relation_size('ix');
 """)
-    return finish(lines, {"class": args.opclass, "build_ms": timing(lines),
+    before = lsn(lines)
+    elapsed = timing(lines)
+    written = lsn(lines) - before
+    if written <= 0:
+        raise ValueError("Expected WAL progress after build")
+    return finish(lines, {"class": args.opclass, "build_ms": elapsed, "wal_bytes": written,
                           "reported_bytes": int(next(lines))})
 
 
@@ -178,16 +191,125 @@ def write(args):
     return finish(lines, result)
 
 
+def lsn(lines):
+    hi, lo = next(lines).split("/")
+    return (int(hi, 16) << 32) + int(lo, 16)
+
+
+def maintain(args):
+    # Each statement commits. Never touch the original fixture rows.
+    first, last = args.rows + 1, args.rows + 1000
+    changes = [
+        ("insert", f"""INSERT INTO gin_docs SELECT i, jsonb_build_object('batch',1,'id',i)
+            FROM generate_series({first},{last}) s(i)""", 1000, 0),
+        ("update", f"""UPDATE gin_docs SET doc=jsonb_set(doc,'{{batch}}','2')
+            WHERE id BETWEEN {first} AND {last}""", 0, 1000),
+        ("delete", f"DELETE FROM gin_docs WHERE id BETWEEN {first} AND {last}", 0, 0),
+    ]
+    result = {}
+    for name, sql, old, new in changes:
+        lines = execute(args, f"""SET enable_seqscan=off;
+SELECT pg_current_wal_lsn();
+\\timing on
+{sql};
+\\timing off
+SELECT pg_current_wal_lsn();
+""")
+        before = lsn(lines)
+        elapsed = timing(lines)
+        written = lsn(lines) - before
+        if written <= 0:
+            raise ValueError(f"Expected WAL progress after {name}")
+        result[name] = finish(lines, {"ms": elapsed, "wal_bytes": written})
+        # Read committed changes through the index from a new session.
+        for batch, count in [(1, old), (2, new)]:
+            query = f"""SELECT id FROM gin_docs WHERE doc @> '{{"batch":{batch}}}';"""
+            rows = execute(args, f"""SET enable_seqscan=off;
+EXPLAIN (COSTS OFF) {query}
+\\echo rows
+{query}
+""")
+            plan = []
+            for line in rows:
+                if line == "rows":
+                    break
+                plan.append(line)
+            if not any("Bitmap Index Scan on ix" in line for line in plan):
+                raise ValueError(f"Expected GIN lookup after {name}, got {plan}")
+            if sorted(map(int, rows)) != list(range(first, first + count)):
+                raise ValueError(f"Wrong batch {batch} after {name}")
+    return result
+
+
+def concurrent(args):
+    # Each psql session issues one lookup at a time. Start the clock after
+    # planning and warming up, and check every result before the next query.
+    ready = threading.Barrier(args.clients, timeout=60)
+    command = [args.psql, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", args.database, "-f", "-"]
+
+    def worker(client):
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ, LC_ALL="C")) as session:
+            def send(sql):
+                session.stdin.write(sql + "\n\\echo done\n")
+                session.stdin.flush()
+                rows = []
+                for line in session.stdout:
+                    if line.rstrip() == "done":
+                        return rows
+                    rows.append(line.rstrip())
+                raise ValueError("psql stopped before completing a lookup")
+
+            def query(i):
+                return f"SELECT id FROM gin_docs WHERE doc @@ '$.id == {i}';"
+
+            try:
+                plan = send(SETUP + "SET enable_seqscan=off; EXPLAIN (COSTS OFF) " + query(1))
+                if not any("Bitmap Index Scan on ix" in line for line in plan):
+                    raise ValueError(f"Expected GIN lookup, got {plan}")
+                if send(query(1)) != ["1"]:
+                    raise ValueError("Incorrect warmup result")
+                ready.wait()
+                start = time.perf_counter()
+                durations = []
+                for i in range(args.requests):
+                    key = 1 + ((i * args.clients + client) * 7919) % args.rows
+                    t = time.perf_counter()
+                    rows = send(query(key))
+                    durations.append((time.perf_counter() - t) * 1000)
+                    if rows != [str(key)]:
+                        raise ValueError(f"Incorrect concurrent lookup of {key}: {rows}")
+                return start, time.perf_counter(), durations
+            except BaseException:
+                ready.abort()
+                raise
+
+    with ThreadPoolExecutor(max_workers=args.clients) as pool:
+        runs = list(pool.map(worker, range(args.clients)))
+    wall = max(run[1] for run in runs) - min(run[0] for run in runs)
+    times = sorted(elapsed for _, _, durations in runs for elapsed in durations)
+    return {"clients": args.clients, "queries": len(times), "seconds": wall,
+            "queries_per_second": len(times) / wall,
+            "median_ms": statistics.median(times),
+            "p95_ms": times[math.ceil(.95 * len(times)) - 1],
+            "p99_ms": times[math.ceil(.99 * len(times)) - 1]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    phases = {"load": load, "scan": read, "build": build, "read": read, "write": write}
+    phases = {"load": load, "scan": read, "build": build, "read": read, "write": write,
+              "maintain": maintain, "concurrent": concurrent}
     parser.add_argument("phase", choices=phases)
     parser.add_argument("--database", required=True)
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--rows", type=int, default=1_000_000)
+    parser.add_argument("--clients", type=int, default=4)
+    parser.add_argument("--requests", type=int, default=250)
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--opclass", choices=("jsonb_ops", "jsonb_path_ops"))
     args = parser.parse_args()
+    if args.clients < 1 or args.requests < 1:
+        parser.error("clients and requests must be positive")
     if args.rows < 17 or args.samples < 1:
         parser.error("expected at least 17 rows and one measured sample")
     if (args.phase == "build") != bool(args.opclass):
