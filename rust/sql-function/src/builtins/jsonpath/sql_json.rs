@@ -466,6 +466,7 @@ pub fn json_response(
 
 mod scan;
 
+#[inline]
 pub(super) fn document_root(
     image: &[u8],
     position: Option<pg::jsonb::Position>,
@@ -485,6 +486,7 @@ pub struct JsonTableItem {
 }
 
 impl JsonTableItem {
+    #[inline]
     fn borrowed(doc: &ScalarValue, node: Document<'_>) -> Option<Self> {
         let data = doc.packed_json(Oid::JSONB)?;
         Some(Self {
@@ -591,6 +593,7 @@ impl JsonTablePath {
         })
     }
 
+    #[inline]
     fn project<'a>(&self, item: &'a JsonTableItem) -> Option<Document<'a>> {
         let node = document_root(item.doc.packed_json(Oid::JSONB)?, item.position).ok()?;
         match &self.field {
@@ -599,6 +602,7 @@ impl JsonTablePath {
         }
     }
 
+    #[inline]
     pub fn integer(&self, item: &JsonTableItem, budget: usize) -> Option<ScalarValue> {
         let node = self.project(item)?;
         if node.kind() != "number" {
@@ -616,6 +620,7 @@ impl JsonTablePath {
         }
     }
 
+    #[inline]
     pub fn elements(&self, item: &JsonTableItem, budget: usize) -> Option<JsonDocuments> {
         if self.code_len > budget {
             return None;
@@ -667,6 +672,7 @@ impl JsonDocuments {
         Ok(Self(Source::Matches(rows.into_iter())))
     }
 
+    #[inline]
     pub fn next_document(
         &mut self,
         vars: &JsonVariables,
@@ -685,9 +691,15 @@ impl JsonDocuments {
                 let child = document_root(bytes, parent.position)?
                     .child(i)
                     .map_err(invalid)?;
-                JsonTableItem::borrowed(&parent.doc, child)
-                    .ok_or(Error::InvalidProgram)
-                    .map(Some)
+                let position = Some(child.position(bytes).map_err(invalid)?);
+                // Hand the owner to the final child. No later pull will
+                // need this parent, even for a single-element array.
+                let doc = if indices.start == indices.end {
+                    std::mem::replace(&mut parent.doc, ScalarValue::NULL)
+                } else {
+                    parent.doc.clone()
+                };
+                Ok(Some(JsonTableItem { doc, position }))
             }
             Source::Scan(scan) => scan
                 .next(vars, ctx)?

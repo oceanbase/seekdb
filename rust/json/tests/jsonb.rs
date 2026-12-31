@@ -88,3 +88,28 @@ fn reject_truncated_wide_arrays_and_impossible_text_sizes() {
         assert!(jsonb::Node::root(&image).is_err());
     }
 }
+
+#[test]
+fn member_search_uses_utf8_byte_length_then_bytes() {
+    let keys = ["", "z", "aa", "é", "aaa", "雪", "雪a", "雪b", "🚀"];
+    let fields = keys
+        .iter()
+        .rev()
+        .map(|key| format!("{}:{}", quote(key), quote(key)))
+        .collect::<Vec<_>>();
+    let data = jsonb::encode(&format!("{{{}}}", fields.join(","))).unwrap();
+    let doc = jsonb::Node::root(&data).unwrap();
+    for (index, key) in keys.into_iter().enumerate() {
+        assert_eq!(doc.key(index).unwrap(), key);
+        assert_eq!(
+            doc.at(key)
+                .unwrap()
+                .unwrap()
+                .extract_text()
+                .unwrap()
+                .as_deref(),
+            Some(key)
+        );
+    }
+    assert!(doc.at("雪c").unwrap().is_none());
+}

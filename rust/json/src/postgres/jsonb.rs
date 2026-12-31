@@ -195,10 +195,13 @@ impl<'a> Node<'a> {
     pub fn get(self, selector: Subscript<'_>) -> Result<Option<Self>, Error> {
         match selector {
             Subscript::Field(key) if self.tag == OBJECT => {
+                // The directory uses byte length and byte order. An exact
+                // match is already valid UTF-8 because the selector is str.
+                let key = key.as_bytes();
                 let (mut lo, mut hi) = (0, self.count);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    let s = self.key(mid)?;
+                    let s = self.entry(mid)?;
                     match (s.len(), s).cmp(&(key.len(), key)) {
                         std::cmp::Ordering::Equal => return self.child(mid).map(Some),
                         std::cmp::Ordering::Less => lo = mid + 1,
