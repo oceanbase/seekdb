@@ -13,3 +13,8 @@ n
 s	a	v
 x	1	-1
 none	0	0
+a	b	c
+1	NULL	f
+2	2	t
+s	n
+ok	1

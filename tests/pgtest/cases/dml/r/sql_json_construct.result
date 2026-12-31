@@ -8,3 +8,7 @@ arr	obj
 [3, 2, 1]	{"1": 1, "2": 2, "3": 3}
 arr	obj
 [1, null]	{"a": 1}
+arr	empty_arr
+[4, 2, 1]	[]
+json_arrayagg	json_objectagg
+[]	{  }

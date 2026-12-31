@@ -31,3 +31,10 @@ EXECUTE price('{"items":[1,2]}',2);
 EXECUTE price('{"items":[]}',3);
 DEALLOCATE price;
 DROP TABLE orders;
+SELECT JSON_VALUE('true','$') AS bool_text, JSON_VALUE('"hello"','$' RETURNING jsonb) AS as_json,
+ JSON_QUERY('1','$' WITH CONDITIONAL WRAPPER) AS singleton,
+ JSON_QUERY('null','$' WITH CONDITIONAL WRAPPER) AS jnull;
+--error 42601
+SELECT JSON_EXISTS('1','$' NULL ON ERROR);
+--error 42601
+SELECT JSON_VALUE('1','$' TRUE ON ERROR);

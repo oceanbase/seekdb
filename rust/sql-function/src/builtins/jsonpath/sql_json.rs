@@ -77,7 +77,7 @@ fn boolean(value: bool, ty: &SqlType, ctx: FunctionContext<'_>) -> Result<Scalar
     if ty.oid() == Oid::BOOL {
         return Ok(ScalarValue::boolean(value));
     }
-    let raw = if matches!(ty.base_type().oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
+    let raw = if ty.base_type().oid() == Oid::INT4 {
         u8::from(value).to_string()
     } else {
         value.to_string()
@@ -163,14 +163,22 @@ fn sequence(
             return null(ty, ctx).map(Some);
         }
     } else if opt.wrapper == Wrapper::Unconditional
-        || opt.wrapper == Wrapper::Conditional && (count > 1 || scalar)
+        || opt.wrapper == Wrapper::Conditional && count > 1
     {
         raw.insert(0, '[');
         raw.push(']');
     } else if count != 1 {
         return Err(fail(SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,"JSON path expression in JSON_QUERY must return single item when no wrapper is requested"));
     }
-    if (opt.op == Operation::Value || opt.omit_quotes) && raw.starts_with('"') {
+    let target = ty.base_type().oid();
+    if opt.op == Operation::Value && !matches!(target, Oid::JSON | Oid::JSONB) {
+        match raw.as_str() {
+            "true" => raw = "t".into(),
+            "false" => raw = "f".into(),
+            _ if raw.starts_with('"') => raw = decode(&raw)?,
+            _ => {}
+        }
+    } else if opt.omit_quotes && raw.starts_with('"') {
         raw = decode(&raw)?;
     }
     typed(raw, ty, ctx).map(Some)

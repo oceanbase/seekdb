@@ -802,8 +802,7 @@ peg::parser! {
         rule json_arg(level: usize) -> Node
             = start:position!() value:expr(level) fmt:(json_format() { true })? stop:position!() {?
                 if fmt.is_none() { return Ok(value); }
-                let target=Node::new(Kind::CastType,vec![]).text("json".into()).at(start,stop);
-                cast_expression(value,target,start..start,start..stop)
+                Node::json_expression(Options::new(Operation::Parse),None,vec![value]).expression(start,stop)
             }
         rule json_pair(level: usize) -> [Node;2]
             = key:expr(level) (":" _ / kw("value")) value:json_arg(level) { [key,value] }
@@ -837,6 +836,14 @@ peg::parser! {
               ")" close:position!() _
               filter:(kw("filter") "(" _ kw("where") value:expr(level) ")" _ { value })?
               window:(kw("over") value:window(level) { value })? end:position!() {?
+                if !object && unique {return Err("UNIQUE is only valid for object aggregates");}
+                let mut args=args;
+                for value in &mut args {
+                    if matches!(value.kind,Kind::Null|Kind::String) {
+                        let target=Node::new(Kind::CastType,vec![]).text("text".into()).at(start,close);
+                        *value=cast_expression(std::mem::replace(value,Node::missing()),target,start..start,start..close)?;
+                    }
+                }
                 let binary = ty.0.as_ref().is_some_and(|n|n.text.as_str()=="jsonb");
                 let mut name=if binary {"jsonb"} else {"json"}.to_owned();
                 if object {name.push_str("_object");}
@@ -846,11 +853,12 @@ peg::parser! {
                 let part=Name{text:name,start,end:start+if object {14}else{13},quoted:false};
                 let agg=Node::named_function(vec![part],None,args,window,start,end)?
                     .with_aggregate_clauses(order,None,None,filter)?;
-                match ty.0 {
+                let result=match ty.0 {
                     Some(target) if !matches!(target.text.as_str(),"json"|"jsonb")=>
-                        Node::json_expression(Options::new(Operation::Serialize),Some(target),vec![agg]).expression(start,close),
-                    _=>Ok(agg),
-                }
+                        Node::json_expression(Options::new(Operation::Serialize),Some(target),vec![agg]).expression(start,close)?,
+                    _=>agg,
+                };
+                Ok(result.text(if object {"json_objectagg"}else{"json_arrayagg"}.into()))
             }
         rule json_behavior(level: usize) -> (bool, Behavior, Option<Node>)
             = pair:(kw("default") v:expr(level+1) { (Behavior::Default,Some(v)) }

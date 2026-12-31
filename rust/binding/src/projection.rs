@@ -85,7 +85,16 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
-    if let Some((opt, ..)) = input.sql_json() { return opt.name().as_bytes(); }
+    if matches!(input.kind(), NodeKind::Function | NodeKind::WindowFunction | NodeKind::SqlJson)
+        && matches!(input.as_text(), b"json_objectagg" | b"json_arrayagg") {
+        return input.as_text();
+    }
+    if let Some((opt, ..)) = input.sql_json() {
+        return match opt.op {
+            sql_types::postgres::sql_json::Operation::IsJson => b"?column?",
+            _ => opt.name().as_bytes(),
+        };
+    }
     if input.json_array().is_some() { return b"json_array"; }
     if input.array_constructor_elements().is_some() || input.array_literal_elements().is_some() {
         return b"array";

@@ -10,3 +10,13 @@ SELECT count(*) AS n FROM JSON_TABLE(NULL::jsonb, '$' COLUMNS (v text)) t;
 SELECT * FROM JSON_TABLE('[{"key":"x","a":false},{}]', '$[*]' COLUMNS (
  s text PATH '$.key' DEFAULT 'none' ON EMPTY, a int EXISTS PATH '$.a',
  v int PATH '$.key' DEFAULT 0 ON EMPTY DEFAULT -1 ON ERROR)) t;
+SELECT * FROM JSON_TABLE('[1,2,3]','$[*] ? (@ < $x)' PASSING (SELECT 3) AS x, 1+(SELECT 1) AS y
+ COLUMNS (a int PATH '$', b text FORMAT JSON PATH '$ ? (@ == $y)', c bool EXISTS PATH '$ ? (@ >= $y)')) jt;
+SELECT * FROM JSON_TABLE('{"x":[1,2],"s":"ok"}','$' COLUMNS (
+ NESTED '$.x[*]' COLUMNS (n int PATH '$'), s text)) AS t LIMIT 1;
+--error 22P02
+SELECT * FROM JSON_TABLE('[1,"invalid"]', '$[*]' COLUMNS (n int PATH '$' ERROR ON ERROR)) AS t LIMIT 1;
+--error 42712
+SELECT * FROM JSON_TABLE('[1]','$[*]' AS p COLUMNS (i int, NESTED '$' AS p COLUMNS (v int))) t;
+--error 42601
+SELECT * FROM JSON_TABLE('[1]','$[*]' COLUMNS (i FOR ORDINALITY, j FOR ORDINALITY)) t;
