@@ -50,9 +50,12 @@ pub(crate) struct Checkpoint {
 }
 
 impl Builder {
+    const HEADER_LEN: usize = 2 + size_of::<u32>();
+
     pub fn new(len: usize) -> Self {
         let mut bytes = Vec::with_capacity(len.saturating_mul(2).clamp(32, 4096));
         bytes.extend([VERSION, 0]);
+        bytes.resize(Self::HEADER_LEN, 0);
         Self(bytes)
     }
 
@@ -62,6 +65,8 @@ impl Builder {
         if self.0.len() > u32::MAX as usize {
             return Err(ParseError::Depth);
         }
+        let len = (self.0.len() - Self::HEADER_LEN) as u32;
+        self.0[2..Self::HEADER_LEN].copy_from_slice(&len.to_le_bytes());
         if lax {
             self.0[1] |= LAX;
         }

@@ -141,8 +141,10 @@ the containing record. Values can move between rows without pointer fixups.
   by their values in the same order. Ordering by UTF-8 byte length and then
   bytes permits binary search. String values keep JSON quoting. Decimal
   values retain their normalized spelling and scale.
-- JSONPath storage version 2 has a version byte and flags for lax mode,
-  object IDs and regular expressions. The [PEG grammar](../../../rust/json/src/postgres/jsonpath/parser.rs)
+- JSONPath storage version 3 has a version byte, flags for lax mode,
+  object IDs and regular expressions, and a little-endian 32-bit root block
+  length. The reader rejects truncated or extended programs in constant
+  time before interpreting the root opcode. The [PEG grammar](../../../rust/json/src/postgres/jsonpath/parser.rs)
   appends operands before their operators using a per-parse
   [builder](../../../rust/json/src/postgres/jsonpath/program/builder.rs).
   Each reduction returns a byte position and a semantic category. A failed

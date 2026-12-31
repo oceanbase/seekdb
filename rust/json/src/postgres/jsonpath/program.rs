@@ -18,7 +18,7 @@
 use crate::postgres::Error;
 
 type Result<T> = std::result::Result<T, Error>;
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const LAX: u8 = 1;
 const IDS: u8 = 2;
 const REGEX: u8 = 4;
@@ -177,17 +177,21 @@ impl<'a> Reader<'a> {
 
 impl<'a> Program<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self> {
-        let [VERSION, flags, _, ..] = bytes else {
+        let [VERSION, flags, rest @ ..] = bytes else {
             return Err(Error::Syntax);
         };
-        if flags & !(LAX | IDS | REGEX) != 0 {
+        // A prefix of a postorder program can itself be a legal program.
+        // Check the root block before exposing any executable expression.
+        let mut reader = Reader(rest);
+        let expr = reader.block()?;
+        if expr.is_empty() || !reader.0.is_empty() || flags & !(LAX | IDS | REGEX) != 0 {
             return Err(Error::Syntax);
         }
         Ok(Self {
             lax: flags & LAX != 0,
             needs_ids: flags & IDS != 0,
             has_regex: flags & REGEX != 0,
-            expr: Node(&bytes[2..]),
+            expr: Node(expr),
         })
     }
 }
