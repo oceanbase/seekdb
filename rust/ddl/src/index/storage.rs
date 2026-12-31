@@ -100,7 +100,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                if edit.is_clustered_primary(id) {
+                    self.check_relation_use(edit.table().oid, name.table, "REINDEX")?;
+                    self.rewrite_table_storage(&catalog, edit)?;
+                } else {
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                }
             }
             Ok(())
         })

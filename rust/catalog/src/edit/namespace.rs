@@ -182,10 +182,12 @@ impl CatalogEdit<'_> {
             Ok(())
         }
 
-        let (_, index) = self.index_target(name)?;
-        require_secondary(&index)?;
+        let (target, index) = self.index_target(name)?;
         let read = self.writer().read;
         let owner = read.require::<Class>(index.indrelid)?;
+        if owner.relkind != "r" || owner.relispartition == 0 || !index.is_clustered_key(&target) {
+            require_secondary(&index)?;
+        }
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             TableName { schema: name.schema, table: &owner.relname },
@@ -194,6 +196,19 @@ impl CatalogEdit<'_> {
             Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
             other => other,
         })?;
+        if root.oid != index.indrelid {
+            return Err(Error::IndexNotFound);
+        }
+        if index.indisprimary != 0 {
+            if root.relkind != "r" || root.relispartition == 0 {
+                return Err(Error::ReindexPrimary);
+            }
+            let edit = self.open_locked(root, name.schema)?;
+            if !edit.is_clustered_primary(index.indexrelid) {
+                return Err(Error::IndexNotFound);
+            }
+            return Ok(vec![(edit, index.indexrelid)]);
+        }
         if root.relkind != "p" {
             return Ok(vec![(self.open_locked(root, name.schema)?, index.indexrelid)]);
         }

@@ -29,14 +29,47 @@ DROP TABLE order_heap;
 DROP ROLE heap_reader;
 CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
-INSERT INTO re_parent VALUES (4),(5);
+CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
+INSERT INTO re_parent VALUES (4),(5),(11);
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 --error 0A000
 REINDEX TABLE re_parent;
 --error 0A000
 REINDEX INDEX re_parent_pkey;
 --error 0A000
+REINDEX INDEX CONCURRENTLY re_child_pkey;
+--let $old_child = `SELECT pg_relation_filenode('re_child'::regclass)`
+--let $old_sibling = `SELECT pg_relation_filenode('re_sibling'::regclass)`
+BEGIN;
 REINDEX INDEX re_child_pkey;
+if ($old_child == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die leaf storage was not rebuilt
+}
+--error 23505
+INSERT INTO re_parent VALUES (4);
+ROLLBACK;
+if ($old_child != `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die rollback did not restore the original leaf
+}
+REINDEX INDEX re_child_pkey;
+if ($old_child == `SELECT pg_relation_filenode('re_child'::regclass)`) {
+  --die no replacement storage after commit
+}
+if ($old_sibling != `SELECT pg_relation_filenode('re_sibling'::regclass)`) {
+  --die sibling was rewritten
+}
+SELECT i FROM re_child ORDER BY i;
+SELECT i FROM re_parent ORDER BY i;
+--error 23505
+INSERT INTO re_child VALUES (5);
+INSERT INTO re_parent VALUES (6);
+--kill
+--start
+SELECT i FROM re_child ORDER BY i;
+SELECT i FROM re_sibling ORDER BY i;
+--error 23505
+INSERT INTO re_parent VALUES (6);
+INSERT INTO re_child VALUES (7);
 --error 0A000
 REINDEX INDEX CONCURRENTLY re_ix;
 --let $leaf = `SELECT indexrelid FROM pg_index WHERE indrelid='re_child'::regclass AND NOT indisprimary`
