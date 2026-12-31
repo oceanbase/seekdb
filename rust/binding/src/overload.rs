@@ -462,6 +462,7 @@ pub(super) fn sql_call(
     let body = match &def.body {
         query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
+        query::FunctionBody::NativeScalar(_) => None,
         query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. } => None,
     };
     for expr in defaults.iter().chain(body) {

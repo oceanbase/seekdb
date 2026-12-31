@@ -295,6 +295,15 @@ impl Resolver<'_, '_> {
             _ => Error::InvalidCatalog,
         })?;
         match &body {
+            query::FunctionBody::NativeScalar(oid) => {
+                let kernel = sql_types::postgres::routines::routine(*oid).ok_or(Error::InvalidCatalog)?;
+                if !sql_types::postgres::builtins::procedure::extension_only(*oid)
+                    || p.prolang != Oid(12) || p.prokind != kernel.kind || p.proretset != 0
+                    || p.proargtypes != argument_vector(kernel.args)
+                {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
             query::FunctionBody::Window {implementation,names} => {
                 let routine = sql_types::postgres::routines::routine(*implementation).ok_or(Error::InvalidCatalog)?;
                 if p.prokind!=ProcedureKind::Window || routine.kind!=ProcedureKind::Window ||

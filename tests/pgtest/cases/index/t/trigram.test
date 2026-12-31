@@ -1,14 +1,42 @@
 --disable_query_log
+--error 42883
+SELECT similarity('ocean', 'ocean');
 CREATE SCHEMA trig;
 BEGIN;
 CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+SELECT trig.similarity('ocean', 'oceans') AS installed_score;
 ROLLBACK;
+--error 42883
+SELECT trig.similarity('ocean', 'ocean');
 SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
 CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
 INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
 --error 42704
 CREATE INDEX bad ON text_items USING gin (title gin_trgm_ops);
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA trig;
+--error 42883
+SELECT similarity('ocean', 'ocean');
+--error 2BP01
+DROP FUNCTION trig.similarity(text, text);
+SET search_path TO trig, public;
+SELECT similarity('ocean', 'ocean');
+SELECT similarity('Ocean Base', 'ocean-base');
+SELECT similarity('café', 'caffè');
+SELECT similarity('', ''), similarity(NULL::text, 'ocean');
+SELECT pg_typeof(similarity('a', 'b')) AS result_type, similarity('ocean', NULL::text) AS null_right;
+-- The final pair shares one compact multibyte trigram (0xb3c054) in PostgreSQL.
+SELECT lhs, rhs, similarity(lhs, rhs) AS score,
+       similarity(lhs, rhs) = similarity(rhs, lhs) AS symmetric,
+       similarity(lhs, rhs) BETWEEN 0 AND 1 AS in_range
+FROM (VALUES (1, 'ocean', 'ocen'), (2, 'ocean', 'xyz'), (3, 'OCEAN', 'ocean'),
+             (4, 'a', 'a'), (5, 'a', 'ab'), (6, 'ab', 'ac'), (7, 'a b', 'ab'),
+             (8, 'ab_cd', 'ab cd'), (9, 'aaaa', 'aaa'), (10, 'foo foo bar', 'foo'),
+             (11, '---', '####---'), (12, '', 'ocean'), (13, 'CAFÉ', 'café'),
+             (14, '海洋', '海洋店'), (15, '测试搜索', '测试'), (16, 'a😀b', 'a b'),
+             (17, 'a1', 'a 1'), (18, 'İ', 'i'), (19, 'ΟΣ', 'ος'),
+             (20, '年测试', '搜知库')) AS pairs(n, lhs, rhs)
+ORDER BY n;
+RESET search_path;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
@@ -41,12 +69,15 @@ DELETE FROM text_items WHERE id=6;
 REINDEX INDEX test_gin;
 --kill
 --start
+SELECT trig.similarity(title, 'abc') AS recovered_score FROM text_items WHERE id = 3;
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
 --error 2BP01
 DROP EXTENSION pg_trgm;
 DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
+--error 42883
+SELECT trig.similarity('ocean', 'ocean');
 SELECT count(*) AS remaining FROM pg_class WHERE relname LIKE 'test_gin%';
 INSERT INTO text_items VALUES (9,'abc',NULL);
 SELECT id FROM text_items WHERE title ILIKE '%abc%' ORDER BY id;

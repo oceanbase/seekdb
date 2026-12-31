@@ -16,6 +16,7 @@
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::{ObjectLockKind, ObjectLockMode};
+use sql_types::postgres::builtins::procedure;
 use std::collections::BTreeSet;
 
 pub struct NativeExtension {
@@ -35,28 +36,34 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
         name: "pgcrypto",
         version: "native-uuid-1",
         description: "Native cryptographic UUID generation (gen_random_uuid)",
-        members: Members::Functions(&[Oid(3432)]), // gen_random_uuid()
+        members: Members::Functions(&[procedure::GEN_RANDOM_UUID]),
     },
     NativeExtension {
         name: "pg_trgm",
         version: "native-gin-1",
-        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
+        description: "Trigram similarity and GIN indexing for LIKE and ILIKE (gin_trgm_ops)",
         members: Members::Trigram,
     },
 ];
 
 fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Error> {
     let proc = sql_types::postgres::routines::routine(oid).ok_or(Error::InvalidCatalog)?;
-    if !proc.args.is_empty() || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
+    let internal = procedure::extension_only(oid);
+    if (!internal && !proc.args.is_empty()) || proc.kind != sql_types::postgres::routines::ProcedureKind::Function {
         return Err(Error::InvalidCatalog);
     }
     let result = proc.result.sql_type();
-    let body = query::Expr::Call {
-        sql: None,
-        function: proc.into(),
-        operands: Box::default(),
-        nullable: false,
-        return_type: result.clone(),
+    let (source, body, cost, parallel) = if internal {
+        (proc.name.into(), query::FunctionBody::NativeScalar(oid), 1.0, "s")
+    } else {
+        let call = query::Expr::Call {
+            sql: None,
+            function: proc.into(),
+            operands: Box::default(),
+            nullable: false,
+            return_type: result.clone(),
+        };
+        (format!("SELECT pg_catalog.{}()", proc.name), query::FunctionBody::Expression(Box::new(call)), 100.0, "u")
     };
     Ok((
         proc.name,
@@ -65,24 +72,24 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             config: Vec::new(),
             assertions: Vec::new(),
             variadic: Oid::INVALID,
-            leakproof: false, cost: 100.0, parallel: "u",
+            leakproof: false, cost, parallel,
             kind: sql_types::postgres::routines::ProcedureKind::Function,
             defaults: vec![],
             replace: false,
             standard: false,
             atomic: false,
-            args: vec![],
-            names: vec![],
+            args: proc.args.iter().map(|oid| oid.sql_type()).collect(),
+            names: vec![String::new(); proc.args.len()],
             outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
-            internal: false,
-            strict: false,
+            internal,
+            strict: internal && proc.null_behavior.is_strict(),
             notices: vec![],
             returns_set: false,
             volatility: proc.volatility,
-            source: format!("SELECT pg_catalog.{}()", proc.name),
-            body: query::FunctionBody::Expression(Box::new(body)),
+            source,
+            body,
         },
     ))
 }
@@ -126,23 +133,17 @@ impl CatalogEdit<'_> {
         let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
             return Ok(false);
         };
-        let w = self.writer();
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
-        let functions = match module.members {
+        let functions: &[Oid] = match module.members {
             Members::Trigram => {
                 self.install_trigram(namespace, owner)?;
-                return Ok(true);
+                &[procedure::TRGM_SIMILARITY]
             }
             Members::Functions(functions) => functions,
         };
         for &function in functions {
             let (table, def) = exported_function(function)?;
-            let (member, _) = self.insert_function(TableName { schema, table }, def)?;
-            w.record_dependency(
-                ObjectAddress::procedure(member),
-                owner,
-                DependencyKind::Extension,
-            )?;
+            self.stage_function(TableName { schema, table }, def, Some(oid))?;
         }
         Ok(true)
     }
@@ -206,7 +207,7 @@ impl Reader<'_> {
                 }
                 let id = edge.dependent.object_id;
                 match (members, edge.dependent.class_id) {
-                    (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
+                    (_, ty) if ty == Proc::DEF.oid => {
                         if !self.require::<Proc>(id)?.user_defined() {
                             return Err(Error::InvalidCatalog);
                         }
@@ -224,7 +225,7 @@ impl Reader<'_> {
             match members {
                 None => {}
                 Some(Members::Functions(declared)) if functions == declared.len() => {}
-                Some(Members::Trigram) => {
+                Some(Members::Trigram) if functions == 1 => {
                     let class = class.ok_or(Error::InvalidCatalog)?;
                     let family = family.ok_or(Error::InvalidCatalog)?;
                     if !class.is_trigram()

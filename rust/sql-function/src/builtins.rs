@@ -64,6 +64,8 @@ mod random;
 pub(crate) use random::{random, random_normal, setseed};
 pub(crate) mod like;
 pub(crate) use like::{like_escape, text_like};
+mod trigram;
+pub(crate) use trigram::similarity;
 pub(crate) mod regexp;
 pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, split_array, similar_substring, similar_to_escape};
 mod statistics;
