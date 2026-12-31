@@ -16,7 +16,9 @@
 //! the child count and sorted key order become known. Link the new directory
 //! ahead of its already encoded children, then copy each live piece just once.
 //! No subtree has to be moved for each of its ancestors.
-use super::{size, Error, ARRAY, FALSE, NULL, NUMBER, OBJECT, STRING, TRUE, VERSION};
+use super::{
+    size, Error, ARRAY, FALSE, NULL, NUMBER, OBJECT, SIZED_CONTAINER, STRING, TRUE, VERSION,
+};
 use crate::postgres::{
     quoted,
     syntax::{self, Event},
@@ -46,6 +48,7 @@ struct Chain {
     first: usize,
     last: usize,
     len: usize,
+    text_len: usize,
 }
 
 #[derive(Default)]
@@ -107,17 +110,24 @@ impl<'a> Builder<'a> {
             first,
             last: first,
             len,
+            text_len: 0,
         }
     }
 
     fn seal(&mut self) {
-        let chain = self.piece();
+        let mut chain = self.piece();
+        chain.text_len = match self.bytes[self.bytes.len() - chain.len] {
+            NULL | TRUE => 4,
+            FALSE => 5,
+            _ => chain.len - 1,
+        };
         self.values.push(chain);
     }
 
     fn close(&mut self, object: bool, count: usize) -> Result<(), Error> {
         let start = self.values.len() - count;
         let mut offset = 0;
+        let mut text_len = 2;
         if object {
             let keys = self.keys.drain(self.keys.len() - count..);
             self.fields.extend(keys.zip(self.values.drain(start..)));
@@ -133,6 +143,7 @@ impl<'a> Builder<'a> {
             self.bytes.extend_from_slice(&size(self.fields.len())?);
             for (key, value) in &self.fields {
                 offset += key.len();
+                text_len += crate::postgres::escape::quoted_len(key) + 2;
                 self.bytes.extend_from_slice(&size(offset)?);
                 self.values.push(*value);
             }
@@ -142,12 +153,19 @@ impl<'a> Builder<'a> {
         }
         for child in &self.values[start..] {
             offset += child.len;
+            text_len += child.text_len;
             self.bytes.extend_from_slice(&size(offset)?);
+        }
+        let children = self.values.len() - start;
+        text_len += children.saturating_sub(1) * 2;
+        if children >= SIZED_CONTAINER {
+            self.bytes.extend_from_slice(&size(text_len)?);
         }
         for (key, _) in self.fields.drain(..) {
             self.bytes.extend_from_slice(key.as_bytes());
         }
         let mut chain = self.piece();
+        chain.text_len = text_len;
         for child in self.values.drain(start..) {
             self.pieces[chain.last].next = child.first;
             chain.last = child.last;

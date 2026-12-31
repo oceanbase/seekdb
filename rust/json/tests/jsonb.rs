@@ -34,3 +34,57 @@ fn text_reservation_matches_canonical_jsonb_output() {
         assert_eq!(node.text_len().unwrap(), node.text().unwrap().len());
     }
 }
+
+#[test]
+fn wide_container_reservations_include_escaped_keys_and_only_live_values() {
+    for count in [31, 32, 33, 1024] {
+        let children = (0..count)
+            .map(|i| format!(r#"{{"i":{i},"v":[1.2300,false,true,null]}}"#))
+            .collect::<Vec<_>>();
+        let fields = children
+            .iter()
+            .enumerate()
+            .map(|(i, child)| format!("{}:{child}", quote(&format!("key\n{i}\\雪"))))
+            .collect::<Vec<_>>();
+        let input = format!(
+            r#"[{} ,{{"key\n0\\雪":0,{}}}]"#,
+            children.join(","),
+            fields.join(",")
+        );
+        let data = jsonb::encode(&input).unwrap();
+        let root = jsonb::Node::root(&data).unwrap();
+        let array = jsonb::encode(&format!("[{}]", children.join(","))).unwrap();
+        for doc in [
+            jsonb::Node::root(&array).unwrap(),
+            root.child(count).unwrap(),
+        ] {
+            assert_eq!(doc.count(), count);
+            let text = doc.text().unwrap();
+            assert_eq!(doc.text_len().unwrap(), text.len());
+            assert_eq!(doc.to_bytes(), jsonb::encode(&text).unwrap());
+            let child = doc.child(count - 1).unwrap();
+            assert_eq!(
+                child.text().unwrap(),
+                format!(
+                    r#"{{"i": {}, "v": [1.2300, false, true, null]}}"#,
+                    count - 1
+                )
+            );
+        }
+        assert_eq!(root.text_len().unwrap(), root.text().unwrap().len());
+    }
+}
+
+#[test]
+fn reject_truncated_wide_arrays_and_impossible_text_sizes() {
+    let mut image = jsonb::encode(&format!("[{}]", ["null"; 32].join(","))).unwrap();
+    for end in 0..image.len() {
+        assert!(jsonb::Node::root(&image[..end]).is_err());
+    }
+    // The last 32 bytes are the null tags, preceded by the length word.
+    let offset = image.len() - 32 - 4;
+    for len in [0, u32::MAX] {
+        image[offset..offset + 4].copy_from_slice(&len.to_le_bytes());
+        assert!(jsonb::Node::root(&image).is_err());
+    }
+}

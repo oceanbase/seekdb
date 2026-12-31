@@ -19,7 +19,17 @@ mod builder;
 use super::{Error, Subscript};
 pub use builder::{encode, encode_with_budget};
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+
+// A wide container stores the canonical text length after its last end
+// offset. Limit the extra space to one word per 32 or more children.
+// Small objects stay compact even inside a large array of records.
+const SIZED_CONTAINER: usize = 32;
+
+fn payload_start(count: usize, slots: usize) -> usize {
+    (1 + slots + usize::from(count >= SIZED_CONTAINER)) * 4
+}
+
 const NULL: u8 = 0;
 const FALSE: u8 = 1;
 const TRUE: u8 = 2;
@@ -95,6 +105,19 @@ impl<'a> Node<'a> {
                 if n > (data.len() - 4) / width {
                     return Err(Error::Syntax);
                 }
+                if n >= SIZED_CONTAINER {
+                    let end = word(data, n * width)?;
+                    let start = payload_start(n, n * (width / 4));
+                    let len = word(data, start - 4)?;
+                    // Each child needs at least one byte, plus delimiters
+                    // and separators. An escaped key expands at most 6x.
+                    if data.len().checked_sub(start) != Some(end)
+                        || len < n * 3
+                        || len > data.len().saturating_mul(6)
+                    {
+                        return Err(Error::Syntax);
+                    }
+                }
                 n
             }
             NULL | FALSE | TRUE if data.is_empty() => 0,
@@ -144,7 +167,7 @@ impl<'a> Node<'a> {
         }
         let start = if i == 0 { 0 } else { word(self.data, i * 4)? };
         let end = word(self.data, (i + 1) * 4)?;
-        self.data[4 + slots * 4..]
+        self.data[payload_start(self.count, slots)..]
             .get(start..end)
             .ok_or(Error::Syntax)
     }
@@ -267,20 +290,23 @@ impl<'a> Node<'a> {
     }
 
     pub fn pg_end(self, mut offset: usize) -> Result<usize, Error> {
-        self.walk(|event| {
-            if let Visit::Value(node) = event {
-                offset = match node.tag {
-                    OBJECT | ARRAY => node.pg_values_start(offset)?,
-                    NUMBER => {
-                        offset.next_multiple_of(4)
-                            + super::numeric_size(node.scalar()?.ok_or(Error::Syntax)?)
-                    }
-                    STRING => offset + node.string()?.len(),
-                    _ => offset,
-                };
-            }
-            Ok(())
-        })?;
+        self.walk(
+            |_| true,
+            |event| {
+                if let Visit::Value(node) = event {
+                    offset = match node.tag {
+                        OBJECT | ARRAY => node.pg_values_start(offset)?,
+                        NUMBER => {
+                            offset.next_multiple_of(4)
+                                + super::numeric_size(node.scalar()?.ok_or(Error::Syntax)?)
+                        }
+                        STRING => offset + node.string()?.len(),
+                        _ => offset,
+                    };
+                }
+                Ok(())
+            },
+        )?;
         Ok(offset)
     }
 
@@ -304,61 +330,75 @@ impl<'a> Node<'a> {
     /// that projection. Strings and numbers are already encoded as JSON.
     pub fn text_len(self) -> Result<usize, Error> {
         let mut len = 0usize;
-        self.walk(|event| {
-            let bytes = match event {
-                Visit::Value(n) => match n.tag {
-                    OBJECT | ARRAY => 2,
-                    STRING | NUMBER => n.data.len(),
-                    _ => n.scalar()?.ok_or(Error::Syntax)?.len(),
-                },
-                Visit::Child(n, i) => {
-                    let separator = if i == 0 { 0 } else { 2 };
-                    if n.tag == OBJECT {
-                        separator + super::escape::quoted_len(n.key(i)?) + 2
-                    } else {
-                        separator
+        self.walk(
+            |n| n.count < SIZED_CONTAINER,
+            |event| {
+                let bytes = match event {
+                    Visit::Value(n) if n.count >= SIZED_CONTAINER => {
+                        let width = if n.tag == OBJECT { 8 } else { 4 };
+                        word(n.data, 4 + n.count * width)?
                     }
-                }
-                Visit::End(_) => 0,
-            };
-            len = len.checked_add(bytes).ok_or(Error::NumberRange)?;
-            Ok(())
-        })?;
+                    Visit::Value(n) => match n.tag {
+                        OBJECT | ARRAY => 2,
+                        STRING | NUMBER => n.data.len(),
+                        _ => n.scalar()?.ok_or(Error::Syntax)?.len(),
+                    },
+                    Visit::Child(n, i) => {
+                        let separator = if i == 0 { 0 } else { 2 };
+                        if n.tag == OBJECT {
+                            separator + super::escape::quoted_len(n.key(i)?) + 2
+                        } else {
+                            separator
+                        }
+                    }
+                    Visit::End(_) => 0,
+                };
+                len = len.checked_add(bytes).ok_or(Error::NumberRange)?;
+                Ok(())
+            },
+        )?;
         Ok(len)
     }
 
     pub fn text(self) -> Result<String, Error> {
         let mut out = String::with_capacity(self.data.len());
-        self.walk(|event| {
-            match event {
-                Visit::Value(n) => match n.scalar()? {
-                    Some(s) => out.push_str(s),
-                    None => out.push(if n.tag == OBJECT { '{' } else { '[' }),
-                },
-                Visit::Child(n, i) => {
-                    if i > 0 {
-                        out.push_str(", ");
+        self.walk(
+            |_| true,
+            |event| {
+                match event {
+                    Visit::Value(n) => match n.scalar()? {
+                        Some(s) => out.push_str(s),
+                        None => out.push(if n.tag == OBJECT { '{' } else { '[' }),
+                    },
+                    Visit::Child(n, i) => {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if n.tag == OBJECT {
+                            super::quoted(n.key(i)?, &mut out)?;
+                            out.push_str(": ");
+                        }
                     }
-                    if n.tag == OBJECT {
-                        super::quoted(n.key(i)?, &mut out)?;
-                        out.push_str(": ");
-                    }
+                    Visit::End(n) => out.push(if n.tag == OBJECT { '}' } else { ']' }),
                 }
-                Visit::End(n) => out.push(if n.tag == OBJECT { '}' } else { ']' }),
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         Ok(out)
     }
 
     // Output and PostgreSQL offset calculation must be able to walk any
     // accepted image, including one deeper than the native call stack.
-    fn walk(self, mut emit: impl FnMut(Visit<'a>) -> Result<(), Error>) -> Result<(), Error> {
+    fn walk(
+        self,
+        descend: impl Fn(Self) -> bool,
+        mut emit: impl FnMut(Visit<'a>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut parents = Vec::new();
         let mut node = self;
         loop {
             emit(Visit::Value(node))?;
-            if matches!(node.tag, OBJECT | ARRAY) {
+            if matches!(node.tag, OBJECT | ARRAY) && descend(node) {
                 parents.push((node, 0));
             }
             loop {

@@ -4,12 +4,14 @@ INSERT INTO recovered_docs VALUES (1,jsonb_build_object('a',1.20,'pad',repeat('z
 ALTER TABLE recovered_docs ADD COLUMN p jsonpath DEFAULT '$.a';
 ALTER TABLE recovered_docs ALTER COLUMN p SET DEFAULT '$.b';
 INSERT INTO recovered_docs VALUES (2, '{"b":2}');
+INSERT INTO recovered_docs SELECT 3, jsonb_agg(i ORDER BY i), '$[31]'::jsonpath FROM generate_series(1,33) s(i);
 BEGIN;
 UPDATE recovered_docs SET d='{}', p='$.x' WHERE id=1;
 --kill
 --start
 SELECT id,p,jsonb_path_query_first(d,p) AS n,length(d->>'pad') AS len FROM recovered_docs ORDER BY id;
 UPDATE recovered_docs SET d=jsonb_set(d,'{a}','3.40') WHERE id=1;
+UPDATE recovered_docs SET d=jsonb_set(d,'{31}','4.50') WHERE id=3;
 --shutdown
 --start
 SELECT id,p,jsonb_path_query_first(d,p) AS n,length(d->>'pad') AS len FROM recovered_docs ORDER BY id;
