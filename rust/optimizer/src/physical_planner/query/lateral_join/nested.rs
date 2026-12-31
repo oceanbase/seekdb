@@ -258,7 +258,7 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
             && c.parent_width == 0
             && c.left_nulls.is_none()
             && matches!(c.predicates.as_slice(), [test]
-                if physical_plan::integer_slot_comparison(test).is_some()) =>
+                if test.integer_slot_comparison().is_some()) =>
         {
             true
         }

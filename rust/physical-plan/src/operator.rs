@@ -1350,29 +1350,6 @@ fn selected_slots<T, I>(mut node: &crate::Operator<T, I>, source: SlotSource) ->
     }
 }
 
-/// A strict built-in comparison of two signed integer slots can be
-/// evaluated before constructing a joined tuple. Keep casts, user
-/// operators and null-safe equality on the expression evaluator.
-pub fn integer_slot_comparison(
-    expr: &PhysicalExpr,
-) -> Option<(sql_types::postgres::Comparison, InputSlot, InputSlot)> {
-    use sql_types::{postgres::{Comparison, routines::Volatility}, Oid};
-    let (comparison, left, right) = match expr.kind() {
-        PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
-        PhysicalExprKind::Call { function, arguments, volatility: Volatility::Immutable, .. }
-            if function.is_strict() => {
-                let [left, right] = arguments.as_ref() else { return None };
-                (function.comparison()?, left, right)
-            }
-        _ => return None,
-    };
-    let integer = |e: &PhysicalExpr| matches!(e.result_type().builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
-    if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
-        return None;
-    }
-    Some((comparison, left.input_slot()?, right.input_slot()?))
-}
-
 pub fn simple_predicate(expr: &PhysicalExpr) -> bool {
     use PhysicalExprKind::*;
     let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));

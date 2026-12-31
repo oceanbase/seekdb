@@ -177,7 +177,7 @@ pub(in super::super) fn apply<T, I>(
         }
         _ => return None,
     };
-    let (op, a, b) = physical_plan::integer_slot_comparison(&test)?;
+    let (op, a, b) = test.integer_slot_comparison()?;
     if op == Comparison::Eq || (a.0 < width) == (b.0 < width) {
         return None;
     }

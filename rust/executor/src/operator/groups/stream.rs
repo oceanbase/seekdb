@@ -176,13 +176,13 @@ impl GroupStream {
                 expressions,
                 ..
             } => {
-                // A global aggregate consumes the entire input even for FETCH 1.
+                // A global or blocking aggregate consumes its entire input
+                // even for FETCH 1. Sorted groups can instead stop at a boundary.
                 // A transition may read session state or fail before the next
                 // input row runs, even when the child alone can batch its rows.
                 const INPUT_BATCH: NonZeroUsize = NonZeroUsize::new(64).unwrap();
                 let consume_all = max < INPUT_BATCH
-                    && keys.is_empty()
-                    && sets.is_empty()
+                    && (keys.is_empty() || !matches!(self.phase, Phase::Sorted(_)))
                     && !crate::operator::order::needs_row_order(input)
                     && !crate::operator::order::ordered_transition(input, expressions);
                 let source = Input {
@@ -392,6 +392,30 @@ impl Ordered {
         check: &dyn Fn() -> Result<(), E>,
         columns: &mut Columns<'_>,
     ) -> Result<(), E> {
+        // A global COUNT(*) needs only the cardinality after all filters.
+        // Drain the normal child so effects, cancellation and selections
+        // follow exactly the same path as other aggregates.
+        let count_rows = match exprs {
+            [AggregateExpr::CountAll] => true,
+            [AggregateExpr::Call(call)] => call.is_row_count() && !call.is_partial(),
+            _ => false,
+        };
+        if !self.end && keys.is_empty() && count_rows {
+            let mut total = 0i64;
+            let mut batch = DataChunk::default();
+            loop {
+                check()?;
+                if (input.child)(input.demand, &mut batch)? == PullResult::End {
+                    break;
+                }
+                total = total.checked_add(batch.logical_len() as i64)
+                    .ok_or(Error::IntegerDomainOutOfRange)?;
+                batch.clear();
+            }
+            self.end = true;
+            columns.append_group(&[ScalarValue::bigint(total)], 1)?;
+            return Ok(());
+        }
         let bound_keys = SortKey::bind_all(keys, layout)?;
         while !self.end {
             if pending.remaining() == 0 {

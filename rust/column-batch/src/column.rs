@@ -23,6 +23,52 @@ use sql_types::{Oid, SqlType};
 use std::sync::{Arc, LazyLock};
 use values::{Error, ScalarValue};
 
+impl Vector {
+    /// Bind the two physical columns once per batch. The caller has
+    /// established a strict SQL comparison on signed integer slots.
+    pub fn filter_integers(
+        &self,
+        right: &Self,
+        rows: &RowSet,
+        length: usize,
+        cache: &VectorCache,
+        keep: impl Fn(i64, i64) -> bool,
+    ) -> Result<RowSet, BatchError> {
+        enum Integers<'a> {
+            Constant(Option<i64>),
+            Small(&'a Int16Array),
+            Integer(&'a Int32Array),
+            Big(&'a Int64Array),
+        }
+        impl Integers<'_> {
+            fn get(&self, position: usize) -> Option<i64> {
+                match self {
+                    Self::Constant(value) => *value,
+                    Self::Small(a) => a.is_valid(position).then(|| i64::from(a.value(position))),
+                    Self::Integer(a) => a.is_valid(position).then(|| i64::from(a.value(position))),
+                    Self::Big(a) => a.is_valid(position).then(|| a.value(position)),
+                }
+            }
+        }
+        fn bind(column: &Vector, length: usize) -> Result<Integers<'_>, Error> {
+            Ok(match column {
+                Vector::Array(array) if array.len() != length => return Err(Error::InvalidRow),
+                Vector::Constant(value) => Integers::Constant(value.as_i64()?),
+                Vector::Array(array) => match array.data_type() {
+                    DataType::Int16 => Integers::Small(downcast(array)?),
+                    DataType::Int32 => Integers::Integer(downcast(array)?),
+                    DataType::Int64 => Integers::Big(downcast(array)?),
+                    _ => return Err(Error::InvalidRow),
+                },
+            })
+        }
+        let (left, right) = (bind(self, length)?, bind(right, length)?);
+        rows.filter(length, cache, |position| {
+            Ok(left.get(position).zip(right.get(position)).is_some_and(|(a, b)| keep(a, b)))
+        })
+    }
+}
+
 /// All physical types are fixed by the SQL declaration, including the
 /// offset width of an empty or all-NULL column.
 pub fn arrow_data_type(declaration: &SqlType) -> &'static DataType {
@@ -629,6 +675,20 @@ impl<'a> ColumnWriter<'a> {
 }
 
 impl DataChunk {
+    /// A small selection can otherwise pin every input buffer until the
+    /// last scroll or inner-table probe. Contiguous Arrow slices also pin it.
+    pub fn sparse_for_retention(&self) -> bool {
+        if self.logical_len() == self.physical_len() {
+            return false;
+        }
+        let (selected, total) = self.variable_bytes();
+        if total == 0 {
+            self.logical_len() * 4 < self.physical_len()
+        } else {
+            selected.saturating_mul(4) < total
+        }
+    }
+
     /// Selected and physical variable-width bytes, without decoding any values.
     /// Constant vectors stay shared and cannot benefit from compaction.
     pub fn variable_bytes(&self) -> (usize, usize) {

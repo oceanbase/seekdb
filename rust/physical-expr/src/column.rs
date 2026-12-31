@@ -392,12 +392,18 @@ impl<'a> ColumnEvaluation<'a> {
             if before == 0 {
                 break;
             }
-            let vector = self.evaluate_on(predicate, &rows)?;
-            rows = rows.filter(length, &self.cache, |position| {
-                Ok::<_, Error>(
-                    vector.read(predicate.result_type(), position)?.truth()? == Truth::True,
-                )
-            })?;
+            rows = if let Some((op, left, right)) = predicate.integer_operands() {
+                let left = self.operand(left, &rows)?;
+                let right = self.operand(right, &rows)?;
+                left.filter_integers(&right, &rows, length, &self.cache, |a, b| op.test(a.cmp(&b)))?
+            } else {
+                let vector = self.evaluate_on(predicate, &rows)?;
+                rows.filter(length, &self.cache, |position| {
+                    Ok::<_, Error>(
+                        vector.read(predicate.result_type(), position)?.truth()? == Truth::True,
+                    )
+                })?
+            };
             rejected(index, before - rows.len(length));
         }
         Ok(rows)

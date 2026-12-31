@@ -60,4 +60,13 @@ MOVE ALL FROM wide_cur;
 FETCH FIRST FROM wide_cur;
 FETCH ABSOLUTE 7 FROM wide_cur;
 CLOSE wide_cur;
+
+-- The first predicate selects a sparse set. A second comparison must
+-- preserve its positions, skip NULLs and compare signed widths exactly.
+CREATE TEMP TABLE signed_pairs (id int, a smallint, b bigint, c int);
+INSERT INTO signed_pairs VALUES
+  (1,-1,0,0),(2,NULL,0,1),(3,-32768,-1,1),(4,1,NULL,1),(5,32767,9223372036854775807,1);
+SELECT id FROM signed_pairs WHERE c=1 AND a<b ORDER BY id;
+SELECT count(*) FROM signed_pairs WHERE c=1 AND a<b AND a>c;
+SELECT count(*) FROM signed_pairs WHERE c=0 AND a>b;
 ROLLBACK;

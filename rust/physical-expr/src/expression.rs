@@ -706,6 +706,36 @@ impl PhysicalExpr {
         self.target
     }
 
+    /// A strict built-in comparison of two signed integer slots can be
+    /// evaluated before constructing a joined tuple. Keep casts, user
+    /// operators and null-safe equality on the expression evaluator.
+    pub fn integer_slot_comparison(
+        &self,
+    ) -> Option<(Comparison, InputSlot, InputSlot)> {
+        let (comparison, left, right) = self.integer_operands()?;
+        Some((comparison, left.input_slot()?, right.input_slot()?))
+    }
+
+    pub(crate) fn integer_operands(&self) -> Option<(Comparison, &Self, &Self)> {
+        use sql_types::postgres::routines::Volatility;
+        let (comparison, left, right) = match self.kind() {
+            PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
+            PhysicalExprKind::Call { function, arguments, volatility: Volatility::Immutable, .. }
+                if function.is_strict() => {
+                    let [left, right] = arguments.as_ref() else { return None };
+                    (function.comparison()?, left, right)
+                }
+            _ => return None,
+        };
+        let integer = |e: &PhysicalExpr| matches!(e.result_type().builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
+        if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
+            return None;
+        }
+        left.input_slot()?;
+        right.input_slot()?;
+        Some((comparison, left, right))
+    }
+
     pub fn input_slot(&self) -> Option<InputSlot> {
         match self.kind {
             PhysicalExprKind::Input(slot) => Some(slot),
