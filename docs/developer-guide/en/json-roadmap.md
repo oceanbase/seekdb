@@ -58,11 +58,21 @@ the containing record. Values can move between rows without pointer fixups.
   by their values in the same order. Ordering by UTF-8 byte length and then
   bytes permits binary search. String values keep JSON quoting. Decimal
   values retain their normalized spelling and scale.
-- A JSONPath value starts with a version and flags for lax mode and object
-  IDs. The PEG parser constructs a temporary expression tree at input.
-  Validation precedes encoding. Length-delimited operands let execution
-  skip a branch, walk a chain or revisit a predicate without rebuilding
-  the tree. Method arguments and literals borrow the original bytes.
+- JSONPath storage version 2 has a version byte and flags for lax mode,
+  object IDs and regular expressions. The [PEG grammar](../../../rust/json/src/postgres/jsonpath/parser.rs)
+  appends operands before their operators using a per-parse
+  [builder](../../../rust/json/src/postgres/jsonpath/program/builder.rs).
+  Each reduction returns a byte position and a semantic category. A failed
+  optional step restores both the output length and flags. Only a complete
+  parse can publish the buffer.
+- The final byte identifies the root operation. A binary expression records
+  the left operand's length after the two operands, followed by the operator
+  number and tag. A chain records the base length after the steps. Step and
+  subscript lengths allow forward iteration. The [reader](../../../rust/json/src/postgres/jsonpath/program.rs)
+  borrows slices of this image for execution, GIN condition extraction,
+  regex validation and text output. None of these needs an owned expression
+  tree. SQL input validates regular expressions after successful parsing
+  to preserve error precedence.
 - A successful literal cast can be folded into a shared plan constant.
   Stored paths and documents feed the evaluator directly. A computed value
   supplied as text still needs encoding. The evaluator derives PostgreSQL
@@ -72,7 +82,8 @@ the containing record. Values can move between rows without pointer fixups.
   must not change the number of bytes released by a sort or aggregate.
   The PostgreSQL binary protocol for these two types keeps its version byte
   and text payload. The private row layout does not cross that boundary.
-  An existing cluster containing text in those columns needs a reload.
+  Reload existing data from text before using this layout on a fresh
+  cluster. The reader rejects version 1 JSONPath images.
 
 To check reuse, count calls to path parsing, document encoding and text
 rendering while doubling the row count for the same filter. Check a literal,
