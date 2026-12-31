@@ -64,6 +64,16 @@ EXECUTE unfiltered;
 UPDATE span_keys SET v=21;
 EXECUTE unfiltered;
 SELECT generic_plans,custom_plans FROM pg_prepared_statements WHERE name='unfiltered';
+-- Mode changes do not make a parameterless query custom. DISCARD drops
+-- both cached reads but keeps the statement history used by auto.
+SET plan_cache_mode = force_custom_plan;
+EXECUTE unfiltered;
+EXECUTE span(2,3);
+DISCARD PLANS;
+RESET plan_cache_mode;
+EXECUTE span(2,3);
+SELECT name,generic_plans,custom_plans FROM pg_prepared_statements
+  WHERE name IN ('span','unfiltered') ORDER BY name;
 DEALLOCATE span;
 DEALLOCATE unfiltered;
 DROP TABLE span_keys;

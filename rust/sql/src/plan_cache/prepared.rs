@@ -31,10 +31,28 @@ pub(crate) enum Source<'a> {
     Known { sql: &'a [u8], settings: CompileSettings },
 }
 
+impl<'a> Source<'a> {
+    // An invalidated text hit needs the original SQL again. Keep the parser
+    // owner in the caller until planning has consumed all borrowed nodes.
+    fn query<'q>(self, parsed: &'q mut Option<crate::ParsedStatement<'a>>) -> error::Result<QuerySource<'q>>
+    where 'a: 'q {
+        match self {
+            Self::Parsed(query) => Ok(query),
+            Self::Known { sql, settings } => {
+                let statement = parsed.insert(crate::statement::parse(sql, settings)?);
+                match statement.classify()? {
+                    crate::Statement::Select { query, explain: None } => Ok(query),
+                    _ => Err(sql_error::invalid_row()),
+                }
+            }
+        }
+    }
+}
+
 enum Hit<'a, 'db> {
     Generic(Arc<ReadPlan>, PlanDecision),
     Query {
-        analyzed: AnalyzedSelect<'static, &'a Access<'db>>,
+        analyzed: Box<AnalyzedSelect<'static, &'a Access<'db>>>,
         saved: Arc<CachedRead>,
         qualified: bool,
     },
@@ -46,17 +64,20 @@ fn lookup<'a, 'db>(
 ) -> error::Result<Option<Hit<'a, 'db>>> {
     plans.lookup(|key| key.matches(&metadata.usage, sql), |dependency, prepared| {
         metadata.validate_records(access.resolver()?)?;
-        let mut decision = planner::decision(access, metadata)?;
-        if let Some(plan) = prepared.template().filter(|plan| decision.consider(plan.cost)) {
-            if !metadata.parameters.iter().enumerate().all(|(i, ty)| plan.executable.parameter_type(i) == ty.as_ref()) {
-                return Ok(None);
+        if let Some(template) = prepared.template() {
+            let mut decision = planner::decision(access, metadata)?;
+            if decision.consider(template.cost) {
+                let plan = &template.executable;
+                let compatible = metadata.parameters.iter().enumerate()
+                    .all(|(i, ty)| plan.parameter_type(i) == ty.as_ref());
+                if !compatible || !dependency.rebind(access)? { return Ok(None); }
+                return Ok(Some(Hit::Generic(plan.clone(), decision)));
             }
-            return Ok(dependency.rebind(access)?.then(|| Hit::Generic(plan.executable.clone(), decision)));
         }
         let Some(query) = prepared.analyzed() else { return Ok(None) };
         let analyzed = query.revalidate(access, dependency, settings, metadata)?;
         Ok(analyzed.map(|analyzed| Hit::Query {
-            analyzed, saved: query.clone(), qualified: dependency.qualified(),
+            analyzed: Box::new(analyzed), saved: query.clone(), qualified: dependency.qualified(),
         }))
     })
 }
@@ -83,25 +104,16 @@ impl PlanCache {
             Some(store) => lookup(store, access, sql, settings, metadata)?,
             None => None,
         };
-        let parsed;
+        let mut parsed = None;
         let fresh = hit.is_none();
         let (analyzed, saved, qualified) = match hit {
             Some(Hit::Generic(plan, decision)) => {
                 metadata.validate_result(plan.columns())?;
                 return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
             }
-            Some(Hit::Query { analyzed, saved, qualified }) => (analyzed, Some(saved), qualified),
+            Some(Hit::Query { analyzed, saved, qualified }) => (*analyzed, Some(saved), qualified),
             None => {
-                let source = match request {
-                    Source::Parsed(query) => query,
-                    Source::Known { .. } => {
-                        parsed = crate::statement::parse(sql, settings)?;
-                        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
-                            return Err(sql_error::invalid_row());
-                        };
-                        query
-                    }
-                };
+                let source = request.query(&mut parsed)?;
                 let analyzed = planner::analyze(access, source, metadata)?;
                 let saved = plans.as_ref().and_then(|_| CachedRead::capture(&analyzed, metadata)).map(Arc::new);
                 (analyzed, saved, eligibility::qualified(source))
@@ -109,20 +121,19 @@ impl PlanCache {
         };
         let (mut plan, decision) = planner::build(access, analyzed, metadata, values, candidate, |_| None)?;
         if let Some(store) = plans {
-            let key = || Key::statement(&metadata.usage, sql);
-            let template_cost = decision.template_cost();
-            if let Some((cost, table)) = template_cost.and_then(|cost| {
-                eligibility::cacheable(access, &plan).map(|table| (cost, table))
-            }) {
+            let mut insert = |table: &catalog::Relation, query| {
+                store.insert(Key::statement(&metadata.usage, sql), ReadDependency::new(table, qualified), query);
+            };
+            if let Some((table, cost)) = eligibility::template(access, &plan, &decision) {
                 let plan = Arc::new(plan);
                 let template = PlanTemplate { executable: plan.clone(), cost };
-                store.insert(key(), ReadDependency::new(&table, qualified), PreparedQuery::Planned { analyzed: saved, template });
+                insert(&table, PreparedQuery::Planned { analyzed: saved, template });
                 return Ok(ReadExecution::Cached(plan, values.to_vec(), Some(decision)));
             }
-            // A custom plan can embed the bound key. Retain only its input.
+            // Custom executions never replace an existing generic template.
             if let Some(query) = saved.filter(|_| fresh) {
                 if let Some(table) = eligibility::dependency(access) {
-                    store.insert(key(), ReadDependency::new(&table, qualified), PreparedQuery::Analyzed(query));
+                    insert(&table, PreparedQuery::Analyzed(query));
                 }
             }
         }

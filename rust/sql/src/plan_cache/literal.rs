@@ -18,6 +18,7 @@ use super::{eligibility::{cacheable, direct_read, parameterized_key, qualified},
 use crate::select::{ReadDependency, ReadPlan};
 use ::plan_cache::{Key, PlanTemplate, PreparedQuery, TemplateCost};
 use crate::{rows::Access, CompileSettings, QuerySource};
+use std::sync::Arc;
 use parser::{BinaryOperator, NodeKind};
 use sql_types::SqlType;
 use values::ScalarValueView;
@@ -91,27 +92,27 @@ impl PlanCache {
         let plan = plans.lookup(|key| {
             matches!(key, Key::Literal { prefix: p, suffix: s, max }
                 if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
-        }, |dependency, prepared| {
+        }, |dependency, prepared| -> error::Result<_> {
             let Some(plan) = prepared.template() else { return Ok(None) };
-            if plan.executable.parameter_type(0) != Some(&ty) { return Ok(None); }
-            Ok::<_, error::Error>(dependency.rebind(access)?.then(|| plan.executable.clone()))
+            if plan.executable.parameter_type(0) != Some(ty) { return Ok(None); }
+            Ok(dependency.rebind(access)?.then(|| plan.executable.clone()))
         })?;
         let plan = if let Some(plan) = plan {
             plan
         } else {
             let template = [prefix, b"$1", suffix].concat();
-            let Some(plan) = compile_template(access, &template, settings, &ty) else { return Ok(None) };
-            if plan.parameter_type(0) != Some(&ty) || !parameterized_key(&plan) { return Ok(None); }
+            let Some(plan) = compile_template(access, &template, settings, ty) else { return Ok(None) };
+            if plan.parameter_type(0) != Some(ty) || !parameterized_key(&plan) { return Ok(None); }
             let Some(table) = cacheable(access, &plan) else { return Ok(None) };
             let Some(max) = table.codec().max_primary_key() else { return Ok(None) };
             if value as u64 > max { return Ok(None); }
             let key = Key::Literal { prefix: prefix.into(), suffix: suffix.into(), max };
-            let plan = std::sync::Arc::new(plan);
+            let plan = Arc::new(plan);
             let template = PlanTemplate { executable: plan.clone(), cost: TemplateCost::Stable };
             plans.insert(key, ReadDependency::new(&table, false), PreparedQuery::Planned { analyzed: None, template });
             plan
         };
-        let value = ScalarValueView::signed_with_type(&ty, value).map_err(|_| sql_error::invalid_parameters())?;
+        let value = ScalarValueView::signed_with_type(ty, value).map_err(|_| sql_error::invalid_parameters())?;
         Ok(Some(ReadExecution::Cached(plan, vec![value.into_owned()], None)))
     }
 }

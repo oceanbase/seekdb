@@ -18,6 +18,7 @@ use crate::{rows::Access, select::ReadPlan, PreparedMetadata, QuerySource};
 use parser::{BinaryOperator, NodeKind};
 use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 use sql_types::Oid;
+use ::plan_cache::{PlanDecision, TemplateCost};
 
 const MAX_STATEMENT_BYTES: usize = 4096;
 const MAX_COLUMNS: usize = 32;
@@ -88,6 +89,15 @@ pub(super) fn cacheable(access: &Access<'_>, plan: &ReadPlan) -> Option<catalog:
     let table = dependency(access)?;
     let (id, _) = plan.template_scan()?;
     (!id.is_virtual() && id.version == table.version()).then_some(table)
+}
+
+/// A generic decision alone is insufficient. The scan must be reusable
+/// on a new snapshot and have a cost suitable for a later auto decision.
+pub(super) fn template(
+    access: &Access<'_>, plan: &ReadPlan, decision: &PlanDecision,
+) -> Option<(catalog::Relation, TemplateCost)> {
+    let cost = decision.template_cost()?;
+    Some((cacheable(access, plan)?, cost))
 }
 
 // All seek bounds must still reference runtime parameters. In particular,
