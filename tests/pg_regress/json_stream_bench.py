@@ -29,17 +29,17 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection"),
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch"),
         default="filters",
     )
     parser.add_argument(
-        "--items", type=int, help="default 256 for wide, 4096 for projection, 100000 otherwise"
+        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, 100000 otherwise"
     )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
-        args.items = {"wide": 256, "projection": 4096}.get(args.workload, 100000)
+        args.items = {"wide": 256, "batch": 256, "projection": 4096}.get(args.workload, 100000)
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
@@ -49,7 +49,7 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload in ("wide", "projection"):
+    if args.workload in ("wide", "projection", "batch"):
         # Keep the output and number of visited nodes constant. Only the
         # unselected string grows, by 4 MiB at the default size.
         setup = "BEGIN;\n"
@@ -64,18 +64,24 @@ SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,
         widths = [("small", 0)]
         if args.workload == "wide":
             widths.append(("wide", 16384))
+        # Disjoint id ranges make a wrong rescan visible in the sum.
+        count = args.items * (16 if args.workload == "batch" else 1)
+        grouping = f"GROUP BY (i - 1) / {args.items}" if args.workload == "batch" else ""
         for name, width in widths:
             source = f"json_stream_{name}"
             setup += f"""CREATE TABLE {source}(doc jsonb);
 INSERT INTO {source}
 SELECT jsonb_agg(jsonb_build_object('id', i, 'pad', repeat('x', {width}),
                                     'children', jsonb_build_array(jsonb_build_object('n', i))) ORDER BY i)
-FROM generate_series(1,{args.items}) s(i);
+FROM generate_series(1,{count}) s(i) {grouping};
 """
             scan = nested_scan(source)
+            if args.workload == "batch":
+                queries["batch_sum"] = ("SELECT sum(id + n) " + scan, count * (count + 1))
+                continue
             queries[name + "_length"] = (f"SELECT jsonb_array_length(doc) FROM {source}", args.items)
             queries[name + "_first"] = ("SELECT id, n " + scan + " LIMIT 1", "1|1")
-            queries[name + "_sum"] = ("SELECT sum(id + n) " + scan, args.items * (args.items + 1))
+            queries[name + "_sum"] = ("SELECT sum(id + n) " + scan, count * (count + 1))
         if args.workload == "projection":
             # Hold the output cardinality fixed and vary how often the
             # nested path opens. Never construct a padded document here.
