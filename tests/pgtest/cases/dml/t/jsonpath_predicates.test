@@ -11,3 +11,15 @@ select '["x",1,2]'::jsonb @? '$[last - 1] ? (@ == 1)', '{"v":[{"v":2}]}'::jsonb 
 select '($.x == 1 || $.y == true) && $.z == null'::jsonpath, '$.a[last - 1,0 to last]'::jsonpath, 'exists($.foo) || exists($.bar)'::jsonpath;
 select '$[*]?(@ == "a" || @ == "b")'::jsonpath, 'strict $ ? (@.x == 1)'::jsonpath;
 select 'null'::jsonb @@ '$ != 1', 'null'::jsonb @@ '$ < 1','null'::jsonb @@ '$ <= null','{}'::jsonb @@ '$ != null';
+CREATE TEMP TABLE path_programs (id int, doc jsonb, rule jsonpath);
+INSERT INTO path_programs VALUES
+  (1, '{"a":[{"x":"Ax"},{"x":"bx"},{"x":"ay"}]}', 'strict $.a[last,0 to last - 1] ? (@.x like_regex "^a" flag "i").x'),
+  (2, '[2,3,4]', '$[last - 1] * 2 + -(-1.00)'),
+  (3, '{"a":["cat","dog","cow"]}', '$.a[*] ? (@ starts with $prefix).upper()');
+SELECT id, rule, jsonb_path_query_array(doc, rule, '{"prefix":"c"}') AS matches
+FROM path_programs ORDER BY id;
+SELECT pg_input_is_valid('$.a ? (@.x like_regex "[")','jsonpath') AS bad_pattern,
+       pg_input_is_valid('$.a[0 to ]','jsonpath') AS bad_range,
+       pg_input_is_valid('$.a ? (@ starts with 1)','jsonpath') AS bad_prefix;
+SELECT jsonb_path_query_array('[1,2,3]', '$[last,0 to last-1]') AS recovered;
+DROP TABLE path_programs;
