@@ -305,7 +305,10 @@ impl TabletStore {
         if old.backfill != Some(Backfill::Pending(base.version)) {
             return Err(Error::StaleRoot);
         }
-        let mut writer = self.row_writer(base.tablet)?;
+        // A backfill stores only an ordered key and an opaque locator.
+        // Compress flat cells directly, without a second column encoding pass.
+        let policy = storage::sstable::BlockPolicy { encoding: None, ..self.layout.policy };
+        let mut writer = self.row_writer(base.tablet)?.with_policy(policy);
         for (key, value) in rows {
             // Replay can revisit a published run before the completion marker.
             // A fresh builder already established disjoint keys across runs.
@@ -317,11 +320,7 @@ impl TabletStore {
                     continue;
                 }
             }
-            writer.append(&PhysicalRow {
-                key: key.to_vec(),
-                version: base.version.get(),
-                data: FrozenTabletData::Value(Arc::from(value)),
-            }).map_err(Error::sstable)?;
+            writer.append_value(key, base.version.get(), value).map_err(Error::sstable)?;
         }
         let mut tables = old.tables.clone();
         if let Some(table) = writer.finish().map_err(Error::sstable)? {

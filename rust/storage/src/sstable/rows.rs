@@ -84,15 +84,31 @@ impl<'a> RowWriter<'a> {
     }
 
     pub fn append_version(&mut self, key: &[u8], version: FrozenRowVersion, data: &FrozenTabletData) -> Result<()> {
+        match data {
+            FrozenTabletData::Value(payload) => self.append_payload(key, version, 0, payload),
+            FrozenTabletData::Delete(payload) => self.append_payload(key, version, 1, payload),
+            _ => {
+                self.table.failed = true;
+                Err(micro_block::Error::InvalidArgument.into())
+            }
+        }
+    }
+
+    /// Backfill records borrow both slices from the transaction log.
+    pub fn append_value(&mut self, key: &[u8], version: u64, value: &[u8]) -> Result<()> {
+        self.append_payload(key, FrozenRowVersion::Committed { version }, 0, value)
+    }
+
+    fn append_payload(&mut self, key: &[u8], version: FrozenRowVersion, tag: u8, payload: &[u8]) -> Result<()> {
         if self.table.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let result = self.append_row(key, version, data);
+        let result = self.append_row(key, version, tag, payload);
         self.table.failed = result.is_err();
         result
     }
 
-    fn append_row(&mut self, key: &[u8], version: FrozenRowVersion, data: &FrozenTabletData) -> Result<()> {
+    fn append_row(&mut self, key: &[u8], version: FrozenRowVersion, tag: u8, payload: &[u8]) -> Result<()> {
         let mut key = row_prefix(self.table.tablet, key);
         let prefix_len = key.len();
         match version {
@@ -123,11 +139,6 @@ impl<'a> RowWriter<'a> {
             }
             _ => u64::MAX,
         };
-        let (tag, payload) = match data {
-            FrozenTabletData::Value(payload) => (0, payload),
-            FrozenTabletData::Delete(payload) => (1, payload),
-            _ => return Err(micro_block::Error::InvalidArgument.into()),
-        };
         if payload.len() > self.table.value_limit {
             return Err(micro_block::Error::SizeOverflow.into());
         }
@@ -138,7 +149,7 @@ impl<'a> RowWriter<'a> {
         // survives column projection without changing column ordinals.
         let mut header = [tag; 9];
         let mut header_len = 1;
-        let mut values = Vec::with_capacity(count - 2);
+        let mut values = smallvec::SmallVec::<[_; 1]>::with_capacity(count - 2);
         if let (0, Some(layout)) = (tag, layout.as_ref()) {
             let generation = u32::from_le_bytes(*payload.last_chunk().ok_or(InvalidData)?);
             if generation > layout.generation() { return Err(InvalidData.into()); }
@@ -166,7 +177,7 @@ impl<'a> RowWriter<'a> {
         }
         values.resize(count - 2, FlatDatum::Nop);
         let mut inline = (self.table.normal_limit / 2).saturating_sub(key.len() + 256 + count * 12);
-        let mut ordinals = Vec::with_capacity(values.len());
+        let mut ordinals = smallvec::SmallVec::<[_; 1]>::with_capacity(values.len());
         for value in &values {
             ordinals.push(match value {
                 FlatDatum::RawBytes(bytes) if !bytes.is_empty() && bytes.len() > inline.min(MAX_INLINE_PAYLOAD) => {
@@ -177,7 +188,7 @@ impl<'a> RowWriter<'a> {
             });
         }
         let spill = ordinals.iter().any(Option::is_some);
-        let mut cells = Vec::with_capacity(count);
+        let mut cells = smallvec::SmallVec::<[_; COLUMNS]>::with_capacity(count);
         cells.push(FlatDatum::RawBytes(&key));
         cells.push(FlatDatum::RawBytes(&header[..header_len]));
         cells.extend(values.into_iter().zip(&ordinals).map(|(value, ordinal)| match ordinal {
@@ -202,6 +213,7 @@ impl<'a> RowWriter<'a> {
         }
         self.table.single_through = self.table.single_through.max(single_through);
         self.micro_through = self.micro_through.max(single_through);
+        drop(cells);
         self.last_key = Some(key);
         self.has_overflow |= spill;
         self.has_pending |= matches!(version, FrozenRowVersion::Pending { .. });

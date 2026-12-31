@@ -428,7 +428,7 @@ impl NewIndex for StagedTablet<'_> {
         // exactly that SCN, even if a writer commits before we open the scan.
         // A locked build also includes the owner's earlier SQL commands.
         let pin = storage.catalog_snapshot(tx)?;
-        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id())?;
+        let mut runs = crate::tablet::index::IndexRuns::start(storage, tx, self.id(), unique)?;
         let snapshot = if online.is_some() {
             let mut snapshot = storage.snapshot(None)?;
             snapshot.view = snapshot.view.committed_at(runs.version()).map_err(crate::TransactionError::classify)?;
@@ -453,7 +453,7 @@ impl NewIndex for StagedTablet<'_> {
         };
         visit_index_rows(initial.scan(all())?, fixed, |primary, row| {
             for entry in project(primary, row)? {
-                if let Err(error) = runs.append(&entry.key, entry.value_or(primary), unique) {
+                if let Err(error) = runs.append(entry, primary) {
                     let error = error::Error::from(error);
                     if matches!(crate::transaction_failure(&error), Some(error::transaction::Failure::DuplicateKey { .. })) {
                         return duplicate(self.id(), primary, row, error);
