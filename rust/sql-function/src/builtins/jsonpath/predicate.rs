@@ -90,13 +90,22 @@ fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<O
     } else {
         match (a.date, b.date) {
             (Some(l), Some(r)) => l.compare(r, cx)?,
-            (None, None) => {
-                Some(pg::compare(a.scalar()?, b.scalar()?).map_err(|_| Error::InvalidText)?)
-            }
+            (None, None) => return compare_scalars(op, a.scalar()?, b.scalar()?).map(Some),
             _ => None,
         }
     };
-    Ok(order.map(|ord| match op {
+    Ok(order.map(|ord| matches_order(op, ord)))
+}
+
+// Both operands have the same JSON scalar type. The resumable scan also
+// uses this comparison for adjacent scalar siblings.
+pub(super) fn compare_scalars(op: &str, left: &str, right: &str) -> Result<bool> {
+    let order = pg::compare(left, right).map_err(invalid)?;
+    Ok(matches_order(op, order))
+}
+
+fn matches_order(op: &str, ord: Ordering) -> bool {
+    match op {
         "==" => ord == Ordering::Equal,
         "!=" => ord != Ordering::Equal,
         "<" => ord.is_lt(),
@@ -104,7 +113,7 @@ fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<O
         "<=" => ord.is_le(),
         ">=" => ord.is_ge(),
         _ => false,
-    }))
+    }
 }
 
 impl<'d> Execution<'d> {

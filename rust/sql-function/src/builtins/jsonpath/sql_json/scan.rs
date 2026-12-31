@@ -36,10 +36,93 @@ struct Branch {
     steps: StepPosition,
     unwrap: bool,
     singleton: bool,
-    terminal: bool,
+    tail: Tail,
+}
+
+// A branch can finish at its child or need more path evaluation. For a
+// final scalar comparison, keep the literal in the original program.
+enum Tail {
+    Emit,
+    Compare {
+        op: &'static str,
+        literal: std::ops::Range<usize>,
+    },
+    Walk,
+}
+
+impl Tail {
+    fn read(steps: Steps<'_>, code: &[u8]) -> Result<Self> {
+        let Some((step, rest)) = steps.split_first().map_err(invalid)? else {
+            return Ok(Self::Emit);
+        };
+        let Access::Filter(test) = step else {
+            return Ok(Self::Walk);
+        };
+        if rest.split_first().map_err(invalid)?.is_some() {
+            return Ok(Self::Walk);
+        }
+        let Op::Binary(op @ ("==" | "!=" | "<" | "<=" | ">" | ">="), a, b) =
+            test.read().map_err(invalid)?
+        else {
+            return Ok(Self::Walk);
+        };
+        let (Op::Current, Op::Literal(raw)) =
+            (a.read().map_err(invalid)?, b.read().map_err(invalid)?)
+        else {
+            return Ok(Self::Walk);
+        };
+        Ok(Self::Compare {
+            op,
+            literal: code
+                .subslice_range(raw.as_bytes())
+                .ok_or(Error::InvalidProgram)?
+                .into(),
+        })
+    }
 }
 
 impl Branch {
+    // Bounds and variables were validated before the first yield. Only
+    // consume a sibling here when its result is known. Mixed types and
+    // containers resume at the original step with the same index.
+    fn next_terminal<'a>(
+        &mut self,
+        data: &'a [u8],
+        code: &[u8],
+        ctx: FunctionContext<'_>,
+    ) -> Result<Option<Document<'a>>> {
+        if self.indices.is_empty() || matches!(self.tail, Tail::Walk) {
+            return Ok(None);
+        }
+        let parent = self.container.resume(data).map_err(invalid)?;
+        let Tail::Compare { op, literal } = &self.tail else {
+            return self.take_child(parent).map(Some);
+        };
+        let rhs = std::str::from_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
+            .map_err(|_| Error::InvalidText)?;
+        let kind = Item::new(rhs).kind();
+        while !self.indices.is_empty() {
+            let index = self.indices.start;
+            let child = self.child(parent, index)?;
+            if child.kind() != kind {
+                break;
+            }
+            let lhs = child
+                .scalar()
+                .map_err(invalid)?
+                .ok_or(Error::InvalidProgram)?;
+            let matched = predicate::compare_scalars(op, lhs, rhs)?;
+            self.indices.start += 1;
+            if matched {
+                return Ok(Some(child));
+            }
+            if index.is_multiple_of(64) {
+                ctx.control.check()?;
+            }
+        }
+        Ok(None)
+    }
+
     fn next_child<'a>(
         &mut self,
         parent: Document<'a>,
@@ -65,6 +148,10 @@ impl Branch {
 
     fn take_child<'a>(&mut self, parent: Document<'a>) -> Result<Document<'a>> {
         let index = self.indices.next().ok_or(Error::InvalidProgram)?;
+        self.child(parent, index)
+    }
+
+    fn child<'a>(&self, parent: Document<'a>, index: usize) -> Result<Document<'a>> {
         // A lax subscript treats a non-array as a one-element array.
         if self.singleton {
             Ok(parent)
@@ -219,13 +306,9 @@ impl Scan {
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
         let retained = self.branches.capacity() * size_of::<Branch>();
-        // An active terminal range already has validated bounds and no
-        // predicate left to run. Still check cancellation and the current
-        // statement budget on every pull.
-        if let Some(branch) = self.branches.last_mut() {
-            if branch.terminal && !branch.indices.is_empty() && retained <= budget {
-                let parent = branch.container.resume(data).map_err(invalid)?;
-                return Ok(Some((&self.doc, branch.take_child(parent)?)));
+        if let Some(branch) = self.branches.last_mut().filter(|_| retained <= budget) {
+            if let Some(child) = branch.next_terminal(data, code, ctx)? {
+                return Ok(Some((&self.doc, child)));
             }
         }
         let path = Program::read(code).map_err(invalid)?;
@@ -298,7 +381,7 @@ impl Scan {
                     },
                     remaining: ranges,
                     singleton: ranges.is_some() && node.kind() != "array",
-                    terminal: next_steps.split_first().map_err(invalid)?.is_none(),
+                    tail: Tail::read(next_steps, code)?,
                     steps: next_steps.position(code).map_err(invalid)?,
                     unwrap: !implicit,
                 };

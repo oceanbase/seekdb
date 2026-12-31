@@ -87,10 +87,14 @@ fn query_arguments(path: &str) -> [ScalarValue; 4] {
         r#"{{"items":[{}]}}"#,
         "0,1,2,".repeat(4096).trim_end_matches(',')
     );
+    arguments(&document, path)
+}
+
+fn arguments(document: &str, path: &str) -> [ScalarValue; 4] {
     [
         ScalarValue::from_json_storage(
             Oid::JSONB,
-            json::postgres::jsonb::encode(&document).unwrap(),
+            json::postgres::jsonb::encode(document).unwrap(),
         )
         .unwrap(),
         ScalarValue::from_json_storage(
@@ -222,5 +226,66 @@ fn ranges_resume_in_source_order_including_overlaps_and_duplicates() {
             assert_eq!(row.as_bytes().unwrap().unwrap(), &[b'0' + expected]);
         }
         assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}
+
+#[test]
+fn scalar_filter_resumes_at_mixed_types_and_range_boundaries() {
+    with_standalone_context(|ctx| {
+        let args = arguments(
+            r#"[3,1,2.00,2.000000000000000001,[4,1],null,"9",{},5]"#,
+            "$[0 to last, 1 to 4, 0]?(@ > 2.0)",
+        );
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        for expected in [
+            "3",
+            "2.000000000000000001",
+            "4",
+            "5",
+            "2.000000000000000001",
+            "4",
+            "3",
+        ] {
+            let row = rows.next_value(ctx).unwrap().unwrap();
+            assert_eq!(row.as_bytes().unwrap().unwrap(), expected.as_bytes());
+        }
+        assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}
+
+#[test]
+fn cancellation_during_a_long_run_of_rejected_siblings_is_not_silent() {
+    struct Countdown(Cell<usize>);
+
+    impl ExecutionControl for Countdown {
+        fn memory_budget_bytes(&self) -> usize {
+            4096
+        }
+
+        fn check(&self) -> Result<(), FunctionError> {
+            let left = self.0.get();
+            if left == 0 {
+                return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled));
+            }
+            self.0.set(left - 1);
+            Ok(())
+        }
+    }
+
+    with_standalone_context(|ctx| {
+        let control = Countdown(Cell::new(32));
+        let ctx = FunctionContext {
+            control: &control,
+            ..ctx
+        };
+        let args = arguments(&format!("[1,{}2]", "0,".repeat(4096)), "$[*]?(@ > 0)");
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        let first = rows.next_value(ctx).unwrap().unwrap();
+        assert_eq!(first.as_bytes().unwrap().unwrap(), b"1");
+        control.0.set(3);
+        assert!(matches!(
+            rows.next_value(ctx),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        ));
     });
 }
