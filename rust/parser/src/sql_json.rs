@@ -17,7 +17,40 @@
 use crate::node::{Kind, Name, Node, Operator};
 use sql_types::postgres::sql_json::{Behavior, Encoding, Operation, Options};
 
+/// The input context determines whether FORMAT JSON requests validation
+/// of a value or conversion to a document type. Only binding needs it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JsonInput {
+    Constructor,
+    Value,
+    Document,
+}
+
 impl Node {
+    pub(crate) fn json_argument(
+        value: Self,
+        format: Option<(usize, Option<Name>)>,
+        input: JsonInput,
+        start: usize,
+        end: usize,
+    ) -> Result<Self, &'static str> {
+        if format.is_none() {
+            return Ok(value);
+        }
+        Self::json_expression(Options::new(Operation::Parse), None, vec![value])
+            .value(input as u64)
+            .with_json_format(format)
+            .expression(start, end)
+    }
+
+    pub fn json_input(&self) -> JsonInput {
+        match self.unparenthesized().value {
+            v if v == JsonInput::Value as u64 => JsonInput::Value,
+            v if v == JsonInput::Document as u64 => JsonInput::Document,
+            _ => JsonInput::Constructor,
+        }
+    }
+
     pub(crate) fn json_expression(options: Options, target: Option<Self>, args: Vec<Self>) -> Self {
         let ty = Self::new(Kind::Link, target.into_iter().collect());
         let mut node = Self::new(
@@ -44,7 +77,8 @@ impl Node {
         if let Some(name) = name {
             opt.encoding = match name.text.as_str() {
                 "utf8" => Encoding::Utf8,
-                "utf16" | "utf32" => Encoding::Unsupported,
+                "utf16" => Encoding::Utf16,
+                "utf32" => Encoding::Utf32,
                 _ => {
                     target.start = name.start;
                     target.text = name.text.into();
@@ -140,13 +174,7 @@ impl Node {
             start,
             end,
         )?;
-        let column = if format.is_some() {
-            Self::json_expression(Options::new(Operation::Parse), None, vec![column])
-                .with_json_format(format)
-                .expression(start, end)?
-        } else {
-            column
-        };
+        let column = Self::json_argument(column, format, JsonInput::Value, start, end)?;
         let binary = target
             .as_ref()
             .is_some_and(|ty| ty.text.as_str() == "jsonb");

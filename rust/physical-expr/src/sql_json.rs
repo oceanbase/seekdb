@@ -306,7 +306,7 @@ fn construct<'a>(
 ) -> Result<ScalarValue, Error> {
     use json::postgres as pg;
     use sql_error::{Diagnostic, SqlState};
-    use sql_types::postgres::sql_json::Shape;
+    use sql_types::postgres::sql_json::{Encoding, Shape};
     let fail = |state, msg| Error::Function(Box::new(Diagnostic::error(state, msg)));
     let duplicate = || {
         fail(
@@ -382,6 +382,17 @@ fn construct<'a>(
         }
         if value.is_null() {
             return Ok(value);
+        }
+        if opt.op == Operation::Parse && matches!(opt.encoding, Encoding::Utf16 | Encoding::Utf32) {
+            let name = if opt.encoding == Encoding::Utf16 {
+                "UTF16"
+            } else {
+                "UTF32"
+            };
+            return Err(Error::Function(Box::new(Diagnostic::error(
+                SqlState::INVALID_PARAMETER_VALUE,
+                format!(r#"invalid source encoding name "{name}""#),
+            ))));
         }
         let bytes = value.as_bytes()?.ok_or(Error::InvalidText)?;
         let text = charset::decode_utf8(bytes).map_err(|_| {

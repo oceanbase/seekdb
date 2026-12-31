@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ddl, lex::decode_string as decode, node::*, SqlMode};
+use crate::{ddl, lex::decode_string as decode, node::*, JsonInput, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
 use sql_types::postgres::interval::Range as IntervalRange;
@@ -698,7 +698,7 @@ peg::parser! {
                 Node::json_array_query(query,fmt,target.0,start,end).map(|n|n.with_json_format(target.1))
             }
             / depth(level) start:position!() kw("json_array") "(" _
-                args:((!kw("returning") v:json_arg(level+1) { v }) ** ("," _))
+                args:((!kw("returning") v:json_arg(level+1, JsonInput::Value) { v }) ** ("," _))
                 nulls:json_null_policy()? target:json_returning()
                 ")" end:position!() _ {?
                     let mut opt = Options::new(Operation::Array);
@@ -791,14 +791,12 @@ peg::parser! {
         rule json_null_policy() -> bool
             = kw("absent") kw("on") kw("null") { true }
             / kw("null") kw("on") kw("null") { false }
-        rule json_arg(level: usize) -> Node
+        rule json_arg(level: usize, input: JsonInput) -> Node
             = start:position!() value:expr(level) fmt:json_format()? stop:position!() {?
-                if fmt.is_none() { return Ok(value); }
-                Node::json_expression(Options::new(Operation::Parse),None,vec![value])
-                    .with_json_format(fmt).expression(start,stop)
+                Node::json_argument(value,fmt,input,start,stop)
             }
         rule json_pair(level: usize) -> [Node;2]
-            = key:expr(level) (":" _ / kw("value")) value:json_arg(level) { [key,value] }
+            = key:expr(level) (":" _ / kw("value")) value:json_arg(level, JsonInput::Value) { [key,value] }
         rule json_constructor(level: usize) -> Node
             = start:position!() kw("json_object") "(" _
               pairs:(json_pair(level) ** ("," _)) absent:json_null_policy()? unique:json_unique()
@@ -818,14 +816,14 @@ peg::parser! {
             / start:position!() kw("json_scalar") "(" _ v:expr(level) ")" end:position!() _ {?
                 Node::json_expression(Options::new(Operation::Scalar),None,vec![v]).expression(start,end)
             }
-            / start:position!() kw("json_serialize") "(" _ v:json_arg(level)
+            / start:position!() kw("json_serialize") "(" _ v:json_arg(level, JsonInput::Value)
               ty:json_returning() ")" end:position!() _ {?
                 Node::json_expression(Options::new(Operation::Serialize),ty.0,vec![v])
                     .with_json_format(ty.1).expression(start,end)
             }
             / start:position!() object:(kw("json_objectagg") { true } / kw("json_arrayagg") { false })
               "(" _ args:(enabled(object) pair:json_pair(level) { Vec::from(pair) }
-                / enabled(!object) value:json_arg(level) { vec![value] })
+                / enabled(!object) value:json_arg(level, JsonInput::Value) { vec![value] })
               order:(kw("order") kw("by") keys:(aggregate_order_item(level) ++ ("," _)) { keys })?
               absent:json_null_policy()? unique:json_unique() ty:json_returning()
               ")" close:position!() _
@@ -895,7 +893,7 @@ peg::parser! {
         rule json_function(level: usize) -> Node
             = start:position!() op:(kw("json_query") { Operation::Query }
                 / kw("json_value") { Operation::Value } / kw("json_exists") { Operation::Exists })
-              "(" _ data:json_arg(level) "," _ path:expr(level)
+              "(" _ data:json_arg(level, JsonInput::Document) "," _ path:expr(level)
               vars:json_passing(level) target:json_returning() wrapper:json_wrapper() omit:json_quotes()
               responses:json_behavior(level, op==Operation::Exists) ")" end:position!() _ {?
                 if op!=Operation::Query && (wrapper!=Wrapper::Without || omit.is_some())
@@ -1252,7 +1250,7 @@ peg::parser! {
                 Ok(Node::json_column(name,column))
             }
         rule json_table(level: usize) -> Node
-            = kw("lateral")? kw("json_table") "(" _ document:json_arg(level+1) "," _
+            = kw("lateral")? kw("json_table") "(" _ document:json_arg(level+1, JsonInput::Document) "," _
               path:expr(level+1) label:(kw("as") name:ident() {name.text})? vars:json_passing(level)
               kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _
               error:(pos:position!() action:json_action(level) kw("on") kw("error") { (pos,action.0) })?

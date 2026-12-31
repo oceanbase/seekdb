@@ -1,0 +1,6 @@
+a	b	c
+jsonb	jsonb	json
+a
+[{"x": 1}, null]
+null_input
+t

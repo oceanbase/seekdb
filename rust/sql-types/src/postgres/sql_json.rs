@@ -76,8 +76,9 @@ pub enum Encoding {
     #[default]
     Unspecified,
     Utf8,
-    Unsupported,
+    Utf16,
     Invalid,
+    Utf32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

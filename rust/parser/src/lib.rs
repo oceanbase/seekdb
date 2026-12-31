@@ -30,6 +30,7 @@ mod lex;
 mod unicode;
 mod node;
 mod sql_json;
+pub use sql_json::JsonInput;
 pub mod numeric;
 mod parser;
 pub mod query;

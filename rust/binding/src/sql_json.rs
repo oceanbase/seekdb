@@ -275,7 +275,7 @@ pub(crate) fn bind(
         .at_offset(position)
         .into());
     }
-    if opt.encoding == Encoding::Unsupported {
+    if opt.op != Operation::Parse && matches!(opt.encoding, Encoding::Utf16 | Encoding::Utf32) {
         let mut report =
             Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported JSON encoding");
         report.hint = Some("Only UTF8 JSON encoding is supported.".into());
@@ -422,19 +422,33 @@ pub(crate) fn bind(
                 .map(|ty| ty.base_type().oid())
                 .unwrap_or(Oid::UNKNOWN);
             if opt.op == Operation::Parse {
-                if opt.encoding == Encoding::Utf8 && source != Oid::BYTEA {
+                if opt.encoding != Encoding::Unspecified && source != Oid::BYTEA {
                     return Err(Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,
                         "JSON ENCODING clause is only allowed for bytea input type",
                     )
+                    .at_offset(position)
                     .into());
                 }
-                if opt.unique && matches!(source, Oid::JSON | Oid::JSONB) {
+                if opt.unique
+                    && !matches!(
+                        source,
+                        Oid::UNKNOWN | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA
+                    )
+                {
                     return Err(Diagnostic::error(
                         SqlState::DATATYPE_MISMATCH,
                         "cannot use non-string types with WITH UNIQUE KEYS clause",
                     )
+                    .at_offset(node.span().start)
                     .into());
+                }
+                // FORMAT on an already structured argument preserves its type.
+                // The JSON() constructor always returns json.
+                if node.json_input() != parser::JsonInput::Constructor
+                    && matches!(source, Oid::JSON | Oid::JSONB)
+                {
+                    return Ok(values.remove(0));
                 }
             }
             if !matches!(
@@ -457,12 +471,32 @@ pub(crate) fn bind(
                     .at_offset(syntax[0].span().start)
                     .into());
                 }
-                return Err(Diagnostic::error(
-                    SqlState::DATATYPE_MISMATCH,
-                    format!("cannot cast type {} to json", source.display_name()),
-                )
-                .at_offset(syntax[0].span().start)
-                .into());
+                let start = syntax[0].span().start;
+                let (state, message, offset) = if opt.op == Operation::Serialize {
+                    (
+                        SqlState::DATATYPE_MISMATCH,
+                        "cannot use non-string types with implicit FORMAT JSON clause".into(),
+                        start,
+                    )
+                } else if node.json_input() == parser::JsonInput::Value {
+                    (
+                        SqlState::DATATYPE_MISMATCH,
+                        "cannot use non-string types with explicit FORMAT JSON clause".into(),
+                        position,
+                    )
+                } else {
+                    let target = if node.json_input() == parser::JsonInput::Document {
+                        "jsonb"
+                    } else {
+                        "json"
+                    };
+                    (
+                        SqlState::CANNOT_COERCE,
+                        format!("cannot cast type {} to {target}", source.display_name()),
+                        start,
+                    )
+                };
+                return Err(Diagnostic::error(state, message).at_offset(offset).into());
             }
             match opt.op {
                 Operation::IsJson => Oid::BOOL.sql_type(),
