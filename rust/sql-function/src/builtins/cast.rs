@@ -556,6 +556,9 @@ pub fn convert_value(
     }
     let source = source_type.base_type().oid();
     let target = result.oid();
+    if source != target && source_type.base_type().is_composite() && result.is_composite() {
+        return context.services.parent_record(source, target, value);
+    }
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
         return context.services.relation_reference(&value);
     }

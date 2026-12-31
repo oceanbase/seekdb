@@ -341,8 +341,11 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 operands, nullable: false, .. } = &value {
                 let source_fields = catalog.composite_fields(source.oid())?;
                 let mut projected = Vec::with_capacity(fields.len());
-                if operands.len() != source_fields.len() || operands.iter().any(Expr::is_volatile) {
+                if operands.len() != source_fields.len() {
                     return Err(sql_error::unsupported());
+                }
+                if operands.iter().any(Expr::is_volatile) {
+                    return super::call(Function::Cast, vec![value], target);
                 }
                 for field in &fields {
                     let i = source_fields.iter().position(|f| f == field).ok_or_else(sql_error::invalid_row)?;
@@ -350,6 +353,9 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 }
                 return construct(Function::Record, projected, oid);
             }
+            // Evaluate arbitrary child expressions once. Rebuilding a ROW from
+            // individual field reads would also lose a NULL composite.
+            return super::call(Function::Cast, vec![value], target);
         }
         return Err(Diagnostic::error(
             SqlState::CANNOT_COERCE,

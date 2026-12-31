@@ -94,6 +94,10 @@ pub trait ExecutionServices {
     ) -> Result<crate::SetRows, FunctionError> {
         self.call_set_typed(function, arguments, result)
     }
+    /// Convert a value to an inherited row type in the execution snapshot.
+    fn parent_record(&self, _source: Oid, _target: Oid, _row: ScalarValue) -> Result<ScalarValue, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
         Err(FunctionError::MissingInput)

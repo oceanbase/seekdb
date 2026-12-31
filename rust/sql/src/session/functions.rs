@@ -213,6 +213,12 @@ enum ViewFilter {
 mod routine;
 pub(crate) type AttemptSettings = RefCell<Option<Box<SessionSettings>>>;
 
+struct ParentProjection {
+    width: usize,
+    // Identical layouts can share the complete row.
+    fields: Option<Vec<Option<usize>>>,
+}
+
 pub(super) struct Calls<'a> {
     session: &'a Session,
     access: &'a Access<'a>,
@@ -235,6 +241,7 @@ pub(super) struct Calls<'a> {
     view_filters: RefCell<std::collections::BTreeMap<Oid, ViewFilter>>,
     comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<physical_expr::PhysicalExpr>>>,
     returned_records: RefCell<super::record::RecordCasts>,
+    parent_projections: RefCell<std::collections::BTreeMap<(Oid, Oid), ParentProjection>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[sql_types::SqlType]>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -262,6 +269,7 @@ impl<'a> Calls<'a> {
             view_filters: RefCell::default(),
             comparisons: RefCell::default(),
             returned_records: RefCell::default(),
+            parent_projections: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -1717,6 +1725,38 @@ impl ExecutionServices for Calls<'_> {
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
+    }
+
+    fn parent_record(&self, source: Oid, target: Oid, row: ScalarValue) -> Result<ScalarValue, FunctionError> {
+        use std::collections::btree_map::Entry;
+        let mut cache = self.parent_projections.borrow_mut();
+        let plan = match cache.entry((source, target)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let resolver = self.access.resolver().map_err(|e| self.service_failure(e))?;
+                if !resolver.inherits_row_type(source, target).map_err(|e| self.service_failure(e.into()))? {
+                    return Err(FunctionError::TypeMismatch);
+                }
+                let child = resolver.composite_fields(source).map_err(|e| self.service_failure(e.into()))?;
+                let parent = resolver.composite_fields(target).map_err(|e| self.service_failure(e.into()))?;
+                let fields = if child == parent {
+                    None
+                } else {
+                    // Multiple inheritance can put parent columns anywhere.
+                    let mut slots = Vec::with_capacity(parent.len());
+                    for field in &parent {
+                        let slot = child.iter().position(|f| f == field).ok_or(FunctionError::TypeMismatch)?;
+                        slots.push(Some(slot));
+                    }
+                    Some(slots)
+                };
+                entry.insert(ParentProjection { width: child.len(), fields })
+            }
+        };
+        let Some(fields) = &plan.fields else { return Ok(row) };
+        let bytes = row.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        let result = values::record::project(bytes, plan.width, fields)?;
+        ScalarValue::text(result.into(), charset::TextCollation::C).map_err(|_| FunctionError::InvalidText)
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
