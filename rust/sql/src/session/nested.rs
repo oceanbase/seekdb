@@ -501,7 +501,7 @@ impl<'a> NestedSql<'a> {
                 functions
             };
             let result = functions.evaluate(|eval| {
-                collect_read(access, &plan, params.1, control, eval, row_limit, check_tail.as_deref_mut())
+                collect_read(access, &plan, params.1, control, eval, row_limit, check_tail.as_deref_mut(), None)
             })?;
             checks.append(calls.into_inner());
             Ok(result)
@@ -527,6 +527,7 @@ pub(super) fn collect_read(
     eval: physical_expr::EvalContext<'_>,
     row_limit: Option<usize>,
     mut check_tail: Option<&mut RecordTail<'_>>,
+    mut reservation: Option<&mut executor::Reservation>,
 ) -> error::Result<QueryRows> {
     let mut rows = Vec::new();
     let mut remaining = row_limit.unwrap_or(usize::MAX);
@@ -544,7 +545,12 @@ pub(super) fn collect_read(
                 let reader = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
                 for position in chunk.rows().iter(chunk.physical_len()).take(keep) {
                     let row = reader.retain(position).map_err(physical_expr::Error::from)?;
-                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                    if let Some(held) = &mut reservation {
+                        held.reserve_slot(&mut rows)?;
+                        held.retain_row(&row)?;
+                    } else {
+                        control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                    }
                     rows.push(row);
                 }
             }

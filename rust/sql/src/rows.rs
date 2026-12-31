@@ -132,6 +132,17 @@ impl PartitionLocks {
     }
 }
 
+pub(crate) fn row_lock_mode(policy: physical_plan::LockPolicy) -> engine::RowLockMode {
+    use engine::RowLockMode as Mode;
+    use physical_plan::LockPolicy::*;
+    match policy {
+        KeyShare | KeyShareNoWait | KeyShareSkipLocked => Mode::KeyShare,
+        Share | ShareNoWait | ShareSkipLocked => Mode::Share,
+        NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => Mode::NoKeyUpdate,
+        Wait | NoWait | SkipLocked => Mode::Update,
+    }
+}
+
 impl Binding {
     /// Resolve the exact physical key used by both LockRows and cursor rechecks.
     pub(crate) fn lock_key(&self, keys: &[values::ScalarValue]) -> error::Result<(engine::WriteTarget, row_store::RowKey)> {
@@ -189,6 +200,7 @@ pub(crate) struct Access<'a> {
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub cursors: Option<crate::session::cursor::View<'a>>,
     pub common: &'a [CommonRows],
+    pub load_common: Option<&'a dyn Fn(usize) -> error::Result<CommonRows>>,
     pub transition_tables: &'a [CommonRows],
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
@@ -363,7 +375,7 @@ impl Access<'_> {
             transaction_micros: self.transaction_micros,
             statement_settings: self.statement_settings,
             statement: self.statement,
-            common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
+            common, load_common: None, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
         }

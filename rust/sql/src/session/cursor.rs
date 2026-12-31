@@ -51,30 +51,31 @@ impl Delivery<'_> {
     }
 }
 
-// The declaration owns bound plans. On the first pull the definitions
-// become shared inputs, while the main plan keeps its normal pull cursor.
+// Keep each definition bound. The first scan opens its inputs only after
+// the outer plan has resolved its bounds and actually requested a row.
 struct CursorDefinitions {
     inputs: Vec<crate::rows::CommonRows>,
+    arguments: Vec<ScalarValue>,
     plans: Vec<(usize, super::ReadPlan, Vec<crate::rows::Binding>)>,
     retained: executor::Reservation,
 }
 
 impl CursorDefinitions {
     fn materialize(
-        &mut self, session: &Session, access: &super::Access<'_>, arguments: &[ScalarValue],
+        &mut self, session: &Session, access: &super::Access<'_>,
         control: executor::ExecContext<'_>, checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<()> {
-        let mut pending = crate::rows::DeferredChecks::default();
         for (slot, plan, bindings) in self.plans.drain(..) {
             let scope = access.with_common(&self.inputs[..slot]);
             scope.bindings.replace(bindings);
             session.check_worker_read(&scope, &plan)?;
-            let (_, rows) = session.collect_plan(&scope, control, &mut pending, &plan, arguments, None)?;
-            self.retained.grow(rows.capacity() * size_of::<Vec<ScalarValue>>())?;
-            for row in &rows { self.retained.retain_row(row)?; }
+            let mut functions = super::functions::Calls::new(session, &scope);
+            if let Some(checks) = checks { functions = functions.with_checks(checks); }
+            let (_, rows) = functions.evaluate(|eval| {
+                super::nested::collect_read(&scope, &plan, &self.arguments, control, eval, None, None, Some(&mut self.retained))
+            })?;
             self.inputs[slot].rows = rows.into();
         }
-        if let Some(checks) = checks { checks.borrow_mut().append(pending); }
         Ok(())
     }
 }
@@ -124,6 +125,9 @@ pub(super) struct Cursor {
 struct LockedTarget {
     binding: crate::rows::Binding,
     slots: std::ops::Range<usize>,
+    snapshot: engine::Snapshot,
+    mode: engine::RowLockMode,
+    recheck: bool,
 }
 
 struct LockScan {
@@ -152,13 +156,16 @@ impl LockScan {
                     prefix = true;
                     node = input;
                 }
-                Operator { kind: OperatorKind::LockRows { input, marks, .. }, .. } => {
+                Operator { kind: OperatorKind::LockRows { input, marks, policy }, .. } => {
                     let mut targets = Vec::with_capacity(marks.len());
                     for mark in marks.iter() {
                         let id = input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?;
                         executor::ScanReader::prepare_row_lock(access, id)?;
                         let binding = access.binding(id)?.clone();
-                        targets.push(LockedTarget { binding, slots: mark.slots.clone() });
+                        targets.push(LockedTarget {
+                            binding, slots: mark.slots.clone(), snapshot: access.snapshot.clone(),
+                            mode: crate::rows::row_lock_mode(*policy), recheck: false,
+                        });
                     }
                     if prefix {
                         let width = marks.last().ok_or_else(sql_error::invalid_row)?.slots.end;
@@ -503,6 +510,13 @@ impl Portals {
     pub(super) fn rollback(&mut self, serial: u64) {
         // Rollback discards new portals but never reverses FETCH or CLOSE.
         self.remove_where(|portal| portal.serial > serial);
+        // FETCH positions survive a savepoint, but row locks acquired
+        // after that savepoint may have been released.
+        for cursor in self.entries.values_mut().filter_map(Portal::cursor_mut) {
+            if let Some(scan) = &mut cursor.lock_scan {
+                for target in &mut scan.targets { target.recheck = true; }
+            }
+        }
     }
 
     fn remove_where(&mut self, drop: impl Fn(&Portal) -> bool) {
@@ -537,15 +551,13 @@ impl Portals {
         }
     }
 
-    pub(super) fn close_single(&mut self, name: &str) -> error::Result<()> {
+    fn remove_single(&mut self, name: &str) -> error::Result<Portal> {
         let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
         if matches!(portal.state, State::Opening | State::Running | State::Executing) {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                 format!(r#"cannot drop portal "{name}" while it is being set up"#)).into());
         }
-        if portal.wire() { self.closed_wire.push(name.into()); }
-        self.entries.remove(name);
-        Ok(())
+        self.entries.remove(name).ok_or_else(|| missing(name))
     }
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
@@ -553,7 +565,8 @@ impl Portals {
             self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound(_) | State::Buffered(_)));
             Ok(())
         } else {
-            self.close_single(name)
+            if self.remove_single(name)?.wire() { self.closed_wire.push(name.into()); }
+            Ok(())
         }
     }
 }
@@ -670,16 +683,24 @@ impl Session {
             |session, access, (plan, arguments, bindings, inputs, plans, casts)| {
                 session.check_worker_read(access, &plan)?;
                 let columns = plan.columns().to_vec();
+                let locks = plan.locks_rows || plans.iter().any(|(_, plan, _)| plan.locks_rows);
+                let definitions = CursorDefinitions {
+                    inputs, arguments: arguments.clone(), plans, retained: access.memory.reserve(),
+                };
                 let pending = PendingRead { plan, arguments, bindings, snapshot: access.snapshot.clone() };
                 let mut cursor = Self::ready_cursor(access, query.node, scroll, None,
                     Some(Box::new(pending)), columns, Vec::new())?;
-                for (_, _, tables) in &plans {
+                if locks {
+                    // Locks introduced by views do not provide a CURRENT OF target.
+                    cursor.lock_scan = Some(LockScan {
+                        targets: Vec::new(), start: access.snapshot.current_write_position()?,
+                    });
+                }
+                for (_, _, tables) in &definitions.plans {
                     cursor.relations.extend(tables.iter().map(|table| table.table.oid()));
                 }
                 cursor.casts = casts;
-                cursor.definitions = Some(Box::new(CursorDefinitions {
-                    inputs, plans, retained: access.memory.reserve(),
-                }));
+                cursor.definitions = Some(Box::new(definitions));
                 Ok(cursor)
             },
         )
@@ -831,7 +852,8 @@ impl Session {
         }
         let portals = self.activity.cursors.get_mut();
         if portals.contains(name) {
-            return portals.close_single(name);
+            // Protocol Close already removes the wire binding synchronously.
+            portals.remove_single(name)?;
         }
         Ok(())
     }
@@ -902,12 +924,17 @@ impl Session {
 
     pub fn with_portal<T>(&mut self, name: &str, run: impl FnOnce(&mut Self, &[ScalarValue]) -> error::Result<T>) -> error::Result<T> {
         let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+        if matches!(portal.state, State::Failed) { return Err(portal_busy(name)); }
         let State::Bound(values) = &mut portal.state else { return Err(missing(name)) };
         let values = std::mem::take(values);
         portal.state = State::Executing;
         let result = run(self, &values);
         if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
-            if matches!(portal.state, State::Executing) { portal.state = State::Bound(values); }
+            if matches!(portal.state, State::Executing) {
+                // ROLLBACK TO preserves previously bound portals. A failed
+                // execution must not replay writes or volatile expressions.
+                portal.state = if result.is_ok() { State::Bound(values) } else { State::Failed };
+            }
         }
         result
     }
@@ -1087,7 +1114,6 @@ impl Session {
         let clause = node.with_clause();
         let recursive = if described.is_some() && clause.is_recursive()
             && clause.definitions().len() == 1
-            && clause.definitions().all(|definition| !definition.materialized)
             && !super::write::commands::has_commands(query)
         {
             self.with_read_access(
@@ -1282,15 +1308,18 @@ impl Session {
         id: u64,
         motion: parser::CursorMotion,
         retain_layout: bool,
+        move_only: bool,
         access: &super::Access<'_>,
         control: executor::ExecContext<'_>,
+        checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<(Vec<crate::SelectColumn>, Option<Vec<ScalarValue>>, u64)> {
         if self.activity.cursors.borrow().cursor_id(name) != Some(id) {
             return Err(missing(name));
         }
-        self.resume_cursor(name, access, control, None, Some(motion), Delivery::Retain)?;
+        self.resume_cursor(name, access, control, checks, Some(motion), Delivery::buffered(move_only))?;
         let mut portals = self.activity.cursors.borrow_mut();
-        let span = portals.advance(name, motion, false)?;
+        let span = portals.advance(name, motion, move_only)?;
+        if move_only { return Ok((Vec::new(), None, span.len() as u64)); }
         let cursor = portals
             .entries
             .get(name)
@@ -1358,15 +1387,19 @@ impl Session {
         };
         let result = (|| {
             let target = cursor.target(motion);
+            let acquire = |target, key: &[u8], mode, wait| {
+                let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
+                self.lock_cursor_row(owner, target, key, mode, wait)
+            };
+            let statement = cursor.lock_scan.as_ref().map(|scan| crate::rows::StatementScope::Cursor {
+                current: &access.snapshot, start: scan.start, acquire: &acquire,
+            }).or(access.statement);
+            let changes = super::AttemptSettings::default();
+            let settings = access.statement_settings.or_else(|| cursor.definitions.as_ref().map(|_| &changes));
             let mut read = match cursor.active.take() {
                 Some(read) => read,
                 None => {
                     let pending = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
-                    if let Some(definitions) = &mut cursor.definitions {
-                        let mut scope = access.with_common(&[]);
-                        scope.snapshot = pending.snapshot.clone();
-                        definitions.materialize(self, &scope, &pending.arguments, control, checks)?;
-                    }
                     let execution = Execution::start_retained(pending.plan.into_physical(), pending.arguments,
                         &access.memory.for_execution(control));
                     cursor.batches = Some(batches::Batches::new(execution.layout().clone(), access.memory.for_execution(control)));
@@ -1396,17 +1429,22 @@ impl Session {
                 _ => cursor.at,
             };
             if discard { batches.discard_before(first(batches.len())); }
-            let common = cursor.definitions.as_ref().map_or(&[][..], |defs| defs.inputs.as_slice());
-            let mut view = access.with_common(common);
-            let acquire = |target, key: &[u8], mode, wait| {
-                let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
-                self.lock_cursor_row(owner, target, key, mode, wait)
+            let definitions = cursor.definitions.as_deref_mut().map(std::cell::RefCell::new);
+            let load = |slot: usize| {
+                let mut inputs = definitions.as_ref().ok_or_else(sql_error::invalid_row)?.borrow_mut();
+                if !inputs.plans.is_empty() {
+                    let mut scope = access.with_common(&[]);
+                    scope.snapshot = read.snapshot.clone();
+                    scope.statement = statement;
+                    scope.statement_settings = settings;
+                    inputs.materialize(self, &scope, control, checks)?;
+                }
+                inputs.inputs.get(slot).cloned().ok_or_else(sql_error::invalid_row)
             };
-            if let Some(scan) = &cursor.lock_scan {
-                view.statement = Some(crate::rows::StatementScope::Cursor {
-                    current: &access.snapshot, start: scan.start, acquire: &acquire,
-                });
-            }
+            let mut view = access.with_common(&[]);
+            if definitions.is_some() { view.load_common = Some(&load); }
+            view.statement = statement;
+            view.statement_settings = settings;
             view.snapshot = read.snapshot.clone();
             view.bindings.replace(std::mem::take(&mut read.bindings));
             let mut functions = super::functions::Calls::new(self, &view);
@@ -1437,14 +1475,14 @@ impl Session {
                 }
                 Ok(true)
             })?;
+            let private = functions.changes();
             if suspended {
                 read.execution.suspend();
                 read.bindings = view.bindings.take();
                 cursor.active = Some(read);
             }
-            let changes = functions.changes();
             if !suspended { cursor.definitions = None; }
-            Ok(changes)
+            Ok(changes.into_inner().or(private))
         })();
         let mut portals = self.activity.cursors.borrow_mut();
         let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
@@ -1467,7 +1505,8 @@ impl Session {
             .or_else(|| mutation.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
         let [source] = sources else { return Err(sql_error::unsupported()) };
         let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
-        let table = self.read_access()?.positioned_table((&target).into())?;
+        let access = self.read_access()?;
+        let table = access.positioned_table((&target).into())?;
         // A forward-only, non-updatable cursor can already have released this row.
         // Validate the target first, then resolve its retained position.
         let row = || {
@@ -1492,7 +1531,7 @@ impl Session {
             let row = row()?;
             let keys = target.slots.clone().map(|slot| row.value(slot)).collect::<error::Result<Vec<_>>>()?;
             let (base, key) = target.binding.lock_key(&keys)?;
-            if self.read_access()?.snapshot.deleted_since(base.tablet, &key, scan.start)? {
+            if access.snapshot.deleted_since(base.tablet, &key, scan.start)? {
                 return node.missing_current_row().map(Some).ok_or_else(sql_error::unsupported);
             }
             let (source, keys) = if table.has_descendants() || table.is_partitioned() {
@@ -1506,6 +1545,11 @@ impl Session {
             } else if source.is_none() && table.codec().compact_primary() {
                 std::str::from_utf8(&table.codec().columns()[table.codec().primary_slot()].name)?
             } else { return Err(unsupported().into()) };
+            if target.recheck {
+                let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
+                self.lock_cursor_row(owner, base, &key, target.mode, true)?;
+                target.snapshot.validate_locked_row(base.tablet, &key)?;
+            }
             (column, value.clone(), source)
         } else {
             let (_, origin) = cursor.position_source.as_ref().filter(|(oid, _)| *oid == table.oid())

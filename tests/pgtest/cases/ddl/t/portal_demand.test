@@ -840,6 +840,14 @@ CREATE SEQUENCE lazy_cte;
 DECLARE unopened NO SCROLL CURSOR FOR
  WITH t AS MATERIALIZED (SELECT nextval('lazy_cte')) SELECT nextval('lazy_cte') FROM t;
 CLOSE unopened;
+DECLARE empty_read NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte') AS n) SELECT n FROM t LIMIT 0;
+FETCH ALL FROM empty_read;
+CLOSE empty_read;
+DECLARE recursive_read NO SCROLL CURSOR FOR
+ WITH RECURSIVE steps(n) AS MATERIALIZED (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<4)
+ SELECT n,nextval('lazy_cte') FROM steps;
+CLOSE recursive_read;
 SELECT nextval('lazy_cte') AS after_close;
 DECLARE deferred NO SCROLL CURSOR FOR
  WITH t AS MATERIALIZED (SELECT i,nextval('lazy_cte') AS n FROM generate_series(1,2) g(i)),
@@ -849,6 +857,10 @@ FETCH 1 FROM deferred;
 SELECT currval('lazy_cte') AS after_first;
 FETCH 1 FROM deferred;
 CLOSE deferred;
+DECLARE dynamic_read NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte') AS n) SELECT n FROM t LIMIT (nextval('lazy_cte')-6);
+FETCH ALL FROM dynamic_read;
+SELECT currval('lazy_cte') AS bound_only;
 ROLLBACK;
 
 -- Leave no temporary objects or routines for the next session on this instance.

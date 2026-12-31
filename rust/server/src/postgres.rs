@@ -983,7 +983,7 @@ impl ExtendedQueryHandler for QueryHandler {
         &self,
         client: &mut C,
         portal: &Portal<Prepared>,
-        _max_rows: usize,
+        max_rows: usize,
     ) -> PgWireResult<Response>
     where
         C: ClientInfo
@@ -996,6 +996,13 @@ impl ExtendedQueryHandler for QueryHandler {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
+        // Only result portals support bounded delivery through on_execute.
+        if max_rows != 0 {
+            return Err(errors::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "suspended PostgreSQL portals are not supported",
+            ));
+        }
         let statement = &portal.statement.statement;
         client.flush().await?;
         let response = self.execute(

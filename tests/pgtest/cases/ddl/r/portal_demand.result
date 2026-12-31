@@ -289,6 +289,7 @@ p	k	r	d
 2	1	1	1
 i
 1
+n
 after_close
 1
 i	n	projected
@@ -297,3 +298,6 @@ after_first
 4
 i	n	projected
 2	3	5
+n
+bound_only
+6

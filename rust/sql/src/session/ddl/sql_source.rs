@@ -54,7 +54,7 @@ impl Session {
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
-            common: &[],
+            common: &[], load_common: None,
             transition_tables: &[],
             owner: Some(tx),
             reads: None,

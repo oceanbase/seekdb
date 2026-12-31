@@ -175,7 +175,7 @@ impl Rows {
             memory: &session.memory,
             statement: None, prepared: Some(&session.statements),
             cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
-            common: &[], transition_tables: &[],
+            common: &[], load_common: None, transition_tables: &[],
             transaction_micros: Some(session.transaction_timestamp),
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),

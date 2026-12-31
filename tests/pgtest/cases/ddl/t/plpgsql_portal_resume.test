@@ -12,9 +12,31 @@ END $$//
 CREATE FUNCTION take_one(c refcursor) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE n bigint;
 BEGIN FETCH c INTO n; RETURN n; END $$//
+CREATE FUNCTION make_scratch() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'CREATE TEMP TABLE scratch(i int) ON COMMIT DROP';
+  RETURN 1;
+END $$//
 CREATE FUNCTION risky(c refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
 BEGIN OPEN c FOR SELECT 10/(id-3) AS n FROM input_rows; RETURN c; END $$//
 --delimiter ;
+BEGIN;
+DECLARE deferred NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT make_scratch() AS i) SELECT i FROM t;
+SELECT take_one('deferred');
+COMMIT;
+--error 42P01
+SELECT * FROM scratch;
+DROP FUNCTION make_scratch();
+BEGIN;
+DECLARE moved NO SCROLL CURSOR FOR SELECT repeat('x',65536) FROM generate_series(1,1100);
+--delimiter //
+DO $$ DECLARE p refcursor := 'moved'; BEGIN
+  MOVE FORWARD ALL IN p;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no rows moved'; END IF;
+END $$//
+--delimiter ;
+ROLLBACK;
 BEGIN;
 SELECT open_tickets('cur',10);
 --error 55000

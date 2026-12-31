@@ -293,7 +293,7 @@ impl Session {
         self.collect_plan(access, control, pending, &plan, parameters, None)
     }
 
-    pub(in crate::session) fn collect_plan(
+    pub(super) fn collect_plan(
         &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
         plan: &crate::session::ReadPlan, parameters: &[ScalarValue],
         check_tail: Option<&mut RecordTail<'_>>,
@@ -301,7 +301,7 @@ impl Session {
         let checks = Default::default();
         let functions = functions::Calls::new(self, access).with_checks(&checks);
         let result = functions.evaluate(|eval| {
-            collect_read(access, plan, parameters, control, eval, None, check_tail)
+            collect_read(access, plan, parameters, control, eval, None, check_tail, None)
         })?;
         pending.append(checks.into_inner());
         Ok(result)

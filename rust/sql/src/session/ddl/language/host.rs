@@ -155,6 +155,7 @@ impl Host for Invocation<'_, '_> {
         let tx = env.transaction();
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
+        let cursors = self.session.activity.cursors.borrow().mark();
         // Drop all RefCell borrows before entering the language recursively.
         let constraints = &self.session.activity.constraints;
         let deferred = self.pending.borrow().as_deref()
@@ -177,6 +178,7 @@ impl Host for Invocation<'_, '_> {
                 checks.rollback_to(&point, constraints);
             }
             self.session.portals.rollback(mark);
+            self.session.activity.cursors.borrow_mut().rollback(cursors);
             self.run.settings.replace(saved);
         }
         result

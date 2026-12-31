@@ -180,7 +180,13 @@ impl Access<'_> {
         &self, version: &BindingId, slots: Option<&[usize]>, payload: Option<&[usize]>, bounds: ScanBounds,
     ) -> error::Result<BaseRead> {
         if let Some(slot) = version.common_slot() {
-            let entry = self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?;
+            let loaded;
+            let entry = if let Some(load) = self.load_common {
+                loaded = load(slot)?;
+                &loaded
+            } else {
+                self.common.iter().chain(self.transition_tables).nth(slot).ok_or_else(sql_error::invalid_row)?
+            };
             return Ok(BaseRead::Transition {
                 layout: RowLayout::new(entry.columns.iter().map(|column| column.descriptor.clone()).collect()),
                 rows: entry.rows.clone(),
@@ -305,7 +311,7 @@ impl storage_row::RowRead for Resumable {
     fn contains_key(&self, key: &[u8]) -> error::Result<bool> { self.open()?.contains_key(key) }
 
     fn scan(&self, range: engine::ScanRange<'_>) -> error::Result<Self::Rows> {
-        use std::ops::Bound::Excluded;
+        use std::ops::Bound::{Excluded, Included};
         let read = Self { snapshot: self.snapshot.for_paged_scan(), ..self.clone() };
         let mut lower = range.lower.map(<[u8]>::to_vec);
         let mut upper = range.upper.map(<[u8]>::to_vec);
@@ -370,9 +376,15 @@ impl storage_row::RowRead for Resumable {
                 buffer.push((key, value));
             }
             let last = buffer.last().unwrap_or(&first);
-            let bound = if reverse { &mut upper } else { &mut lower };
-            *bound = Excluded(last.0.clone());
-            remaining -= buffer.len() + 1;
+            // A point read must not reopen an empty range after its hit.
+            let end = if reverse { &lower } else { &upper };
+            if matches!(end, Included(key) if key == &last.0) {
+                remaining = 0;
+            } else {
+                let bound = if reverse { &mut upper } else { &mut lower };
+                *bound = Excluded(last.0.clone());
+                remaining -= buffer.len() + 1;
+            }
             // Keep the next MVCC request proportional to the number of
             // records we could retain, including a single oversized row.
             let consumed = buffer.len() + 1;
@@ -1343,14 +1355,8 @@ impl ScanReader for Access<'_> {
         let binding = self.binding(table)?;
         let (target, key) = binding.lock_key(keys)?;
         drop(binding);
-        use engine::RowLockMode as Mode;
         use LockPolicy::*;
-        let mode = match policy {
-            KeyShare | KeyShareNoWait | KeyShareSkipLocked => Mode::KeyShare,
-            Share | ShareNoWait | ShareSkipLocked => Mode::Share,
-            NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => Mode::NoKeyUpdate,
-            Wait | NoWait | SkipLocked => Mode::Update,
-        };
+        let mode = super::row_lock_mode(policy);
         let wait = matches!(policy, Wait | KeyShare | Share | NoKeyUpdate);
         let locked = match statement {
             super::StatementScope::Write(statement) => {
@@ -1380,6 +1386,7 @@ impl ScanReader for Access<'_> {
     fn validate(&self, table: &BindingId) -> error::Result<()> {
         // LIMIT 0 skips the live sequence read that checks SELECT privileges.
         match table.source {
+            ScanSource::Common { .. } if self.load_common.is_some() => Ok(()),
             ScanSource::Virtual(source @ VirtualSource::Sequence) => {
                 self.virtual_rows(source, table.version.oid).map(drop)
             }
@@ -1521,7 +1528,7 @@ impl PartitionedReader for Access<'_> {
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
             statement_settings: None, prepared: None, cursors: None,
-            common: &[], transition_tables: &[], settings, owner: None,
+            common: &[], load_common: None, transition_tables: &[], settings, owner: None,
             statement: None, reads: None,
         })
     }
