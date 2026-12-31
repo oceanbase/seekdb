@@ -15,7 +15,6 @@
 //! State shared by EXISTS and quantified subquery filters. Only an
 //! independent inner can be buffered. The outer always honors demand.
 use super::*;
-use crate::operator::memory::Reservation;
 use columnar::FilterFailure;
 use physical_expr::{ColumnEvaluation, ExpressionWorkspace, InputSlot};
 use physical_plan::{Inner, SubqueryTest};
@@ -41,9 +40,7 @@ impl Index {
         workspace: &ExpressionWorkspace,
     ) -> Result<bool, Error> {
         let integer = |slot: InputSlot| -> Result<_, Error> {
-            let column = chunk.columns().get(slot.0).ok_or(Error::MissingInput)?;
-            let field = layout.column(slot.0).ok_or(Error::MissingInput)?;
-            Ok(column.read(&field.sql_type, position)?.as_i64()?)
+            Ok(chunk.value(layout, position, slot.0)?.as_i64()?)
         };
         let evaluate = || {
             workspace.position(
@@ -141,32 +138,26 @@ impl Index {
 enum Input {
     Deferred,
     Table,
-    Buffered(RowLayout, Vec<Row>, Reservation),
-    Query(Vec<Row>, Reservation),
+    Buffered(inner::Materialized),
+    Query(inner::Materialized),
 }
 
 impl Input {
-    fn retain<S>(storage: inner::Prepared<'_, S>) -> Result<Self, Error> {
+    fn retain<S>(storage: inner::Prepared<S>) -> Result<Self, Error> {
         Ok(match storage {
             inner::Prepared::Table(..) => Input::Table,
-            inner::Prepared::Rows {
-                values, _memory, ..
-            } => Input::Query(values, _memory),
-            inner::Prepared::Buffered {
-                layout,
-                values,
-                _memory,
-            } => Input::Buffered(layout, values, _memory),
+            inner::Prepared::Query(rows) => Input::Query(rows),
+            inner::Prepared::Buffered(rows) => Input::Buffered(rows),
             _ => return Err(Error::InvalidRow),
         })
     }
 
-    fn resume<'plan, R: StatementReader>(
+    fn resume<R: StatementReader>(
         &mut self,
-        inner: &'plan Inner<R::Table, R::Index>,
+        inner: &Inner<R::Table, R::Index>,
         node: &Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
-    ) -> Result<inner::Prepared<'plan, R::Storage>, R::Error> {
+    ) -> Result<inner::Prepared<R::Storage>, R::Error> {
         Ok(match (std::mem::replace(self, Self::Table), inner) {
             (Self::Deferred, Inner::Query(_)) => inner::prepare(
                 inner,
@@ -181,16 +172,8 @@ impl Input {
                 ctx.reader.prepare(table)?,
                 ctx.control.metrics.map(|metrics| metrics.scan_owner(node)),
             ),
-            (Self::Buffered(layout, values, _memory), _) => inner::Prepared::Buffered {
-                layout,
-                values,
-                _memory,
-            },
-            (Self::Query(values, _memory), Inner::Query(plan)) => inner::Prepared::Rows {
-                layout: &plan.output,
-                values,
-                _memory,
-            },
+            (Self::Buffered(rows), Inner::Table(_)) => inner::Prepared::Buffered(rows),
+            (Self::Query(rows), Inner::Query(_)) => inner::Prepared::Query(rows),
             _ => return Err(R::invalid_row()),
         })
     }
@@ -296,7 +279,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         };
         if buffer {
             let kept = match &storage {
-                inner::Prepared::Buffered { values, .. } => Some(values.len()),
+                inner::Prepared::Buffered(values) => Some(values.len()),
                 _ => None,
             };
 
@@ -322,7 +305,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         node: &Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
         test: &SubqueryTest,
-        storage: &inner::Prepared<'_, R::Storage>,
+        storage: &inner::Prepared<R::Storage>,
     ) -> Result<Index, R::Error> {
         let Context {
             reader,
@@ -380,12 +363,14 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
     }
 
     fn probe<R: StatementReader>(
-        storage: &inner::Prepared<'_, R::Storage>,
+        storage: &inner::Prepared<R::Storage>,
         ctx: &Context<'_, R>,
         predicates: &physical_expr::ExpressionGroup,
         test: &SubqueryTest,
         position: usize,
-        left: &[ScalarValue],
+        left: &DataChunk,
+        layout: &RowLayout,
+        workspace: &ExpressionWorkspace,
         probes: &mut Option<crate::operator::ProbeStats>,
     ) -> Result<bool, R::Error> {
         let mut rows = storage.scan(ctx.reader)?;
@@ -410,19 +395,16 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                 if let Some(stats) = probes.as_mut() {
                     stats.rows += 1;
                 }
-                let value = row.value(slot.0, &column.sql_type).map_err(Error::from)?;
-                Ok(Some(inner::numeric_key(value)?))
+                let value = row.owned_value(slot.0, &column.sql_type).map_err(Error::from)?;
+                Ok(Some(inner::numeric_key(value.view(&column.sql_type).map_err(Error::from)?)?))
             };
             let Some(mut value) = next()? else {
                 return Ok(!*any);
             };
             // Keep a volatile outer key local to this row across the rescan.
-            let left = ColumnEvaluation::values(
-                left,
-                ctx.inputs.parameters,
-                ctx.eval.at(position, ctx.inputs.cache),
-            )
-            .value(expr)?;
+            let left = workspace
+                .position(left, position, ctx.inputs.parameters, ctx.eval, ctx.inputs.cache)?
+                .value(expr)?;
             let Some(key) =
                 inner::numeric_key(left.view(expr.result_type()).map_err(Error::from)?)?
             else {
@@ -453,10 +435,10 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
             let matches = |expr: &physical_expr::PhysicalExpr| -> Result<bool, Error> {
                 let value = ColumnEvaluation::borrowed(
                     &|slot, declaration| {
-                        if let Some(value) = left.get(slot.0) {
-                            Ok(value.clone())
+                        if slot.0 < layout.len() {
+                            Ok(left.value(layout, position, slot.0)?)
                         } else {
-                            Ok(right.owned_value(slot.0 - left.len(), declaration)?)
+                            Ok(right.owned_value(slot.0 - layout.len(), declaration)?)
                         }
                     },
                     ctx.inputs.parameters,
@@ -466,7 +448,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                 Ok(value.truth()? == values::Truth::True)
             };
             for (index, predicate) in predicates.iter().enumerate() {
-                if matches!(storage, inner::Prepared::Buffered { .. })
+                if matches!(storage, inner::Prepared::Buffered(_))
                     && matches!(test, SubqueryTest::Exists { local, .. } if local.contains(&index))
                 {
                     continue;
@@ -595,7 +577,6 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
         };
         let mut storage = None;
         let request = if self.ordered { NonZeroUsize::MIN } else { max };
-        let mut left = Vec::new();
         let result = (|| {
             while child(request, output)? == PullResult::Data {
                 if self.decision.is_none()
@@ -640,16 +621,7 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                         stream.filter(|_| matches!(self.index, None | Some(Index::Scan)))
                     {
                         let Some(key) = output
-                            .columns()
-                            .get(slot.0)
-                            .ok_or(Error::MissingInput)?
-                            .read(
-                                &child_layout
-                                    .column(slot.0)
-                                    .ok_or(Error::MissingInput)?
-                                    .sql_type,
-                                position,
-                            )
+                            .value(child_layout, position, slot.0)
                             .map_err(Error::from)?
                             .as_i64()
                             .map_err(Error::from)?
@@ -669,20 +641,18 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                             &self.workspace,
                         )?);
                     }
-                    output
-                        .row(child_layout, position, &mut left)
-                        .map_err(Error::from)?;
                     if let Some(pairs) = &mut self.pairs {
+                        let left = |slot: InputSlot| Ok(output.value(child_layout, position, slot.0)?);
                         let any = matches!(test, SubqueryTest::Quantified { any: true, .. });
-                        let result = pairs.accepts(node, &left, any, ctx.control, |right| {
+                        let result = pairs.accepts(node, left, any, ctx.control, |right| {
                             for predicate in predicates {
                                 let value = ColumnEvaluation::borrowed(
                                     &|slot, _| {
-                                        left.iter()
-                                            .chain(right)
-                                            .nth(slot.0)
-                                            .cloned()
-                                            .ok_or(Error::MissingInput)
+                                        if slot.0 < child_layout.len() {
+                                            left(slot)
+                                        } else {
+                                            right.get(slot.0 - child_layout.len()).cloned().ok_or(Error::MissingInput)
+                                        }
                                     },
                                     ctx.inputs.parameters,
                                     ctx.eval.at(position, ctx.inputs.cache),
@@ -700,12 +670,14 @@ impl<E: From<Error> + From<ReadInterruption>> Filter<E> {
                         self.pairs = None;
                     }
                     let storage = storage.as_ref().ok_or_else(R::invalid_row)?;
-                    let accept =
-                        Self::probe(storage, ctx, predicates, test, position, &left, &mut probes)?;
+                    let accept = Self::probe(
+                        storage, ctx, predicates, test, position, output, child_layout,
+                        &self.workspace, &mut probes,
+                    )?;
                     if matches!(test, SubqueryTest::Exists { .. }) {
                         let mut independent = true;
                         for p in predicates {
-                            p.visit_inputs(&mut |slot| independent &= slot.0 >= left.len());
+                            p.visit_inputs(&mut |slot| independent &= slot.0 >= child_layout.len());
                         }
                         if independent {
                             self.decision = Some(accept);

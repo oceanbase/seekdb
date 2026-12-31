@@ -127,12 +127,7 @@ impl ChunkCursor {
         slot: usize,
     ) -> Result<Option<ScalarValue>, E> {
         self.read(child, max, |chunk, position| {
-            let declaration = &layout.column(slot).ok_or(Error::MissingInput)?.sql_type;
-            Ok(chunk
-                .columns()
-                .get(slot)
-                .ok_or(Error::MissingInput)?
-                .read(declaration, position)?)
+            Ok(chunk.value(layout, position, slot)?)
         })
     }
 }

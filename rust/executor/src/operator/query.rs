@@ -95,13 +95,13 @@ impl JoinState {
 
 // A scan that cannot retain a filtered build must test the full
 // predicate during probing.
-fn reuse_inner<'a, R: StatementReader>(
-    storage: inner::Prepared<'a, R::Storage>,
+fn reuse_inner<R: StatementReader>(
+    storage: inner::Prepared<R::Storage>,
     inner: &physical_plan::Inner<R::Table, R::Index>,
     condition: &physical_plan::JoinCondition<R::Table, R::Index>,
     inputs: Inputs<'_>, reader: &R, control: ExecContext<'_>, eval: EvalContext<'_>,
-    memory: &'a MemoryBudget, rejected: &mut Option<u64>,
-) -> Result<(inner::Prepared<'a, R::Storage>, bool), R::Error> {
+    memory: &MemoryBudget, rejected: &mut Option<u64>,
+) -> Result<(inner::Prepared<R::Storage>, bool), R::Error> {
     use physical_plan::InnerReuse;
     let params = inputs.parameters;
     let reusable = !matches!(inner, physical_plan::Inner::Table(table) if !reader.cacheable(table));

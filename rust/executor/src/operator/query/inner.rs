@@ -52,9 +52,10 @@ fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physic
 pub(super) enum LookupKey<'a> {
     Column(physical_expr::InputSlot),
     Expression(&'a physical_expr::PhysicalExpr, EvalContext<'a>),
+    Record { outer: RecordKey, inner: RecordKey },
 }
 
-type Entry = (i64, usize, Vec<ScalarValue>);
+type Entry = (i64, usize);
 type Buckets = std::collections::HashMap<i64, std::ops::Range<usize>>;
 
 // Equal keys are contiguous in scan order. When the optional hash index
@@ -232,8 +233,10 @@ pub(super) enum Suspended {
     Eager,
     Function(Vec<Option<SavedFunction>>),
     Rescan,
-    Buffer(std::sync::Arc<Vec<Row>>, Reservation),
+    Empty,
+    Buffer(std::sync::Arc<Materialized>),
     Lookup {
+        rows: std::sync::Arc<Materialized>,
         entries: std::sync::Arc<Vec<Entry>>,
         field: Option<RecordKey>,
         buckets: Option<Buckets>,
@@ -242,7 +245,7 @@ pub(super) enum Suspended {
 }
 
 impl Suspended {
-    pub(super) fn probe<R: ResumableReader>(
+    pub(super) fn probe<R: ResumableReader<Error: 'static>>(
         &self, reader: &R, table: Option<&R::Table>, bounds: ScanBounds<'_>,
         memory: &MemoryBudget, left: &[ScalarValue], slots: &[physical_expr::InputSlot],
         owner: Option<crate::operator::ScanOwner>,
@@ -250,11 +253,12 @@ impl Suspended {
         match self {
             Self::Function(_) | Self::Eager => Err(R::invalid_row()),
             Self::Rescan => reader.resume_scan(memory, table.ok_or_else(R::invalid_row)?, None, None, bounds, owner),
-            Self::Buffer(rows, _held) => {
+            Self::Empty => Ok(Box::new(std::iter::empty())),
+            Self::Buffer(rows) => {
                 let rows = rows.clone();
-                Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+                Ok(Box::new((0..rows.len()).map(move |i| rows.row(i).map_err(Into::into))))
             }
-            Self::Lookup { entries, buckets, field, .. } => {
+            Self::Lookup { rows, entries, buckets, field, .. } => {
                 let mut matches = Vec::new();
                 for slot in slots {
                     let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
@@ -266,12 +270,13 @@ impl Suspended {
                         if !matches.contains(&range) { matches.push(range); }
                     }
                 }
-                let rows = entries.clone();
+                let rows = rows.clone();
+                let entries = entries.clone();
                 // Merge matching ranges in the original scan order.
                 Ok(Box::new(std::iter::from_fn(move || {
                     let range = matches.iter_mut().filter(|range| range.start < range.end)
-                        .min_by_key(|range| rows[range.start].1)?;
-                    Some(Ok(rows[range.next()?].2.clone()))
+                        .min_by_key(|range| entries[range.start].1)?;
+                    Some(rows.row(entries[range.next()?].1).map_err(Into::into))
                 })))
             }
         }
@@ -326,36 +331,67 @@ pub(super) fn generated(
     })
 }
 
-pub(super) enum Prepared<'a, S> {
-    Table(S, Option<crate::operator::ScanOwner>),
-    Lookup {
-        field: Option<RecordKey>,
-        entries: Vec<Entry>,
-        buckets: Option<Buckets>,
-        _memory: Reservation,
-    },
-    Function(Vec<Option<SavedFunction>>),
-    Buffered {
-        layout: RowLayout,
-        values: Vec<Vec<ScalarValue>>,
-        _memory: Reservation,
-    },
-    Rows {
-        layout: &'a RowLayout,
-        values: Vec<Vec<ScalarValue>>,
-        _memory: Reservation,
-    },
+/// Only the directory, constants and layout need an additional reservation.
+/// The Arrow buffers and any selection already hold their own reservations.
+pub(super) struct Materialized {
+    layout: RowLayout,
+    chunks: Vec<(usize, DataChunk)>,
+    memory: Reservation,
 }
 
-pub(super) fn prepare<'a, R: StatementReader>(
-    inner: &'a Inner<R::Table, R::Index>,
+impl Materialized {
+    fn new(layout: &RowLayout, budget: &MemoryBudget) -> Result<Self, crate::operator::MemoryLimit> {
+        let mut memory = budget.reserve();
+        memory.grow(layout.heap_bytes())?;
+        Ok(Self { layout: layout.clone(), chunks: Vec::new(), memory })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.chunks.last().map_or(0, |(end, _)| *end)
+    }
+
+    fn push(&mut self, chunk: DataChunk) -> Result<(), crate::operator::MemoryLimit> {
+        self.memory.reserve_slot(&mut self.chunks)?;
+        self.memory.grow(chunk.retained_metadata_bytes())?;
+        self.chunks.push((self.len() + chunk.logical_len(), chunk));
+        Ok(())
+    }
+
+    // The index stores logical ordinals. Resolve a sparse selection exactly
+    // once, after locating the owning chunk by its exclusive end position.
+    fn position(&self, ordinal: usize) -> Result<(&DataChunk, usize), Error> {
+        let index = self.chunks.partition_point(|(end, _)| *end <= ordinal);
+        let (end, chunk) = self.chunks.get(index).ok_or(Error::InvalidRow)?;
+        let local = ordinal - (end - chunk.logical_len());
+        let position = chunk.rows().position(local, chunk.physical_len()).ok_or(Error::InvalidRow)?;
+        Ok((chunk, position))
+    }
+
+    fn row(&self, ordinal: usize) -> Result<Row, Error> {
+        let (chunk, position) = self.position(ordinal)?;
+        let mut row = Vec::new();
+        chunk.row(&self.layout, position, &mut row)?;
+        Ok(row)
+    }
+}
+
+pub(super) enum Prepared<S> {
+    Table(S, Option<crate::operator::ScanOwner>),
+    Function(Vec<Option<SavedFunction>>),
+    // Only a buffered table has already applied local table predicates.
+    Buffered(Materialized),
+    Query(Materialized),
+}
+
+pub(super) fn prepare<R: StatementReader>(
+    inner: &Inner<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
     owner: &physical_plan::Operator<R::Table, R::Index>,
-) -> Result<Prepared<'a, R::Storage>, R::Error> {
+) -> Result<Prepared<R::Storage>, R::Error> {
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
         Inner::Query(plan) => {
@@ -373,40 +409,30 @@ pub(super) fn prepare<'a, R: StatementReader>(
 }
 
 // Only uncorrelated inner plans may be drained before probing starts.
-fn materialize<'a, R: StatementReader>(
-    plan: &'a PhysicalPlan<R::Table, R::Index>,
+fn materialize<R: StatementReader>(
+    plan: &PhysicalPlan<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
-) -> Result<Prepared<'a, R::Storage>, R::Error> {
-    let mut reservation = memory.reserve();
-    let mut values = Vec::new();
+) -> Result<Prepared<R::Storage>, R::Error> {
+    let mut rows = Materialized::new(&plan.output, memory)?;
+    let request = build_request(&plan.root, NonZeroUsize::new(64).unwrap());
     instantiate(
-        &plan.root,
-        inputs.subquery(),
-        reader,
-        control,
-        eval,
-        memory,
-        &mut |input| {
-            let mut cursor = columnar::ChunkCursor::default();
-            let request = build_request(&plan.root, NonZeroUsize::new(64).unwrap());
-            while let Some(row) = cursor.next(input, &plan.output, request)? {
-                control.check()?;
-                reservation.reserve_slot(&mut values)?;
-                reservation.grow(row_bytes(&row))?;
-                values.push(row);
+        &plan.root, inputs.subquery(), reader, control, eval, memory,
+        &mut |input| loop {
+            let mut chunk = DataChunk::default();
+            if input(request, &mut chunk)? == PullResult::End { return Ok(()); }
+            control.check()?;
+            if chunk.logical_len() * 4 < chunk.physical_len() {
+                // A few selected rows must not pin a wide batch for all probes.
+                chunk = chunk.copy_to(&plan.output, inputs.cache).map_err(Error::from)?;
             }
-            Ok(())
+            rows.push(chunk)?;
         },
     )?;
-    Ok(Prepared::Rows {
-        layout: &plan.output,
-        values,
-        _memory: reservation,
-    })
+    Ok(Prepared::Query(rows))
 }
 
 use crate::operator::reader::{Invocation, LoopEnd};
@@ -701,156 +727,154 @@ impl NumericKeys {
     }
 }
 
-impl<S> Prepared<'_, S> {
+impl<S> Prepared<S> {
+    /// Table materialization is speculative. Keep the original scan available
+    /// until the complete buffer fits, including the writers' Arrow capacity.
+    fn buffer<R: StatementReader<Storage = S>>(
+        &self, reader: &R, control: ExecContext<'_>, budget: &MemoryBudget,
+        mut keep: impl FnMut(&[ScalarValue]) -> Result<Option<bool>, Error>,
+    ) -> Result<Option<Materialized>, R::Error> {
+        let Self::Table(storage, owner) = self else { return Err(R::invalid_row()) };
+        let layout = R::layout(storage);
+        let Ok(mut result) = Materialized::new(layout, budget) else { return Ok(None) };
+        let mut rows = match owner {
+            Some(owner) => reader.measured_scan(storage, ScanBounds::Full, owner.clone())?,
+            None => reader.scan(storage, ScanBounds::Full)?,
+        };
+        let cache = column_cache(budget);
+        let mut columns = columnar::Columns::new(layout, &cache, 64);
+        loop {
+            let row = rows.advance()?;
+            let end = row.is_none();
+            if let Some(row) = row {
+                control.check()?;
+                let row = row.into_row_values(layout).map_err(Error::from)?;
+                match keep(&row)? {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return Ok(None),
+                }
+                if columns.append(&row)? { continue; }
+            } else if columns.is_empty() {
+                break;
+            }
+            let mut chunk = DataChunk::default();
+            columns.finish(&mut chunk)?;
+            if result.push(chunk).is_err() { return Ok(None); }
+            columns = columnar::Columns::new(layout, &cache, 64);
+            if end { break; }
+        }
+        Ok(Some(result))
+    }
+
     pub(super) fn reuse<R: StatementReader<Storage = S>>(
         self, reader: &R, strategy: physical_plan::InnerReuse, control: ExecContext<'_>, memory: &MemoryBudget,
-        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, physical_expr::Error>,
+        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, Error>,
     ) -> Result<Self, R::Error> {
-        use physical_plan::InnerReuse;
-        if strategy == InnerReuse::Scan { return Ok(self); }
-        let Self::Table(storage, owner) = &self else { return Ok(self) };
-        let layout = R::layout(storage).clone();
-        let mut values = Vec::new();
-        let mut reservation = memory.reserve();
-        if strategy == InnerReuse::Materialize {
-            let mut retained = layout.heap_bytes();
-            let mut complete = true;
-            let mut rows = match owner {
-                Some(owner) => reader.measured_scan(storage, ScanBounds::Full, owner.clone())?,
-                None => reader.scan(storage, ScanBounds::Full)?,
-            };
-            while let Some(row) = rows.advance()? {
-                control.check()?;
-                let row = row.into_row_values(&layout).map_err(physical_expr::Error::from)?;
-                if !keep(&row)? { continue; }
-                retained = retained.saturating_add(row_bytes(&row));
-                // Each row owns a scalar allocation, and the outer Vec
-                // also retains a (possibly spare) row header per slot.
-                if values.try_reserve(1).is_err() {
-                    complete = false;
-                    break;
-                }
-                let bytes = retained.saturating_add(values.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()));
-                if bytes > InnerReuse::buffer_limit(control.memory_budget_bytes()) || reservation.resize(bytes).is_err() {
-                    complete = false;
-                    break;
-                }
-                values.push(row);
-            }
-            drop(rows);
-            if !complete { return Ok(self); }
-        }
-        Ok(Self::Buffered { layout, values, _memory: reservation })
-    }
-
-    pub(super) fn with_record_lookup<R: StatementReader<Storage = S>>(
-        self, outer: RecordKey, inner: RecordKey, control: ExecContext<'_>,
-    ) -> Result<Self, R::Error> {
-        let Self::Rows { layout, values, mut _memory } = self else { return Ok(self) };
-        // Charge the key, row index, bucket and temporary entry array
-        // before taking ownership of any row. Fall back to a full scan.
-        let mut entries = Vec::new();
-        let mut buckets = std::collections::HashMap::new();
-        let extra = values.len().saturating_mul(size_of::<Entry>() + 64);
-        if extra > control.memory_budget_bytes() / 4 || entries.try_reserve_exact(values.len()).is_err()
-            || buckets.try_reserve(values.len()).is_err() || _memory.grow(extra).is_err()
-        {
-            return Ok(Self::Rows { layout, values, _memory });
-        }
-        let mut released = values.capacity() * size_of::<Row>();
-        for (position, row) in values.into_iter().enumerate() {
-            control.check()?;
-            if let Some(key) = record_key(row.get(inner.input.0).ok_or_else(R::invalid_row)?, inner)? {
-                entries.push((key, position, row));
-            } else {
-                released += row_bytes(&row);
-            }
-        }
-        // The entry array now owns the non-null rows. Their old container
-        // and the discarded rows have both been freed.
-        _memory.release(released);
-        entries.sort_unstable_by_key(|(key, position, _)| (*key, *position));
-        let mut start = 0;
-        for group in entries.chunk_by(|a,b| a.0 == b.0) {
-            buckets.insert(group[0].0, start..start + group.len());
-            start += group.len();
-        }
-        Ok(Self::Lookup { field: Some(outer), entries, buckets: Some(buckets), _memory })
-    }
-
-    /// Secondary ordering by original position preserves duplicate order.
-    /// A failed reservation drops all retained rows before the normal rescan.
-    pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
-        self,
-        reader: &R,
-        inner: LookupKey<'_>,
-        control: ExecContext<'_>,
-        memory: &MemoryBudget,
-        owner: &Operator<R::Table, R::Index>,
-    ) -> Result<Self, R::Error> {
-        if !matches!(self, Self::Table(..) | Self::Rows { .. }) {
+        if strategy != physical_plan::InnerReuse::Materialize || !matches!(self, Self::Table(..)) {
             return Ok(self);
-        };
-        let mut scanned = 0;
-        let finish = |storage, rows, stored| {
-            if let Some(metrics) = control.metrics {
-                metrics.record_build(owner, rows, stored);
-            }
-            Ok(storage)
-        };
+        }
+        let (budget, exhausted) = memory.for_inner_build();
+        match self.buffer(reader, control, &budget, |row| keep(row).map(Some)) {
+            Ok(Some(rows)) => Ok(Self::Buffered(rows)),
+            Ok(None) => Ok(self),
+            Err(_) if exhausted.load(Ordering::Relaxed) => Ok(self),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn suspend(self) -> Suspended {
+        match self {
+            Self::Table(..) => Suspended::Rescan,
+            Self::Buffered(rows) | Self::Query(rows) => Suspended::Buffer(std::sync::Arc::new(rows)),
+            Self::Function(saved) => Suspended::Function(saved),
+        }
+    }
+
+    /// Index positions, never copies of the row payload. A speculative
+    /// expression failure falls back to checking only demanded pairs.
+    pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
+        self, reader: &R, inner: LookupKey<'_>, control: ExecContext<'_>,
+        memory: &MemoryBudget, owner: &Operator<R::Table, R::Index>,
+    ) -> Result<Suspended, R::Error> {
+        if !matches!(self, Self::Table(..) | Self::Query(_)) {
+            return Ok(self.suspend());
+        }
+        let (budget, exhausted) = memory.for_inner_build();
+        let mut reservation = budget.reserve();
         let mut entries = Vec::new();
+        let mut scanned = 0;
+        let field = match inner {
+            LookupKey::Record { outer, .. } => Some(outer),
+            _ => None,
+        };
         let layout = self.layout::<R>()?;
-        let mut reservation = memory.reserve();
-        let mut retained = 0usize;
-        let mut complete = true;
-        let mut rows = self.scan(reader)?;
-        while let Some(row) = rows.advance()? {
-            control.check()?;
-            if control.metrics.is_some() { scanned += 1; }
+        let mut index = |position, read: &dyn Fn(physical_expr::InputSlot, &sql_types::SqlType) -> Result<ScalarValue, Error>| -> Result<Option<bool>, Error> {
+            scanned += 1;
             let key = match inner {
-                LookupKey::Column(slot) => row.value(slot.0, &sql_types::Oid::INT8.sql_type())
-                    .and_then(|value| value.as_i64()).map_err(physical_expr::Error::from)?,
+                LookupKey::Column(slot) => read(slot, &sql_types::Oid::INT8.sql_type())?.as_i64()?,
+                LookupKey::Record { inner, .. } => {
+                    let column = layout.column(inner.input.0).ok_or(Error::MissingInput)?;
+                    record_key(&read(inner.input, &column.sql_type)?, inner)?
+                }
                 LookupKey::Expression(expression, eval) => {
-                    // A checked arithmetic error may never be reached (empty
-                    // probe or early stop). Replay the original ON predicate
-                    // in scan order so only a demanded pair raises the error.
-                    let Ok(value) = physical_expr::ColumnEvaluation::borrowed(
-                        &|slot, ty| Ok(row.owned_value(slot.0, ty)?), &[], eval,
-                    ).value(expression) else {
-                        control.check()?;
-                        complete = false;
-                        break;
+                    let Ok(value) = ColumnEvaluation::borrowed(read, &[], eval).value(expression) else {
+                        return Ok(None);
                     };
-                    value.as_i64().map_err(physical_expr::Error::from)?
+                    value.as_i64()?
                 }
             };
-            let Some(key) = key else { continue };
-            let values = row.into_row_values(layout).map_err(physical_expr::Error::from)?;
-            retained = retained.saturating_add(row_bytes(&values));
-            if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
-                complete = false;
-                break;
+            let Some(key) = key else { return Ok(Some(false)) };
+            if reservation.reserve_slot(&mut entries).is_err() { return Ok(None); }
+            entries.push((key, position));
+            Ok(Some(true))
+        };
+        let mut retained = None;
+        let complete = match &self {
+            Self::Table(..) => {
+                let mut next = 0;
+                let result = self.buffer(reader, control, &budget, |row| {
+                    let keep = index(next, &|slot, _| row.get(slot.0).cloned().ok_or(Error::MissingInput))?;
+                    if keep == Some(true) { next += 1; }
+                    Ok(keep)
+                });
+                retained = match result {
+                    Ok(rows) => rows,
+                    Err(_) if exhausted.load(Ordering::Relaxed) => None,
+                    Err(error) => return Err(error),
+                };
+                retained.is_some()
             }
-            let bytes = retained
-                .saturating_add(entries.capacity().saturating_mul(size_of::<Entry>()));
-            if bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
-                complete = false;
-                break;
+            Self::Query(rows) => {
+                let mut next = 0;
+                'chunks: for (_, chunk) in &rows.chunks {
+                    for position in chunk.rows().iter(chunk.physical_len()) {
+                        control.check()?;
+                        if index(next, &|slot, _| chunk.value(&rows.layout, position, slot.0).map_err(Error::from))?.is_none() {
+                            break 'chunks;
+                        }
+                        next += 1;
+                    }
+                }
+                next == rows.len()
             }
-            entries.push((key, entries.len(), values));
+            _ => return Ok(self.suspend()),
+        };
+        control.check()?;
+        if let Some(metrics) = control.metrics.filter(|_| field.is_none()) {
+            metrics.record_build(owner, scanned, complete.then_some(entries.len()));
         }
-        drop(rows);
-        if !complete {
-            return finish(self, scanned, None);
-        }
-        entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
+        if !complete { return Ok(self.suspend()); }
+        let rows = match (self, retained) {
+            (Self::Query(rows), _) | (_, Some(rows)) => rows,
+            _ => return Err(R::invalid_row()),
+        };
+        entries.sort_unstable();
         let buckets = index_ranges(&entries, &mut reservation);
-        let stored = entries.len();
-        finish(Self::Lookup {
-            buckets, field: None,
-            entries,
-            _memory: reservation,
-        }, scanned, Some(stored))
+        Ok(Suspended::Lookup {
+            rows: std::sync::Arc::new(rows), entries: std::sync::Arc::new(entries),
+            field, buckets, _memory: reservation,
+        })
     }
 
     /// Only used for equality ANY in a WHERE clause. A NULL inner
@@ -867,7 +891,8 @@ impl<S> Prepared<'_, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
-            let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(physical_expr::Error::from)?
+            let value = row.owned_value(slot.0, &ty).map_err(Error::from)?;
+            let Some(value) = value.as_bytes().map_err(Error::from)?
                 else { continue };
             if keys.contains(value) { continue; }
             retained = retained.saturating_add(value.len()).saturating_add(64);
@@ -902,7 +927,7 @@ impl<S> Prepared<'_, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
-            let Some(value) = numeric_key(row.value(slot.0, ty).map_err(Error::from)?)? else {
+            let Some(value) = numeric_key(row.owned_value(slot.0, ty).map_err(Error::from)?.view(ty).map_err(Error::from)?)? else {
                 has_null = true;
                 continue;
             };
@@ -918,9 +943,8 @@ impl<S> Prepared<'_, S> {
     pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> Result<&RowLayout, R::Error> {
         match self {
             Self::Table(storage, _) => Ok(R::layout(storage)),
-            Self::Buffered { layout, .. } => Ok(layout),
-            Self::Rows { layout, .. } => Ok(layout),
-            Self::Lookup { .. } | Self::Function(_) => Err(R::invalid_row()),
+            Self::Buffered(rows) | Self::Query(rows) => Ok(&rows.layout),
+            Self::Function(_) => Err(R::invalid_row()),
         }
     }
 
@@ -929,77 +953,47 @@ impl<S> Prepared<'_, S> {
     pub(super) fn scan<'a, R: StatementReader<Storage = S>>(
         &'a self,
         reader: &'a R,
-    ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
+    ) -> Result<Rows<'a, R::Cursor<'a>>, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
                 Some(owner) => reader.measured_scan(storage, ScanBounds::Full, owner.clone())?,
                 None => reader.scan(storage, ScanBounds::Full)?,
             })),
-            Self::Buffered { layout, values, .. } => Ok(Rows::Saved(layout, values.iter())),
-            Self::Rows { layout, values, .. } => Ok(Rows::Saved(layout, values.iter())),
-            Self::Lookup { .. } | Self::Function(_) => Err(R::invalid_row()),
+            Self::Buffered(rows) | Self::Query(rows) => Ok(Rows::Saved(rows, 0)),
+            Self::Function(_) => Err(R::invalid_row()),
         }
     }
 }
 
-enum Rows<'a, C> {
+pub(super) enum Rows<'a, C> {
     Scan(C),
-    Saved(&'a RowLayout, std::slice::Iter<'a, Row>),
+    Saved(&'a Materialized, usize),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> {
-    type Error = C::Error;
-
-    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {
+impl<C: Cursor<Error: From<Error>>> Rows<'_, C> {
+    pub(super) fn advance(&mut self) -> Result<Option<Item<'_, impl RowAccess + '_>>, C::Error> {
         match self {
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
-            Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
-        }
-    }
-}
-
-enum Item<'a, T> {
-    Scan(T),
-    Saved(&'a RowLayout, &'a [ScalarValue]),
-}
-
-impl<T: RowAccess> RowAccess for Item<'_, T> {
-    fn owned_value(&self, slot: usize, ty: &sql_types::SqlType) -> Result<ScalarValue, values::Error> {
-        match self {
-            Self::Scan(row) => row.owned_value(slot, ty),
-            Self::Saved(_, row) => row.get(slot).cloned().ok_or(values::Error::InvalidRow),
-        }
-    }
-
-    // Keep value-specific descriptors (notably anonymous record[] layouts)
-    // when a join materializes its inner input. A byte view loses them.
-    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
-        match self {
-            Self::Scan(row) => row.into_row_values(layout),
-            Self::Saved(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
-                for (value, column) in row.iter().zip(layout.columns()) {
-                    value.validate_type(&column.sql_type)?;
-                }
-                Ok(row.to_vec())
+            Self::Saved(rows, ordinal) => {
+                if *ordinal == rows.len() { return Ok(None); }
+                let (chunk, position) = rows.position(*ordinal)?;
+                *ordinal += 1;
+                Ok(Some(Item::Saved(&rows.layout, chunk, position)))
             }
-            Self::Saved(..) => Err(values::Error::InvalidRow),
         }
     }
+}
 
-    fn column_count(&self) -> usize {
+pub(super) enum Item<'a, T> {
+    Scan(T),
+    Saved(&'a RowLayout, &'a DataChunk, usize),
+}
+
+impl<T: RowAccess> Item<'_, T> {
+    pub(super) fn owned_value(&self, slot: usize, declaration: &sql_types::SqlType) -> Result<ScalarValue, values::Error> {
         match self {
-            Self::Scan(row) => row.column_count(),
-            Self::Saved(layout, _) => layout.len(),
-        }
-    }
-    fn value<'a>(
-        &'a self,
-        slot: usize,
-        declaration: &'a sql_types::SqlType,
-    ) -> Result<values::ScalarValueView<'a>, values::Error> {
-        match self {
-            Self::Scan(row)=>row.value(slot,declaration),
-            Self::Saved(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
+            Self::Scan(row) => row.owned_value(slot, declaration),
+            Self::Saved(layout, chunk, position) => chunk.value(layout, *position, slot),
         }
     }
 }

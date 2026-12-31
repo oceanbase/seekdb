@@ -82,7 +82,7 @@ impl Index {
 }
 
 pub(super) fn build<'a, R: StatementReader>(
-    storage: &inner::Prepared<'_, R::Storage>,
+    storage: &inner::Prepared<R::Storage>,
     reader: &R,
     slots: [InputSlot; 2],
     control: ExecContext<'_>,
@@ -97,7 +97,7 @@ pub(super) fn build<'a, R: StatementReader>(
             *count += 1;
         }
         let get = |slot: InputSlot| {
-            row.value(slot.0, &sql_types::Oid::INT8.sql_type())
+            row.owned_value(slot.0, &sql_types::Oid::INT8.sql_type())
                 .and_then(|value| value.as_i64())
                 .map_err(physical_expr::Error::from)
         };
@@ -134,7 +134,7 @@ impl<E> Probe<E> {
     pub(super) fn accepts<T, I>(
         &mut self,
         node: &Operator<T, I>,
-        left: &[ScalarValue],
+        left: impl Fn(InputSlot) -> Result<ScalarValue, Error>,
         any: bool,
         control: ExecContext<'_>,
         keep: impl Fn(&[ScalarValue]) -> Result<bool, Error>,
@@ -149,7 +149,10 @@ impl<E> Probe<E> {
                 .map_err(Error::from)
         };
         let [(a, x), (b, y)] = self.keys;
-        let (a, b) = (integer(left, a)?, integer(left, b)?);
+        let (a, b) = (
+            left(a)?.as_i64().map_err(Error::from)?,
+            left(b)?.as_i64().map_err(Error::from)?,
+        );
         let before = self.index.len();
         let mut read = 0;
         let mut complete = true;

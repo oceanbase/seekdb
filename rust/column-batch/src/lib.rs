@@ -282,6 +282,16 @@ impl DataChunk {
         &self.columns
     }
 
+    /// Read a requested field using its source declaration, even when a
+    /// comparison uses a different (e.g. anonymous record) descriptor.
+    pub fn value(&self, layout: &RowLayout, position: usize, slot: usize) -> Result<ScalarValue, Error> {
+        if !self.rows.contains(position, self.physical_len) {
+            return Err(Error::InvalidRow);
+        }
+        let field = layout.column(slot).ok_or(Error::MissingInput)?;
+        self.columns.get(slot).ok_or(Error::MissingInput)?.read(&field.sql_type, position)
+    }
+
     pub fn row(
         &self,
         layout: &RowLayout,

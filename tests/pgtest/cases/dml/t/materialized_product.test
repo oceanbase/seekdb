@@ -3,3 +3,7 @@ with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where b.x > 1;
 with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x > 1;
 with v(x,y) as (values(3,'a'),(1,'b'),(2,'c')) select a.y,b.y,a.x+b.x from v a,v b where b.x+1>2;
 with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x=1 and b.x>1;
+SELECT a.id, count(b.id) AS hits, sum(b.id) AS total, max(b.label) AS label
+FROM (VALUES(1),(2),(3),(4)) a(id)
+LEFT JOIN (SELECT i AS id, i%3+1 AS k, 'v'||i AS label FROM generate_series(1,401) i WHERE i%5=1 OFFSET 0) b
+ON a.id=b.k GROUP BY a.id ORDER BY a.id;

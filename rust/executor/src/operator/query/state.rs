@@ -468,7 +468,7 @@ impl<
                     state.inner = Some(
                         if condition.reuse == physical_plan::InnerReuse::Empty {
                             if let Some(table) = table { reader.validate(table)?; }
-                            Suspended::Buffer(std::sync::Arc::new(Vec::new()), memory.reserve())
+                            Suspended::Empty
                         } else if let Some(table) = table.filter(|table| !reader.cacheable(table)) {
                             // An empty outer input never opens the first live probe.
                             reader.validate(table)?;
@@ -496,31 +496,17 @@ impl<
                                 base, source, condition, ctx.inputs, reader, control, eval, memory, &mut rejected,
                             )?;
                             state.prefiltered = matches!(condition.reuse, physical_plan::InnerReuse::Filtered { .. })
-                                && matches!(storage, Prepared::Buffered { .. });
-                            let storage = match method {
-                                JoinMethod::Hash { inner, .. } => storage
-                                    .with_lookup(reader, inner::LookupKey::Column(*inner), control, memory, node)?,
-                                JoinMethod::ParameterizedHash { inner, .. } => storage
-                                    .with_lookup(reader, inner::LookupKey::Expression(inner, eval), control, memory, node)?,
+                                && matches!(storage, Prepared::Buffered(_));
+                            let key = match method {
+                                JoinMethod::Hash { inner, .. } => Some(inner::LookupKey::Column(*inner)),
+                                JoinMethod::ParameterizedHash { inner, .. } => Some(inner::LookupKey::Expression(inner, eval)),
                                 JoinMethod::RecordHash { outer, inner } =>
-                                    storage.with_record_lookup::<R>(*outer, *inner, control)?,
-                                _ => storage,
+                                    Some(inner::LookupKey::Record { outer: *outer, inner: *inner }),
+                                _ => None,
                             };
-                            match storage {
-                                Prepared::Table(..) => Suspended::Rescan,
-                                Prepared::Buffered { values, _memory, .. }
-                                | Prepared::Rows { values, _memory, .. } => Suspended::Buffer(std::sync::Arc::new(values), _memory),
-                                Prepared::Lookup {
-                                    entries, field,
-                                    buckets,
-                                    _memory,
-                                    ..
-                                } => Suspended::Lookup {
-                                    entries: std::sync::Arc::new(entries), field,
-                                    buckets,
-                                    _memory,
-                                },
-                                Prepared::Function(saved) => Suspended::Function(saved),
+                            match key {
+                                Some(key) => storage.with_lookup(reader, key, control, memory, node)?,
+                                None => storage.suspend(),
                             }
                         },
                     );
@@ -531,7 +517,7 @@ impl<
                                 | physical_plan::InnerReuse::Filtered { .. })
                     }) {
                         let stored = match state.inner.as_ref() {
-                            Some(Suspended::Buffer(values, _)) => Some(values.len()),
+                            Some(Suspended::Buffer(values)) => Some(values.len()),
                             _ => None,
                         };
                         let read = stored.map_or(0, |rows| rows as u64 + rejected.unwrap_or(0));

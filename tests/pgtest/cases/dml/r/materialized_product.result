@@ -22,3 +22,8 @@ c	c	4
 x	x
 1	3
 1	2
+id	hits	total	label
+1	27	5427	v96
+2	27	5292	v91
+3	27	5562	v86
+4	0	NULL	NULL
