@@ -27,14 +27,16 @@ impl Session {
         self.with_block_depth(|| {
             let action = call.trigger;
             let catalog::TriggerProgram::Block(source) = &action.program else { return Err(sql_error::invalid_row()) };
-            let settings = &functions::AttemptSettings::default();
+            let frame = self.trigger_settings(call.settings);
+            let settings = frame.changes();
             let table = call.table;
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+            let current = settings.borrow().clone();
             let resolver = self
                 .instance
                 .catalog()?
                 .resolver(&snapshot)
-                .with_search_path(self.path_for(self.execution_settings()));
+                .with_search_path(self.path_for(current.as_deref().unwrap_or_else(|| self.execution_settings())));
             let row_oid = resolver
                 .type_oid(Some(table.schema()?), table.name())?
                 .ok_or(catalog::Error::InvalidCatalog)?;

@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE TEMP TABLE lhs(id int, label text);
+INSERT INTO lhs VALUES (1,'a'), (1,'b'), (-1,'c'), (-1,'d'), (0,'z'), (-3,'e'), (NULL,'n');
+ANALYZE lhs;
+EXPLAIN (COSTS OFF) SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id;
+SELECT l.id, l.label, r.id, r.label FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id ORDER BY l.label,r.label;
+SELECT l.id, l.label, r.id, r.label FROM lhs l FULL JOIN lhs r ON 0 - l.id = r.id ORDER BY l.label,r.label;
+SELECT l.id, l.label, r.id, r.label FROM lhs l FULL JOIN lhs r ON l.id + 1 = 1 - r.id ORDER BY l.label,r.label;
+SELECT l.id, l.label, r.id, r.label FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id AND r.label > 'b' ORDER BY l.label,r.label;
+SELECT l.id, l.label, r.id, r.label FROM lhs l FULL JOIN lhs r ON coalesce(l.id,0) = coalesce(r.id,0) ORDER BY l.label,r.label;
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id;
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON 0 - l.id = r.id;
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON l.id + 1 = 1 - r.id;
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON coalesce(l.id,0) = coalesce(r.id,0);
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id WHERE r.id IS NULL;
+DELETE FROM lhs;
+SELECT count(*) AS n FROM lhs l FULL JOIN lhs r ON l.id = 0 - r.id;
+CREATE TEMP TABLE wide_left(id int, payload text);
+INSERT INTO wide_left VALUES (0,'x');
+ANALYZE wide_left;
+DELETE FROM wide_left;
+INSERT INTO wide_left SELECT i, repeat('x',828200) FROM generate_series(1,40) i;
+INSERT INTO wide_left SELECT i, repeat('x',828200) FROM generate_series(41,80) i;
+CREATE TEMP TABLE narrow_right AS SELECT i AS id FROM generate_series(1,81) i;
+-- Partial analysis leaves a stale width for payload.
+ANALYZE wide_left(id);
+ANALYZE narrow_right;
+SELECT count(*) AS n, count(l.payload) AS nonnull
+FROM wide_left l FULL JOIN narrow_right r ON l.id = 0 - r.id;
+SELECT count(*) AS n FROM wide_left l FULL JOIN wide_left r ON l.id = 0 - r.id;
+SELECT count(*) AS n, count(l.payload) AS lhs, count(r.payload) AS rhs
+FROM wide_left l FULL JOIN wide_left r ON l.id = 0 - r.id;
+SELECT count(*) AS n, count(l.payload) AS lhs, count(r.payload) AS rhs
+FROM wide_left l FULL JOIN wide_left r ON 0 - l.id = r.id;

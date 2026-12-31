@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TEMP VIEW sales(a,b,v) AS VALUES (1,1,10),(1,1,11),(1,2,12),(2,1,NULL),(NULL,1,5);
+SET enable_hashagg = on;
+EXPLAIN (COSTS OFF) SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+EXPLAIN (COSTS OFF) SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY GROUPING SETS ((a),(b)) ORDER BY 3,1,2;
+SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY GROUPING SETS ((a),(a),(b),(),()) ORDER BY 3,1,2;
+SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales WHERE false GROUP BY GROUPING SETS ((a,b),(b),(),()) ORDER BY 3,1,2;
+EXPLAIN (COSTS OFF) SELECT a,b,grouping(a,b),array_agg(v ORDER BY v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+EXPLAIN (COSTS OFF) SELECT a,b,count(DISTINCT v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 1,2;
+CREATE AGGREGATE custom_sum(int) (sfunc=int4pl,stype=int,initcond='0');
+EXPLAIN (COSTS OFF) SELECT a,b,custom_sum(v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 1,2;
+DROP AGGREGATE custom_sum(int);
+SET enable_hashagg = off;
+EXPLAIN (COSTS OFF) SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+SELECT a,b,grouping(a,b),sum(v),count(*),max(v)
+FROM sales GROUP BY CUBE(a,b) ORDER BY 3,1,2;
+SET enable_hashagg = on;
+SELECT length(max(repeat('x',1048576))) FROM (VALUES (1)) t(a)
+GROUP BY CUBE(a,a,a,a,a,a,a) LIMIT 1;
+SET enable_hashagg = off;
+SELECT length(max(repeat('x',1048576))) FROM (VALUES (1)) t(a)
+GROUP BY CUBE(a,a,a,a,a,a,a) LIMIT 1;

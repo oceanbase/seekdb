@@ -1,0 +1,41 @@
+QUERY PLAN
+Bitmap Heap Scan on point_union (actual rows=1.00 loops=1)
+  Recheck Cond: ((k = 11) AND (tag < 'B'::text))
+  ->  Bitmap Index Scan on union_k (actual rows=1.00 loops=1)
+        Index Cond: (k = 11)
+k
+11
+QUERY PLAN
+Bitmap Heap Scan on point_union (actual rows=1.00 loops=1)
+  Recheck Cond: ((k = 11) OR (u = 0))
+  Filter: (tag < 'B'::text)
+  Rows Removed by Filter: 1
+  ->  BitmapOr (actual rows=2.00 loops=1)
+        ->  Bitmap Index Scan on union_k (actual rows=1.00 loops=1)
+              Index Cond: (k = 11)
+        ->  Bitmap Index Scan on union_u (actual rows=1.00 loops=1)
+              Index Cond: (u = 0)
+u	k
+10	11
+QUERY PLAN
+Bitmap Heap Scan on point_union (actual rows=2.00 loops=1)
+  Recheck Cond: (((k = 11) AND (tag < 'B'::text)) OR (u = 0))
+  ->  BitmapOr (actual rows=2.00 loops=1)
+        ->  Bitmap Index Scan on union_k (actual rows=1.00 loops=1)
+              Index Cond: (k = 11)
+        ->  Bitmap Index Scan on union_u (actual rows=1.00 loops=1)
+              Index Cond: (u = 0)
+u	k
+0	99
+10	11
+u	k
+10	11
+QUERY PLAN
+Seq Scan on point_union
+  Filter: ((k = 12) OR ((u = 10) AND (tag < 'B'::text)))
+u	k
+10	11
+11	12
+QUERY PLAN
+Seq Scan on point_union
+  Filter: (((k = 11) AND (tag < 'B'::text)) OR (u = 0))

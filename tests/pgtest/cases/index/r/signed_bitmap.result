@@ -1,0 +1,32 @@
+QUERY PLAN
+Nested Loop (actual rows=260.00 loops=1)
+  Join Filter: (((a.k = 1) AND (b.k = 2)) OR ((a.v = 3) AND (b.k = 4)))
+  ->  Bitmap Heap Scan on bitmap_left a (actual rows=130.00 loops=1)
+        Recheck Cond: ((k = 1) OR (v = 3))
+        Filter: ((k = 1) OR (v = 3))
+        ->  BitmapOr (actual rows=130.00 loops=1)
+              ->  Bitmap Index Scan on signed_k (actual rows=130.00 loops=1)
+                    Index Cond: (k = 1)
+              ->  Bitmap Index Scan on tuple_v (actual rows=130.00 loops=1)
+                    Index Cond: (v = 3)
+  ->  Materialize (actual rows=2.00 loops=130)
+        ->  Seq Scan on bitmap_right b (actual rows=2.00 loops=1)
+              Filter: ((k = 2) OR (k = 4))
+pairs	id_sum
+260	2
+QUERY PLAN
+Nested Loop (actual rows=260.00 loops=1)
+  Join Filter: (((a.v = 3) AND (b.k = 4)) OR ((a.k = 1) AND (b.k = 2)))
+  ->  Bitmap Heap Scan on bitmap_left a (actual rows=130.00 loops=1)
+        Recheck Cond: ((v = 3) OR (k = 1))
+        Filter: ((v = 3) OR (k = 1))
+        ->  BitmapOr (actual rows=130.00 loops=1)
+              ->  Bitmap Index Scan on tuple_v (actual rows=130.00 loops=1)
+                    Index Cond: (v = 3)
+              ->  Bitmap Index Scan on signed_k (actual rows=130.00 loops=1)
+                    Index Cond: (k = 1)
+  ->  Materialize (actual rows=2.00 loops=130)
+        ->  Seq Scan on bitmap_right b (actual rows=2.00 loops=1)
+              Filter: ((k = 4) OR (k = 2))
+pairs	id_sum
+260	2

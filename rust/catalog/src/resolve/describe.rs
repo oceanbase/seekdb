@@ -151,6 +151,12 @@ impl Resolver<'_, '_> {
             .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
         let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
         if stats.stakind1 != 2 { return Ok(None); }
+        // Only use the average equality frequency for a histogram without
+        // a separate list of common values. A hot key can dominate that list.
+        if op == Comparison::Eq {
+            return Ok(self.estimated_join_keys(relation, column)?.map(|groups|
+                f64::from(1.0 - stats.stanullfrac.value()) / f64::from(groups.max(1.0))));
+        }
         let Some(raw) = stats.stavalues1 else { return Ok(None) };
         let Some(bins) = Array::parse(&raw, Oid::INT8_ARRAY).and_then(|a| {
             a.elements.iter().map(|v| v.as_ref()?.parse::<i64>().ok()).collect::<Option<Vec<_>>>()
@@ -991,6 +997,19 @@ impl Resolver<'_, '_> {
         Ok(false)
     }
 
+    /// A parent's local constraints need not hold for inherited rows.
+    /// NOT VALID sets attnotnull before existing rows have been checked.
+    pub fn read_required_attributes(self, table: Oid, only: bool) -> Result<Vec<u64>> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(Vec::new()) };
+        if class.relkind != "r" || (!only && class.relhassubclass != 0)
+            || self.reader.constraints(table)?.iter().any(|c|
+                c.contype == "n" && (c.convalidated == 0 || c.conenforced == 0))
+        {
+            return Ok(Vec::new());
+        }
+        self.required_attributes(table)
+    }
+
     /// Read the base constraint after an outer join that previously
     /// made its output nullable has been reduced.
     pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {
@@ -1081,6 +1100,17 @@ impl Resolver<'_, '_> {
             }
         }
         Ok(best)
+    }
+
+    /// A single expression under the default operator class and collation.
+    pub fn single_index_expression(self, oid: Oid) -> Result<Option<query::Expr>> {
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let mut parts = self.reader.index_parts(&index)?.parts;
+        if parts.len() != 1 { return Ok(None); }
+        Ok(match parts.pop() {
+            Some(crate::IndexPart::Expression(expr, options)) if options == Default::default() => Some(expr.value),
+            _ => None,
+        })
     }
 
     pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {

@@ -28,13 +28,17 @@ INSERT INTO pagg_tab SELECT i % 20, i % 30, to_char(i % 12, 'FM0000'), i % 30 FR
 ANALYZE pagg_tab;
 
 -- When GROUP BY clause matches; full aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT c, sum(a), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY c HAVING avg(d) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c, sum(a), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY c HAVING avg(d) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT c, sum(a), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY c HAVING avg(d) < 15 ORDER BY 1, 2, 3;
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVING avg(d) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVING avg(d) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), avg(b), count(*), min(a), max(b) FROM pagg_tab GROUP BY a HAVING avg(d) < 15 ORDER BY 1, 2, 3;
 
 -- Check with multiple columns in GROUP BY
@@ -51,53 +55,100 @@ SELECT c, a, count(*) FROM pagg_tab GROUP BY a, c;
 EXPLAIN (COSTS OFF)
 SELECT c, sum(a) FROM pagg_tab WHERE 1 = 2 GROUP BY c;
 SELECT c, sum(a) FROM pagg_tab WHERE 1 = 2 GROUP BY c;
-EXPLAIN (COSTS OFF)
-SELECT c, sum(a) FROM pagg_tab WHERE c = 'x' GROUP BY c;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%One-Time Filter: false%' AS empty_input
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c, sum(a) FROM pagg_tab WHERE c = 'x' GROUP BY c$plan$) AS plan) AS p;
 SELECT c, sum(a) FROM pagg_tab WHERE c = 'x' GROUP BY c;
 
 -- Test GroupAggregate paths by disabling hash aggregates.
 SET enable_hashagg TO false;
 
 -- When GROUP BY clause matches full aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT c, sum(a), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan LIKE '%GroupAggregate%' AS ordered_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c, sum(a), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT c, sum(a), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having,
+       plan LIKE '%GroupAggregate%' AS ordered_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), avg(b), count(*) FROM pagg_tab GROUP BY 1 HAVING avg(d) < 15 ORDER BY 1, 2, 3;
 
 -- Test partitionwise grouping without any aggregates
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Merge Append%Group Key: pagg_tab.c%' AS local_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c FROM pagg_tab GROUP BY c ORDER BY 1$plan$) AS plan) AS p;
 SELECT c FROM pagg_tab GROUP BY c ORDER BY 1;
-SELECT c FROM pagg_tab GROUP BY c ORDER BY 1;
-EXPLAIN (COSTS OFF)
-SELECT a FROM pagg_tab WHERE a < 3 GROUP BY a ORDER BY 1;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Group Key: pagg_tab.a%Merge Append%' AS global_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a FROM pagg_tab WHERE a < 3 GROUP BY a ORDER BY 1$plan$) AS plan) AS p;
 SELECT a FROM pagg_tab WHERE a < 3 GROUP BY a ORDER BY 1;
 
 -- Test partitionwise aggregation with ordered append path built from fractional paths
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Limit%Merge Append%GroupAggregate%' AS first_group
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT count(*) FROM pagg_tab GROUP BY c ORDER BY c LIMIT 1$plan$) AS plan) AS p;
 SELECT count(*) FROM pagg_tab GROUP BY c ORDER BY c LIMIT 1;
-SELECT count(*) FROM pagg_tab GROUP BY c ORDER BY c LIMIT 1;
+-- All groups have the same size. Check which group the limit selected.
+SELECT c, count(*) FROM pagg_tab GROUP BY c ORDER BY c LIMIT 1;
 
 RESET enable_hashagg;
 
 -- ROLLUP, partitionwise aggregation does not apply
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Key: pagg_tab.c%Group Key: ()%Append%' AS rollup
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c, sum(a) FROM pagg_tab GROUP BY rollup(c) ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT c, sum(a) FROM pagg_tab GROUP BY rollup(c) ORDER BY 1, 2;
 
 -- ORDERED SET within the aggregate.
 -- Full aggregation; since all the rows that belong to the same group come
 -- from the same partition, having an ORDER BY within the aggregate doesn't
 -- make any difference.
-EXPLAIN (COSTS OFF)
+CREATE TEMP TABLE pagg_plain AS SELECT * FROM pagg_tab;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%ORDER BY pagg_tab.a%Append%GroupAggregate%Sort Key: pagg_tab.c, pagg_tab.a%' AS ordered_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT c, sum(b order by a) FROM pagg_tab GROUP BY c ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT c, sum(b order by a) FROM pagg_tab GROUP BY c ORDER BY 1, 2;
+-- Cross-check against unpartitioned input, including an order-sensitive value.
+WITH grouped AS (
+  SELECT c, sum(b ORDER BY a) AS total, array_agg(a ORDER BY a) AS keys
+  FROM pagg_tab GROUP BY c
+), reference_groups AS (
+  SELECT c, sum(b ORDER BY a) AS total, array_agg(a ORDER BY a) AS keys
+  FROM pagg_plain GROUP BY c
+)
+SELECT count(*) AS groups, bool_and(g.total = r.total AND g.keys = r.keys) AS same_values
+FROM grouped g JOIN reference_groups r USING (c);
 -- Since GROUP BY clause does not match with PARTITION KEY; we need to do
 -- partial aggregation. However, ORDERED SET are not partial safe and thus
 -- partitionwise aggregation plan is not generated.
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%ORDER BY pagg_tab.a%GroupAggregate%Append%' AS ordered_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b order by a) FROM pagg_tab GROUP BY a ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT a, sum(b order by a) FROM pagg_tab GROUP BY a ORDER BY 1, 2;
+-- Cross-check against unpartitioned input, including an order-sensitive value.
+WITH grouped AS (
+  SELECT a, sum(b ORDER BY a) AS total, array_agg(b ORDER BY b) AS keys
+  FROM pagg_tab GROUP BY a
+), reference_groups AS (
+  SELECT a, sum(b ORDER BY a) AS total, array_agg(b ORDER BY b) AS keys
+  FROM pagg_plain GROUP BY a
+)
+SELECT count(*) AS groups, bool_and(g.total = r.total AND g.keys = r.keys) AS same_values
+FROM grouped g JOIN reference_groups r USING (a);
+DROP TABLE pagg_plain;
 
 
 -- JOIN query
@@ -119,24 +170,33 @@ ANALYZE pagg_tab1;
 ANALYZE pagg_tab2;
 
 -- When GROUP BY clause matches; full aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT t1.x, sum(t1.y), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Join%' AS local_join_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.x, sum(t1.y), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT t1.x, sum(t1.y), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3;
 
 -- Check with whole-row reference; partitionwise aggregation does not apply
-EXPLAIN (COSTS OFF)
-SELECT t1.x, sum(t1.y), count(t1) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%count(%::pagg_tab1%Aggregate%Join%Append%' AS whole_row
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.x, sum(t1.y), count(t1) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT t1.x, sum(t1.y), count(t1) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.x ORDER BY 1, 2, 3;
 
 -- GROUP BY having other matching key
-EXPLAIN (COSTS OFF)
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Join%' AS local_join_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t2.y, sum(t1.y), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t2.y ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT t2.y, sum(t1.y), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t2.y ORDER BY 1, 2, 3;
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
 -- Also test GroupAggregate paths by disabling hash aggregates.
 SET enable_hashagg TO false;
-EXPLAIN (COSTS OFF)
-SELECT t1.y, sum(t1.x), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.y HAVING avg(t1.x) > 10 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT t1.y, sum(t1.x), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.y HAVING avg(t1.x) > 10 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT t1.y, sum(t1.x), count(*) FROM pagg_tab1 t1, pagg_tab2 t2 WHERE t1.x = t2.y GROUP BY t1.y HAVING avg(t1.x) > 10 ORDER BY 1, 2, 3;
 RESET enable_hashagg;
 
@@ -165,21 +225,30 @@ SELECT a.x, sum(b.x) FROM pagg_tab1 a FULL OUTER JOIN pagg_tab2 b ON a.x = b.y G
 -- should produce full partitionwise aggregation plan as GROUP BY is on
 -- non-nullable columns.
 -- But right now we are unable to do partitionwise join in this case.
-EXPLAIN (COSTS OFF)
-SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a LEFT JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20  GROUP BY a.x, b.y ORDER BY 1, 2;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Group Key: pagg_tab1.x, pagg_tab2.y%' AS group_by_both,
+       plan LIKE '%Filter: ((pagg_tab1.x > 5) OR (pagg_tab2.y < 20))%' AS outer_filter
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a LEFT JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20  GROUP BY a.x, b.y ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a LEFT JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20  GROUP BY a.x, b.y ORDER BY 1, 2;
 
 -- FULL JOIN, with dummy relations on both sides, ideally
 -- should produce partial partitionwise aggregation plan as GROUP BY is on
 -- nullable columns.
 -- But right now we are unable to do partitionwise join in this case.
-EXPLAIN (COSTS OFF)
-SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a FULL JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20  GROUP BY a.x, b.y ORDER BY 1, 2;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Group Key: pagg_tab1.x, pagg_tab2.y%' AS group_by_both,
+       plan LIKE '%Filter: ((pagg_tab1.x > 5) OR (pagg_tab2.y < 20))%' AS outer_filter
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a FULL JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20  GROUP BY a.x, b.y ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT a.x, b.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x < 20) a FULL JOIN (SELECT * FROM pagg_tab2 WHERE y > 10) b ON a.x = b.y WHERE a.x > 5 or b.y < 20 GROUP BY a.x, b.y ORDER BY 1, 2;
 
 -- Empty join relation because of empty outer side, no partitionwise agg plan
-EXPLAIN (COSTS OFF)
-SELECT a.x, a.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x = 1 AND x = 2) a LEFT JOIN pagg_tab2 b ON a.x = b.y GROUP BY a.x, a.y ORDER BY 1, 2;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%One-Time Filter: false%' AS empty_input,
+       plan LIKE '%Group Key: pagg_tab1.y%' AS group_on_y
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a.x, a.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x = 1 AND x = 2) a LEFT JOIN pagg_tab2 b ON a.x = b.y GROUP BY a.x, a.y ORDER BY 1, 2$plan$) AS plan) AS p;
 SELECT a.x, a.y, count(*) FROM (SELECT * FROM pagg_tab1 WHERE x = 1 AND x = 2) a LEFT JOIN pagg_tab2 b ON a.x = b.y GROUP BY a.x, a.y ORDER BY 1, 2;
 
 
@@ -193,18 +262,27 @@ INSERT INTO pagg_tab_m SELECT i % 30, i % 40, i % 50 FROM generate_series(0, 299
 ANALYZE pagg_tab_m;
 
 -- Partial aggregation as GROUP BY clause does not match with PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a HAVING avg(c) < 22 ORDER BY 1, 2, 3;
 
 -- Full aggregation as GROUP BY clause matches with PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a, (a+b)/2 HAVING sum(b) < 50 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan LIKE '%Group Key:%(pagg_tab_m.a + pagg_tab_m.b) / 2%' AS expression_key
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a, (a+b)/2 HAVING sum(b) < 50 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY a, (a+b)/2 HAVING sum(b) < 50 ORDER BY 1, 2, 3;
 
 -- Full aggregation as PARTITION KEY is part of GROUP BY clause
-EXPLAIN (COSTS OFF)
-SELECT a, c, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY (a+b)/2, 2, 1 HAVING sum(b) = 50 AND avg(c) > 25 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan LIKE '%Group Key:%(pagg_tab_m.a + pagg_tab_m.b) / 2%' AS expression_key,
+       plan LIKE '%Filter:%sum(pagg_tab_m.b) = 50%avg(pagg_tab_m.c) >%' AS having_both
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, c, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY (a+b)/2, 2, 1 HAVING sum(b) = 50 AND avg(c) > 25 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, c, sum(b), avg(c), count(*) FROM pagg_tab_m GROUP BY (a+b)/2, 2, 1 HAVING sum(b) = 50 AND avg(c) > 25 ORDER BY 1, 2, 3;
 
 
@@ -235,32 +313,46 @@ SET parallel_setup_cost = 0;
 -- for level 1 only. For subpartitions, GROUP BY clause does not match with
 -- PARTITION KEY, but still we do not see a partial aggregation as
 -- array_agg(distinct) is not partial agg safe.
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Sort Key:%Gather%Append%GroupAggregate%Sort Key: pagg_tab_ml.a, pagg_tab_ml.c%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
 
 -- Without ORDER BY clause, to test Gather at top-most path
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Gather%Append%GroupAggregate%Sort Key: pagg_tab_ml.a, pagg_tab_ml.c%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3$plan$) AS plan) AS p;
+SELECT * FROM (
+  SELECT a, sum(b), array_agg(distinct c), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3
+) AS groups ORDER BY 1, 2, 3, 4;
 
 RESET parallel_setup_cost;
 
 -- Full aggregation at level 1 as GROUP BY clause matches with PARTITION KEY
 -- for level 1 only. For subpartitions, GROUP BY clause does not match with
 -- PARTITION KEY, thus we will have a partial aggregation for them.
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Finalize%Aggregate%Partial%Aggregate%' AS subpartition_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
 
 -- Partial aggregation at all levels as GROUP BY clause does not match with
 -- PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3;
 
 -- Full aggregation at all levels as GROUP BY clause matches with PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan LIKE '%Group Key: pagg_tab_ml.a, pagg_tab_ml.b, pagg_tab_ml.c%' AS all_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3;
 
 -- Parallelism within partitionwise aggregates
@@ -271,19 +363,29 @@ SET parallel_setup_cost TO 0;
 -- Full aggregation at level 1 as GROUP BY clause matches with PARTITION KEY
 -- for level 1 only. For subpartitions, GROUP BY clause does not match with
 -- PARTITION KEY, thus we will have a partial aggregation for them.
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Finalize%Aggregate%Partial%Aggregate%' AS subpartition_groups,
+       plan LIKE '%Gather%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a HAVING avg(b) < 3 ORDER BY 1, 2, 3;
 
 -- Partial aggregation at all levels as GROUP BY clause does not match with
 -- PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having,
+       plan LIKE '%Gather%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT b, sum(a), count(*) FROM pagg_tab_ml GROUP BY b HAVING avg(a) < 15 ORDER BY 1, 2, 3;
 
 -- Full aggregation at all levels as GROUP BY clause matches with PARTITION KEY
-EXPLAIN (COSTS OFF)
-SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan LIKE '%Gather%' AS parallel_groups,
+       plan LIKE '%Group Key: pagg_tab_ml.a, pagg_tab_ml.b, pagg_tab_ml.c%' AS all_keys
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT a, sum(b), count(*) FROM pagg_tab_ml GROUP BY a, b, c HAVING avg(b) > 7 ORDER BY 1, 2, 3;
 
 
@@ -308,13 +410,19 @@ INSERT INTO pagg_tab_para SELECT i % 30, i % 20 FROM generate_series(0, 29999) i
 ANALYZE pagg_tab_para;
 
 -- When GROUP BY clause matches; full aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having,
+       plan LIKE '%Gather%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
 
 -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
-EXPLAIN (COSTS OFF)
-SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Append%Partial%Aggregate%' AS final_having,
+       plan LIKE '%Gather%' AS parallel_groups
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3;
 
 -- Test when parent can produce parallel paths but not any (or some) of its children
@@ -323,21 +431,29 @@ ALTER TABLE pagg_tab_para_p1 SET (parallel_workers = 0);
 ALTER TABLE pagg_tab_para_p3 SET (parallel_workers = 0);
 ANALYZE pagg_tab_para;
 
-EXPLAIN (COSTS OFF)
-SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Gather%Partial%Aggregate%Append%' AS final_having
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
 
 ALTER TABLE pagg_tab_para_p2 SET (parallel_workers = 0);
 ANALYZE pagg_tab_para;
 
-EXPLAIN (COSTS OFF)
-SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Finalize%Aggregate%Filter:%Gather%Partial%Aggregate%Append%' AS final_having,
+       plan NOT LIKE '%Parallel Seq Scan%' AS serial_scans
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT x, sum(y), avg(y), sum(x+y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
 
 -- Reset parallelism parameters to get partitionwise aggregation plan.
 RESET min_parallel_table_scan_size;
 RESET parallel_setup_cost;
 
-EXPLAIN (COSTS OFF)
-SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;
+SELECT core_scans(plan) AS partitions,
+       plan LIKE '%Append%Aggregate%Group Key:%Filter:%' AS local_groups,
+       plan NOT LIKE '%Gather%' AS serial_aggregate
+FROM (SELECT core_plan($plan$EXPLAIN (COSTS OFF)
+SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3$plan$) AS plan) AS p;
 SELECT x, sum(y), avg(y), count(*) FROM pagg_tab_para GROUP BY x HAVING avg(y) < 7 ORDER BY 1, 2, 3;

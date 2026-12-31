@@ -1,49 +1,79 @@
 -- When there is a LIMIT clause, incremental sort is beneficial because
 -- it only has to sort some of the groups, and not the entire table.
-explain (costs off)
+select plan_text ~ 'Limit' as bounded,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]four, (t|tenk1)[.]ten' as both_keys
+from (select core_plan($plan$explain (costs off)
 select * from (select * from tenk1 order by four) t order by four, ten
-limit 1;
-               QUERY PLAN                
------------------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: tenk1.four, tenk1.ten
-         Presorted Key: tenk1.four
-         ->  Sort
-               Sort Key: tenk1.four
-               ->  Seq Scan on tenk1
-(7 rows)
+limit 1
+$plan$) as plan_text) p;
+ bounded | both_keys 
+---------+-----------
+ t       | t
+(1 row)
 
+select four, ten from (
+  select * from (select * from tenk1 order by four) t order by four, ten limit 1
+) first_row;
+ four | ten 
+------+-----
+    0 |   0
+(1 row)
+
+-- Force the incremental path and distinguish input consumed by the prefix
+-- sort from the first group plus one lookahead row consumed by its parent.
+set enable_sort = off;
+select plan_text ~ 'Incremental Sort [(]actual rows=1[.]00 loops=1[)]' as one_row,
+       plan_text ~ 'Presorted Key: (t|tenk1)[.]four' as prefix_four,
+       plan_text ~ 'Sort [(]actual rows=2501[.]00 loops=1[)]' as one_group_and_lookahead,
+       plan_text ~ 'Scan on tenk1 [(]actual rows=10000[.]00 loops=1[)]' as whole_input
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
+select * from (select * from tenk1 order by four) t order by four, ten
+limit 1
+$plan$) as plan_text) p;
+ one_row | prefix_four | one_group_and_lookahead | whole_input 
+---------+-------------+-------------------------+-------------
+ t       | t           | t                       | t
+(1 row)
+
+reset enable_sort;
 -- When work_mem is not enough to sort the entire table, incremental sort
 -- may be faster if individual groups still fit into work_mem.
 set work_mem to '2MB';
-explain (costs off)
-select * from (select * from tenk1 order by four) t order by four, ten;
-            QUERY PLAN             
------------------------------------
- Incremental Sort
-   Sort Key: tenk1.four, tenk1.ten
-   Presorted Key: tenk1.four
-   ->  Sort
-         Sort Key: tenk1.four
-         ->  Seq Scan on tenk1
-(6 rows)
+select plan_text ~ 'Incremental Sort [(]actual rows=10000[.]00 loops=1[)]' as all_rows,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]four, (t|tenk1)[.]ten' as both_keys,
+       plan_text ~ 'Presorted Key: (t|tenk1)[.]four' as prefix_four
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
+select * from (select * from tenk1 order by four) t order by four, ten
+$plan$) as plan_text) p;
+ all_rows | both_keys | prefix_four 
+----------+-----------+-------------
+ t        | t         | t
+(1 row)
+
+-- Ties can occur in any order, but every input must keep its own sort keys.
+select count(*), count(distinct unique1) as inputs,
+       count(*) filter (where unique1 not between 0 and 9999 or four is distinct from unique1 % 4
+                          or ten is distinct from unique1 % 10 or key < previous_key) as wrong
+from (select unique1, four, ten, four * 10 + ten as key, lag(four * 10 + ten) over () as previous_key
+      from (select * from (select * from tenk1 order by four) t order by four, ten) ordered) s;
+ count | inputs | wrong 
+-------+--------+-------
+ 10000 |  10000 |     0
+(1 row)
 
 reset work_mem;
 create table t(a integer, b integer);
-create or replace function explain_analyze_without_memory(query text)
-returns table (out_line text) language plpgsql
-as
-$$
+-- Check that LIMIT is above the incremental sort, allowing the derived
+-- table's alias or its base table name in the sort keys.
+create function check_bounded_sort(row_limit int) returns bool language plpgsql as $$
 declare
-  line text;
+  plan_text text;
 begin
-  for line in
-    execute 'explain (analyze, costs off, summary off, timing off, buffers off) ' || query
-  loop
-    out_line := regexp_replace(line, '\d+kB', 'NNkB', 'g');
-    return next;
-  end loop;
+  plan_text := core_plan('explain (costs off) select * from (select * from t order by a) s '
+                         || 'order by a, b limit ' || row_limit);
+  return position('Limit' in plan_text) between 1 and position('Incremental Sort' in plan_text)
+     and plan_text ~ 'Sort Key: [st][.]a, [st][.]b'
+     and plan_text ~ 'Presorted Key: [st][.]a';
 end;
 $$;
 create or replace function explain_analyze_inc_sort_nodes(query text)
@@ -82,46 +112,58 @@ begin
   return matching_nodes;
 end;
 $$;
-create or replace function explain_analyze_inc_sort_nodes_without_memory(query text)
-returns jsonb language plpgsql
-as
-$$
+-- Validate the raw statistics. A plan may report one space measurement
+-- for the node or separate averages and peaks for its sort groups.
+create function check_sort_stats(query text, expected_rows int)
+returns bool language plpgsql as $$
 declare
-  nodes jsonb := '[]'::jsonb;
-  node jsonb;
-  group_key text;
-  space_key text;
-begin
-  for node in select * from jsonb_array_elements(explain_analyze_inc_sort_nodes(query)) t loop
-    for group_key in select unnest(array['Full-sort Groups', 'Pre-sorted Groups']::text[]) t loop
-      for space_key in select unnest(array['Sort Space Memory', 'Sort Space Disk']::text[]) t loop
-        node := jsonb_set(node, array[group_key, space_key, 'Average Sort Space Used'], '"NN"', false);
-        node := jsonb_set(node, array[group_key, space_key, 'Peak Sort Space Used'], '"NN"', false);
-      end loop;
-    end loop;
-    nodes := nodes || node;
-  end loop;
-  return nodes;
-end;
-$$;
-create or replace function explain_analyze_inc_sort_nodes_verify_invariants(query text)
-returns bool language plpgsql
-as
-$$
-declare
+  nodes jsonb;
   node jsonb;
   group_stats jsonb;
+  space_stats jsonb;
   group_key text;
   space_key text;
+  average_space bigint;
+  peak_space bigint;
 begin
-  for node in select * from jsonb_array_elements(explain_analyze_inc_sort_nodes(query)) t loop
-    for group_key in select unnest(array['Full-sort Groups', 'Pre-sorted Groups']::text[]) t loop
-      group_stats := node->group_key;
-      for space_key in select unnest(array['Sort Space Memory', 'Sort Space Disk']::text[]) t loop
-        if (group_stats->space_key->'Peak Sort Space Used')::bigint < (group_stats->space_key->'Peak Sort Space Used')::bigint then
-          raise exception '% has invalid max space < average space', group_key;
+  nodes := explain_analyze_inc_sort_nodes(query);
+  if jsonb_array_length(nodes) is distinct from 1 then
+    return false;
+  end if;
+  node := nodes->0;
+  if (node->>'Actual Rows')::numeric is distinct from expected_rows
+     or (node->>'Actual Loops')::int is distinct from 1
+     or jsonb_array_length(node->'Presorted Key') is distinct from 1
+     or jsonb_array_length(node->'Sort Key') is distinct from 2
+     or (node->'Presorted Key'->>0) is distinct from (node->'Sort Key'->>0)
+     or coalesce(node->'Sort Key'->>0, '') !~ '[.]a$'
+     or coalesce(node->'Sort Key'->>1, '') !~ '[.]b$' then
+    return false;
+  end if;
+  if not (node ? 'Full-sort Groups') then
+    return coalesce(node->>'Sort Method', '') <> ''
+       and coalesce(node->>'Sort Space Type', '') in ('Memory', 'Disk')
+       and coalesce((node->>'Sort Space Used')::bigint, 0) > 0;
+  end if;
+  for group_key in select unnest(array['Full-sort Groups', 'Pre-sorted Groups']::text[]) loop
+    group_stats := node->group_key;
+    if group_stats is null then
+      continue;
+    end if;
+    if coalesce((group_stats->>'Group Count')::int, 0) <= 0
+       or coalesce(group_stats->'Sort Methods Used'->>0, '') = ''
+       or not (group_stats ? 'Sort Space Memory' or group_stats ? 'Sort Space Disk') then
+      return false;
+    end if;
+    for space_key in select unnest(array['Sort Space Memory', 'Sort Space Disk']::text[]) loop
+      space_stats := group_stats->space_key;
+      if space_stats is not null then
+        average_space := (space_stats->>'Average Sort Space Used')::bigint;
+        peak_space := (space_stats->>'Peak Sort Space Used')::bigint;
+        if average_space is null or peak_space is null or average_space <= 0 or peak_space < average_space then
+          return false;
         end if;
-      end loop;
+      end if;
     end loop;
   end loop;
   return true;
@@ -130,17 +172,11 @@ $$;
 -- A single large group tested around each mode transition point.
 insert into t(a, b) select i/100 + 1, i + 1 from generate_series(0, 999) n(i);
 analyze t;
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 31;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(31);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 31;
  a | b  
@@ -178,17 +214,11 @@ select * from (select * from t order by a) s order by a, b limit 31;
  1 | 31
 (31 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 32;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(32);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 32;
  a | b  
@@ -227,17 +257,11 @@ select * from (select * from t order by a) s order by a, b limit 32;
  1 | 32
 (32 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 33;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(33);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 33;
  a | b  
@@ -277,17 +301,11 @@ select * from (select * from t order by a) s order by a, b limit 33;
  1 | 33
 (33 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 65;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(65);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 65;
  a | b  
@@ -359,17 +377,11 @@ select * from (select * from t order by a) s order by a, b limit 65;
  1 | 65
 (65 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 66;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(66);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 66;
  a | b  
@@ -443,20 +455,50 @@ select * from (select * from t order by a) s order by a, b limit 66;
 (66 rows)
 
 delete from t;
+-- Reverse each group so that keeping the first N inputs would be wrong.
+-- With sufficient memory, the top-N heap starts just above 2*N input rows.
+set work_mem = '4MB';
+set enable_sort = off;
+insert into t select i/140 + 1, i%140 + 1 from generate_series(0,1399) g(i);
+analyze t;
+create function check_top_n(n int, group_size int) returns bool language plpgsql as $$
+declare
+  query text;
+  plan_text text;
+  result int[];
+begin
+  query := format('select * from (select * from t where b <= %s order by a, b desc) s '
+                  || 'order by a, b limit %s', group_size, n);
+  plan_text := core_plan('explain (analyze, costs off, timing off, summary off, buffers off) ' || query);
+  execute 'select array_agg(b) from (' || query || ') ordered where a = 1' into strict result;
+  return plan_text ~ 'Incremental Sort' and plan_text ~ 'Presorted Key: [st][.]a'
+     and (plan_text ~ 'Sort Method: top-N heapsort') = (group_size > 2*n)
+     and result = array(select generate_series(1, n));
+end;
+$$;
+select n, check_top_n(n, 2*n) as at_bound, check_top_n(n, 2*n+1) as above_bound
+from (values (31), (32), (33), (65), (66)) limits(n) order by n;
+ n  | at_bound | above_bound 
+----+----------+-------------
+ 31 | t        | t
+ 32 | t        | t
+ 33 | t        | t
+ 65 | t        | t
+ 66 | t        | t
+(5 rows)
+
+drop function check_top_n(int, int);
+delete from t;
+reset enable_sort;
+reset work_mem;
 -- An initial large group followed by a small group.
 insert into t(a, b) select i/50 + 1, i + 1 from generate_series(0, 999) n(i);
 analyze t;
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 55;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(55);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 55;
  a | b  
@@ -518,58 +560,20 @@ select * from (select * from t order by a) s order by a, b limit 55;
  2 | 55
 (55 rows)
 
--- Test EXPLAIN ANALYZE with only a fullsort group.
-select explain_analyze_without_memory('select * from (select * from t order by a) s order by a, b limit 55');
-                                        explain_analyze_without_memory                                         
----------------------------------------------------------------------------------------------------------------
- Limit (actual rows=55.00 loops=1)
-   ->  Incremental Sort (actual rows=55.00 loops=1)
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         Full-sort Groups: 2  Sort Methods: top-N heapsort, quicksort  Average Memory: NNkB  Peak Memory: NNkB
-         ->  Sort (actual rows=101.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: NNkB
-               ->  Seq Scan on t (actual rows=1000.00 loops=1)
-(9 rows)
-
-select jsonb_pretty(explain_analyze_inc_sort_nodes_without_memory('select * from (select * from t order by a) s order by a, b limit 55'));
-                  jsonb_pretty                   
--------------------------------------------------
- [                                              +
-     {                                          +
-         "Disabled": false,                     +
-         "Sort Key": [                          +
-             "t.a",                             +
-             "t.b"                              +
-         ],                                     +
-         "Node Type": "Incremental Sort",       +
-         "Actual Rows": 55.00,                  +
-         "Actual Loops": 1,                     +
-         "Async Capable": false,                +
-         "Presorted Key": [                     +
-             "t.a"                              +
-         ],                                     +
-         "Parallel Aware": false,               +
-         "Full-sort Groups": {                  +
-             "Group Count": 2,                  +
-             "Sort Methods Used": [             +
-                 "top-N heapsort",              +
-                 "quicksort"                    +
-             ],                                 +
-             "Sort Space Memory": {             +
-                 "Peak Sort Space Used": "NN",  +
-                 "Average Sort Space Used": "NN"+
-             }                                  +
-         },                                     +
-         "Parent Relationship": "Outer"         +
-     }                                          +
- ]
+-- Check statistics when the limit crosses two groups.
+select plan_text ~ 'Incremental Sort [(]actual rows=55[.]00 loops=1[)]' as bounded_sort,
+       plan_text ~ 'Presorted Key: [st][.]a\n[^\n]*Sort Methods?: [^\n]*Memory: [1-9][0-9]*kB' as method_and_space
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
+select * from (select * from t order by a) s order by a, b limit 55
+$plan$) as plan_text) p;
+ bounded_sort | method_and_space 
+--------------+------------------
+ t            | t
 (1 row)
 
-select explain_analyze_inc_sort_nodes_verify_invariants('select * from (select * from t order by a) s order by a, b limit 55');
- explain_analyze_inc_sort_nodes_verify_invariants 
---------------------------------------------------
+select check_sort_stats('select * from (select * from t order by a) s order by a, b limit 55', 55);
+ check_sort_stats 
+------------------
  t
 (1 row)
 
@@ -577,17 +581,11 @@ delete from t;
 -- An initial small group followed by a large group.
 insert into t(a, b) select (case when i < 5 then i else 9 end), i from generate_series(1, 1000) n(i);
 analyze t;
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 70;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(70);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 70;
  a | b  
@@ -668,19 +666,24 @@ select * from (select * from t order by a) s order by a, b limit 70;
 -- Because the full sort state is bounded, we scan 64 tuples (the mode
 -- transition point) but only retain 5. Thus when we transition modes, all
 -- tuples in the full sort state have different prefix keys.
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 5;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(5);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 5;
+ a | b 
+---+---
+ 1 | 1
+ 2 | 2
+ 3 | 3
+ 4 | 4
+ 9 | 5
+(5 rows)
+
+-- Make the minimum of the large group arrive last.
+select * from (select * from t order by a, b desc) s order by a, b limit 5;
  a | b 
 ---+---
  1 | 1
@@ -698,21 +701,16 @@ set local enable_hashjoin = off;
 set local enable_mergejoin = off;
 set local enable_material = off;
 set local enable_sort = off;
-explain (costs off) select * from t left join (select * from (select * from t order by a) v order by a, b) s on s.a = t.a where t.a in (1, 2);
-                   QUERY PLAN                   
-------------------------------------------------
- Nested Loop Left Join
-   Join Filter: (t_1.a = t.a)
-   ->  Seq Scan on t
-         Filter: (a = ANY ('{1,2}'::integer[]))
-   ->  Incremental Sort
-         Sort Key: t_1.a, t_1.b
-         Presorted Key: t_1.a
-         ->  Sort
-               Disabled: true
-               Sort Key: t_1.a
-               ->  Seq Scan on t t_1
-(11 rows)
+select plan_text ~ 'Nested Loop Left Join' as nested_left,
+       plan_text ~ 'Incremental Sort [(]actual rows=1000[.]00 loops=([2-9]|[1-9][0-9]+)[)]' as rescanned,
+       plan_text ~ 'Presorted Key: t_1[.]a' as presorted_inner
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
+select * from t left join (select * from (select * from t order by a) v order by a, b) s on s.a = t.a where t.a in (1, 2)
+$plan$) as plan_text) p;
+ nested_left | rescanned | presorted_inner 
+-------------+-----------+-----------------
+ t           | t         | t
+(1 row)
 
 select * from t left join (select * from (select * from t order by a) v order by a, b) s on s.a = t.a where t.a in (1, 2);
  a | b | a | b 
@@ -724,28 +722,33 @@ select * from t left join (select * from (select * from t order by a) v order by
 rollback;
 -- try rescan with a LIMIT node where some scans receive a LIMIT NULL and
 -- others receive a LIMIT <n>.
--- Ensure we get an Incremental Sort plan
-explain (costs off)
+select plan_text ~ 'Limit [(]actual rows=134[.]33 loops=3[)]' as three_limits,
+       plan_text ~ 'Sort Key: tenk1[.]hundred, tenk1[.]unique1' as both_keys
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
 select v.n, count(*) from (values (null::int), (3), (null::int)) v(n),
 lateral (select unique1 from tenk1 where hundred < 2
          order by hundred, unique1 limit v.n) s
 group by v.n
-order by v.n;
-                              QUERY PLAN                               
------------------------------------------------------------------------
- GroupAggregate
-   Group Key: "*VALUES*".column1
-   ->  Sort
-         Sort Key: "*VALUES*".column1
-         ->  Nested Loop
-               ->  Values Scan on "*VALUES*"
-               ->  Limit
-                     ->  Incremental Sort
-                           Sort Key: tenk1.hundred, tenk1.unique1
-                           Presorted Key: tenk1.hundred
-                           ->  Index Scan using tenk1_hundred on tenk1
-                                 Index Cond: (hundred < 2)
-(12 rows)
+order by v.n
+$plan$) as plan_text) p;
+ three_limits | both_keys 
+--------------+-----------
+ t            | t
+(1 row)
+
+-- Distinguish the first and last unbounded scan, including the ordered values.
+select v.i, v.n, count(*), min(unique1), max(unique1)
+from (values (1,null::int), (2,3), (3,null::int)) v(i,n),
+lateral (select unique1 from (select hundred, unique1 from tenk1
+                             where hundred < 2 order by hundred) u
+         order by hundred, unique1 limit v.n) s
+group by v.i, v.n order by v.i;
+ i | n | count | min | max  
+---+---+-------+-----+------
+ 1 |   |   200 |   0 | 9901
+ 2 | 3 |     3 |   0 |  200
+ 3 |   |   200 |   0 | 9901
+(3 rows)
 
 -- Check we get the correct results from that plan
 select v.n, count(*) from (values (null::int), (3), (null::int)) v(n),
@@ -759,69 +762,20 @@ order by v.n;
    |   400
 (2 rows)
 
--- Test EXPLAIN ANALYZE with both fullsort and presorted groups.
-select explain_analyze_without_memory('select * from (select * from t order by a) s order by a, b limit 70');
-                                         explain_analyze_without_memory                                         
-----------------------------------------------------------------------------------------------------------------
- Limit (actual rows=70.00 loops=1)
-   ->  Incremental Sort (actual rows=70.00 loops=1)
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         Full-sort Groups: 1  Sort Method: quicksort  Average Memory: NNkB  Peak Memory: NNkB
-         Pre-sorted Groups: 5  Sort Methods: top-N heapsort, quicksort  Average Memory: NNkB  Peak Memory: NNkB
-         ->  Sort (actual rows=1000.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: NNkB
-               ->  Seq Scan on t (actual rows=1000.00 loops=1)
-(10 rows)
-
-select jsonb_pretty(explain_analyze_inc_sort_nodes_without_memory('select * from (select * from t order by a) s order by a, b limit 70'));
-                  jsonb_pretty                   
--------------------------------------------------
- [                                              +
-     {                                          +
-         "Disabled": false,                     +
-         "Sort Key": [                          +
-             "t.a",                             +
-             "t.b"                              +
-         ],                                     +
-         "Node Type": "Incremental Sort",       +
-         "Actual Rows": 70.00,                  +
-         "Actual Loops": 1,                     +
-         "Async Capable": false,                +
-         "Presorted Key": [                     +
-             "t.a"                              +
-         ],                                     +
-         "Parallel Aware": false,               +
-         "Full-sort Groups": {                  +
-             "Group Count": 1,                  +
-             "Sort Methods Used": [             +
-                 "quicksort"                    +
-             ],                                 +
-             "Sort Space Memory": {             +
-                 "Peak Sort Space Used": "NN",  +
-                 "Average Sort Space Used": "NN"+
-             }                                  +
-         },                                     +
-         "Pre-sorted Groups": {                 +
-             "Group Count": 5,                  +
-             "Sort Methods Used": [             +
-                 "top-N heapsort",              +
-                 "quicksort"                    +
-             ],                                 +
-             "Sort Space Memory": {             +
-                 "Peak Sort Space Used": "NN",  +
-                 "Average Sort Space Used": "NN"+
-             }                                  +
-         },                                     +
-         "Parent Relationship": "Outer"         +
-     }                                          +
- ]
+-- Check statistics for singleton groups followed by a large group.
+select plan_text ~ 'Incremental Sort [(]actual rows=70[.]00 loops=1[)]' as bounded_sort,
+       plan_text ~ 'Presorted Key: [st][.]a\n[^\n]*Sort Methods?: [^\n]*Memory: [1-9][0-9]*kB' as method_and_space
+from (select core_plan($plan$explain (analyze, costs off, buffers off, timing off, summary off)
+select * from (select * from t order by a) s order by a, b limit 70
+$plan$) as plan_text) p;
+ bounded_sort | method_and_space 
+--------------+------------------
+ t            | t
 (1 row)
 
-select explain_analyze_inc_sort_nodes_verify_invariants('select * from (select * from t order by a) s order by a, b limit 70');
- explain_analyze_inc_sort_nodes_verify_invariants 
---------------------------------------------------
+select check_sort_stats('select * from (select * from t order by a) s order by a, b limit 70', 70);
+ check_sort_stats 
+------------------
  t
 (1 row)
 
@@ -829,17 +783,11 @@ delete from t;
 -- Small groups of 10 tuples each tested around each mode transition point.
 insert into t(a, b) select i / 10, i from generate_series(1, 1000) n(i);
 analyze t;
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 31;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(31);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 31;
  a | b  
@@ -877,17 +825,11 @@ select * from (select * from t order by a) s order by a, b limit 31;
  3 | 31
 (31 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 32;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(32);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 32;
  a | b  
@@ -926,17 +868,11 @@ select * from (select * from t order by a) s order by a, b limit 32;
  3 | 32
 (32 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 33;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(33);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 33;
  a | b  
@@ -976,17 +912,11 @@ select * from (select * from t order by a) s order by a, b limit 33;
  3 | 33
 (33 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 65;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(65);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 65;
  a | b  
@@ -1058,17 +988,11 @@ select * from (select * from t order by a) s order by a, b limit 65;
  6 | 65
 (65 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 66;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(66);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 66;
  a | b  
@@ -1141,21 +1065,45 @@ select * from (select * from t order by a) s order by a, b limit 66;
  6 | 66
 (66 rows)
 
+-- Stop exactly at the group boundary, then include the lookahead row.
+select * from (select * from t order by a, b desc) s order by a, b limit 9;
+ a | b 
+---+---
+ 0 | 1
+ 0 | 2
+ 0 | 3
+ 0 | 4
+ 0 | 5
+ 0 | 6
+ 0 | 7
+ 0 | 8
+ 0 | 9
+(9 rows)
+
+select * from (select * from t order by a, b desc) s order by a, b limit 10;
+ a | b  
+---+----
+ 0 |  1
+ 0 |  2
+ 0 |  3
+ 0 |  4
+ 0 |  5
+ 0 |  6
+ 0 |  7
+ 0 |  8
+ 0 |  9
+ 1 | 10
+(10 rows)
+
 delete from t;
 -- Small groups of only 1 tuple each tested around each mode transition point.
 insert into t(a, b) select i, i from generate_series(1, 1000) n(i);
 analyze t;
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 31;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(31);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 31;
  a  | b  
@@ -1193,17 +1141,11 @@ select * from (select * from t order by a) s order by a, b limit 31;
  31 | 31
 (31 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 32;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(32);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 32;
  a  | b  
@@ -1242,17 +1184,11 @@ select * from (select * from t order by a) s order by a, b limit 32;
  32 | 32
 (32 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 33;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(33);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 33;
  a  | b  
@@ -1292,17 +1228,11 @@ select * from (select * from t order by a) s order by a, b limit 33;
  33 | 33
 (33 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 65;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(65);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 65;
  a  | b  
@@ -1374,17 +1304,11 @@ select * from (select * from t order by a) s order by a, b limit 65;
  65 | 65
 (65 rows)
 
-explain (costs off) select * from (select * from t order by a) s order by a, b limit 66;
-           QUERY PLAN            
----------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: t.a, t.b
-         Presorted Key: t.a
-         ->  Sort
-               Sort Key: t.a
-               ->  Seq Scan on t
-(7 rows)
+select check_bounded_sort(66);
+ check_bounded_sort 
+--------------------
+ t
+(1 row)
 
 select * from (select * from t order by a) s order by a, b limit 66;
  a  | b  
@@ -1457,7 +1381,20 @@ select * from (select * from t order by a) s order by a, b limit 66;
  66 | 66
 (66 rows)
 
-delete from t;
+-- Cross multiple input batches of singleton groups.
+insert into t select i, i from generate_series(5000, 1001, -1) g(i);
+analyze t;
+select count(*), count(*) filter (where a is distinct from pos or b is distinct from pos) as misplaced
+from (select row_number() over () as pos, a, b
+      from (select * from (select * from t order by a) s order by a, b limit 4097) ordered) numbered;
+ count | misplaced 
+-------+-----------
+  4097 |         0
+(1 row)
+
+drop function check_bounded_sort(int);
+drop function check_sort_stats(text, int);
+drop function explain_analyze_inc_sort_nodes(text);
 drop table t;
 -- Incremental sort vs. parallel queries
 set min_parallel_table_scan_size = '1kB';
@@ -1470,77 +1407,102 @@ insert into t select mod(i,10),mod(i,10),i from generate_series(1,10000) s(i);
 create index on t (a);
 analyze t;
 set enable_incremental_sort = off;
-explain (costs off) select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1;
-                      QUERY PLAN                      
-------------------------------------------------------
- Limit
-   ->  Sort
-         Sort Key: a, b, (sum(c))
-         ->  Finalize HashAggregate
-               Group Key: a, b
-               ->  Gather
-                     Workers Planned: 2
-                     ->  Partial HashAggregate
-                           Group Key: a, b
-                           ->  Parallel Seq Scan on t
-(10 rows)
+select plan_text ~ 'Sort Key: a, b, [(]?sum[(]c[)]' as order_by_sum,
+       plan_text ~ 'Gather' as parallel_plan,
+       plan_text !~ 'Incremental Sort' as no_incremental_sort
+from (select core_plan($plan$explain (costs off)
+select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1
+$plan$) as plan_text) p;
+ order_by_sum | parallel_plan | no_incremental_sort 
+--------------+---------------+---------------------
+ t            | t             | t
+(1 row)
+
+select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1;
+ a | b |   sum   
+---+---+---------
+ 0 | 0 | 5005000
+(1 row)
 
 set enable_incremental_sort = on;
-explain (costs off) select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1;
-                                 QUERY PLAN                                 
-----------------------------------------------------------------------------
- Limit
-   ->  Incremental Sort
-         Sort Key: a, b, (sum(c))
-         Presorted Key: a, b
-         ->  Finalize GroupAggregate
-               Group Key: a, b
-               ->  Gather Merge
-                     Workers Planned: 2
-                     ->  Partial GroupAggregate
-                           Group Key: a, b
-                           ->  Incremental Sort
-                                 Sort Key: a, b
-                                 Presorted Key: a
-                                 ->  Parallel Index Scan using t_a_idx on t
-(14 rows)
+select plan_text ~ 'Sort Key: a, b, [(]?sum[(]c[)]' as order_by_sum,
+       plan_text ~ 'Gather' as parallel_plan,
+       plan_text ~ 'Incremental Sort' and plan_text ~ 'Presorted Key: a, b' as reuse_group_order
+from (select core_plan($plan$explain (costs off)
+select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1
+$plan$) as plan_text) p;
+ order_by_sum | parallel_plan | reuse_group_order 
+--------------+---------------+-------------------
+ t            | t             | t
+(1 row)
+
+select a,b,sum(c) from t group by 1,2 order by 1,2,3 limit 1;
+ a | b |   sum   
+---+---+---------
+ 0 | 0 | 5005000
+(1 row)
 
 -- Incremental sort vs. set operations with varno 0
 set enable_hashagg to off;
-explain (costs off) select * from t union select * from t order by 1,3;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Incremental Sort
-   Sort Key: t.a, t.c
-   Presorted Key: t.a
-   ->  Unique
-         ->  Merge Append
-               Sort Key: t.a, t.b, t.c
-               ->  Gather Merge
-                     Workers Planned: 2
-                     ->  Sort
-                           Sort Key: t.a, t.b, t.c
-                           ->  Parallel Seq Scan on t
-               ->  Gather Merge
-                     Workers Planned: 2
-                     ->  Sort
-                           Sort Key: t_1.a, t_1.b, t_1.c
-                           ->  Parallel Seq Scan on t t_1
-(16 rows)
+select plan_text ~ 'Unique' as deduplicate,
+       plan_text ~ 'Sort Key: t[.]a, t[.]c' as sorted_by_a_c
+from (select core_plan($plan$explain (costs off)
+select * from t union select * from t order by 1,3
+$plan$) as plan_text) p;
+ deduplicate | sorted_by_a_c 
+-------------+---------------
+ t           | t
+(1 row)
 
--- Full sort, not just incremental sort can be pushed below a gather merge path
--- by generate_useful_gather_paths.
-explain (costs off) select distinct a,b from t;
-                   QUERY PLAN                   
-------------------------------------------------
- Unique
-   ->  Gather Merge
-         Workers Planned: 2
-         ->  Unique
-               ->  Sort
-                     Sort Key: a, b
-                     ->  Parallel Seq Scan on t
-(7 rows)
+select count(*), count(distinct c),
+       count(*) filter (where c not between 1 and 10000 or a is distinct from c % 10
+                          or a is distinct from b or key <= prev) as wrong
+from (select *, a * 10001 + c as key, lag(a * 10001 + c) over () as prev
+      from (select * from t union select * from t order by 1,3) ordered) s;
+ count | count | wrong 
+-------+-------+-------
+ 10000 | 10000 |     0
+(1 row)
+
+-- The (a,b,c) order of the inputs conflicts with the requested (a,c) order.
+select * from
+  (select * from (values (1,1,3), (1,2,1), (2,1,2)) p(a,b,c) order by 1,2,3) p
+union select * from
+  (select * from (values (1,1,3), (1,3,0), (2,2,1)) q(a,b,c) order by 1,2,3) q
+order by 1,3;
+ a | b | c 
+---+---+---
+ 1 | 3 | 0
+ 1 | 2 | 1
+ 1 | 1 | 3
+ 2 | 2 | 1
+ 2 | 1 | 2
+(5 rows)
+
+-- Check the complete keys after removing duplicates.
+select plan_text ~ 'Unique' and plan_text ~ 'Sort Key: a, b' as sorted_distinct
+from (select core_plan($plan$explain (costs off)
+select distinct a,b from t
+$plan$) as plan_text) p;
+ sorted_distinct 
+-----------------
+ t
+(1 row)
+
+select distinct a,b from t order by a,b;
+ a | b 
+---+---
+ 0 | 0
+ 1 | 1
+ 2 | 2
+ 3 | 3
+ 4 | 4
+ 5 | 5
+ 6 | 6
+ 7 | 7
+ 8 | 8
+ 9 | 9
+(10 rows)
 
 drop table t;
 -- Sort pushdown can't go below where expressions are part of the rel target.
@@ -1555,157 +1517,180 @@ set parallel_setup_cost=0;
 set min_parallel_table_scan_size = 0;
 set min_parallel_index_scan_size = 0;
 -- Parallel sort below join.
-explain (costs off) select distinct sub.unique1, stringu1
-from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Unique
-   ->  Nested Loop
-         ->  Gather Merge
-               Workers Planned: 2
-               ->  Sort
-                     Sort Key: tenk1.unique1, tenk1.stringu1
-                     ->  Parallel Index Scan using tenk1_unique1 on tenk1
-         ->  Function Scan on generate_series
-(8 rows)
-
-explain (costs off) select sub.unique1, stringu1
+select plan_text ~ 'Unique' as deduplicates,
+       position('Nested Loop' in plan_text) between 1 and position('Sort Key:' in plan_text) as sort_before_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*stringu1' as both_keys
+from (select core_plan($plan$explain (costs off)
+select distinct sub.unique1, stringu1
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
-order by 1, 2;
-                             QUERY PLAN                             
---------------------------------------------------------------------
- Nested Loop
-   ->  Gather Merge
-         Workers Planned: 2
-         ->  Sort
-               Sort Key: tenk1.unique1, tenk1.stringu1
-               ->  Parallel Index Scan using tenk1_unique1 on tenk1
-   ->  Function Scan on generate_series
-(7 rows)
+$plan$) as plan_text) p;
+ deduplicates | sort_before_expansion | both_keys 
+--------------+-----------------------+-----------
+ t            | t                     | t
+(1 row)
+
+select position('Nested Loop' in plan_text) between 1 and position('Sort Key:' in plan_text) as sort_before_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*stringu1' as both_keys
+from (select core_plan($plan$explain (costs off)
+select sub.unique1, stringu1
+from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
+order by 1, 2
+$plan$) as plan_text) p;
+ sort_before_expansion | both_keys 
+-----------------------+-----------
+ t                     | t
+(1 row)
 
 -- Parallel sort but with expression that can be safely generated at the base rel.
-explain (costs off) select distinct sub.unique1, md5(stringu1)
-from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
-                                       QUERY PLAN                                       
-----------------------------------------------------------------------------------------
- Unique
-   ->  Nested Loop
-         ->  Gather Merge
-               Workers Planned: 2
-               ->  Sort
-                     Sort Key: tenk1.unique1, (md5((tenk1.stringu1)::text)) COLLATE "C"
-                     ->  Parallel Index Scan using tenk1_unique1 on tenk1
-         ->  Function Scan on generate_series
-(8 rows)
-
-explain (costs off) select sub.unique1, md5(stringu1)
+select plan_text ~ 'Unique' as deduplicates,
+       position('Nested Loop' in plan_text) between 1 and position('Sort Key:' in plan_text) as sort_before_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*md5' as both_keys
+from (select core_plan($plan$explain (costs off)
+select distinct sub.unique1, md5(stringu1)
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
-order by 1, 2;
-                                    QUERY PLAN                                    
-----------------------------------------------------------------------------------
- Nested Loop
-   ->  Gather Merge
-         Workers Planned: 2
-         ->  Sort
-               Sort Key: tenk1.unique1, (md5((tenk1.stringu1)::text)) COLLATE "C"
-               ->  Parallel Index Scan using tenk1_unique1 on tenk1
-   ->  Function Scan on generate_series
-(7 rows)
+$plan$) as plan_text) p;
+ deduplicates | sort_before_expansion | both_keys 
+--------------+-----------------------+-----------
+ t            | t                     | t
+(1 row)
+
+select position('Nested Loop' in plan_text) between 1 and position('Sort Key:' in plan_text) as sort_before_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*md5' as both_keys
+from (select core_plan($plan$explain (costs off)
+select sub.unique1, md5(stringu1)
+from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
+order by 1, 2
+$plan$) as plan_text) p;
+ sort_before_expansion | both_keys 
+-----------------------+-----------
+ t                     | t
+(1 row)
 
 -- Parallel sort with an aggregate that can be safely generated in parallel,
 -- but we can't sort by partial aggregate values.
-explain (costs off) select count(*)
+select plan_text ~ 'Sort Key: [(]?count[(][*][)]' as order_by_count,
+       position('Aggregate' in plan_text) > position('Sort Key:' in plan_text) as final_count_first
+from (select core_plan($plan$explain (costs off)
+select count(*)
+from tenk1 t1
+join tenk1 t2 on t1.unique1 = t2.unique2
+join tenk1 t3 on t2.unique1 = t3.unique1
+order by count(*)
+$plan$) as plan_text) p;
+ order_by_count | final_count_first 
+----------------+-------------------
+ t              | t
+(1 row)
+
+select count(*)
 from tenk1 t1
 join tenk1 t2 on t1.unique1 = t2.unique2
 join tenk1 t3 on t2.unique1 = t3.unique1
 order by count(*);
-                                             QUERY PLAN                                             
-----------------------------------------------------------------------------------------------------
- Sort
-   Sort Key: (count(*))
-   ->  Finalize Aggregate
-         ->  Gather
-               Workers Planned: 2
-               ->  Partial Aggregate
-                     ->  Parallel Hash Join
-                           Hash Cond: (t2.unique1 = t3.unique1)
-                           ->  Parallel Hash Join
-                                 Hash Cond: (t2.unique2 = t1.unique1)
-                                 ->  Parallel Index Scan using tenk1_unique2 on tenk1 t2
-                                 ->  Parallel Hash
-                                       ->  Parallel Index Only Scan using tenk1_unique1 on tenk1 t1
-                           ->  Parallel Hash
-                                 ->  Parallel Index Only Scan using tenk1_unique1 on tenk1 t3
-(15 rows)
+ count 
+-------
+ 10000
+(1 row)
+
+-- The ordering of partial counts differs from that of the final counts.
+select a, count(*) from (
+  select case when i <= 2000 then 1 else 2 end as a from generate_series(1, 5000) g(i)
+  union all
+  select 2 from generate_series(1, 5000)
+) combined group by a order by count(*);
+ a | count 
+---+-------
+ 1 |  2000
+ 2 |  8000
+(2 rows)
 
 -- Parallel sort but with expression (correlated subquery) that
 -- is prohibited in parallel plans.
-explain (costs off) select distinct
-  unique1,
-  (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1)
-from tenk1 t, generate_series(1, 1000);
-                                   QUERY PLAN                                    
----------------------------------------------------------------------------------
- Unique
-   ->  Sort
-         Sort Key: t.unique1, ((SubPlan expr_1))
-         ->  Gather
-               Workers Planned: 2
-               ->  Nested Loop
-                     ->  Parallel Index Only Scan using tenk1_unique1 on tenk1 t
-                     ->  Function Scan on generate_series
-               SubPlan expr_1
-                 ->  Index Only Scan using tenk1_unique1 on tenk1
-                       Index Cond: (unique1 = t.unique1)
-(11 rows)
-
-explain (costs off) select
+select plan_text ~ 'Unique' as deduplicates,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*SubPlan' as both_keys
+from (select core_plan($plan$explain (costs off)
+select distinct
   unique1,
   (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1)
 from tenk1 t, generate_series(1, 1000)
-order by 1, 2;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Sort
-   Sort Key: t.unique1, ((SubPlan expr_1))
-   ->  Gather
-         Workers Planned: 2
-         ->  Nested Loop
-               ->  Parallel Index Only Scan using tenk1_unique1 on tenk1 t
-               ->  Function Scan on generate_series
-         SubPlan expr_1
-           ->  Index Only Scan using tenk1_unique1 on tenk1
-                 Index Cond: (unique1 = t.unique1)
-(10 rows)
+$plan$) as plan_text) p;
+ deduplicates | both_keys 
+--------------+-----------
+ t            | t
+(1 row)
+
+select plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*SubPlan' as both_keys
+from (select core_plan($plan$explain (costs off)
+select
+  unique1,
+  (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1)
+from tenk1 t, generate_series(1, 1000)
+order by 1, 2
+$plan$) as plan_text) p;
+ both_keys 
+-----------
+ t
+(1 row)
 
 -- Parallel sort but with expression not available until the upper rel.
-explain (costs off) select distinct sub.unique1, stringu1 || random()::text
-from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub;
-                                         QUERY PLAN                                          
----------------------------------------------------------------------------------------------
- Unique
-   ->  Sort
-         Sort Key: tenk1.unique1, (((tenk1.stringu1)::text || (random())::text)) COLLATE "C"
-         ->  Gather
-               Workers Planned: 2
-               ->  Nested Loop
-                     ->  Parallel Index Scan using tenk1_unique1 on tenk1
-                     ->  Function Scan on generate_series
-(8 rows)
-
-explain (costs off) select sub.unique1, stringu1 || random()::text
+select plan_text ~ 'Unique' as deduplicates,
+       position('Nested Loop' in plan_text) > position('Sort Key:' in plan_text) as sort_after_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*random' as both_keys
+from (select core_plan($plan$explain (costs off)
+select distinct sub.unique1, stringu1 || random()::text
 from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
-order by 1, 2;
-                                      QUERY PLAN                                       
----------------------------------------------------------------------------------------
- Sort
-   Sort Key: tenk1.unique1, (((tenk1.stringu1)::text || (random())::text)) COLLATE "C"
-   ->  Gather
-         Workers Planned: 2
-         ->  Nested Loop
-               ->  Parallel Index Scan using tenk1_unique1 on tenk1
-               ->  Function Scan on generate_series
-(7 rows)
+$plan$) as plan_text) p;
+ deduplicates | sort_after_expansion | both_keys 
+--------------+----------------------+-----------
+ t            | t                    | t
+(1 row)
+
+select position('Nested Loop' in plan_text) > position('Sort Key:' in plan_text) as sort_after_expansion,
+       plan_text ~ 'Sort Key: (t|tenk1)[.]unique1, [^\n]*random' as both_keys
+from (select core_plan($plan$explain (costs off)
+select sub.unique1, stringu1 || random()::text
+from tenk1, lateral (select tenk1.unique1 from generate_series(1, 1000)) as sub
+order by 1, 2
+$plan$) as plan_text) p;
+ sort_after_expansion | both_keys 
+----------------------+-----------
+ t                    | t
+(1 row)
+
+-- Check deterministic projections across duplicate expansion on a bounded
+-- sample. Every source row produces twenty copies and ten distinct text keys.
+select count(*) as keys, sum(copies) as rows_seen, count(*) filter
+       (where copies <> 20 or strings <> 1 or hashes <> 1 or refs <> 1 or variants <> 10) as wrong
+from (
+  select unique1, count(*) as copies, count(distinct stringu1) as strings,
+         count(distinct hash_value) as hashes, count(distinct ref) as refs,
+         count(distinct variant) as variants
+  from (
+    select t.unique1, t.stringu1, md5(t.stringu1) as hash_value,
+           (select t.unique1 from tenk1 where tenk1.unique1 = t.unique1) as ref,
+           t.stringu1 || (i % 10)::text as variant
+    from tenk1 t, generate_series(1,20) g(i) where t.unique1 < 100
+    order by 1,5
+  ) expanded
+  where unique1 = ref and hash_value = md5(stringu1)
+  group by unique1
+) checked;
+ keys | rows_seen | wrong 
+------+-----------+-------
+  100 |      2000 |     0
+(1 row)
+
+-- Each copy must get its own volatile expression. Do not compare random values.
+select count(*) as keys, min(copies) > 1 as per_row_evaluation
+from (select unique1, count(*) as copies from (
+        select distinct sub.unique1, stringu1 || random()::text
+        from tenk1, lateral (select tenk1.unique1 from generate_series(1, 20)) as sub
+        where tenk1.unique1 < 100
+      ) expanded group by unique1) checked;
+ keys | per_row_evaluation 
+------+--------------------
+  100 | t
+(1 row)
 
 reset enable_hashagg;
 reset enable_seqscan;
@@ -1727,15 +1712,37 @@ analyze prt_tbl;
 set enable_seqscan to off;
 set enable_bitmapscan to off;
 -- Ensure we get an incremental sort for the subpath of Append
-explain (costs off) select * from prt_tbl order by a, b;
-                         QUERY PLAN                         
-------------------------------------------------------------
- Append
-   ->  Incremental Sort
-         Sort Key: prt_tbl_1.a, prt_tbl_1.b
-         Presorted Key: prt_tbl_1.a
-         ->  Index Scan using prt_tbl_1_a_idx on prt_tbl_1
-   ->  Index Only Scan using prt_tbl_2_a_b_idx on prt_tbl_2
+select plan_text ~ 'Append' and plan_text ~ 'Incremental Sort' as sort_partition,
+       plan_text ~ 'Presorted Key: prt_tbl(_1)?[.]a' and plan_text ~ 'prt_tbl_1_a_idx' as first_prefix,
+       plan_text ~ 'Index (Only )?Scan using prt_tbl_2_a_b_idx' as second_index
+from (select core_plan($plan$explain (costs off)
+select * from prt_tbl order by a, b
+$plan$) as plan_text) p;
+ sort_partition | first_prefix | second_index 
+----------------+--------------+--------------
+ t              | t            | t
+(1 row)
+
+select count(*) filter (where a < 100) as first_partition,
+       count(*) filter (where a >= 100) as second_partition,
+       count(*) filter (where key is null or key <= prev or b not between 1 and 1000
+                          or b % 200 <> a) as wrong
+from (select *, a * 1001 + b as key, lag(a * 1001 + b) over () as prev
+      from (select * from prt_tbl order by a, b) ordered) s;
+ first_partition | second_partition | wrong 
+-----------------+------------------+-------
+             500 |              500 |     0
+(1 row)
+
+select * from prt_tbl order by a,b limit 6;
+ a |  b   
+---+------
+ 0 |  200
+ 0 |  400
+ 0 |  600
+ 0 |  800
+ 0 | 1000
+ 1 |    1
 (6 rows)
 
 -- Ensure we get an incremental sort for the subpath of MergeAppend

@@ -227,6 +227,11 @@ PREPARE log_event(int,text) AS INSERT INTO prepared_events(id,bound_at,supplied)
   VALUES ($1, TIMESTAMPTZ '2024-02-01', $2::timestamptz);
 SET TIME ZONE 'Asia/Shanghai';
 EXECUTE log_event(1,'2024-02-01');
+--delimiter //
+DO $$BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) EXECUTE log_event(3,''2024-02-01'')';
+END$$//
+--delimiter ;
 SET TIME ZONE 'UTC';
 SELECT id,bound_at,supplied FROM prepared_events ORDER BY id;
 DELETE FROM prepared_events;
@@ -239,6 +244,12 @@ EXECUTE log_event(2,'2024-02-01');
 EXECUTE log_event(2,'2024-02-01');
 --error 0A000
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE log_event(2,'2024-02-01');
+--delimiter //
+--error 0A000
+DO $$BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) EXECUTE log_event(3,''2024-02-01'')';
+END$$//
+--delimiter ;
 SELECT count(*) AS after_retries FROM prepared_events;
 DEALLOCATE log_event;
 PREPARE log_event(int,text) AS INSERT INTO prepared_events(id,bound_at,supplied)
@@ -306,6 +317,8 @@ SELECT ts::text[] AS labels, array_to_string(ts, ',', 'missing') AS joined FROM 
 SELECT ts::timestamp[] AS local_times, ts::date[] AS local_dates, d::timestamptz[] AS instants FROM array_events;
 SELECT unnest(ts) AS instant FROM array_events;
 SELECT unnest(d) AS day FROM array_events;
+SELECT d + 1 AS next_day FROM unnest('{2024-02-01}'::date[]) AS u(d);
+SELECT d + n AS shifted FROM unnest('{2024-02-01,NULL}'::date[], '{2,3,4}'::int[]) AS u(d,n);
 SELECT unnest(ts::timestamp[]) AS local_time FROM array_events;
 SET TIME ZONE 'America/New_York';
 SELECT ts[0] AS instant, ts::text::timestamptz[] = ts AS same_instant, (d::timestamptz[])[1] AS midnight FROM array_events;

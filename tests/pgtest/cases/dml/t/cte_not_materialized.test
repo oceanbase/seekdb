@@ -4,6 +4,15 @@ INSERT INTO tasks VALUES(1),(2),(3);
 WITH q(n) AS NOT MATERIALIZED (SELECT id FROM tasks WHERE id>1) SELECT n FROM q ORDER BY n;
 WITH q AS NOT MATERIALIZED (SELECT id FROM tasks WHERE id>1), chosen AS (SELECT id FROM q WHERE id=2) SELECT q.id FROM q JOIN chosen c ON c.id=q.id;
 WITH q AS NOT MATERIALIZED (SELECT gen_random_uuid() AS token) SELECT a.token=b.token AS once FROM q a CROSS JOIN q b;
+WITH q AS NOT MATERIALIZED (SELECT k,12/k AS quotient FROM (VALUES (0),(2),(3)) v(k))
+SELECT a.quotient AS first_q,b.quotient AS second_q FROM q a,q b WHERE a.k=2 AND b.k=3;
+SELECT quotient FROM (SELECT id,12/(id-1) AS quotient FROM tasks) s WHERE 3=s.id;
+--error 22012
+SELECT quotient FROM (SELECT id,12/(id-1) AS quotient FROM tasks) s WHERE s.id=1;
+--error 22012
+WITH q AS MATERIALIZED (SELECT id,12/(id-1) AS quotient FROM tasks)
+SELECT quotient FROM q WHERE id=2;
+SELECT t.id FROM tasks t LEFT JOIN (SELECT id,id+1 AS n FROM tasks) s ON t.id=s.id WHERE s.id=2;
 WITH changed AS NOT MATERIALIZED (DELETE FROM tasks WHERE id=2 RETURNING id) SELECT id FROM changed;
 SELECT id FROM tasks ORDER BY id;
 DROP TABLE tasks;

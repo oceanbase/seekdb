@@ -105,6 +105,8 @@ impl<'sql> WindowSpecInput<'sql> {
         {
             let clause = match location {
                 ColumnScope::Where => "in WHERE",
+                ColumnScope::Limit => "in LIMIT",
+                ColumnScope::Offset => "in OFFSET",
                 ColumnScope::On => "in JOIN conditions",
                 ColumnScope::Group => "in GROUP BY",
                 ColumnScope::Having | ColumnScope::HavingAggregate => "in HAVING",

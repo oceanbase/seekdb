@@ -1,0 +1,21 @@
+ANALYZE
+tablename	attname
+measured_a	id
+measured_a	label
+measured_b	v
+relname	reltuples
+measured_a	3
+measured_b	2
+relname	reltuples
+measured_a	2
+measured_b	1
+relname	reltuples
+measured_a	3
+measured_b	2
+tablename	attname
+measured_a	amount
+measured_a	id
+measured_a	label
+measured_b	k
+measured_b	v
+VACUUM

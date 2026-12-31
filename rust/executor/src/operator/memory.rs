@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::mem::size_of;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
 
 use values::ScalarValue;
 
@@ -32,13 +32,32 @@ impl From<MemoryLimit> for error::Error {
 pub struct MemoryBudget {
     limit: usize,
     pub(super) sort_target: Option<usize>,
+    pub(super) hash_target: Option<usize>,
     used: Arc<AtomicUsize>,
+    exhausted: Option<Arc<AtomicBool>>,
     pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
 impl MemoryBudget {
     pub fn new(limit: usize, spill: Option<u64>) -> Self {
-        Self { limit, sort_target: None, used: Arc::default(), spill: spill.map(super::spill::SpillBudget::new) }
+        Self { limit, sort_target: None, hash_target: None, used: Arc::default(), exhausted: None, spill: spill.map(super::spill::SpillBudget::new) }
+    }
+
+    pub(super) fn from_context(control: crate::operator::ExecContext<'_>) -> Self {
+        Self {
+            sort_target: control.sort_target,
+            hash_target: control.hash_target,
+            ..Self::new(control.memory_budget_bytes(), control.spill_limit())
+        }
+    }
+
+    pub(super) fn private_count_worker(&self, participants: usize, control: crate::operator::ExecContext<'_>)
+        -> (Self, Arc<AtomicBool>) {
+        let mut worker = Self::from_context(control);
+        worker.limit = worker.limit.min(self.reserve().remaining_bytes() / participants);
+        let exhausted = Arc::new(AtomicBool::new(false));
+        worker.exhausted = Some(exhausted.clone());
+        (worker, exhausted)
     }
 
     /// Suspended portals share session accounting. A statement or parallel
@@ -47,6 +66,7 @@ impl MemoryBudget {
         let mut budget = self.clone();
         budget.limit = budget.limit.min(control.memory_budget_bytes());
         budget.sort_target = control.sort_target;
+        budget.hash_target = control.hash_target;
         if let Some(limit) = control.spill_limit() {
             budget.spill = Some(match budget.spill {
                 Some(shared) => shared.capped(limit),
@@ -54,6 +74,18 @@ impl MemoryBudget {
             });
         }
         budget
+    }
+
+    /// Keep the statement counter shared, but detect only reservation
+    /// failures in this speculative build and leave space for its consumer.
+    pub(super) fn for_inner_build(&self) -> (Self, Arc<AtomicBool>) {
+        let mut build = self.clone();
+        let allowance = physical_plan::InnerReuse::buffer_limit(self.limit);
+        let used = self.used.load(Ordering::Relaxed);
+        build.limit = self.limit.min(used.saturating_add(allowance));
+        let exhausted = Arc::new(AtomicBool::new(false));
+        build.exhausted = Some(exhausted.clone());
+        (build, exhausted)
     }
 
     pub fn reserve(&self) -> Reservation {
@@ -81,6 +113,14 @@ impl Reservation {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
 
+    pub(super) fn remaining_bytes(&self) -> usize {
+        self.budget.limit.saturating_sub(self.budget.used.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn exceeds_hash_target(&self, additional: usize) -> bool {
+        self.budget.hash_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
+    }
+
     pub fn reserve_slot<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
         if buffer.len() == buffer.capacity() {
             let before = buffer.capacity();
@@ -101,7 +141,12 @@ impl Reservation {
             let extra = bytes - self.bytes;
             self.budget.used.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(extra).filter(|n| *n <= self.budget.limit)
-            }).map_err(|_| MemoryLimit)?;
+            }).map_err(|_| {
+                if let Some(exhausted) = &self.budget.exhausted {
+                    exhausted.store(true, Ordering::Relaxed);
+                }
+                MemoryLimit
+            })?;
         } else {
             self.release(self.bytes - bytes);
         }

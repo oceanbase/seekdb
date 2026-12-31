@@ -17,7 +17,7 @@
 
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
-use crate::{rows::Access, select, session::ReadPlan, QuerySource};
+use crate::{rows::Access, select, session::ReadPlan, QuerySource, ReadCatalog};
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
 };
@@ -94,7 +94,7 @@ pub(in crate::session) fn plan(
     if let Some(predicate) = equality {
         let estimate = predicate.choose(
             &mut planned.optimized,
-            |table, column, parameter, slots| -> error::Result<_> {
+            |table, column, parameter, slots, prefix_cost| -> error::Result<_> {
                 if table.is_virtual() {
                     return Ok(None);
                 }
@@ -110,7 +110,7 @@ pub(in crate::session) fn plan(
                 if !rows.is_finite() || rows <= 0.0 {
                     return Ok(None);
                 }
-                generic |= mode == "auto" && usage.prefer_generic(sequential_cost(rows));
+                generic |= mode == "auto" && usage.prefer_generic(prefix_cost.unwrap_or_else(|| sequential_cost(rows)));
                 if generic {
                     return Ok(None);
                 }
@@ -125,7 +125,10 @@ pub(in crate::session) fn plan(
                 } else {
                     None
                 };
-                Ok(Some(Estimate { rows, probe }))
+                Ok(Some(Estimate {
+                    rows, probe, random_page_cost: access.random_page_cost(),
+                    allow_sequential: settings.boolean(Key::EnableSeqscan),
+                }))
             },
         )?;
         sample = estimate.or(sample);

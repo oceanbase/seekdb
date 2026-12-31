@@ -1,0 +1,97 @@
+--disable_query_log
+BEGIN;
+-- Two complete groups and one lookahead tuple are sufficient for LIMIT 55.
+CREATE TABLE prefix_runs(a integer,b integer);
+INSERT INTO prefix_runs SELECT i/50,1000-i FROM generate_series(0,999) n(i);
+ANALYZE prefix_runs;
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE,COSTS OFF,SUMMARY OFF,TIMING OFF,BUFFERS OFF) SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 55;
+SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 5 OFFSET 48;
+-- One group offers no early stop. The bounded heap is cheaper.
+UPDATE prefix_runs SET a=1;
+ANALYZE prefix_runs;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 5;
+
+CREATE TABLE prefix_data (a integer, b integer, c integer);
+INSERT INTO prefix_data VALUES (2,4,9),(NULL,1,2),(1,5,4),(NULL,2,3),(1,5,2),(2,1,5),(1,NULL,1),(1,5,2);
+
+-- A reversed projection, a nullable prefix and a tie crossing the limit.
+EXPLAIN (COSTS OFF) SELECT x,y,z FROM (SELECT c AS z,a AS x,b AS y FROM prefix_data ORDER BY 2 DESC NULLS LAST,3) s ORDER BY x DESC NULLS LAST,y,z LIMIT 5;
+SELECT x,y,z FROM (SELECT c AS z,a AS x,b AS y FROM prefix_data ORDER BY 2 DESC NULLS LAST,3) s ORDER BY x DESC NULLS LAST,y,z LIMIT 5;
+SELECT * FROM (SELECT * FROM prefix_data ORDER BY a NULLS FIRST) s ORDER BY a NULLS FIRST,b DESC,c LIMIT 6 OFFSET 1;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_data ORDER BY a,b LIMIT 4) s ORDER BY a;
+-- Different direction, NULL handling or expression cannot provide the first key.
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_data ORDER BY a) s ORDER BY a DESC NULLS LAST,b;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_data ORDER BY a) s ORDER BY a NULLS FIRST,b;
+SELECT * FROM (SELECT * FROM prefix_data ORDER BY a) s ORDER BY a NULLS FIRST,b,c;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_data ORDER BY a) s ORDER BY -a,b;
+SET LOCAL enable_incremental_sort = off;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM prefix_data ORDER BY a) s ORDER BY a,b LIMIT 2;
+SET LOCAL enable_incremental_sort = on;
+
+-- An ordered aggregate preserves its leading grouping keys, even
+-- when the projected group key and input slot have different ordinals.
+EXPLAIN (COSTS OFF) SELECT b,a,sum(c) FROM prefix_data GROUP BY a,b ORDER BY 2,3,1 LIMIT 4;
+SELECT b,a,sum(c) FROM prefix_data GROUP BY a,b ORDER BY 2,3,1 LIMIT 4;
+EXPLAIN (COSTS OFF) SELECT b,a,sum(c) FROM prefix_data GROUP BY a,b ORDER BY 2 DESC,3,1 LIMIT 4;
+
+-- Duplicated merge matches must all reach the DISTINCT aggregates.
+SET LOCAL enable_nestloop = off;
+SET LOCAL enable_hashjoin = off;
+SET LOCAL enable_material = off;
+EXPLAIN (COSTS OFF) SELECT a,count(DISTINCT l.b),count(DISTINCT r.c),count(*) FROM prefix_data l JOIN prefix_data r USING (a) GROUP BY 1 HAVING count(*)>1 ORDER BY 2 DESC,1;
+SELECT a,count(DISTINCT l.b),count(DISTINCT r.c),count(*) FROM prefix_data l JOIN prefix_data r USING (a) GROUP BY 1 HAVING count(*)>1 ORDER BY 2 DESC,1;
+SELECT r.a,count(DISTINCT l.b),count(*) FROM prefix_data l LEFT JOIN prefix_data r ON l.b=r.a GROUP BY 1 HAVING count(*)>1 ORDER BY 1;
+ROLLBACK;
+
+BEGIN;
+CREATE TABLE ordered_parts(a integer,b integer) PARTITION BY RANGE (a);
+CREATE TABLE part_left PARTITION OF ordered_parts FOR VALUES FROM (0) TO (10);
+CREATE TABLE part_right PARTITION OF ordered_parts FOR VALUES FROM (10) TO (20);
+INSERT INTO ordered_parts VALUES (3,8),(2,NULL),(3,4),(2,3),(3,4),(13,2),(12,7),(13,NULL);
+CREATE INDEX part_left_a ON part_left(a);
+CREATE INDEX part_right_ab ON part_right(a,b);
+ANALYZE ordered_parts;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+
+-- Each arm must be ordered before merging it. The first index provides
+-- only a prefix. Duplicates survive UNION ALL and disappear under UNION.
+EXPLAIN (COSTS OFF) SELECT * FROM ordered_parts ORDER BY a,b;
+SELECT * FROM ordered_parts ORDER BY a,b;
+EXPLAIN (COSTS OFF) SELECT * FROM part_left UNION ALL SELECT * FROM part_right ORDER BY a,b;
+SELECT * FROM part_left UNION ALL SELECT * FROM part_right ORDER BY a,b;
+SELECT * FROM part_left UNION SELECT * FROM part_right ORDER BY a,b;
+SELECT b,a FROM part_right UNION ALL SELECT b,a FROM part_left ORDER BY 2,1 LIMIT 5;
+SELECT * FROM part_right UNION ALL SELECT * FROM part_left ORDER BY a DESC,b NULLS FIRST;
+-- Local limits and their orders remain below the outer set operation.
+(SELECT * FROM part_left ORDER BY b DESC LIMIT 1) UNION ALL SELECT * FROM part_right ORDER BY a,b;
+SET LOCAL enable_incremental_sort = off;
+EXPLAIN (COSTS OFF) SELECT * FROM part_left UNION ALL SELECT * FROM part_right ORDER BY a,b;
+ROLLBACK;
+
+BEGIN;
+CREATE TABLE ties(k int,v int);
+INSERT INTO ties VALUES (3,8),(2,NULL),(3,4),(2,3),(3,4),(NULL,2),(NULL,4);
+CREATE INDEX ties_k ON ties(k);
+SET LOCAL enable_seqscan=off;
+-- The suffix direction differs from the index. Merge equal keys across
+-- both branches, including NULL keys, without changing their multiplicity.
+EXPLAIN (COSTS OFF) SELECT * FROM ties ORDER BY k,v DESC NULLS FIRST;
+SELECT * FROM ties ORDER BY k,v DESC NULLS FIRST;
+SELECT * FROM ties UNION SELECT * FROM ties ORDER BY k,v;
+SELECT * FROM ties UNION ALL SELECT * FROM ties ORDER BY k,v;
+SELECT v FROM (SELECT v FROM (SELECT * FROM ties ORDER BY k) s ORDER BY k FETCH FIRST 1 ROW WITH TIES) p ORDER BY v;
+ROLLBACK;
+
+BEGIN;
+CREATE TABLE peer_rows(a int,b int);
+INSERT INTO peer_rows VALUES (1,1),(1,2),(2,2),(3,3);
+-- A projected order key can move relative to the inner sort. Count all
+-- peers of the first row, then stop before the next group with the same b.
+SELECT * FROM (SELECT a,b FROM (SELECT b,a FROM peer_rows ORDER BY a,b) s ORDER BY a FETCH FIRST 1 ROW WITH TIES) q ORDER BY a,b;
+SELECT * FROM (SELECT b,a FROM (SELECT a,b FROM peer_rows ORDER BY a,b) s ORDER BY a FETCH FIRST 2 ROWS WITH TIES) q ORDER BY a,b;
+SELECT b,a FROM (SELECT a,b FROM peer_rows ORDER BY a,b) s ORDER BY a,b FETCH FIRST 1 ROW WITH TIES;
+SELECT b FROM (SELECT b FROM (SELECT b,a FROM peer_rows ORDER BY a,b) s ORDER BY a FETCH FIRST 1 ROW WITH TIES) q ORDER BY b;
+SELECT * FROM (SELECT generate_series(1,2) AS n,a,b FROM (SELECT a,b FROM peer_rows ORDER BY a,b) s ORDER BY a FETCH FIRST 1 ROW WITH TIES) q ORDER BY a,b,n;
+ROLLBACK;

@@ -158,7 +158,7 @@ impl Request {
             let (ndv, point) = catalog.leaf_key(&right, b)?;
             let distinct = ndv.unwrap_or(m.min(200.)).max(1.);
             let reuse = catalog.memoize_enabled() && distinct < n;
-            costs.add(n.max(1.), m.max(1.), distinct, reuse);
+            costs.add(n.max(1.), m.max(1.), distinct, reuse, catalog.join_methods().materialize);
             let indexes = if self.order.is_some() {
                 let (Some(first), Some(second)) = (
                     catalog.leaf_covering_index(&left, &[a])?,
@@ -214,10 +214,10 @@ impl Request {
                     ));
                     continue;
                 }
-                Choice::Materialize => (
+                Choice::Loop => (
                     seq(left),
                     seq(right),
-                    InnerReuse::Materialize,
+                    if catalog.join_methods().materialize { InnerReuse::Materialize } else { InnerReuse::Scan },
                     vec![PhysicalExprBuilder::join(vec![l, r]).predicate(&self.predicate)?],
                 ),
                 Choice::Lookup => {
@@ -299,14 +299,14 @@ impl Request {
 #[derive(Default)]
 struct Costs {
     rows: f32,
-    material: f32,
+    nested: f32,
     lookup: f32,
     hash: f32,
     startup: f32,
 }
 #[derive(PartialEq)]
 enum Choice {
-    Materialize,
+    Loop,
     Lookup,
     Hash,
 }
@@ -314,13 +314,14 @@ impl Costs {
     // A materialized inner path pays the comparison cost on every
     // candidate pair. A cached point path pays for distinct probes and
     // then copies hits. The first hash table is built before any output.
-    fn add(&mut self, n: f32, m: f32, distinct: f32, reuse: bool) {
+    fn add(&mut self, n: f32, m: f32, distinct: f32, reuse: bool, materialize: bool) {
         let rows = n * m / distinct;
         if self.rows == 0. {
             self.startup = 1. + 0.0225 * m;
         }
         self.rows += rows;
-        self.material += 2. + 0.01 * (n + m) + 0.015 * n * m;
+        let scans = if materialize { 1. } else { n };
+        self.nested += 1. + 0.01 * n + scans * (1. + 0.01 * m) + 0.015 * n * m;
         let probes = if reuse { distinct } else { n };
         self.lookup += 1. + 0.01 * n + 0.28 * probes + 0.02 * rows;
         self.hash += 2. + 0.0225 * m + 0.0125 * n + 0.01125 * rows;
@@ -334,19 +335,19 @@ impl Costs {
         };
         // Sorting consumes the full input even for a bounded result.
         let share = if ordered { 1. } else { fraction };
-        let material = self.material * share + sort;
+        let nested = self.nested * share + sort;
         let build = if hash {
             self.startup + (self.hash - self.startup) * share + sort
         } else {
             f32::INFINITY
         };
         let lookup = 0.15 + self.lookup * fraction;
-        if indexed && lookup < build.min(material) {
+        if indexed && lookup < build.min(nested) {
             Choice::Lookup
-        } else if build < material {
+        } else if build < nested {
             Choice::Hash
         } else {
-            Choice::Materialize
+            Choice::Loop
         }
     }
 }

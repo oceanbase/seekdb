@@ -42,6 +42,17 @@ impl AggregateCall {
         Some(self.split(state, self.function.split_moments(self.second.is_some())?))
     }
 
+    /// Move a scalar transition to a new input slot on the build side.
+    /// The finalizer consumes one state for each matching probe row.
+    pub fn eager_calls(&self, input: InputSlot, state: InputSlot) -> Option<(Self, Self, sql_types::Oid)> {
+        use sql_types::Oid;
+        if self.second.is_some() { return None; }
+        let functions = self.function.split_exact().or_else(|| self.function.split_eager_average())?;
+        let (mut local, combine) = self.split(state, functions);
+        local.input = self.input.map(|_| input);
+        Some((local, combine, Oid::BYTEA))
+    }
+
     /// Only an argument-free count can be moved across a join without
     /// evaluating an expression on the matching pair.
     pub fn is_row_count(&self) -> bool {

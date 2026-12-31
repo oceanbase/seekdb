@@ -1,0 +1,190 @@
+--disable_query_log
+SHOW effective_io_concurrency;
+SET effective_io_concurrency = 0;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+BEGIN;
+SET LOCAL effective_io_concurrency = 50;
+SELECT current_setting('effective_io_concurrency') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('effective_io_concurrency', '0', true) AS changed;
+ROLLBACK TO local_value;
+SHOW effective_io_concurrency;
+COMMIT;
+SHOW effective_io_concurrency;
+--error 22023
+SET effective_io_concurrency = '-1';
+--error 22023
+SET effective_io_concurrency = '1001';
+--error 22023
+SET effective_io_concurrency = 'abc';
+SHOW effective_io_concurrency;
+RESET effective_io_concurrency;
+SHOW effective_io_concurrency;
+BEGIN;
+CREATE TEMP TABLE read_items(k integer, v integer);
+INSERT INTO read_items SELECT (i*73)%10000,i FROM generate_series(0,9999) AS s(i);
+CREATE INDEX read_items_k ON read_items(k);
+ANALYZE read_items;
+SET LOCAL effective_io_concurrency = 0;
+SELECT * FROM read_items WHERE k<3 ORDER BY k;
+SET LOCAL effective_io_concurrency = 50;
+SELECT * FROM read_items WHERE k<3 ORDER BY k;
+SET LOCAL effective_io_concurrency = 1000;
+SELECT count(*),sum(v) FROM read_items;
+ROLLBACK;
+SET effective_io_concurrency = 0;
+--delimiter //
+CREATE FUNCTION io_publish() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+  SET effective_io_concurrency = 50;
+  RETURN current_setting('effective_io_concurrency')::int;
+END $$//
+CREATE FUNCTION io_local() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+  SET LOCAL effective_io_concurrency = 0;
+  RETURN current_setting('effective_io_concurrency')::int;
+END $$//
+CREATE FUNCTION io_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  SET LOCAL effective_io_concurrency = 0;
+  RETURN NEW;
+END $$//
+--delimiter ;
+SELECT io_publish();
+SHOW effective_io_concurrency;
+BEGIN;
+SELECT io_local();
+SHOW effective_io_concurrency;
+COMMIT;
+SHOW effective_io_concurrency;
+BEGIN;
+CREATE TABLE io_events (event_id integer);
+CREATE TRIGGER set_io BEFORE INSERT ON io_events FOR EACH ROW EXECUTE FUNCTION io_trigger();
+INSERT INTO io_events VALUES (1);
+SELECT * FROM io_events;
+SHOW effective_io_concurrency;
+ROLLBACK;
+SHOW effective_io_concurrency;
+DROP FUNCTION io_trigger();
+DROP FUNCTION io_local();
+DROP FUNCTION io_publish();
+RESET effective_io_concurrency;
+SET effective_io_concurrency = 0;
+CREATE TABLE io_when(k int);
+--delimiter //
+CREATE FUNCTION io_skip() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER iow BEFORE INSERT ON io_when FOR EACH ROW WHEN (current_setting('effective_io_concurrency')='50') EXECUTE FUNCTION io_skip();
+--delimiter //
+DO $$
+BEGIN
+  SET effective_io_concurrency = 50;
+  INSERT INTO io_when VALUES (1);
+END $$//
+--delimiter ;
+SHOW effective_io_concurrency;
+SELECT count(*) FROM io_when;
+DROP TABLE io_when;
+DROP FUNCTION io_skip();
+RESET effective_io_concurrency;
+SET effective_io_concurrency = 0;
+CREATE TABLE locked_io(n int);
+INSERT INTO locked_io VALUES (28);
+CREATE ROLE io_caller;
+--delimiter //
+CREATE FUNCTION inner_io() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  SET LOCAL effective_io_concurrency = 0;
+  RETURN (SELECT n FROM locked_io);
+END$$//
+CREATE FUNCTION change_io() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  SET effective_io_concurrency = 50;
+  RETURN current_setting('effective_io_concurrency')::int;
+END$$//
+--delimiter ;
+CREATE FUNCTION outer_io() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT inner_io()';
+CREATE FUNCTION wrap_io() RETURNS int LANGUAGE sql VOLATILE AS 'SELECT change_io()';
+SELECT wrap_io();
+SHOW effective_io_concurrency;
+SET ROLE io_caller;
+SELECT outer_io();
+SELECT current_user;
+--error 42501
+SELECT * FROM locked_io;
+RESET ROLE;
+DROP FUNCTION outer_io(), inner_io(), wrap_io(), change_io();
+DROP TABLE locked_io;
+DROP ROLE io_caller;
+RESET effective_io_concurrency;
+SET effective_io_concurrency = 50;
+--delimiter //
+CREATE FUNCTION prefetch_arg() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  SET effective_io_concurrency = 0;
+  RETURN 7;
+END$$//
+--delimiter ;
+CREATE FUNCTION wrap_void() RETURNS void LANGUAGE sql VOLATILE AS 'SELECT prefetch_arg()';
+SELECT wrap_void() IS NULL AS is_null;
+SHOW effective_io_concurrency;
+SET effective_io_concurrency = 50;
+PREPARE with_io(int) AS SELECT $1 AS val;
+EXECUTE with_io(prefetch_arg());
+SHOW effective_io_concurrency;
+SET effective_io_concurrency = 50;
+PREPARE fail_io(int) AS SELECT 1/($1-7);
+--error 22012
+EXECUTE fail_io(prefetch_arg());
+SHOW effective_io_concurrency;
+PREPARE mixed_io(int,text) AS SELECT $1 AS val, $2 AS depth;
+--error 0A000
+EXECUTE mixed_io(prefetch_arg(), set_config('enable_seqscan','off',false));
+SHOW effective_io_concurrency;
+SHOW enable_seqscan;
+EXECUTE mixed_io(prefetch_arg(), current_setting('effective_io_concurrency'));
+SET effective_io_concurrency = 50;
+CREATE TEMP TABLE io_results AS EXECUTE mixed_io(prefetch_arg(), current_setting('effective_io_concurrency'));
+SELECT * FROM io_results;
+SHOW effective_io_concurrency;
+DROP TABLE io_results;
+SET effective_io_concurrency = 50;
+CREATE TEMP TABLE io_wrapped AS SELECT wrap_void() IS NULL AS ok;
+SELECT * FROM io_wrapped;
+SHOW effective_io_concurrency;
+DROP TABLE io_wrapped;
+DEALLOCATE mixed_io;
+DEALLOCATE with_io;
+DEALLOCATE fail_io;
+DROP FUNCTION wrap_void(), prefetch_arg();
+RESET effective_io_concurrency;
+SET effective_io_concurrency = 50;
+--delimiter //
+CREATE FUNCTION io_seen() RETURNS text LANGUAGE sql VOLATILE AS $$
+  SELECT setting FROM pg_settings WHERE name='effective_io_concurrency'
+$$//
+CREATE FUNCTION io_outer() RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  SET effective_io_concurrency = 0;
+  RETURN io_seen();
+END$$//
+--delimiter ;
+SELECT io_outer();
+SHOW effective_io_concurrency;
+DROP FUNCTION io_outer(),io_seen();
+SET effective_io_concurrency = 50;
+PREPARE read_io(text) AS SELECT $1 AS arg, current_setting('effective_io_concurrency') AS body;
+--delimiter //
+DO $$
+BEGIN
+  SET effective_io_concurrency = 0;
+  CREATE TEMP TABLE made AS EXECUTE read_io(current_setting('effective_io_concurrency'));
+END$$//
+--delimiter ;
+SELECT * FROM made;
+DROP TABLE made;
+DEALLOCATE read_io;
+RESET effective_io_concurrency;

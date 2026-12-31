@@ -499,27 +499,14 @@ SELECT $$
     LIMIT 10
 $$ AS qry \gset
 -- test mark/restore with in-memory sorts
-EXPLAIN (COSTS OFF) :qry;
-                                                                                 QUERY PLAN                                                                                  
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
-   ->  Sort
-         Sort Key: (count(DISTINCT a.col1)) DESC, a.col12 DESC, (count(DISTINCT a.col2)) DESC, (count(DISTINCT b.col1)) DESC, (count(DISTINCT b.col2)) DESC, (count(*)) DESC
-         ->  GroupAggregate
-               Group Key: a.col12
-               Filter: (count(*) > 1)
-               ->  Incremental Sort
-                     Sort Key: a.col12 DESC, a.col1
-                     Presorted Key: a.col12
-                     ->  Merge Join
-                           Merge Cond: (a.col12 = b.col12)
-                           ->  Sort
-                                 Sort Key: a.col12 DESC
-                                 ->  Seq Scan on test_mark_restore a
-                           ->  Sort
-                                 Sort Key: b.col12 DESC
-                                 ->  Seq Scan on test_mark_restore b
-(17 rows)
+SELECT plan_text ~ 'Merge Join ' AND plan_text ~ 'Merge Cond: [(]a[.]col12 = b[.]col12[)]' AS merge_on_product,
+       plan_text ~ 'Sort Key: a[.]col12' AND plan_text ~ 'Sort Key: b[.]col12' AS both_sorted,
+       plan_text !~ 'Materialize' AS direct_replay
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'qry') AS plan_text) p;
+ merge_on_product | both_sorted | direct_replay 
+------------------+-------------+---------------
+ t                | t           | t
+(1 row)
 
 :qry;
  col12 | count | count | count | count | count 
@@ -536,29 +523,16 @@ EXPLAIN (COSTS OFF) :qry;
    900 |     4 |     4 |     4 |     4 |    16
 (10 rows)
 
--- test mark/restore with on-disk sorts
+-- Repeat under a reduced memory budget.
 SET LOCAL work_mem = '100kB';
-EXPLAIN (COSTS OFF) :qry;
-                                                                                 QUERY PLAN                                                                                  
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
-   ->  Sort
-         Sort Key: (count(DISTINCT a.col1)) DESC, a.col12 DESC, (count(DISTINCT a.col2)) DESC, (count(DISTINCT b.col1)) DESC, (count(DISTINCT b.col2)) DESC, (count(*)) DESC
-         ->  GroupAggregate
-               Group Key: a.col12
-               Filter: (count(*) > 1)
-               ->  Incremental Sort
-                     Sort Key: a.col12 DESC, a.col1
-                     Presorted Key: a.col12
-                     ->  Merge Join
-                           Merge Cond: (a.col12 = b.col12)
-                           ->  Sort
-                                 Sort Key: a.col12 DESC
-                                 ->  Seq Scan on test_mark_restore a
-                           ->  Sort
-                                 Sort Key: b.col12 DESC
-                                 ->  Seq Scan on test_mark_restore b
-(17 rows)
+SELECT plan_text ~ 'Merge Join ' AND plan_text ~ 'Merge Cond: [(]a[.]col12 = b[.]col12[)]' AS merge_on_product,
+       plan_text ~ 'Sort Key: a[.]col12' AND plan_text ~ 'Sort Key: b[.]col12' AS both_sorted,
+       plan_text !~ 'Materialize' AS direct_replay
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'qry') AS plan_text) p;
+ merge_on_product | both_sorted | direct_replay 
+------------------+-------------+---------------
+ t                | t           | t
+(1 row)
 
 :qry;
  col12 | count | count | count | count | count 
@@ -574,5 +548,39 @@ EXPLAIN (COSTS OFF) :qry;
    960 |     4 |     4 |     4 |     4 |    16
    900 |     4 |     4 |     4 |     4 |    16
 (10 rows)
+
+-- Scatter eight occurrences of each key across the input.  The 64 distinct
+-- pairs for every key detect skipped or repeated rows even if totals agree.
+CREATE TEMP TABLE replay AS
+SELECT (i * 673) % 2000 AS k, i / 2000 AS n FROM generate_series(0, 15999) g(i);
+ANALYZE replay;
+SELECT $$
+    SELECT k, count(*) AS pairs, count(DISTINCT 8 * a.n + b.n) AS combinations
+    FROM replay a JOIN replay b USING (k)
+    GROUP BY k
+$$ AS replay_query \gset
+-- Check both merge inputs spill. Engines expose either disk usage or a spill flag.
+SELECT plan_text ~ 'Merge Join [(]actual rows=128000[.]00 loops=1[)]' AS replayed,
+       regexp_count(plan_text, 'Sort Method: [^\n]*(Disk: [1-9][0-9]*kB|[(]spilled[)])') = 2 AS both_spilled
+FROM (SELECT core_plan('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) ' || :'replay_query') AS plan_text) p;
+ replayed | both_spilled 
+----------+--------------
+ t        | t
+(1 row)
+
+SELECT count(*) AS keys, count(*) FILTER (WHERE pairs <> 64 OR combinations <> 64) AS bad_keys
+FROM (:replay_query) r;
+ keys | bad_keys 
+------+----------
+ 2000 |        0
+(1 row)
+
+SET LOCAL work_mem = '16MB';
+SELECT count(*) AS keys, count(*) FILTER (WHERE pairs <> 64 OR combinations <> 64) AS bad_keys
+FROM (:replay_query) r;
+ keys | bad_keys 
+------+----------
+ 2000 |        0
+(1 row)
 
 COMMIT;

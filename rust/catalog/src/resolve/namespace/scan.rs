@@ -181,6 +181,10 @@ impl Reader<'_> {
 }
 
 impl ScanSource {
+    pub fn is_single_relation(&self) -> bool {
+        !self.descendants && !self.is_partitioned()
+    }
+
     pub fn is_partitioned(&self) -> bool {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }
@@ -188,21 +192,23 @@ impl ScanSource {
     pub fn open(
         self,
         resolver: Resolver<'_, '_>,
+        data: Resolver<'_, '_>,
         only: bool,
-        equal: &[(&query::Expr, crate::partition::Datum)],
+        filters: &[crate::partition::ScanBranch<'_>],
         virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
         let reader = resolver.reader;
-        if self.db != reader.db || self.version != reader.snapshot.version() {
+        if self.db != reader.db || self.db != data.reader.db || self.version != reader.snapshot.version() {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
+        let earlier = (data.reader.snapshot.version() < self.version).then_some(data.reader);
         let root = match self.root {
             Root::Cached(table) => table,
             Root::Columns(data) => {
                 let (class, schema, namespace) = *data;
                 if class.relkind == "p" {
                     return Ok(reader
-                        .open_partition_scan(&class, schema, only, equal, virtuals)?
+                        .open_partition_scan(&class, schema, only, filters, virtuals, earlier)?
                         .in_schema(&namespace));
                 }
                 reader
@@ -210,16 +216,25 @@ impl ScanSource {
                     .in_schema(&namespace)
             }
         };
-        if !self.descendants {
-            Ok(root)
+        let mut root = if !self.descendants {
+            root
         } else if only {
             // ONLY still has the inherited layout chosen at bind time,
             // with no common physical key. Restrict the family to its root.
             let mut root = root;
             root.family = Some(vec![root.clone()].into());
-            Ok(root)
+            root
         } else {
-            reader.with_descendants(root)
+            reader.with_descendants(root)?
+        };
+        if let Some(view) = earlier {
+            root.restrict_scan_indexes(view)?;
+            if let Some(family) = &mut root.family {
+                for leaf in std::sync::Arc::make_mut(family) {
+                    leaf.restrict_scan_indexes(view)?;
+                }
+            }
         }
+        Ok(root)
     }
 }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL hash_array_extended for partition routing.
-use super::{hash_bytes, Error, Result, HASH_PARTITION_SEED};
+use super::{hash_bytes, hash_integer, Error, Result, HASH_PARTITION_SEED};
 use sql_types::{postgres::Array, Oid};
 use values::Decimal;
 
@@ -24,6 +24,7 @@ pub(super) fn hash(ty: Oid, value: &[u8]) -> Result<u64> {
     Array::visit(text, ty, |item| {
         let part = match (ty, item) {
             (_, None) => 0,
+            (Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY, Some(s)) => hash_integer(s.trim().parse().ok()?),
             (Oid::NUMERIC_ARRAY, Some(s)) => numeric(&Decimal::postgres_input(s).ok()?),
             (Oid::FLOAT4_ARRAY, Some(s)) => floating(f64::from(s.trim().parse::<f32>().ok()?)),
             (Oid::FLOAT8_ARRAY, Some(s)) => floating(s.trim().parse().ok()?),

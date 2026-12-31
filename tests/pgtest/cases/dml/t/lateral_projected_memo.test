@@ -1,0 +1,67 @@
+--disable_query_log
+create temp table tab_anti(a int, b boolean);
+insert into tab_anti select i%3, false from generate_series(1,100) i;
+analyze tab_anti;
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+explain (analyze, costs off, summary off, timing off, buffers off)
+select count(*) from tab_anti t1 left join
+lateral (select distinct on (a) a, b, t1.a as x from tab_anti t2) t2
+on t1.a+1 = t2.a
+where t2.a is null;
+select count(*) from tab_anti t1 left join
+lateral (select distinct on (a) a, b, t1.a as x from tab_anti t2) t2
+on t1.a+1 = t2.a
+where t2.a is null;
+
+create temp table items(id int, k int);
+insert into items select i, i%2 from generate_series(0,19) i;
+analyze items;
+explain (analyze, costs off, summary off, timing off, buffers off)
+select count(*), avg(t2.x) as mean from items t1 left join lateral
+ (select t1.k as x, * from items t2 where t2.id < 4 offset 0) t2
+ on t1.k = t2.k where t1.id < 10;
+select count(*), avg(t2.x) as mean from items t1 left join lateral
+ (select t1.k as x, * from items t2 where t2.id < 4 offset 0) t2
+ on t1.k = t2.k where t1.id < 10;
+
+create temp table driver(id int, k int, extra int);
+insert into driver values (1,0,1),(2,0,2),(3,0,1),(4,1,1),(5,1,2),
+ (6,null,2),(7,null,1),(8,2,1),(9,2,2);
+analyze driver;
+create temp table inner_rows(k int, v int);
+insert into inner_rows values (0,1),(0,null),(1,2),(1,3),(null,1);
+analyze inner_rows;
+
+-- A matching row can still have a NULL payload.
+select d.id, x.arg, x.k, x.v from driver d left join lateral
+ (select d.k as arg, k, v from inner_rows where k < 5) x
+ on x.k = d.k where x.v is null order by d.id;
+-- A strict comparison against NULL never matches, including a cached NULL key.
+select d.id, x.arg, x.k from driver d left join lateral
+ (select distinct on (k) d.k as arg, k from inner_rows) x
+ on x.k = d.k where x.k is null order by d.id;
+-- OFFSET is applied before ON.
+select d.id, x.arg, x.k from driver d left join lateral
+ (select d.k as arg, k from inner_rows order by k offset 2 limit 1) x
+ on d.k = x.k order by d.id;
+-- The independent parameter changes the projection and the test.
+select d.id, x.arg, x.extra, x.k from driver d left join lateral
+ (select d.k as arg, d.extra as extra, k from inner_rows where v=2) x
+ on d.k = x.k order by d.id;
+select d.id from driver d left join lateral
+ (select distinct on (k) d.k as arg, k from inner_rows) x
+ on d.k+d.extra = x.k where x.k is null order by d.id;
+-- Volatile projections still run for each driver row.
+create temp sequence probe_seq;
+select count(distinct x.n) from driver d left join lateral
+ (select d.k as arg, k, nextval('probe_seq') as n from inner_rows where k<5) x
+ on d.k = x.k;
+set enable_memoize = off;
+select count(*) from tab_anti t1 left join
+lateral (select distinct on (a) a, b, t1.a as x from tab_anti t2) t2
+on t1.a+1 = t2.a
+where t2.a is null;
+select count(*), avg(t2.x) as mean from items t1 left join lateral
+ (select t1.k as x, * from items t2 where t2.id < 4 offset 0) t2
+ on t1.k = t2.k where t1.id < 10;
+reset enable_memoize;

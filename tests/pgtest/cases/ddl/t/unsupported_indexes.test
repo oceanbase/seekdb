@@ -5,6 +5,8 @@ INSERT INTO range_data VALUES (2,'a'),(-9,'b'),(NULL,NULL);
 CREATE INDEX range_ix ON range_data USING brin ((i+1));
 --error 0A000
 CREATE INDEX text_ix ON range_data USING brin (t);
+--error 0A000
+CREATE INDEX explicit_ix ON range_data USING brin (i int4_minmax_ops);
 SELECT count(*) AS methods FROM pg_am WHERE amname='brin';
 SELECT count(*) AS routines FROM pg_proc WHERE proname IN ('brin_summarize_range','brin_desummarize_range');
 SELECT count(*) AS dangling FROM pg_am a LEFT JOIN pg_proc p ON p.oid=a.amhandler WHERE a.amhandler<>0 AND p.oid IS NULL;

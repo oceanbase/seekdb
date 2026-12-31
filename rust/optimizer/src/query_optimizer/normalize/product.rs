@@ -20,7 +20,7 @@ use query::{
     Source, TargetEntry,
 };
 
-fn plain(q: &Query<'_>) -> bool {
+pub(super) fn plain(q: &Query<'_>) -> bool {
     q.set.is_none()
         && q.lock.is_none()
         && q.limit.is_none()

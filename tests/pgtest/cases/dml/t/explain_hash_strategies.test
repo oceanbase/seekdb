@@ -1,0 +1,50 @@
+--disable_query_log
+CREATE TABLE keys (fivethous int, hundred int, thousand int);
+INSERT INTO keys SELECT i % 5000, i % 100, i % 1000 FROM generate_series(0,9999) AS i;
+INSERT INTO keys VALUES(NULL,NULL,NULL),(NULL,1,1);
+ANALYZE keys;
+begin;
+
+set local parallel_setup_cost=0;
+set local parallel_tuple_cost=0;
+set local min_parallel_table_scan_size=0;
+set local max_parallel_workers_per_gather=4;
+
+EXPLAIN (COSTS OFF)
+select * from keys t1
+where exists (select 1 from keys t2 where fivethous = t1.fivethous)
+and t1.fivethous < 5;
+
+rollback;
+set work_mem to '64kB';
+set enable_mergejoin to off;
+set enable_memoize to off;
+
+EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF)
+select count(*) from keys a, keys b
+  where a.hundred = b.thousand and (b.fivethous % 10) < 10;
+reset work_mem;
+reset enable_mergejoin;
+reset enable_memoize;
+begin;
+
+set local parallel_setup_cost=0;
+set local parallel_tuple_cost=0;
+set local min_parallel_table_scan_size=0;
+set local max_parallel_workers_per_gather=4;
+
+select * from keys t1
+where exists (select 1 from keys t2 where fivethous = t1.fivethous)
+and t1.fivethous < 5 order by t1.fivethous, t1.hundred, t1.thousand;
+
+rollback;
+set work_mem to '64kB';
+set enable_mergejoin to off;
+set enable_memoize to off;
+
+select count(*) from keys a, keys b
+  where a.hundred = b.thousand and (b.fivethous % 10) < 10;
+reset work_mem;
+reset enable_mergejoin;
+reset enable_memoize;
+DROP TABLE keys;

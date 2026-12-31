@@ -56,6 +56,8 @@ pub struct FulltextSearch {
 #[derive(Clone, Copy)]
 pub enum HeapFetch {
     Condition(usize),
+    /// The two bounds are inclusive endpoints of the same signed tuple key.
+    BoundedRange,
     /// Each bound is an independent equality key. Union heap locators.
     BitmapPoints,
     /// The encoded bitmap key can lose information (e.g. a trigram).
@@ -124,6 +126,16 @@ impl IndexEndpoint {
 
 pub enum IndexSearch {
     Endpoint(IndexEndpoint),
+    /// A statement parameter supplies the leading equality key at scan open.
+    ParameterPrefix {
+        parameter: usize,
+        bitmap: bool,
+        /// Expected matches before binding a value, and the cost of finding
+        /// their locators. The full path cost also includes heap visits.
+        rows: f64,
+        index_cost: f64,
+        cost: f64,
+    },
     /// A strict signed range bound from the current outer row.
     OuterRange { slot: InputSlot, comparison: sql_types::postgres::Comparison },
     /// Fetch the matching heap rows from a signed parameterized scan.
@@ -165,7 +177,7 @@ pub enum KeyArgument {
 pub enum PrimaryScan {
     Point(Vec<KeyArgument>),
     Serial(PrimaryKeySelection),
-    /// Disjoint worker ranges covering the signed primary-key space.
+    /// Adjacent ranges in ascending order covering the signed primary-key space.
     ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 
@@ -180,6 +192,31 @@ pub struct SortKey {
 pub struct BoundSortKey<'a> {
     pub key: SortKey,
     pub declaration: &'a SqlType,
+    comparison: BoundComparison,
+}
+
+enum BoundComparison {
+    Signed,
+    Text(charset::TextCollation),
+    General,
+}
+
+impl BoundSortKey<'_> {
+    /// Resolve simple comparisons once per key. NULL placement, direction
+    /// and specialized operator families remain with the caller.
+    #[inline]
+    pub fn simple_order(
+        &self,
+        left: &ScalarValue,
+        right: &ScalarValue,
+    ) -> Result<Option<std::cmp::Ordering>, values::Error> {
+        Ok(match self.comparison {
+            BoundComparison::Signed => left.as_i64()?.zip(right.as_i64()?).map(|(a, b)| a.cmp(&b)),
+            BoundComparison::Text(rule) => left.as_bytes()?.zip(right.as_bytes()?)
+                .map(|(a, b)| rule.compare(a, b)),
+            BoundComparison::General => None,
+        })
+    }
 }
 
 impl SortKey {
@@ -190,7 +227,15 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(physical_expr::Error::MissingInput)?;
-                Ok(BoundSortKey { key, declaration: &column.sql_type })
+                use sql_types::{query::SortComparison, Oid};
+                let declaration = &column.sql_type;
+                let comparison = match (key.comparison, declaration.builtin()) {
+                    (SortComparison::Default, Some(Oid::INT2 | Oid::INT4 | Oid::INT8)) => BoundComparison::Signed,
+                    (SortComparison::Default, Some(Oid::TEXT | Oid::VARCHAR)) => declaration.text_collation()
+                        .map_or(BoundComparison::General, BoundComparison::Text),
+                    _ => BoundComparison::General,
+                };
+                Ok(BoundSortKey { key, declaration, comparison })
             })
             .collect()
     }
@@ -293,7 +338,9 @@ pub enum AggregateExpr {
     /// Proven constant within the group, including the null value.
     Dependent(InputSlot),
     CountAll,
-    Extremum { slot: InputSlot, maximum: bool },
+    // Both stages compare ordinary SQL values. The slot type alone cannot
+    // distinguish an original argument from a partition's winning value.
+    Extremum { slot: InputSlot, maximum: bool, phase: TransitionPhase },
     /// With a key slot, aggregate object fields instead of array elements.
     JsonAgg {
         kind: sql_types::postgres::builtins::procedure::JsonAggregate,
@@ -337,6 +384,17 @@ pub enum JoinOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InnerReuse {
     Scan,
+    /// A partial aggregate on one integer equality. A failed in-memory
+    /// build may rescan the base table and emit one state per matching row.
+    EagerAggregate,
+    /// Build directly from total scalar probes or rescan them per outer row.
+    ScalarHash,
+    /// Reopen an independent query per outer row, without binding that row
+    /// as a parameter or retaining results between probes.
+    Rescan,
+    /// A reversed index loop must not evaluate a computed ON key when
+    /// the original left input is empty. Remember its presence once.
+    CheckNonEmpty,
     /// Exact integer or binary-collated text lookup parameter, including SQL NULL.
     Memoize { slot: InputSlot, column: u64 },
     /// A filtered scalar result depends on both the comparison value
@@ -367,8 +425,18 @@ pub struct RecordKey {
 }
 
 pub enum JoinMethod {
+    /// Recompute the inner leaf interval for each outer row. The join
+    /// predicate still checks every candidate, including boundary leaves.
+    PartitionLoop {
+        outer: InputSlot,
+        comparison: sql_types::postgres::Comparison,
+        ranges: Vec<(i64, i64)>,
+    },
     NestedLoop { probe: Option<InputSlot> },
     Hash { outer: Vec<InputSlot>, inner: InputSlot },
+    /// Evaluate the build expression against the inner row and the current
+    /// enclosing tuple. Its lookup belongs to one lateral invocation.
+    ParameterizedHash { outer: InputSlot, inner: Arc<PhysicalExpr> },
     RecordHash { outer: RecordKey, inner: RecordKey },
     HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },
@@ -390,6 +458,45 @@ pub enum JoinMethod {
     MergeFromRight { keys: Vec<(InputSlot, InputSlot)> },
     /// Full merge driven by an ordered right input. Both sides are sorted.
     OrderedFull { keys: Vec<(InputSlot, InputSlot)>, descending: Vec<bool> },
+}
+
+/// Receives storage retained by a join method beyond its inline fields.
+/// Report vectors with their capacity and borrow shared expressions so the
+/// caller can deduplicate them across the entire statement.
+pub trait IJoinStorage {
+    fn buffer<T>(&mut self, items: &Vec<T>);
+    fn expression(&mut self, expression: &PhysicalExpr);
+}
+
+impl JoinMethod {
+    pub fn visit_storage(&self, storage: &mut impl IJoinStorage) {
+        // Name inline fields too: adding an owned field needs a decision
+        // about its retained storage even for an existing join method.
+        match self {
+            Self::PartitionLoop { outer: _, comparison: _, ranges } => storage.buffer(ranges),
+            Self::ParameterizedHash { outer: _, inner } => storage.expression(inner),
+            Self::Hash { outer, inner: _ } => storage.buffer(outer),
+            Self::HashPairs { keys, build_left: _, widths: _ }
+            | Self::Merge { keys }
+            | Self::MergeDescending { keys }
+            | Self::MergeFromRight { keys }
+            | Self::HashRightSemi { keys, widths: _ } => storage.buffer(keys),
+            Self::OrderedFull { keys, descending } => {
+                storage.buffer(keys);
+                storage.buffer(descending);
+            }
+            Self::MergeUsing { left, right } => {
+                storage.buffer(left);
+                storage.buffer(right);
+            }
+            Self::RecordMerge { left: _, right: _, fields } => storage.buffer(fields),
+            Self::NestedLoop { probe: _ }
+            | Self::RecordHash { outer: _, inner: _ }
+            | Self::ConstantFull { matches: _ }
+            | Self::CountedHash { probe: _ }
+            | Self::MergeRightAnti { exclusion: _, candidate: _ } => {}
+        }
+    }
 }
 
 pub struct JoinCondition<T, I> {
@@ -623,9 +730,9 @@ pub enum SubqueryTest {
         comparison: Arc<PhysicalExpr>,
         any: bool,
         text: Option<TextProbe>,
-        /// Independent floating-point equality ANY. The outer expression
-        /// is evaluated once per input row against normalized hash keys.
-        floating: Option<(Arc<PhysicalExpr>, InputSlot)>,
+        /// Computed outer key for independent numeric membership. Probe the
+        /// retained set once per outer row using the inner column's type.
+        numeric_probe: Option<(Arc<PhysicalExpr>, InputSlot)>,
         /// Direct integer pairs for row equality. Each tuple holds an
         /// outer slot and a local inner slot.
         pair: Option<[(InputSlot, InputSlot); 2]>,
@@ -637,7 +744,7 @@ pub enum SubqueryTest {
 impl SubqueryTest {
     /// Only a direct table needs an explicit buffer. An independent
     /// query already returns retained rows.
-    pub fn materializes(&self, predicate_count: usize) -> bool {
+    fn materializes(&self, predicate_count: usize) -> bool {
         match self {
             Self::Exists { membership, local, .. } => membership.is_none() && local.len() < predicate_count,
             Self::Quantified { text, .. } => text.as_ref().is_some_and(|probe| !probe.hashed()),
@@ -647,8 +754,8 @@ impl SubqueryTest {
     pub fn builds_keys(&self) -> bool {
         match self {
             Self::Exists { membership, .. } => membership.is_some(),
-            Self::Quantified { floating, membership, text, pair, .. } => {
-                floating.is_some() || membership.is_some() || pair.is_some()
+            Self::Quantified { numeric_probe, membership, text, pair, .. } => {
+                numeric_probe.is_some() || membership.is_some() || pair.is_some()
                     || text.as_ref().is_some_and(TextProbe::hashed)
             }
         }
@@ -970,6 +1077,7 @@ pub enum Operator<T, I> {
         inner: Inner<T, I>,
         predicates: ExpressionGroup,
         test: SubqueryTest,
+        materialize: bool,
     },
     Join { outer: Box<Self>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
@@ -985,6 +1093,14 @@ pub struct ScalarApplication<'a, T, I> {
 }
 
 impl<T, I> Operator<T, I> {
+    pub fn subquery_filter(
+        outer: Box<Self>, inner: Inner<T, I>, predicates: Vec<Arc<PhysicalExpr>>, test: SubqueryTest,
+    ) -> Self {
+        let materialize = matches!(inner, Inner::Query(_)) || test.materializes(predicates.len());
+        let predicates = ExpressionGroup::predicates(predicates);
+        Self::SubqueryFilter { outer, inner, predicates, test, materialize }
+    }
+
     /// Predicate in the parent Filter that rechecks this bitmap scan.
     pub fn bitmap_recheck(&self) -> Option<usize> {
         match self {
@@ -993,6 +1109,10 @@ impl<T, I> Operator<T, I> {
                     heap: Some(HeapFetch::BitmapRecheck { predicate, .. }), ..
                 }), ..
             }, .. } => Some(*predicate),
+            Self::Scan { access: ScanAccess::BitmapOr(paths), .. } => match paths.first()?.1.heap {
+                Some(HeapFetch::BitmapRecheck { predicate, .. }) => Some(predicate),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1107,6 +1227,29 @@ impl<T, I> Operator<T, I> {
         Some((table, slots))
     }
 
+    /// A counted hash join has no payload and the build projects just
+    /// its key. Range workers can read it directly only for plain heaps.
+    pub fn counted_scans(&self) -> Option<(&T, InputSlot, &T, InputSlot)> {
+        let Self::Join {
+            outer,
+            inner: Inner::Query(build),
+            method: JoinMethod::CountedHash { probe },
+            condition,
+        } = self else { return None };
+        if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
+            || condition.lateral || !condition.on_probes.is_empty() || !condition.predicates.is_empty()
+            || condition.parent_width != 0 || condition.reuse != InnerReuse::Scan {
+            return None;
+        }
+        let Self::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = &**outer else { return None };
+        let (inner, columns) = build.root.forwarded_scan()?;
+        let [key] = columns.as_slice() else { return None };
+        Some((table, *probe, inner, InputSlot(*key)))
+    }
+
     pub fn scan_slots(&self) -> Option<Vec<usize>> {
         scan_slots(self)
     }
@@ -1207,6 +1350,29 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
         }
         node = node.unary_input()?;
     }
+}
+
+/// A strict built-in comparison of two signed integer slots can be
+/// evaluated before constructing a joined tuple. Keep casts, user
+/// operators and null-safe equality on the expression evaluator.
+pub fn integer_slot_comparison(
+    expr: &PhysicalExpr,
+) -> Option<(sql_types::postgres::Comparison, InputSlot, InputSlot)> {
+    use sql_types::{postgres::{Comparison, routines::Volatility}, Oid};
+    let (comparison, left, right) = match expr.kind() {
+        PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
+        PhysicalExprKind::Call { function, arguments, volatility: Volatility::Immutable, .. }
+            if function.is_strict() => {
+                let [left, right] = arguments.as_ref() else { return None };
+                (function.comparison()?, left, right)
+            }
+        _ => return None,
+    };
+    let integer = |e: &PhysicalExpr| matches!(e.result_type().builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
+    if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
+        return None;
+    }
+    Some((comparison, left.input_slot()?, right.input_slot()?))
 }
 
 pub fn simple_predicate(expr: &PhysicalExpr) -> bool {

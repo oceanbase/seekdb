@@ -1,0 +1,78 @@
+--disable_query_log
+SELECT a < b AND b < 3 FROM (VALUES (1,2)) t(a,b)
+GROUP BY ROLLUP(a < b AND b < 3) HAVING a < b AND b < 3;
+CREATE TEMP TABLE bool_keys(a int, b int);
+INSERT INTO bool_keys VALUES (1,2),(1,2),(3,2),(1,5),(NULL,1),(2,NULL);
+SELECT a < b AND b < 3 AS flag, count(*) FROM bool_keys
+GROUP BY ROLLUP(flag) HAVING a < b AND b < 3;
+SELECT count(*) FROM bool_keys GROUP BY ROLLUP(a < b AND b < 3) HAVING a < b AND b < 3;
+SELECT a < b AND b < 3 AS flag, count(*) FROM bool_keys
+GROUP BY ROLLUP(a < b AND b < 3) HAVING (a < b AND b < 3) IS NULL ORDER BY 2;
+SELECT a < b OR b < 3 AS flag, count(*) FROM bool_keys
+GROUP BY CUBE(a < b OR b < 3) HAVING a < b OR b < 3;
+SELECT a < b AS flag, count(*) FROM bool_keys
+GROUP BY ROLLUP(a < b) HAVING a < b AND count(*) > 1;
+SELECT a < b AS x, b < 3 AS y, count(*) FROM bool_keys
+GROUP BY CUBE(a < b,b < 3) HAVING a < b AND b < 3;
+--error 42803
+SELECT a FROM bool_keys GROUP BY ROLLUP(a < b AND b < 3) HAVING a < b AND b < 3;
+--error 42803
+SELECT count(*) FROM bool_keys GROUP BY ROLLUP(a < b AND b < 3) HAVING a < b;
+SELECT a,b,count(*) FROM bool_keys GROUP BY GROUPING SETS ((a,b),(a))
+HAVING a > 1 AND b > 1;
+SELECT t.a, sum(DISTINCT t.b) AS total FROM bool_keys t
+GROUP BY GROUPING SETS ((a,b),(a))
+HAVING EXISTS (SELECT 1 FROM bool_keys u WHERE sum(DISTINCT t.b)=u.b)
+ORDER BY 1,2;
+DROP TABLE bool_keys;
+SELECT grouping(a) FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY GROUPING SETS ((a,b,c),(a AND b AND c)) HAVING a AND (b AND c);
+--error 42803
+SELECT count(*) FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(a AND b AND c) HAVING a AND (b AND c);
+--error 42803
+SELECT count(*) FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(a OR b OR c) HAVING a OR (b OR c);
+SELECT count(*) FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(b AND c) HAVING count(*) > 0 AND (b AND c);
+SELECT count(*) FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(a AND b AND c) HAVING (a AND b) AND c;
+SELECT count(*) FROM (VALUES (true,true,true,true)) t(a,b,c,d)
+GROUP BY ROLLUP(a AND b AND c AND d) HAVING a AND b AND c AND d;
+SELECT count(*) FROM (VALUES(1,2)) t(a,b) GROUP BY ROLLUP(a < b) HAVING count(*) > 0 AND (TRUE AND a < b);
+SELECT grouping(a),count(*) FROM (VALUES(1,2)) t(a,b) GROUP BY GROUPING SETS ((a,b),(a < b)) HAVING count(*) > 0 AND (TRUE AND a < b);
+SELECT count(*) FROM (VALUES(1,2)) t(a,b) GROUP BY ROLLUP(a < b) HAVING count(*) > 0 AND (TRUE AND (TRUE AND a < b));
+SELECT count(*) FROM (VALUES(1,2)) t(a,b) GROUP BY ROLLUP(a < b) HAVING count(*) > 0 AND (FALSE OR a < b);
+SELECT * FROM (VALUES (1)) l(a) FULL JOIN (VALUES (1)) r(b) ON TRUE AND (TRUE AND (l.a=r.b AND TRUE));
+SELECT row_number() OVER w FROM (VALUES (true,true,true)) t(a,b,c) GROUP BY a AND (b AND c) WINDOW w AS (ORDER BY a AND (b AND c));
+SELECT row_number() OVER (ORDER BY a AND (b AND c)) FROM (VALUES (true,true,true)) t(a,b,c) GROUP BY a AND (b AND c);
+SELECT DISTINCT ON (a AND (b AND c)) a AND (b AND c) AS flag FROM (VALUES (true,true,true)) t(a,b,c) GROUP BY a AND (b AND c) ORDER BY a AND (b AND c);
+SELECT DISTINCT ON (a AND (b AND c)) a AND (b AND c) AS flag FROM (VALUES (true,true,true)) t(a,b,c) GROUP BY a AND (b AND c);
+SELECT a AND (b AND c) AS flag FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(1) HAVING a AND (b AND c);
+SELECT a AND (b AND c) AS flag FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(flag) HAVING a AND (b AND c);
+--error 42803
+SELECT a AND b AND c AS flag FROM (VALUES (true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(1) HAVING a AND (b AND c);
+--error 42803
+SELECT a AND b AND c FROM (VALUES(true,true,true)) t(a,b,c) GROUP BY ROLLUP("?column?") HAVING a AND (b AND c);
+--error 42803
+SELECT a AND b AND c AS f FROM (VALUES(true,true,true)) t(a,b,c) GROUP BY (f, a) HAVING a AND (b AND c);
+SELECT a AND b AND c FROM (VALUES(true,true,true)) t(a,b,c) GROUP BY ROLLUP("?column?") HAVING a AND b AND c;
+SELECT a AND b AND c AS f FROM (VALUES(true,true,true)) t(a,b,c) GROUP BY (f, a) HAVING a AND b AND c;
+--error 42803
+SELECT a AND b AND c AS f, a FROM (VALUES(true,true,true)) t(a,b,c)
+GROUP BY (1,2) HAVING a AND (b AND c);
+SELECT (SELECT GROUPING(a AND (b AND c))) FROM (VALUES(true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(a AND (b AND c)) ORDER BY 1;
+--error 42803
+SELECT (SELECT GROUPING(a AND b AND c)) FROM (VALUES(true,true,true)) t(a,b,c)
+GROUP BY ROLLUP(a AND (b AND c));
+SELECT grouping(a) FROM (VALUES(true,true)) t(a,b)
+GROUP BY GROUPING SETS ((a,b),(((a AND b) AND b) AND b))
+HAVING count(*) > 0 AND (((a AND b) AND b) AND b);
+SELECT count(*) FROM (VALUES(true,true,true,true,true)) t(a,b,c,d,e)
+GROUP BY ROLLUP(b AND c,d AND e)
+HAVING count(*) > 0 AND (b AND c) AND (d AND e);
+SELECT 1 AS ok GROUP BY 1 HAVING TRUE AND (TRUE AND (FALSE OR (FALSE OR (1=1))));

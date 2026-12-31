@@ -1,0 +1,51 @@
+--disable_query_log
+BEGIN;
+SET LOCAL work_mem = '64kB';
+-- Planning and a never-pulled store have no storage measurements.
+EXPLAIN (COSTS OFF) SELECT sum(n) OVER () FROM generate_series(1,10) a(n);
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT sum(n) OVER () FROM generate_series(1,9000) a(n) LIMIT 0;
+-- A measured store survives an early stop by its parent.
+--replace_regex /Maximum Storage: [1-9][0-9]*kB/Maximum Storage: NkB/
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT sum(n) OVER () FROM generate_series(1,9000) a(n) LIMIT 1;
+-- Compact JSON includes only measured storage for this operator.
+--replace_regex /"Maximum Storage":[1-9][0-9]*/"Maximum Storage":N/
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT sum(n) OVER () FROM generate_series(1,10) a(n);
+-- Exercise ordered replay across blocks, NULLs, signed values and partition resets.
+SELECT v, total FROM (
+  SELECT v, sum(v) OVER () AS total
+  FROM (SELECT nullif(n,4096) - 5000 AS v FROM generate_series(1,8192) a(n)) s
+) w OFFSET 4094 LIMIT 4;
+SELECT m, count(*), count(v), sum(v), min(total), max(total) FROM (
+  SELECT m, v, sum(v) OVER (PARTITION BY m) AS total
+  FROM (SELECT n > 8192 AS m, nullif(n,4096) - 5000 AS v FROM generate_series(1,8195) a(n)) s
+) w GROUP BY m ORDER BY m;
+-- A text payload is retained in memory even when it exceeds work_mem.
+--replace_regex /Maximum Storage: [1-9][0-9]*kB/Maximum Storage: NkB/
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT v, count(v) OVER () FROM (SELECT repeat('x', 1024) AS v FROM generate_series(1,512) a(n)) s;
+-- Compare stores of the same shape without fixing the byte cost of a row.
+--delimiter //
+CREATE FUNCTION window_metric(q text, metric text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  FOR doc IN EXECUTE 'EXPLAIN (ANALYZE, FORMAT JSON) ' || q LOOP
+    RETURN jsonb_extract_path_text(doc, '0', 'Plan', metric);
+  END LOOP;
+  RETURN NULL;
+END;
+$$//
+--delimiter ;
+SELECT window_metric('SELECT sum(n) OVER () FROM generate_series(1,10) a(n)', 'Maximum Storage')::int > 0 AS positive,
+       window_metric('SELECT sum(n) OVER () FROM generate_series(1,500) a(n)', 'Maximum Storage')::int >
+       window_metric('SELECT sum(n) OVER () FROM generate_series(1,10) a(n)', 'Maximum Storage')::int AS grows;
+SELECT window_metric('SELECT sum(n) OVER () FROM generate_series(1,2500) a(n)', 'Storage') AS medium,
+       window_metric('SELECT sum(n) OVER () FROM generate_series(1,2500) a(n)', 'Maximum Storage')::int > 64 AS peak_before_flush;
+SELECT window_metric('SELECT sum(n) OVER (PARTITION BY n > 8192) FROM generate_series(1,8195) a(n)', 'Storage') AS disk_first,
+       window_metric('SELECT sum(n) OVER (PARTITION BY n <= 8192) FROM generate_series(1,8195) a(n)', 'Storage') AS disk_last;
+SELECT window_metric('SELECT sum(n) OVER (PARTITION BY n > 8192) FROM generate_series(1,8195) a(n)', 'Maximum Storage')::int =
+       window_metric('SELECT sum(n) OVER (PARTITION BY n > 8192) FROM generate_series(1,16384) a(n)', 'Maximum Storage')::int AS peak_not_total;
+SET LOCAL work_mem = '4MB';
+SELECT window_metric('SELECT sum(n) OVER (PARTITION BY n > 8192) FROM generate_series(1,8195) a(n)', 'Storage') AS larger_budget;
+ROLLBACK;

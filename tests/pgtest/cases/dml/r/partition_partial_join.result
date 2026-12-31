@@ -1,0 +1,79 @@
+QUERY PLAN
+Hash Join (actual rows=4.00 loops=1)
+  Hash Cond: (o.k = d.k)
+  ->  Append (actual rows=6.00 loops=1)
+        ->  Seq Scan on partial_other_lo o (actual rows=4.00 loops=1)
+        ->  Seq Scan on partial_other_hi o_1 (actual rows=2.00 loops=1)
+  ->  Hash (actual rows=3.00 loops=1)
+        ->  Append (actual rows=3.00 loops=1)
+              ->  Hash Join (actual rows=2.00 loops=1)
+                    Hash Cond: (d.k = p.id)
+                    ->  Seq Scan on partial_driver_lo d (actual rows=3.00 loops=1)
+                    ->  Hash (actual rows=2.00 loops=1)
+                          ->  Seq Scan on partial_peer_lo p (actual rows=2.00 loops=1)
+              ->  Hash Join (actual rows=1.00 loops=1)
+                    Hash Cond: (d_1.k = p_1.id)
+                    ->  Seq Scan on partial_driver_hi d_1 (actual rows=3.00 loops=1)
+                    ->  Hash (actual rows=2.00 loops=1)
+                          ->  Seq Scan on partial_peer_hi p_1 (actual rows=2.00 loops=1)
+k	v	tag	label
+1	a	A	x
+1	a	A	y
+10	d	C	z
+10	d	D	z
+k	v	tag	label
+1	a	A	x
+1	a	A	y
+10	d	C	z
+10	d	D	z
+QUERY PLAN
+Hash Join
+  Hash Cond: (d.k = o.k)
+  Filter: (d.k = o.k)
+  ->  Hash Join
+        Hash Cond: (d.k = p.code)
+        Filter: (d.k = p.code)
+        ->  Append
+              ->  Seq Scan on partial_driver_lo d_1
+              ->  Seq Scan on partial_driver_hi d_2
+        ->  Hash
+              ->  Append
+                    ->  Seq Scan on partial_peer_lo p_1
+                    ->  Seq Scan on partial_peer_hi p_2
+  ->  Hash
+        ->  Append
+              ->  Seq Scan on partial_other_lo o_1
+              ->  Seq Scan on partial_other_hi o_2
+k	v	tag	label
+1	a	A	z
+10	d	C	x
+10	d	D	x
+16	f	F	y
+6	c	B	w
+k	v	tag	label
+1	a	A	x
+1	a	A	y
+10	d	C	z
+10	d	D	z
+k	v	tag	label
+1	a	A	x
+1	a	A	y
+10	d	D	z
+QUERY PLAN
+Hash Join
+  Hash Cond: (d.k = o.k)
+  Filter: (d.k = o.k)
+  ->  Hash Join
+        Hash Cond: (d.k = p.id)
+        Filter: (d.k = p.id)
+        ->  Append
+              ->  Seq Scan on partial_driver_lo d_1
+              ->  Seq Scan on partial_driver_hi d_2
+        ->  Hash
+              ->  Append
+                    ->  Seq Scan on partial_peer_lo p_1
+                    ->  Seq Scan on partial_peer_hi p_2
+  ->  Hash
+        ->  Append
+              ->  Seq Scan on partial_other_lo o_1
+              ->  Seq Scan on partial_other_hi o_2

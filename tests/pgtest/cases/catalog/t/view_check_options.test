@@ -20,6 +20,8 @@ select table_name,check_option from information_schema.views where table_schema=
 --error 22023
 alter view wx set(check_option=here);
 --echo [$pg_error_detail]
+--error 42601
+alter view wx reset(security_barrier, bogus=1);
 alter view wx reset(check_option);
 select reloptions from pg_class where relname='wx';
 drop view wx,bad6;

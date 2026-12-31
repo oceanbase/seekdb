@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TEMP TABLE gstest4(id integer, v integer,
+                          unhashable_col bit(4), unsortable_col xid);
+INSERT INTO gstest4 VALUES
+    (1, 1, B'0000', '1'), (2, 2, B'0001', '1'),
+    (3, 4, B'0010', '2'), (4, 8, B'0011', '2'),
+    (5, 16, B'0000', '2'), (6, 32, B'0001', '2'),
+    (7, 64, B'0010', '1'), (8, 128, B'0011', '1');
+SET enable_hashagg = true;
+
+-- Keep the original groupingsets.sql query. Each id contributes two identical arrays.
+--sorted_result
+select array_agg(v order by v) from gstest4 group by grouping sets ((id,unsortable_col),(id));
+
+-- GROUPING distinguishes the NULL xid group from the subtotal for the same id.
+INSERT INTO gstest4(id, v, unsortable_col) VALUES
+    (1, 7, '1'), (1, -3, '2'), (1, 4, '1'), (1, NULL, '1'),
+    (1, 10, NULL), (1, -2, NULL), (2, 0, '1'), (1, 4, '1');
+SELECT id, grouping(unsortable_col) AS subtotal,
+       unsortable_col::text AS xid_key, array_agg(v ORDER BY v) AS sorted_values
+FROM gstest4
+GROUP BY GROUPING SETS ((id, unsortable_col), (id))
+ORDER BY id, subtotal, xid_key;

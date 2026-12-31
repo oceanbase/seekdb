@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE groups_input(a int, b int);
+INSERT INTO groups_input VALUES (1,1),(1,1),(1,1),(1,1),(1,1),(1,1),(1,1),(1,2),(2,2);
+SET enable_hashagg=off;
+EXPLAIN (ANALYZE, COSTS OFF, SUMMARY OFF, TIMING OFF, BUFFERS OFF) SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 AND b>1;
+SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 AND b>1;
+INSERT INTO groups_input VALUES (2,NULL),(NULL,3),(3,1);
+EXPLAIN (COSTS OFF) SELECT a,b,count(*) FROM groups_input GROUP BY ROLLUP(a), b HAVING b>1;
+SELECT a,b,count(*),grouping(a) FROM groups_input GROUP BY ROLLUP(a), b HAVING b>1 ORDER BY 2,4,1;
+SELECT a,b,count(*),grouping(b) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 AND b IS NULL ORDER BY 1,4;
+SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a IS NULL ORDER BY 2;
+EXPLAIN (COSTS OFF) SELECT a,count(*) FROM groups_input GROUP BY ROLLUP(a) HAVING a IS NULL;
+SELECT a,count(*),grouping(a) FROM groups_input GROUP BY ROLLUP(a) HAVING a IS NULL ORDER BY 3;
+EXPLAIN (COSTS OFF) SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 OR b>1;
+EXPLAIN (COSTS OFF) SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 AND random()>0.5;
+CREATE SEQUENCE order_seq;
+SELECT a,b,count(*) FROM groups_input GROUP BY GROUPING SETS ((a,b),(a)) HAVING a>1 ORDER BY a,b,sum(nextval('order_seq'));
+SELECT currval('order_seq');
+DROP SEQUENCE order_seq;
+RESET enable_hashagg;
+DROP TABLE groups_input;
+-- Equal expressions at two ordinals are independent grouping dimensions.
+CREATE TABLE dup_g(a int);
+INSERT INTO dup_g VALUES (1);
+SELECT a AS x,a AS y,count(*) FROM dup_g GROUP BY GROUPING SETS ((1,2),(2)) HAVING a IS NULL;
+SELECT a AS x,a AS y,count(*) FROM dup_g GROUP BY GROUPING SETS ((1,2),(2)) HAVING a = 1;
+DROP TABLE dup_g;

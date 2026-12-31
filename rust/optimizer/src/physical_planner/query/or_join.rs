@@ -287,6 +287,7 @@ pub(super) fn scan<C: PlanCatalog>(
         rows,
         catalog.estimated_payload(source)?,
         terms.len(),
+        catalog.random_page_cost(),
     ) {
         return Ok(None);
     }

@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE TEMP TABLE grouping_data (id integer PRIMARY KEY, v integer);
+INSERT INTO grouping_data VALUES (1,10),(2,10),(3,20);
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s, count(*) AS n
+  FROM grouping_data a
+ GROUP BY GROUPING SETS (v,s)
+ ORDER BY CASE WHEN grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) = 0
+               THEN (SELECT a.v FROM grouping_data b WHERE id = a.id)
+               ELSE NULL END NULLS FIRST, n;
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s,
+       CASE WHEN grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) = 0
+            THEN (SELECT a.v FROM grouping_data b WHERE id = a.id) ELSE NULL END AS o
+  FROM grouping_data a
+ GROUP BY GROUPING SETS (v,s)
+ ORDER BY o NULLS FIRST;
+SELECT (SELECT b.v FROM grouping_data b WHERE b.id = a.id) AS s, count(*) AS n
+  FROM grouping_data a GROUP BY GROUPING SETS(v,s)
+ HAVING grouping((SELECT b.v FROM grouping_data b WHERE b.id = a.id)) = 0 ORDER BY s;
+--error 42803
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id + 1)),
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s
+  FROM grouping_data a GROUP BY GROUPING SETS(v,s);
+--error 42803
+SELECT grouping((SELECT b.v FROM grouping_data b WHERE id = a.id)),
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s
+  FROM grouping_data a GROUP BY GROUPING SETS(v,s);
+CREATE TEMP SEQUENCE grouping_calls;
+SELECT grouping((SELECT nextval('grouping_calls') FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT nextval('grouping_calls') FROM grouping_data b WHERE id = a.id) AS s
+  FROM grouping_data a GROUP BY GROUPING SETS(v,s) ORDER BY 1,2;
+SELECT last_value FROM grouping_calls;
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s, count(*) AS n
+  FROM grouping_data a
+ GROUP BY GROUPING SETS (s, (SELECT a.v FROM grouping_data b WHERE id = a.id))
+ ORDER BY 1,2,3;
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s, count(*) AS n
+  FROM grouping_data a
+ GROUP BY DISTINCT GROUPING SETS (s, (SELECT a.v FROM grouping_data b WHERE id = a.id))
+ ORDER BY 1,2,3;
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s, count(*) AS n
+  FROM grouping_data a
+ GROUP BY DISTINCT GROUPING SETS ((SELECT a.v FROM grouping_data b WHERE id = a.id),
+                                  (SELECT a.v FROM grouping_data b WHERE id = a.id))
+ ORDER BY 1,2,3;
+SELECT grouping((SELECT a.v FROM grouping_data b WHERE id = a.id)) AS mask,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS s,
+       (SELECT a.v FROM grouping_data b WHERE id = a.id) AS t, count(*) AS n
+  FROM grouping_data a GROUP BY GROUPING SETS(s,t)
+ ORDER BY 1,4;

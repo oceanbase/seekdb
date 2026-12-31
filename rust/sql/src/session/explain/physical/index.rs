@@ -225,6 +225,10 @@ impl Index {
                 None | Some(HeapFetch::CoveredPrefix) => (!key.bitmap, false),
                 Some(HeapFetch::CoveredBackward) => (true, true),
                 Some(HeapFetch::Member { covered, .. }) => (covered, false),
+                Some(HeapFetch::BitmapRecheck { predicate, points: true }) if selected.partial => {
+                    index.condition_slot = Some(predicate);
+                    (false, false)
+                }
                 Some(HeapFetch::BitmapRecheck { predicate, .. }) => {
                     index.bitmap = true;
                     index.condition_slot = Some(predicate);
@@ -234,6 +238,7 @@ impl Index {
                 Some(
                     HeapFetch::Ordered
                     | HeapFetch::Condition(_)
+                    | HeapFetch::BoundedRange
                     | HeapFetch::NamePrefix(_)
                     | HeapFetch::BitmapPoints,
                 ) => (false, false),
@@ -252,7 +257,7 @@ impl Index {
                 if selected.column == 0
                     || field.is_some_and(|f| {
                         let oid = f.column_type.sql_type.oid();
-                        oid == sql_types::Oid::BPCHAR || row_store::integer_array(oid)
+                        matches!(oid, sql_types::Oid::BPCHAR | sql_types::Oid::BOOL) || row_store::integer_array(oid)
                     })
                 {
                     // Use the unpadded BPCHAR value, array or indexed expression.
@@ -320,6 +325,23 @@ impl Index {
         // These are access bounds supplied by the outer row. Keep separate
         // executor predicates as rechecks, including differently typed casts.
         index.condition = match key {
+            IndexSearch::ParameterPrefix { parameter, bitmap, .. } => {
+                let slot = relation.index_slot(table, column)?;
+                let (position, value) = tests.iter().enumerate().find_map(|(position, test)| {
+                    let (Eq, left, right) = expressions::comparison(test)? else { return None };
+                    let (field, value) = if matches!(left.kind(), Expr::Input(_)) {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    (matches!(field.kind(), Expr::Input(input) if input.0 == slot)
+                        && matches!(value.kind(), Expr::Parameter { slot } if slot == parameter))
+                        .then_some((position, value))
+                })?;
+                index.condition_slot = Some(position);
+                index.bitmap = *bitmap;
+                Some(format!("({} = {})", key_name(0)?, expressions::term(access, value, labels, outer, 0)?))
+            }
             IndexSearch::Outer {
                 slot,
                 position,
@@ -463,6 +485,13 @@ impl Index {
                     add(0, Le, &values::ScalarValue::bigint(*upper))?;
                 }
             }
+            IndexSearch::Tuple(t) if matches!(t.heap, Some(HeapFetch::BoundedRange)) => {
+                let [lower, upper] = t.bound.as_slice() else {
+                    return None;
+                };
+                add(0, Ge, lower)?;
+                add(0, Le, upper)?;
+            }
             IndexSearch::Tuple(t) if matches!(t.heap, Some(HeapFetch::NamePrefix(_))) => {
                 let key = key_name(0)?;
                 let literal =
@@ -525,6 +554,14 @@ impl Index {
             1 => terms.pop(),
             _ => Some(format!("({})", terms.join(" AND "))),
         };
+        if selected.partial && index.bitmap {
+            if let Some(slot) = index.condition_slot {
+                let extra = expressions::term(access, tests.get(slot)?, labels, outer, 0)?;
+                let probe = index.condition.take()?;
+                index.condition = Some(format!("({probe} AND {extra})"));
+                index.probe_condition = Some(probe);
+            }
+        }
         Some(index)
     }
 

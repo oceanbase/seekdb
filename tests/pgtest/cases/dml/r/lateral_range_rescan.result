@@ -1,0 +1,10 @@
+QUERY PLAN
+Nested Loop (actual rows=2066.00 loops=1)
+  Join Filter: (a.k > b.v)
+  Materialize Fallbacks: 1 (rescan)
+  ->  Seq Scan on replay_outer a (actual rows=2.00 loops=1)
+  ->  Materialize
+        ->  Seq Scan on replay_inner b
+id	count	count	min	max	sum
+1	1024	1024	1	1024	1024
+2	1042	1042	1	1042	16778242

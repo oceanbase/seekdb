@@ -144,6 +144,7 @@ fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<Physical
 
 pub(super) struct Path<I> {
     index: I,
+    reuse: InnerReuse,
     checks: Vec<Arc<PhysicalExpr>>,
     sorted: bool,
     already_sorted: bool,
@@ -151,8 +152,9 @@ pub(super) struct Path<I> {
 }
 
 impl Estimate {
-    fn selective(&self, n: usize) -> bool {
-        n > 0 && (n as f32) * (1. + self.rows / self.groups.max(1.)) * 4. < self.rows
+    fn selective(&self, n: usize, random_page_cost: f64) -> bool {
+        let probes = n as f32 * (1. + self.rows / self.groups.max(1.));
+        n > 0 && f64::from(probes) * random_page_cost < f64::from(self.rows)
     }
 
     pub(super) fn choose<C: PlanCatalog>(
@@ -174,7 +176,7 @@ impl Estimate {
         };
         // Charge an index descent and random heap visits per distinct
         // driving key. Use the pre-distinct row count as an upper bound.
-        if !self.selective(n) {
+        if !self.selective(n, catalog.random_page_cost()) {
             return Ok(None);
         }
         let SubqueryTest::Quantified {
@@ -214,6 +216,7 @@ impl Estimate {
             || (n > 1 && catalog.sort_enabled());
         Ok(Some(Path {
             index,
+            reuse: InnerReuse::Scan,
             checks,
             sorted,
             already_sorted,
@@ -222,7 +225,84 @@ impl Estimate {
     }
 }
 
+/// A positive WHERE membership test can visit each distinct non-null
+/// integer key once. Keep the subquery as an InitPlan so its value and
+/// any parameters belong to the current execution, never to a cached plan.
+pub(super) fn array<'a, C: PlanCatalog>(
+    catalog: &C,
+    outer: &Node<C::Table, C::Index>,
+    columns: &[u64],
+    filters: &'a [query::Predicate],
+    probes: &[(usize, crate::ScalarProbe<'_>)],
+) -> Result<Option<(Path<C::Index>, Arc<PhysicalExpr>, &'a Expr)>, C::Error> {
+    use sql_types::{Oid, postgres::routines::SessionFunction};
+    let Node::Scan {
+        table,
+        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+    } = outer else { return Ok(None) };
+    let [query::Predicate::Truth(Expr::Call { function: query::Function::ArrayMember, operands, .. })] =
+        filters else { return Ok(None) };
+    let [array, key @ Expr::Column(ColumnRef::Column(column))] = operands.as_ref()
+        else { return Ok(None) };
+    let [(id, probe)] = probes else { return Ok(None) };
+    let independent = match probe {
+        crate::ScalarProbe::Rows(row) => row.independent,
+        crate::ScalarProbe::Query { independent, .. } => *independent,
+        _ => false,
+    };
+    let source = match array {
+        Expr::Call { function: query::Function::Cast, operands, .. } if operands.len() == 1 => &operands[0],
+        expr => expr,
+    };
+    let Some(array_type) = array.sql_type().and_then(|ty| ty.builtin()) else { return Ok(None) };
+    let ty = &column.column_type.sql_type;
+    if !independent || !matches!(source, Expr::Subquery { index, width: 1, .. } if index == id)
+        || column.generated || column.relation.0 != 0
+        || !matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
+        || array_type.array_element() != ty.builtin() {
+        return Ok(None);
+    }
+    let Some(slot) = column.catalog_id().and_then(|id| columns.iter().position(|&c| c == id.0))
+        else { return Ok(None) };
+    let Some(index) = catalog.positive_key_index(table, slot)? else { return Ok(None) };
+    let argument = super::PhysicalExprBuilder::new(&[]).with_scalar_ids(vec![*id]).expression(array)?;
+    let target = PhysicalExpr::try_new(Kind::SessionCall {
+        function: SessionFunction::Unnest(array_type),
+        arguments: vec![argument],
+        fields: Box::new([]),
+    }, ty.clone()).map_err(super::PlanBuildError::from)?;
+    let check = PhysicalExpr::try_new(Kind::NativeCompare(
+        query::Comparison::Eq, None,
+        PhysicalExpr::input(InputSlot(1 + slot), ty.clone()),
+        PhysicalExpr::input(InputSlot(0), ty.clone()),
+    ), Oid::BOOL.sql_type()).map_err(super::PlanBuildError::from)?;
+    Ok(Some((Path {
+        index,
+        reuse: InnerReuse::CheckNonEmpty,
+        checks: vec![check],
+        sorted: true,
+        already_sorted: false,
+        width: columns.len(),
+    }, target, key)))
+}
+
 impl<I> Path<I> {
+    pub(super) fn apply_array<T>(
+        self,
+        outer: Node<T, I>,
+        probes: Vec<physical_plan::ScalarProbe<T, I>>,
+        target: Arc<PhysicalExpr>,
+        spec: &mut super::ProjectionSpec<'_>,
+        key: &Expr,
+    ) -> Result<Node<T, I>, Unsupported> {
+        let output = sql_types::RowLayout::new(vec![sql_types::ColumnDesc::new(target.result_type().clone(), true)]);
+        let root = Node::ProjectSet {
+            input: Box::new(Node::ScalarApply { outer: Box::new(Node::OneRow), probes }),
+            targets: vec![target],
+        };
+        self.apply(outer, Inner::Query(Box::new(physical_plan::PhysicalPlan { root, output })), spec, key)
+    }
+
     pub(super) fn apply<T>(
         self,
         outer: Node<T, I>,
@@ -299,7 +379,7 @@ impl<I> Path<I> {
             outer_slot: InputSlot(0),
             suffix: None,
             condition: JoinCondition {
-                reuse: InnerReuse::Scan,
+                reuse: self.reuse,
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
@@ -439,7 +519,7 @@ impl Direct {
             || condition.lateral
             || !condition.predicates.is_empty()
             || !condition.on_probes.is_empty()
-            || !self.cost.selective(rows.len())
+            || !self.cost.selective(rows.len(), catalog.random_page_cost())
         {
             return Ok(root);
         }
@@ -611,7 +691,7 @@ pub(super) fn prefer_covering<C: PlanCatalog>(
     };
     let rows = f64::from(n);
     let heap = super::scan_cost::heap_pages(rows, catalog.estimated_payload(table)?);
-    Ok(heap > super::scan_cost::index_pages_cost(rows, 8))
+    Ok(heap > super::scan_cost::index_pages_cost(rows, 8, catalog.random_page_cost()))
 }
 
 /// A projected array needs only the selected key. A correlated equality

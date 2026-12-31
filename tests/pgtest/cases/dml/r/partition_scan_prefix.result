@@ -1,0 +1,93 @@
+QUERY PLAN
+Result
+  Filter: (a = 1)
+  ->  Append
+        ->  Seq Scan on windows_start windows_1
+        ->  Seq Scan on windows_end windows_2
+        ->  Seq Scan on windows_gap windows_3
+QUERY PLAN
+Seq Scan on windows_start windows
+  Filter: ((a = 1) AND (abs(b) < 3))
+QUERY PLAN
+Seq Scan on windows_end windows
+  Filter: ((a = 1) AND (abs(b) >= 3))
+QUERY PLAN
+Result
+  Filter: ((a = 1) AND (abs(b) IS NOT NULL))
+  ->  Append
+        ->  Seq Scan on windows_start windows_1
+        ->  Seq Scan on windows_end windows_2
+QUERY PLAN
+Seq Scan on windows_gap windows
+  Filter: (abs(b) IS NULL)
+QUERY PLAN
+Seq Scan on windows_gap windows
+  Filter: ((a = 2) AND (abs(b) < 2))
+QUERY PLAN
+Seq Scan on windows_high windows
+  Filter: ((a >= 2) AND (abs(b) >= 2))
+QUERY PLAN
+Result
+  Filter: ((a <= 1) AND (abs(b) < 3))
+  ->  Append
+        ->  Seq Scan on windows_low windows_1
+        ->  Seq Scan on windows_start windows_2
+QUERY PLAN
+Result
+  Filter: (((a = 1) AND (abs(b) < 3)) OR ((a = 2) AND (abs(b) >= 2)))
+  ->  Append
+        ->  Seq Scan on windows_start windows_1
+        ->  Seq Scan on windows_high windows_2
+QUERY PLAN
+Result
+  Replaces: Scan on windows
+  One-Time Filter: false
+id
+2
+3
+4
+id
+2
+6
+id
+4
+7
+id
+2
+3
+5
+6
+id
+5
+6
+id
+2
+3
+id
+2
+id
+5
+id
+1
+2
+QUERY PLAN
+Seq Scan on nested_right nested
+  Filter: ((a = 1) AND (b >= 2) AND (c >= 1))
+QUERY PLAN
+Seq Scan on nested_right nested
+  Filter: ((a = 1) AND (b > 2))
+QUERY PLAN
+Result
+  Filter: ((a = 1) AND (b >= 1))
+  ->  Append
+        ->  Seq Scan on nested_left nested_1
+        ->  Seq Scan on nested_right nested_2
+        ->  Seq Scan on nested_rest nested_3
+a	b	c
+1	1	0
+1	1	1
+1	2	0
+1	2	1
+a	b	c
+1	2	1
+2	2	1

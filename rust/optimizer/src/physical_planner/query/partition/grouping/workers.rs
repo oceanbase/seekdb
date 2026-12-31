@@ -98,15 +98,22 @@ pub(super) fn choose<'a, T>(
         // Duplicating a large set of groups across all participants
         // costs more than assigning each complete group to one worker.
         if groups.len() == 1 || transfer * workers as f32 + config.setup < saving {
+            let separate = config.setup == 0. && groups.len() > 1 && all_shared;
+            // A separate Gather per leaf leaves the outer Append serial.
+            // Otherwise a worker assignment spans multiple Append children.
+            let needs_parallel_append = !separate || groups.iter().any(|group| group.len() > 1);
+            if needs_parallel_append && !config.parallel_append {
+                return None;
+            }
             return Some(Path::Partial {
                 phase,
                 workers,
                 scans: &config.scan_workers,
-                separate: config.setup == 0. && groups.len() > 1 && all_shared,
+                separate,
             });
         }
     }
-    if groups.len() < 2 || !local.having.iter().all(|e| standalone(e)) {
+    if !config.parallel_append || groups.len() < 2 || !local.having.iter().all(|e| standalone(e)) {
         return None;
     }
     Some(Path::Whole(workers.min(groups.len())))
