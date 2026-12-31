@@ -531,7 +531,7 @@ impl Session {
     pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
+            let mut connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
                 Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
                 ).into()),
@@ -547,7 +547,7 @@ impl Session {
                 }
                 self.settings.set_login(login.id, login.name.clone(), login.superuser);
             }
-            let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
+            let defaults = connection.login(&snapshot, Oid(self.settings.session_role()))?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),

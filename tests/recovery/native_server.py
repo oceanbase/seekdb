@@ -72,8 +72,8 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=())
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password, database=None, **startup):
-    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
+def connect(port, password, database=None, *, user="root", **startup):
+    return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
                            dbname=database or "test", sslmode="disable",
                            autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
 
@@ -317,6 +317,95 @@ def run_role_login(binary, work):
         with closing(connect(port, root)) as admin:
             admin.execute("ALTER USER app_login PASSWORD NULL")
             rejected(port, second)
+
+
+def run_role_connection_limits(binary, work):
+    directory = work / "role-limits"
+    log = work / "role-limits.log"
+    password = secrets.token_hex(16)
+
+    def login(user="limited"):
+        return connect(port, password, user=user)
+
+    def try_login(user="limited"):
+        try:
+            return login(user)
+        except psycopg.OperationalError as error:
+            assert f'too many connections for role "{user}"' in str(error), error
+            return None
+
+    with ExitStack() as live, server(binary, directory, password, log) as port, \
+            closing(connect(port, password)) as admin:
+        admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+        admin.execute(f"CREATE USER independent PASSWORD '{password}'")
+        admin.execute(f"CREATE USER exempt SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+        admin.execute("SET ROLE limited")
+        with closing(login()) as first:
+            admin.execute("RESET ROLE")
+            assert try_login() is None
+            with closing(login("independent")), closing(login("independent")), \
+                    closing(login("exempt")), closing(login("exempt")):
+                admin.execute("ALTER ROLE independent CONNECTION LIMIT 2")
+                assert try_login("independent") is None
+                admin.execute("ALTER ROLE exempt NOSUPERUSER CONNECTION LIMIT 2")
+                assert try_login("exempt") is None
+                assert first.execute("SELECT current_user").fetchone() == ("limited",)
+            admin.execute("ALTER ROLE limited RENAME TO renamed")
+            assert try_login("renamed") is None
+            admin.execute("ALTER ROLE renamed RENAME TO limited")
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+            with closing(login()) as second:
+                assert try_login() is None
+                admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+                assert try_login() is None
+                assert second.execute("SELECT 1").fetchone() == (1,)
+                admin.execute("ALTER USER limited CONNECTION LIMIT -1")
+                with closing(login()):
+                    admin.execute("ALTER ROLE limited CONNECTION LIMIT 3")
+                    assert try_login() is None
+            assert first.execute("SELECT 1").fetchone() == (1,)
+
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        for credential, options, message in [
+            ("wrong", None, "authentication failed"),
+            (password, "-c client_encoding=unknown", "client_encoding"),
+        ]:
+            try:
+                connect(port, credential, user="limited", options=options).close()
+            except psycopg.OperationalError as error:
+                assert message in str(error), error
+            else:
+                raise AssertionError("invalid startup was accepted")
+            with closing(login()) as client:
+                assert client.execute("SELECT 1").fetchone() == (1,)
+        for _ in range(5):
+            with closing(login()) as client:
+                with socket.fromfd(client.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+                    fd.shutdown(socket.SHUT_RDWR)
+
+        # Keep all winners open until every simultaneous attempt has finished.
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 3")
+        barrier = Barrier(8)
+
+        def race(_):
+            barrier.wait(timeout=10)
+            return try_login()
+
+        with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
+            for _ in range(3):
+                with ExitStack() as held:
+                    results = pool.map(race, range(barrier.parties))
+                    clients = [held.enter_context(closing(c)) for c in results if c is not None]
+                    assert len(clients) == 3, len(clients)
+                    for client in clients:
+                        assert client.execute("SELECT 1").fetchone() == (1,)
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+        live.enter_context(closing(login()))
+
+    # Crash with the slot occupied. Only the configured limit survives recovery.
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port, closing(login()) as first:
+        assert first.execute("SELECT rolconnlimit FROM pg_roles WHERE rolname='limited'").fetchone() == (1,)
+        assert try_login() is None
 
 
 def run_streamed_lobs(binary, work):
@@ -2631,6 +2720,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_role_connection_limits(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))

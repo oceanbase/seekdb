@@ -109,10 +109,9 @@ impl DatabaseCatalog<'_> {
         self.lock_relation(tx, DbRoleSetting::DEF.oid, catalog_storage::ObjectLockMode::Share, false)
     }
 
-    pub fn login_defaults(&self, snapshot: &dyn catalog_storage::View, user: &str) -> Result<LoginDefaults> {
+    pub(super) fn login_defaults(&self, snapshot: &dyn catalog_storage::View, role: Oid) -> Result<LoginDefaults> {
         let read = self.local(snapshot);
         let db = Oid(self.db.0);
-        let role = read.role_id(user)?;
         read.require_database(role, sql_types::postgres::acl::Privileges::CONNECT)?;
         let get = |db, role| -> Result<Settings> {
             Ok(read

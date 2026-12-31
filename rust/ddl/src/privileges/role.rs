@@ -43,7 +43,14 @@ impl<'sql> Role<'sql> {
     pub(crate) fn definition(node: &'sql Node) -> error::Result<Self> {
         let name = std::str::from_utf8(node.as_text())?;
         let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
-        if syntax.replication.is_some() || syntax.connection_limit.is_some() {
+        if let Some(limit) = syntax.connection_limit.filter(|&limit| limit < -1) {
+            return Err(sql_error::Diagnostic::error(
+                SqlState::INVALID_PARAMETER_VALUE,
+                format!("invalid connection limit: {limit}"),
+            )
+            .into());
+        }
+        if syntax.replication.is_some() {
             return Err(sql_error::unsupported());
         }
         Ok(Self::Define {
@@ -73,6 +80,7 @@ impl<'sql> Role<'sql> {
                     createrole: syntax.createrole,
                     createdb: syntax.createdb,
                     bypassrls: syntax.bypassrls,
+                    connection_limit: syntax.connection_limit,
                     password: runtime.role_password(syntax.password, notices)?,
                 };
                 if alter {

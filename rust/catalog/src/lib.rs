@@ -416,6 +416,8 @@ pub enum Error {
     DatabaseNotFound,
     #[error("role does not exist")]
     RoleNotFound,
+    #[error(r#"too many connections for role "{0}""#)]
+    TooManyConnections(String),
     #[error("role {0} was concurrently dropped")]
     ConcurrentRoleDrop(Oid),
     #[error("role \"{0}\" already exists")]

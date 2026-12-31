@@ -4279,9 +4279,9 @@ peg::parser! {
                 Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
             }
 
-            / kw("connection") kw("limit") sign:("-" _)? size:type_size() {?
+            / kw("connection") kw("limit") sign:("-" _ { -1 } / "+" _ { 1 })? size:type_size() {?
                 let n = size.text.as_str().parse::<i32>().map_err(|_| "connection limit")?;
-                let limit = if sign.is_some() { -n } else { n };
+                let limit = sign.unwrap_or(1) * n;
                 Ok(Node::new(Kind::Privilege, vec![]).text("connection limit".into()).value(limit as u64))
             }
             / kw("encrypted")? kw("password") value:(kw("null") { None } / value:string() { Some(value) }) {
