@@ -638,6 +638,10 @@ fn imports_check_the_declared_type_and_storage_marker_before_use() {
     let wrong = Vector::Array(Arc::new(Int64Array::from(vec![None::<i64>])));
     assert!(batch.replace(&layout, 1, [wrong], RowSet::All).is_err());
     assert_eq!(batch.logical_len(), 0);
+    let identifiers = Vector::Array(Arc::new(Int64Array::from(vec![-1, i64::from(u32::MAX)])));
+    assert!(identifiers.read(&Oid::OID.sql_type(), 0).is_err());
+    assert_eq!(identifiers.read(&Oid::INT8.sql_type(), 0).unwrap().as_i64().unwrap(), Some(-1));
+    assert_eq!(identifiers.read(&Oid::OID.sql_type(), 1).unwrap().as_i64().unwrap(), Some(i64::from(u32::MAX)));
     let declaration = Oid::TEXT.sql_type();
     let DataType::Struct(fields) = arrow_data_type(&declaration) else {
         panic!("expected storage fields")

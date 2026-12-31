@@ -835,7 +835,9 @@ pub(super) fn read(
         DataType::Boolean => ScalarValue::boolean(downcast::<BooleanArray>(array)?.value(index)),
         DataType::Int16 => ScalarValue::smallint(downcast::<Int16Array>(array)?.value(index)),
         DataType::Int32 => ScalarValue::integer(downcast::<Int32Array>(array)?.value(index)),
-        DataType::Int64 => ScalarValue::bigint(downcast::<Int64Array>(array)?.value(index)),
+        // Int64 also carries SQL identifiers with a narrower unsigned domain.
+        DataType::Int64 => ScalarValue::bigint(downcast::<Int64Array>(array)?.value(index))
+            .with_type(declaration)?,
         DataType::Float32 => ScalarValue::float(downcast::<Float32Array>(array)?.value(index)),
         DataType::Float64 => ScalarValue::double(downcast::<Float64Array>(array)?.value(index)),
         DataType::UInt32 => ScalarValue::named_enum(
