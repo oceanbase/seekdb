@@ -112,7 +112,7 @@ below. The listed paths are examples.
 - Changes related to internal tables, for example in `src/share/inner_table/`.
 - SQL and client behavior such as syntax, results, warnings, error codes,
   execution plans, metadata, or protocol responses. Examples include
-  `src/sql/parser/`, `src/sql/optimizer/`, `src/sql/engine/`, and
+  `rust/sql-parser/`, `src/sql/optimizer/`, `src/sql/engine/`, and
   `src/observer/mysql/`.
 - Shared runtime behavior such as thread or coroutine startup and teardown,
   stack management, scheduling, synchronization, memory allocation, and
