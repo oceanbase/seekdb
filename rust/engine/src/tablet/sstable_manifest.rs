@@ -81,6 +81,8 @@ struct State {
     unmaterialized: std::collections::BTreeSet<TabletId>,
     views: cache::Cache,
     dependencies: dependencies::Dependencies,
+    // WAL replay has restored every pending writer into `dependencies`.
+    replayed: bool,
     // Keep both generations alive when the result of a metadata commit is unknown.
     uncertain: Option<ViewChanges>,
 }
@@ -142,6 +144,7 @@ impl Store {
                 unmaterialized: Default::default(),
                 views: cache::Cache::new(16 << 20),
                 dependencies: Default::default(),
+                replayed: false,
                 uncertain: None,
             }),
         })
@@ -308,11 +311,13 @@ impl Store {
     pub(crate) fn bind_pending(&self, reader: &transaction::Reader) -> Result<()> {
         let _publish = self.publication()?;
         let deps = dependencies::Dependencies::recover(&self.metadata.snapshot()?, reader)?;
-        let mut state = self.write_state()?;
-        for view in state.views.views() {
-            for table in &view.tables { deps.bind_cached(table)?; }
-        }
-        state.dependencies = deps;
+        let tables: Vec<_> = {
+            let mut state = self.write_state()?;
+            state.dependencies = deps;
+            state.replayed = true;
+            state.views.views().flat_map(|view| &view.tables).filter(|t| t.has_pending()).cloned().collect()
+        };
+        for table in tables { self.bind_table(&table)?; }
         Ok(())
     }
 
