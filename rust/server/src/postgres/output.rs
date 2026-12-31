@@ -13,7 +13,9 @@
 // limitations under the License.
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
@@ -21,7 +23,10 @@ use pgwire::api::portal::Format;
 use pgwire::api::results::FieldInfo;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
+use pgwire::tokio::server::MaybeTls;
+use pgwire::tokio::tokio_rustls::rustls::ServerConnection;
 use pgwire::types::format::FormatOptions;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use values::ScalarValue;
 use sql::SelectColumn;
 
@@ -29,6 +34,53 @@ use super::types;
 
 // An executor batch can be a single row. Bound buffering across batches of one statement.
 const ROW_BUFFER_LIMIT: usize = 32 * 1024;
+const TLS_WRITE_CHUNK: usize = 16 * 1024;
+
+pub(super) struct SharedIo(Arc<Mutex<MaybeTls>>);
+
+impl AsyncRead for SharedIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut io = self.0.lock().expect("connection transport lock poisoned");
+        Pin::new(&mut *io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for SharedIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut io = self.0.lock().expect("connection transport lock poisoned");
+        Pin::new(&mut *io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut io = self.0.lock().expect("connection transport lock poisoned");
+        Pin::new(&mut *io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut io = self.0.lock().expect("connection transport lock poisoned");
+        Pin::new(&mut *io).poll_shutdown(cx)
+    }
+}
+
+pub(super) struct Transport {
+    socket: Arc<TcpStream>,
+    io: Arc<Mutex<MaybeTls>>,
+}
+
+impl Transport {
+    pub(super) fn new(socket: Arc<TcpStream>, io: MaybeTls) -> (SharedIo, Self) {
+        let io = Arc::new(Mutex::new(io));
+        (SharedIo(Arc::clone(&io)), Self { socket, io })
+    }
+}
 
 pub(super) fn notice_message(notice: sql::Notice) -> pgwire::messages::response::NoticeResponse {
     let sql::Notice { severity, state, message, detail, hint, context, position } = notice;
@@ -85,7 +137,7 @@ pub(super) fn row_serializer(
 }
 
 pub(super) struct Rows<'a> {
-    socket: &'a TcpStream,
+    transport: &'a Transport,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -97,12 +149,12 @@ pub(super) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(super) fn new(
-        socket: &'a TcpStream,
+        transport: &'a Transport,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
         Self {
-            socket,
+            transport,
             format,
             expected,
             encoder: None,
@@ -221,17 +273,48 @@ impl<'a> Rows<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let result = write_frame(self.socket, &self.pending);
+        let result = write_frame(self.transport, &self.pending);
         self.pending.clear();
         result.map_err(|error| sql::OutputError(error).into())
     }
 }
 
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
-    write_bytes(socket, frame).inspect_err(|_| {
+pub(super) fn write_frame(transport: &Transport, frame: &[u8]) -> io::Result<()> {
+    let mut io = transport
+        .io
+        .lock()
+        .expect("connection transport lock poisoned");
+    let result = match &mut *io {
+        MaybeTls::Plain(_) => write_bytes(&transport.socket, frame),
+        MaybeTls::Tls(tls) => write_tls_frame(&transport.socket, tls.get_mut().1, frame),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported connection transport",
+        )),
+    };
+    result.inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
-        let _ = socket.shutdown(Shutdown::Both);
+        let _ = transport.socket.shutdown(Shutdown::Both);
     })
+}
+
+fn write_tls_frame(
+    socket: &TcpStream,
+    conn: &mut ServerConnection,
+    frame: &[u8],
+) -> io::Result<()> {
+    let mut ciphertext = Vec::new();
+    for chunk in frame.chunks(TLS_WRITE_CHUNK) {
+        conn.writer().write_all(chunk)?;
+        while conn.wants_write() {
+            ciphertext.clear();
+            conn.write_tls(&mut ciphertext)?;
+            if !ciphertext.is_empty() {
+                write_bytes(socket, &ciphertext)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {

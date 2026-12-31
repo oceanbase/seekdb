@@ -34,6 +34,9 @@ const STARTUP_SETTINGS: &[Key] = &[
     Key::LockTimeout,
     Key::TransactionTimeout,
     Key::Port,
+    Key::SslCertFile,
+    Key::SslKeyFile,
+    Key::SslRequire,
     Key::SyslogLevel,
     Key::TransactionIsolation,
     Key::TransactionReadOnly,
@@ -54,7 +57,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
     let mut values = Values::new();
     let mut help = false;
     let mut version = false;
-    let mut args = env::args_os().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
     while let Some(argument) = args.next() {
         let argument = argument.to_str().ok_or_else(usage)?;
         match argument {
@@ -64,6 +67,22 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
                 let option = &argument[2..];
                 let (name, value) = match option.split_once('=') {
                     None if option == "ipv6" => (option, "true".to_owned()),
+                    None if option == "ssl-require" => {
+                        let next_is_value = args
+                            .peek()
+                            .and_then(|v| v.to_str())
+                            .is_some_and(|v| !v.starts_with('-'));
+                        if next_is_value {
+                            (
+                                option,
+                                args.next()
+                                    .and_then(|v| v.into_string().ok())
+                                    .ok_or_else(usage)?,
+                            )
+                        } else {
+                            (option, "true".to_owned())
+                        }
+                    }
                     Some((name, value)) => (name, value.to_owned()),
                     None => (
                         option,
@@ -119,7 +138,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-directory PATH] [--help] [--version]")
+    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-directory PATH] [--ssl-cert-file PATH] [--ssl-key-file PATH] [--ssl-require] [--help] [--version]")
 }
 
 fn print_version(name: &str, version: &str) {
