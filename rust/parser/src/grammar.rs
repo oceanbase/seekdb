@@ -3488,9 +3488,9 @@ peg::parser! {
             / kw("type") name:relation_name()
                 options:("(" _ kw("input") "=" _ input:relation_name() "," _
                     kw("output") "=" _ output:relation_name() "," _ kw("like") "=" _ base:data_type()
-                    collatable:("," _ kw("collatable") "=" _ kw("true"))? ")" _ {?
+                    options:("," _ option:pg_relation_option() { option })* ")" _ {?
                     let mut items = vec![Node::relation(input)?, Node::relation(output)?, base];
-                    if collatable.is_some() { items.push(Node::missing()); }
+                    items.extend(options);
                     Ok(items)
                 } / "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ { items })? {?
                 let mut args = vec![Node::relation(name)?];
