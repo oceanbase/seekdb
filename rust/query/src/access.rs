@@ -69,6 +69,9 @@ impl Expr {
             _ => return None,
         };
         match *function {
+            // EXECUTE belongs to the extension member whose body calls the kernel.
+            Function::Procedure(p) if sql_types::postgres::builtins::procedure::signature(p.oid)
+                .is_some_and(|entry| entry.extension_only) => None,
             Function::Procedure(p) | Function::ArrayComparison { procedure: p, .. } => Some(p.oid),
             Function::Sql { oid, .. } => Some(oid),
             Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),

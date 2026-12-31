@@ -69,6 +69,8 @@ pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, sp
 mod statistics;
 mod string;
 mod system;
+mod trigram;
+pub(crate) use trigram::similarity;
 pub(crate) use postgres::*;
 
 pub(crate) use cast::convert;
