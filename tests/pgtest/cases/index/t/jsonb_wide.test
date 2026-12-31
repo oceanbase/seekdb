@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TEMP TABLE wide_check(id int PRIMARY KEY, doc jsonb);
+INSERT INTO wide_check SELECT 31,jsonb_agg(i ORDER BY i) FROM generate_series(1,31) s(i);
+INSERT INTO wide_check SELECT 32,jsonb_agg(i ORDER BY i) FROM generate_series(1,32) s(i);
+INSERT INTO wide_check SELECT 33,jsonb_agg(i ORDER BY i) FROM generate_series(1,33) s(i);
+INSERT INTO wide_check SELECT 34,jsonb_object_agg('键'||i::text,i) FROM generate_series(1,34) s(i);
+SELECT id FROM wide_check WHERE doc @> '[32]' ORDER BY id;
+SELECT id FROM wide_check WHERE doc @? '$."键32" ? (@ == 32)' ORDER BY id;
+CREATE INDEX wide_ops ON wide_check USING gin (doc);
+SET enable_seqscan=off;
+SELECT id FROM wide_check WHERE doc @> '[32]' ORDER BY id;
+SELECT id FROM wide_check WHERE doc ? '键32' ORDER BY id;
+SELECT id FROM wide_check WHERE doc @? '$."键32" ? (@ == 32)' ORDER BY id;
+DROP INDEX wide_ops;
+CREATE INDEX wide_path ON wide_check USING gin (doc jsonb_path_ops);
+SELECT id FROM wide_check WHERE doc @> '[32]' ORDER BY id;
+SELECT id FROM wide_check WHERE doc @? '$."键32" ? (@ == 32)' ORDER BY id;
+BEGIN;
+UPDATE wide_check SET doc=doc || '[32]' WHERE id=31;
+UPDATE wide_check SET doc=doc - 31 WHERE id=32;
+SELECT id FROM wide_check WHERE doc @> '[32]' ORDER BY id;
+ROLLBACK;
+SELECT id FROM wide_check WHERE doc @> '[32]' ORDER BY id;
+SELECT id,doc->'键32' AS k FROM wide_check WHERE id=34;
