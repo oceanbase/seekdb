@@ -20,7 +20,7 @@ use crate::rows::{CommonRows, DeferredChecks};
 use crate::session::{QueryRows, compile_read, functions};
 use crate::{QuerySource, WriteSource};
 use sql_error::{Diagnostic, SqlState};
-use std::num::NonZeroUsize;
+use crate::session::nested::{collect_read, RecordTail};
 
 impl<'a> From<WriteSource<'a>> for QuerySource<'a> {
     fn from(write: WriteSource<'a>) -> Self {
@@ -169,6 +169,7 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
         expected: &[catalog::RelationVersion],
+        check_tail: Option<&RecordTail<'_>>,
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
@@ -180,8 +181,12 @@ impl Session {
         super::commands::check_streamed(access, writer, query, expected)?;
         let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
         let body = query.node.without_with_clause();
-        let result = self.collect_common_rows(&access.with_common(&common), control, pending,
-            QuerySource { node: &body, ..query }, params)?;
+        // The definitions may be read repeatedly. Only the final result
+        // of the statement can use the caller's scalar retention policy.
+        let scope = access.with_common(&common);
+        let plan = compile_read(&scope, QuerySource { node: &body, ..query }, params.0)?;
+        self.check_worker_read(&scope, &plan)?;
+        let result = self.collect_plan(&scope, control, pending, &plan, params.1, check_tail)?;
         after.finish(access, writer, pending)?;
         Ok(result)
     }
@@ -285,32 +290,21 @@ impl Session {
     ) -> error::Result<QueryRows> {
         let plan = compile_read(access, query, types)?;
         self.check_worker_read(access, &plan)?;
-        self.collect_plan(access, control, pending, &plan, parameters)
+        self.collect_plan(access, control, pending, &plan, parameters, None)
     }
 
     pub(super) fn collect_plan(
         &self, access: &Access<'_>, control: ExecContext<'_>, pending: &mut DeferredChecks,
         plan: &crate::session::ReadPlan, parameters: &[ScalarValue],
+        check_tail: Option<&RecordTail<'_>>,
     ) -> error::Result<QueryRows> {
         let checks = Default::default();
         let functions = functions::Calls::new(self, access).with_checks(&checks);
-        let mut rows = Vec::new();
-        let mut retained = 0;
-        functions.evaluate(|eval| {
-            plan.execute(parameters, access, control, eval, |mut batches| {
-                let mut chunk = column_batch::DataChunk::default();
-                while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
-                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
-                        let row = row?;
-                        control.account_rows(&mut retained, std::slice::from_ref(&row))?;
-                        rows.push(row);
-                    }
-                }
-                Ok(())
-            })
+        let result = functions.evaluate(|eval| {
+            collect_read(access, plan, parameters, control, eval, None, check_tail)
         })?;
         pending.append(checks.into_inner());
-        Ok((plan.columns().to_vec(), rows))
+        Ok(result)
     }
 }
 

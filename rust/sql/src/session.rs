@@ -1522,7 +1522,7 @@ impl Session {
         let implicit = self.active.is_none();
         let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let rows = session.execute_writable_query(access, writer, control, pending, query,
-                execution_parameters(prepared), write_targets(prepared))?;
+                execution_parameters(prepared), write_targets(prepared), None)?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(&rows.0)?;
             }

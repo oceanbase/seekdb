@@ -36,3 +36,26 @@ SELECT * FROM inbox ORDER BY id;
 DROP FUNCTION enqueue(int);
 DROP FUNCTION apply_credit(int,int);
 DROP FUNCTION take_credit(int);
+-- Scalar OUT retains one record but consumes every row of the statement.
+CREATE SEQUENCE out_calls;
+CREATE FUNCTION first_pair(OUT id bigint, OUT payload text) LANGUAGE sql VOLATILE AS $$
+  SELECT nextval('out_calls'),repeat('x',1048576+n) FROM generate_series(1,70) n
+$$;
+SELECT id,octet_length(payload) AS bytes FROM first_pair();
+SELECT currval('out_calls') AS calls;
+DROP FUNCTION first_pair();
+CREATE FUNCTION first_pair(OUT id bigint, OUT payload text) LANGUAGE sql VOLATILE AS $$
+  WITH g AS MATERIALIZED (SELECT n FROM generate_series(1,70) n)
+  SELECT nextval('out_calls'),repeat('x',1048576+n) FROM g
+$$;
+SELECT id,octet_length(payload) AS bytes FROM first_pair();
+SELECT currval('out_calls') AS calls;
+DROP FUNCTION first_pair();
+DROP SEQUENCE out_calls;
+-- Later rows must still pass the declared output conversion.
+CREATE FUNCTION narrow_pair(OUT id int, OUT label text) LANGUAGE sql AS $$
+  SELECT n::bigint*2000000000, 'ok'::text FROM generate_series(1,2) n
+$$;
+--error 22003
+SELECT * FROM narrow_pair();
+DROP FUNCTION narrow_pair();

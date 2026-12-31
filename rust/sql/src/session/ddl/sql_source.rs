@@ -156,7 +156,7 @@ impl Session {
             &def.args,
             outputs,
             def.volatility,
-            Some((args, pending)),
+            Some((args, pending, false)),
         )?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(ScalarValue::NULL);
@@ -273,7 +273,7 @@ impl Session {
                     &def.args,
                     outputs,
                     def.volatility,
-                    Some((args, pending)),
+                    Some((args, pending, def.returns_set)),
                 )?;
                 if !def.returns_set {
                     returned.truncate(1);

@@ -262,7 +262,7 @@ impl Command {
             if !matches!(plan.target.operation, WriteOperation::Insert { .. }) {
                 Producer::Whole
             } else {
-                let mut collect = |context: ExecContext<'_>| session.collect_plan(access, context, pending, source, &parameters);
+                let mut collect = |context: ExecContext<'_>| session.collect_plan(access, context, pending, source, &parameters, None);
                 let (_, rows) = if let Some(input) = plan.target.terms.as_ref().and_then(|t| t.source.as_ref()) {
                     input.execute(access, source, &parameters, control, collect)?
                 } else {
@@ -335,7 +335,7 @@ impl Command {
         let session = writer.session;
         let output = match &mut self.operation {
             Operation::Read(plan) => {
-                Output::Read(session.collect_plan(access, control, pending, plan, params.1)?)
+                Output::Read(session.collect_plan(access, control, pending, plan, params.1, None)?)
             }
             Operation::MergeRead(plan) => {
                 Output::Write(session.run_merge_read(access, control, plan, params.1)?)
