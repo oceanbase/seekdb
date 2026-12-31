@@ -18,6 +18,7 @@ This section helps you set up the development environment and get OceanBase seek
 3. [Build for iOS](ios.md) - Cross-compile seekdb into SeekDB.framework for iOS devices and simulators
 4. [Build for WebAssembly](webassembly.md) - Compile seekdb with Emscripten into a WebAssembly engine and browser SQL shell
 5. [Homebrew optimization](homebrew.md) - Configure mirrors when Homebrew downloads are slow
+6. [TLS for client connections](tls.md) - Encrypt PostgreSQL client connections and require encryption
 
 ### 2. Contribute to OceanBase seekdb
 
