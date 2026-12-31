@@ -27,12 +27,14 @@ EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE pp;
 SELECT count(*) FROM int8_tbl;
 SELECT explain_filter('explain (analyze, costs off, timing off, buffers off, summary off) create table test_ctas as select * from int8_tbl');
 SELECT count(*) FROM test_ctas;
---error 0A000
 EXPLAIN (COSTS, FORMAT JSON) SELECT 1;
 EXPLAIN (COSTS ON, FORMAT JSON, COSTS OFF) SELECT 1;
 EXPLAIN (FORMAT JSON, COSTS ON, FORMAT TEXT) SELECT 1;
 --error 22023
 EXPLAIN (TIMING ON) SELECT 1;
+EXPLAIN (FORMAT JSON, COSTS ON) SELECT q1 FROM int8_tbl ORDER BY q1;
+EXPLAIN (FORMAT JSON, COSTS OFF) SELECT q1 FROM int8_tbl ORDER BY q1;
+EXPLAIN (FORMAT JSON) SELECT q1 FROM int8_tbl ORDER BY q1;
 DEALLOCATE pp;
 DROP TABLE test_ctas, int8_tbl;
 DROP FUNCTION explain_filter(text);

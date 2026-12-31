@@ -152,9 +152,6 @@ impl Node {
         }
         let output = output?;
         let costs = Costs.get(self);
-        if output == PgExplainOutput::Json && costs == Some(true) {
-            return Err(ExplainOptionError::UnsupportedFormat);
-        }
         let analyze = Analyze.get(self).unwrap_or(false);
         if io {
             return Err(if analyze {
