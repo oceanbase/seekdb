@@ -131,7 +131,7 @@ impl Literal<'_> {
                 if *parameter_oid == oid && p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
         }, |dependency, prepared| -> error::Result<_> {
             let Some(plan) = prepared.template() else { return Ok(None) };
-            Ok(dependency.rebind(access)?.then(|| plan.executable.clone()))
+            Ok(dependency.rebind(access, false)?.then(|| plan.executable.clone()))
         })?;
         let Some(plan) = plan else { return Ok(None) };
         Ok(Some(ReadExecution::Cached(plan, self.values()?, None)))

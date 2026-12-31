@@ -39,10 +39,10 @@ impl CachedRead {
     ) -> Option<Self> {
         let block = candidate == Candidate::Block;
         let tables = read.base_sources()?;
-        if tables.is_empty() || tables.len() > MAX_TABLES { return None; }
+        if tables.len() > MAX_TABLES { return None; }
         let q = &read.query;
         if block {
-            if !reusable(q) { return None; }
+            if !reusable(q) || (q.locks_rows() && tables.len() != 1) { return None; }
         } else if tables.len() != 1 || !q.called_functions().is_empty()
             || q.projection.iter().any(|p| !matches!(p.expression, query::Expr::Column(_)) || p.parameter_template.is_some())
         {
@@ -110,6 +110,9 @@ fn relation(entry: &RangeTableEntry<'_>, depth: usize, visit: &mut dyn FnMut(&Re
                 anonymous_id: *anonymous_id, column_aliases: column_aliases.iter().map(|a| owned(a)).collect(),
                 snapshot: None, hybrid_search: false, lateral: *lateral,
             },
+        RangeTableEntry::WorkingTable { schema, name, alias } => RangeTableEntry::WorkingTable {
+            schema: schema.clone(), name: name.clone(), alias: alias.as_deref().map(owned),
+        },
         CommonTable { reference, name, alias } => CommonTable {
             reference: *reference, name: owned(name), alias: alias.as_deref().map(owned),
         },
@@ -118,8 +121,7 @@ fn relation(entry: &RangeTableEntry<'_>, depth: usize, visit: &mut dyn FnMut(&Re
 }
 
 fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>) -> Option<Query<'static>> {
-    if depth > MAX_DEPTH || q.projection.len() > MAX_COLUMNS || q.set.is_some() || q.lock.is_some()
-        || !q.lock_targets.is_empty() || !q.warnings.is_empty() || q.options.values_list
+    if depth > MAX_DEPTH || q.projection.len() > MAX_COLUMNS || !q.warnings.is_empty() || q.options.values_list
         || q.options.row_presence || q.options.straight_join || q.options.calc_found_rows
         || !q.hints.items.is_empty() || !q.hints.name.is_empty() || q.hints.enable_hidden_rowid
         || q.hints.from_collapse_limit.is_some()
@@ -127,7 +129,7 @@ fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> 
         return None;
     }
     Some(Query {
-        options: q.options.clone(), hints: Default::default(), lock: None, lock_targets: vec![],
+        options: q.options.clone(), hints: Default::default(), lock: q.lock.clone(), lock_targets: q.lock_targets.clone(),
         projection: q.projection.iter().map(projection).collect(),
         relations: q.relations.iter().map(|r| relation(r, depth, visit)).collect::<Option<_>>()?,
         sources: q.sources.clone(), filter: q.filter.clone(),
@@ -141,15 +143,37 @@ fn copy(q: &Query<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> 
             column_aliases: cte.column_aliases.iter().map(|a| owned(a)).collect(),
             columns: cte.columns.clone(),
         })).collect::<Option<_>>()?,
-        set: None,
+        set: match q.set.as_deref() {
+            Some(set) => Some(Box::new(copy_set(set, depth + 1, visit)?)),
+            None => None,
+        },
     })
+}
+
+fn copy_set(
+    set: &query::SetOperation<'_>, depth: usize, visit: &mut dyn FnMut(&RelationRef<'_>) -> Option<()>,
+) -> Option<query::SetOperation<'static>> {
+    use query::SetInput;
+    let input = match &set.input {
+        SetInput::Compound(branches) => SetInput::Compound(branches.iter().map(|branch| {
+            Some(query::SetBranch {
+                query: copy(&branch.query, depth, visit)?,
+                pull_up: branch.pull_up, execution: branch.execution,
+            })
+        }).collect::<Option<_>>()?),
+        SetInput::Recursive(arms, traversal) => SetInput::Recursive(Box::new([
+            copy(&arms[0], depth, visit)?, copy(&arms[1], depth, visit)?,
+        ]), traversal.clone()),
+        SetInput::Values { rows, generated } => SetInput::Values { rows: rows.clone(), generated: generated.clone() },
+    };
+    Some(query::SetOperation { operator: set.operator, input })
 }
 
 // Binding can bake in session state. Restrict reuse to immutable built-ins
 // and ordinary table references validated on the executing snapshot.
 fn reusable(q: &Query<'_>) -> bool {
     use sql_types::postgres::routines::Volatility;
-    if q.locks_rows() || q.requires_transaction() || q.contains_volatile_calls()
+    if q.requires_transaction() || q.contains_volatile_calls()
         || q.called_functions().iter().any(|&id| id >= sql_types::Oid::FIRST_USER)
         || !q.regclass_constants().is_empty()
     {

@@ -99,7 +99,7 @@ impl ReadPlan {
     }
 
     fn reusable_block(&self) -> bool {
-        !self.requires_transaction && !self.locks_rows && !self.expanded && self.records.is_empty()
+        !self.requires_transaction && !self.expanded && self.records.is_empty()
             && self.timeout_hint_us().is_none()
     }
 }

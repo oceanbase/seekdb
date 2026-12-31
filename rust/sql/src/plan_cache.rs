@@ -95,7 +95,7 @@ impl ReadExecution {
 pub(crate) fn record_dispatch(
     statement: &crate::Statement<'_>, metadata: &PreparedMetadata, settings: &variables::SessionSettings,
 ) {
-    if matches!(statement, crate::Statement::Select { query, explain: None } if candidate(*query, metadata) != Candidate::Bypass) {
+    if matches!(statement, crate::Statement::Select { query, explain: None } if !query.node.requires_cte_materialization() && candidate(*query, metadata) != Candidate::Bypass) {
         return;
     }
     metadata.usage.record(metadata.parameters.is_empty() || mode(settings) == Mode::ForceGeneric);

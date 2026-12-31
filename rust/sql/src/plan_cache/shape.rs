@@ -67,16 +67,17 @@ pub(super) fn candidate(source: QuerySource<'_>, metadata: &PreparedMetadata) ->
     {
         return Candidate::Bypass;
     }
+    let Some(query) = source.node.as_query() else { return Candidate::Bypass };
+    if query.has_write_target() || !query.hints().is_empty()
+        || source.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
+        return Candidate::Bypass;
+    }
+    if query.set_query().is_some() || query.with_clause().is_recursive() || source.node.contains_query_lock() {
+        return Candidate::Block;
+    }
     if let Some(query) = direct_read(source) {
         if direct_predicate(query, metadata) { return Candidate::Direct { qualified: qualified(source) }; }
         if !query.filter().is_some_and(|f| f.as_node().contains_subquery()) { return Candidate::Bypass; }
-    }
-    let Some(query) = source.node.as_query() else { return Candidate::Bypass };
-    if query.has_write_target() || query.set_query().is_some() || !query.hints().is_empty()
-        || source.node.contains_query_lock() || query.with_clause().is_recursive()
-        || source.node.requires_cte_materialization()
-    {
-        return Candidate::Bypass;
     }
     // The bound snapshot checks every nested block before anything is stored.
     if query.sources().is_empty() && !query.projections().any(|p| p.expression().as_node().contains_subquery()) {

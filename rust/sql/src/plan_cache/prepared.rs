@@ -77,7 +77,7 @@ fn lookup<'a, 'db>(
             let mut decision = planner::decision(access, metadata)?;
             if decision.consider(template.cost) {
                 let plan = &template.executable;
-                if !plan.matches_parameters(&metadata.parameters) || !dependency.rebind(access)? { return Ok(None); }
+                if !plan.matches_parameters(&metadata.parameters) || !dependency.rebind(access, plan.locks_rows)? { return Ok(None); }
                 return Ok(Some(Hit::Generic(plan.clone(), decision)));
             }
         }

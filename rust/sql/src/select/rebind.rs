@@ -39,7 +39,7 @@ impl<'sql, 'a, 'db> AnalyzedSelect<'sql, &'a Access<'db>> {
 
     pub(crate) fn rebind<'n>(
         mut catalog: &'a Access<'db>,
-        query: query::Query<'sql>,
+        mut query: query::Query<'sql>,
         sources: impl ExactSizeIterator<Item = (TableReference<'n>, catalog::RelationVersion)>,
         settings: CompileSettings,
         parallel: bool,
@@ -57,6 +57,7 @@ impl<'sql, 'a, 'db> AnalyzedSelect<'sql, &'a Access<'db>> {
             tables.push(table);
         }
         checks.enforce(&query)?;
+        if query.locks_rows() { super::authorize_row_locks(catalog.resolver()?, &mut query, None)?; }
         Ok(Some(Self {
             query, write_input: None, stored_access: None, views: Default::default(),
             catalog, tables, parallel, index_scan: settings.index_scan,

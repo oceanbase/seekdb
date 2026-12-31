@@ -1530,12 +1530,7 @@ impl Session {
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
         if query.node.contains_query_lock() {
-            let (types, parameters) = execution_parameters(prepared);
-            return self.locking_read(emit, |access, _| {
-                let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-                let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
-                Ok(ReadExecution::Ordinary(plan, parameters))
-            });
+            return self.locking_read(emit, |access, cache| cache.read(access, query, prepared));
         }
         self.execute_read(emit, |access, cache| cache.read(access, query, prepared))
     }
@@ -1553,8 +1548,9 @@ impl Session {
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
-        let ((columns, rows), labels, decision) = self.with_statement(implicit, |session, access, _, control, pending| {
-            let execution = compile(access, &mut PlanCache::default())?;
+        let mut cache = std::mem::take(&mut self.plan_cache);
+        let result = self.with_statement(implicit, |session, access, _, control, pending| {
+            let execution = compile(access, &mut cache)?;
             let (plan, parameters) = execution.parts();
             let checks = RefCell::new(crate::rows::DeferredChecks::default());
             let functions = functions::Calls::new(session, access).with_checks(&checks);
@@ -1579,7 +1575,9 @@ impl Session {
             let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
             Ok((output, labels, execution.into_decision()))
-        })?;
+        });
+        self.plan_cache = cache;
+        let ((columns, rows), labels, decision) = result?;
         // A lock wait may have discarded earlier choices. Count only the winner.
         if let Some(choice) = decision { choice.record(); }
         emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;

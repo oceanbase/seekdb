@@ -34,10 +34,10 @@ impl NamedTable {
         })
     }
 
-    fn resolve(&self, access: &Access<'_>) -> error::Result<Option<catalog::Relation>> {
+    fn resolve(&self, access: &Access<'_>, locks_rows: bool) -> error::Result<Option<catalog::Relation>> {
         let table = access.cached_table(catalog::TableName {
             schema: self.schema.as_deref().unwrap_or(""), table: &self.table,
-        })?;
+        }, locks_rows)?;
         Ok(table.filter(|t| t.version() == self.version && !t.has_descendants()))
     }
 }
@@ -86,17 +86,17 @@ impl ReadDependency {
         }
     }
 
-    pub(super) fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
+    pub(super) fn rebind(&self, access: &Access<'_>, locks_rows: bool) -> error::Result<bool> {
         match self {
             Self::Single(name) => {
-                let Some(table) = name.resolve(access)? else { return Ok(false) };
+                let Some(table) = name.resolve(access, locks_rows)? else { return Ok(false) };
                 access.bind(table);
             }
             Self::Block { names, slots } => {
                 // A late miss must leave an empty Access for ordinary planning.
                 let mut tables = Vec::with_capacity(names.len());
                 for name in names.iter() {
-                    let Some(table) = name.resolve(access)? else { return Ok(false) };
+                    let Some(table) = name.resolve(access, locks_rows)? else { return Ok(false) };
                     tables.push(table);
                 }
                 for &slot in slots.iter() {
