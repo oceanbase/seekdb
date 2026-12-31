@@ -31,6 +31,10 @@ CREATE TABLE re_parent(i int PRIMARY KEY) PARTITION BY RANGE(i);
 CREATE TABLE re_child PARTITION OF re_parent FOR VALUES FROM (0) TO (10);
 CREATE TABLE re_sibling PARTITION OF re_parent FOR VALUES FROM (10) TO (20);
 INSERT INTO re_parent VALUES (4),(5),(14);
+-- A dropped wide column leaves its TOAST relation until a table rewrite.
+ALTER TABLE re_parent ADD COLUMN payload text;
+ALTER TABLE re_parent DROP COLUMN payload;
+--let $toast = `SELECT reltoastrelid FROM pg_class WHERE oid='re_child'::regclass`
 CREATE INDEX re_ix ON re_parent((i+1)) WHERE i>1;
 -- A clustered primary key shares the leaf's storage. All other roots must stay put.
 --let $base = `SELECT pg_relation_filenode('re_child'::regclass)`
@@ -66,6 +70,7 @@ if ($unchanged != query_digest("$others")) {
   --die REINDEX changed another relation or index
 }
 --eval SELECT c.conname, i.indisprimary, i.indisunique, i.indisready, i.indisvalid FROM pg_constraint c JOIN pg_index i ON i.indexrelid=c.conindid WHERE c.oid=$pk AND i.indexrelid='re_child_pkey'::regclass AND i.indrelid='re_child'::regclass
+--eval SELECT reltoastrelid<>0 AND reltoastrelid=$toast AS same_toast FROM pg_class WHERE oid='re_child'::regclass
 SELECT i FROM re_parent ORDER BY i;
 SELECT i FROM re_child ORDER BY i;
 --error 23505

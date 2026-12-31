@@ -8,6 +8,8 @@ i
 3
 conname	indisprimary	indisunique	indisready	indisvalid
 re_child_pkey	t	t	t	t
+same_toast
+t
 i
 4
 5

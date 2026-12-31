@@ -227,10 +227,11 @@ impl CatalogEdit<'_> {
         if table.indexes.iter().any(|i| i.timing != crate::ConstraintTiming::Immediate) {
             class.relhastriggers = 1;
         }
-        let rewrite = class.relfilenode != before.relfilenode;
-        // Only clustered REINDEX copies the same row store to a new root.
-        // TRUNCATE and table rewrites start a new store, even with identical columns.
-        if rewrite && !matches!(change, TableChange::ReindexPrimary) {
+        // Clustered REINDEX copies the same row store. Only a table rewrite
+        // or TRUNCATE starts a new store and can reclaim its TOAST relation.
+        let rewrite = class.relfilenode != before.relfilenode
+            && !matches!(change, TableChange::ReindexPrimary);
+        if rewrite {
             class._storage_origin = i64::from(class.relfilenode.0);
         }
         if rewrite || matches!(change, TableChange::Columns { .. }) {
