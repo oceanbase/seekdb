@@ -197,22 +197,25 @@ impl Session {
             let control = metrics.map_or(control, |m| control.with_metrics(m));
             plan.execute(values, access, control, eval, |mut batches| {
                 let mut chunk = column_batch::DataChunk::default();
-                let mut row = Vec::new();
+                let width = batches.layout().len();
+                let mut row = Vec::with_capacity(width + 1);
+                // The heap writer fills the leading hidden id for each tuple.
+                row.push(ScalarValue::NULL);
                 while batches.next(NonZeroUsize::new(128).unwrap(), &mut chunk)? {
                     if temporary_id.is_none() {
                         writer.reserve_hidden_ids(table.leaf()?.base.tablet, chunk.logical_len())?;
                     }
+                    let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
                     for position in chunk.rows().iter(chunk.physical_len()) {
-                        chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
-                        row.insert(0, ScalarValue::NULL);
+                        input.append(position, 0..width, &mut row).map_err(physical_expr::Error::from)?;
                         writer.insert_returning_key(
                             table.leaf()?,
                             &row,
                             temporary_id.as_ref().map(|f| f as &_),
                         )?;
                         count += 1;
+                        row.truncate(1);
                     }
-                    row.clear();
                 }
                 Ok(())
             })

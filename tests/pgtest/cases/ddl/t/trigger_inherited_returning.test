@@ -35,3 +35,14 @@ DELETE FROM parent RETURNING *,tableoid::regclass;
 SELECT kind,n FROM events ORDER BY step;
 DROP TABLE joined_child,child,parent,events;
 DROP FUNCTION modify_family();
+BEGIN;
+CREATE TEMP TABLE family_root(id int, payload text);
+CREATE TEMP TABLE family_leaf() INHERITS(family_root);
+INSERT INTO family_root VALUES(1,repeat('a',8000));
+INSERT INTO family_leaf VALUES(2,repeat('b',16000)),(2,repeat('b',16000));
+-- Both children match the parent. The child writes still see the original parent.
+UPDATE family_root t SET payload=s.payload FROM family_root s WHERE t.id+s.id=3
+  RETURNING t.id,octet_length(old.payload) AS before_bytes,
+            octet_length(new.payload) AS after_bytes,octet_length(s.payload) AS source_bytes;
+SELECT id,octet_length(payload) AS bytes FROM family_root ORDER BY id;
+ROLLBACK;

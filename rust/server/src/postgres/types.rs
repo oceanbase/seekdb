@@ -20,11 +20,10 @@ use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
-use pgwire::messages::data::DataRow;
 use postgres_types::Kind;
 use sql::SelectColumn;
 use sql_error::SqlState;
-use values::ScalarValue;
+use values::{ScalarValue, ScalarValueView};
 
 // Resolve Parse hints here so types newer than postgres-types are not
 // silently treated as untyped parameters. Only OID zero requests inference.
@@ -155,7 +154,6 @@ pub(super) fn fields(columns: &[SelectColumn], format: &Format) -> error::Result
 }
 
 pub(super) struct RowEncoder {
-    row: BytesMut,
     columns: Vec<ColumnEncoding>,
 }
 
@@ -188,7 +186,7 @@ impl ColumnEncoding {
 
     fn write(
         &self,
-        value: &ScalarValue,
+        value: ScalarValueView<'_>,
         context: &Output<'_>,
         out: &mut BytesMut,
     ) -> error::Result<()> {
@@ -226,11 +224,11 @@ impl ColumnEncoding {
             };
             return super::array::encode(text, ty.oid(), &self.scalar, format, context, out);
         }
-        self.scalar.write(value, format, context, out)
+        self.scalar.write_view(value, format, context, out)
     }
 }
 
-fn stored_text(value: &ScalarValue) -> error::Result<&str> {
+fn stored_text(value: ScalarValueView<'_>) -> error::Result<&str> {
     let raw = value
         .as_bytes()
         .ok()
@@ -258,37 +256,37 @@ impl RowEncoder {
             .zip(fields)
             .map(|(column, field)| ColumnEncoding::new(column, field))
             .collect::<error::Result<_>>()?;
-        Ok(Self {
-            row: BytesMut::with_capacity(128),
-            columns,
-        })
+        Ok(Self { columns })
     }
 
     pub(super) fn encode(
-        &mut self,
+        &self,
         columns: &[SelectColumn],
-        values: &[ScalarValue],
+        values: sql::OutputRow<'_>,
         names: sql::ObjectNames<'_>,
         zone: &dyn values::TimestampTimeZone,
-    ) -> error::Result<DataRow> {
+        out: &mut BytesMut,
+    ) -> error::Result<()> {
         if columns.len() != values.len() || self.columns.len() != values.len() {
             return Err(sql_error::invalid_row());
         }
-        self.row.clear();
-        for ((encoding, column), value) in self.columns.iter().zip(columns).zip(values) {
-            if value.is_null() {
-                self.row.put_i32(-1);
-                continue;
-            }
-            let context = Output {
-                names,
-                zone,
-                column: Some(column),
-                options: encoding.field.format_options(),
-            };
-            sized(&mut self.row, |out| encoding.write(value, &context, out))?;
+        out.put_i16(values.len() as i16);
+        for (index, (encoding, column)) in self.columns.iter().zip(columns).enumerate() {
+            values.with_field(index, &encoding.base, |value| {
+                if value.is_null() {
+                    out.put_i32(-1);
+                    return Ok(());
+                }
+                let context = Output {
+                    names,
+                    zone,
+                    column: Some(column),
+                    options: encoding.field.format_options(),
+                };
+                sized(out, |out| encoding.write(value, &context, out))
+            })?;
         }
-        Ok(DataRow::new(self.row.split(), values.len() as i16))
+        Ok(())
     }
 }
 

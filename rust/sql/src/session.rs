@@ -17,7 +17,6 @@ use crate::select::ScanParameters;
 use variables::instance::{Configuration, Input, Change};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use values::ScalarValue;
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use std::{num::NonZeroUsize, sync::Arc};
@@ -39,6 +38,7 @@ mod ddl;
 pub(crate) use ddl::password::scram_verifier;
 pub use ddl::password::ScramVerifier;
 mod batches;
+pub use batches::OutputRow;
 pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
@@ -84,7 +84,7 @@ impl<'a> ObjectNames<'a> {
 /// Encodes a row without sending it and returns its DataRow payload size.
 /// Columns carry the current batch's procedure labels, names use its snapshot.
 pub type RowSerializer = Box<
-    dyn FnMut(&[crate::SelectColumn], &[ScalarValue], ObjectNames<'_>) -> error::Result<u64>,
+    dyn FnMut(&[crate::SelectColumn], OutputRow<'_>, ObjectNames<'_>) -> error::Result<u64>,
 >;
 type RowSerializerFactory = fn(&Session, &[crate::SelectColumn], bool) -> error::Result<RowSerializer>;
 
@@ -163,7 +163,7 @@ pub enum Reply {
 const OUTPUT_BATCH_ROWS: NonZeroUsize = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
 
 type RowReceiver<'a> = dyn FnMut(
-    &[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>,
+    &[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>,
 ) -> error::Result<()> + 'a;
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
@@ -173,16 +173,12 @@ fn owned_rows<'a>(
     chunk: &'a column_batch::DataChunk,
     layout: &'a sql_types::RowLayout,
 ) -> impl ExactSizeIterator<Item = error::Result<Vec<ScalarValue>>> + 'a {
-    chunk.rows().iter(chunk.physical_len()).map(move |position| {
-        let mut row = Vec::with_capacity(layout.len());
-        chunk.row(layout, position, &mut row).map_err(physical_expr::Error::from)?;
-        Ok(row)
-    })
+    chunk.retained_rows(layout).map(|row| Ok(row.map_err(physical_expr::Error::from)?))
 }
 
 /// Results held through statement completion use their saved display names.
 fn emit_materialized(
-    emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+    emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     columns: &[crate::SelectColumn],
     rows: Vec<Vec<ScalarValue>>,
     names: ObjectNames<'_>,
@@ -191,7 +187,7 @@ fn emit_materialized(
         return emit(columns, None, names);
     }
     for row in rows {
-        emit(columns, Some(&row), names)?;
+        emit(columns, Some(OutputRow::materialized(&row)), names)?;
     }
     Ok(())
 }
@@ -1030,13 +1026,13 @@ impl Session {
     }
 
     /// Output borrows a row until the receiver returns. A metadata-only
-    /// delivery uses None, so a zero-column result row remains Some(&[]).
+    /// delivery uses None, so even a zero-column result row remains Some.
     pub fn query(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
-        emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.query_to(query, prepared, failed_transaction, None, emit)
     }
@@ -1045,7 +1041,7 @@ impl Session {
         &mut self, query: &[u8], prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         failed_transaction: bool,
         result_portal: Option<&mut cursor::BoundOutput<'_>>,
-        mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        mut emit: impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let track = self.settings.boolean(Key::TrackActivities);
         let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
@@ -1429,7 +1425,7 @@ impl Session {
         values: Vec<ScalarValue>,
         explain: Option<parser::query::PgExplainOptions>,
         result_portal: Option<&mut cursor::BoundOutput<'_>>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let parsed = statement.parse(self.compile_settings())?;
         // EXPLAIN EXECUTE describes the prepared statement before argument substitution.
@@ -1520,7 +1516,7 @@ impl Session {
         query: crate::QuerySource<'_>,
         prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
         result_portal: Option<&mut cursor::BoundOutput<'_>>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
@@ -1544,7 +1540,7 @@ impl Session {
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Option<&[ScalarValue]>,
+            Option<OutputRow<'_>>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<Reply> {
@@ -1592,7 +1588,7 @@ impl Session {
 
     fn locking_read(
         &mut self,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
         compile: impl FnMut(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         let ((columns, rows), labels) = self.locking_rows(compile)?;
@@ -1631,9 +1627,8 @@ impl Session {
             })?;
             // As for RETURNING, capture names before releasing the snapshot.
             // with_statement publishes settings only for the winning attempt.
-            let columns = functions.output_columns(plan.columns(), |slot| {
-                rows.iter().map(move |row| Ok(Cow::Borrowed(&row[slot])))
-            })?.into_owned();
+            let columns = functions.output_columns(plan.columns(),
+                rows.iter().map(|row| OutputRow::materialized(row)))?.into_owned();
             let output = (columns, rows);
             let labels = write::returning_labels(access, Some(&output))?;
             pending.append(checks.into_inner());
@@ -1643,7 +1638,7 @@ impl Session {
 
     fn execute_read(
         &mut self,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
         self.mode_fixed = true;
@@ -1672,10 +1667,9 @@ impl Session {
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
             let layout = plan.output_layout();
-            let mut row = Vec::new();
             functions.run_read(plan, parameters, control, mode, |chunk| {
                 records.validate_live(access)?;
-                functions.deliver(columns, layout, chunk, &mut row, false, emit)
+                functions.deliver(columns, layout, chunk, false, emit)
             })?;
             Ok::<_, error::Error>((columns.to_vec(), settings.take()))
         };
@@ -1886,7 +1880,7 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         emit_materialized(emit, &columns, rows, ObjectNames::new(None))?;
         Ok(Reply::Rows)

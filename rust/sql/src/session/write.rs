@@ -102,6 +102,35 @@ struct MutationInput<'a> {
     demand: Option<&'a commands::Request<'a>>,
 }
 
+/// Joined UPDATE and DELETE use the first match per physical target.
+/// Read its key first so a later match never needs the assignment payload.
+/// MERGE defers duplicate detection until a trigger has accepted a change.
+#[derive(Default)]
+struct JoinedTargets {
+    seen: std::collections::HashSet<(catalog::Oid, Vec<u8>)>,
+    fields: Vec<ScalarValue>,
+}
+
+impl JoinedTargets {
+    fn retain(
+        &mut self,
+        input: &column_batch::RowMaterializer<'_>,
+        position: usize,
+        width: usize,
+        identity: Option<(catalog::Oid, usize)>,
+    ) -> error::Result<Option<Vec<ScalarValue>>> {
+        self.fields.clear();
+        self.fields.reserve_exact(width);
+        if let Some((table, key_width)) = identity {
+            input.append(position, 0..key_width, &mut self.fields).map_err(physical_expr::Error::from)?;
+            if !self.seen.insert((table, row_store::not_distinct_key(&self.fields)?)) {
+                return Ok(None);
+            }
+        }
+        input.append(position, self.fields.len()..width, &mut self.fields).map_err(physical_expr::Error::from)?;
+        Ok(Some(std::mem::take(&mut self.fields)))
+    }
+}
 
 struct Returning {
     observation: Option<Box<super::WriteSourcePlan>>,
@@ -170,7 +199,8 @@ pub(super) fn capture_labels<'row>(
                 entry.insert(super::record_output_types(access, record)?);
             }
         }
-        let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
+        // The wire encoder uses the domain's base type for scalar and array output.
+        let Some(kind) = ty.builtin() else { continue };
         match kind {
             oid if oid.is_reg_type() && oid != Oid::REGCONFIG => {
                 for row in rows.clone() {
@@ -1176,22 +1206,23 @@ impl WritePlan {
             if let Some(input) = observation { input.skipped(access, source, parameters)?; }
             return Ok(routed);
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut targets = JoinedTargets::default();
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
             let mut chunk = DataChunk::default();
-            let mut row = Vec::new();
+            let width = batches.layout().len().checked_sub(1).ok_or_else(sql_error::invalid_row)?;
             while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
                 if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
                 for position in chunk.rows().iter(chunk.physical_len()) {
-                    chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
-                    let (oid, fields) = crate::write::split_routed_input(&row)?;
-                    if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
-                        routed.entry(oid).or_default().push(fields.to_vec());
+                    let relation = chunk.value(batches.layout(), position, width).map_err(physical_expr::Error::from)?;
+                    let oid = crate::write::routed_oid(&relation)?;
+                    let identity = (!merging).then_some((oid, self.key_width));
+                    if let Some(fields) = targets.retain(&input, position, width, identity)? {
+                        routed.entry(oid).or_default().push(fields);
                     }
                 }
-                row.clear();
             }
             Ok(())
         });
@@ -1318,16 +1349,14 @@ impl WritePlan {
         }
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let mut seen = std::collections::HashSet::new();
+        let mut targets = JoinedTargets::default();
         let mut pending = Vec::new();
         let mut changed = 0;
-        let source_oid = |row: &[ScalarValue]| {
-            if self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned()) {
-                Ok(crate::write::split_routed_input(row)?.0)
-            } else {
-                Ok::<_, error::Error>(target.oid())
-            }
-        };
+        let partitioned = self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned());
+        // A view has no physical row identity. Equal images can represent
+        // distinct trigger calls and must be delivered in input order.
+        let defer = self.key_width > 0
+            || matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert);
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
             // Streaming inserts can evaluate defaults or fail before the
             // following source row. Snapshot-based updates still drain first.
@@ -1340,25 +1369,33 @@ impl WritePlan {
             };
             let mut chunk = DataChunk::default();
             let mut row = Vec::new();
+            let width = batches.layout().len();
             while batches.next(demand, &mut chunk)? {
                 if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
                 for position in chunk.rows().iter(chunk.physical_len()) {
-                    chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
-                    if self.key_width > 0 {
-                        if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
-                            pending.push(std::mem::take(&mut row));
-                        }
+                    if !defer {
+                        input.append(position, 0..width, &mut row).map_err(physical_expr::Error::from)?;
+                        changed += self.target.affected(apply(&row)?);
+                        row.clear();
                         continue;
                     }
-                    if matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert) {
-                        // Two matches with equal view attributes represent two
-                        // calls. There is no physical row identity to deduplicate.
-                        pending.push(std::mem::take(&mut row));
-                        continue;
+                    let identity = if self.key_width == 0 || merge.is_some() {
+                        None
+                    } else {
+                        let oid = if partitioned {
+                            let slot = width.checked_sub(1).ok_or_else(sql_error::invalid_row)?;
+                            let relation = chunk.value(batches.layout(), position, slot).map_err(physical_expr::Error::from)?;
+                            crate::write::routed_oid(&relation)?
+                        } else {
+                            target.oid()
+                        };
+                        Some((oid, self.key_width))
+                    };
+                    if let Some(fields) = targets.retain(&input, position, width, identity)? {
+                        pending.push(fields);
                     }
-                    changed += self.target.affected(apply(&row)?);
                 }
-                row.clear();
             }
             Ok(())
         });
@@ -1367,8 +1404,10 @@ impl WritePlan {
         } else {
             read(control)?;
         }
+        drop(targets);
         for row in pending {
-            changed += MergeRows::apply(merge.as_deref_mut(), source_oid(&row)?, &row[..self.key_width], || {
+            let oid = if partitioned { crate::write::split_routed_input(&row)?.0 } else { target.oid() };
+            changed += MergeRows::apply(merge.as_deref_mut(), oid, &row[..self.key_width], || {
                 Ok(self.target.affected(apply(&row)?))
             })?;
         }
@@ -1507,7 +1546,7 @@ impl Session {
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
         result_portal: Option<&mut super::cursor::BoundOutput<'_>>,
         output: Option<PlanOutput>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, super::ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<super::OutputRow<'_>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
@@ -2121,7 +2160,8 @@ impl Session {
                 let xmax = ScalarValue::bigint(i64::from(xmax));
                 if system {
                     let Target::Table(_) = destination else { return Err(sql_error::unsupported()) };
-                    let mut combined = Vec::new();
+                    let source_width = output.query_source.as_ref().map_or(0, Vec::len);
+                    let mut combined = Vec::with_capacity((width + 3) * (1 + output.versions.len()) + source_width);
                     let append = |combined: &mut Vec<ScalarValue>, offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
                         if !present {
                             // An absent version has the exact same slot layout
@@ -2129,11 +2169,10 @@ impl Session {
                             combined.resize(combined.len() + width + 3, ScalarValue::NULL);
                             return Ok(());
                         }
-                        let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
-                        row.push(ScalarValue::bigint(relation.into()));
-                        row.push(xmin.clone());
-                        row.push(xmax.clone());
-                        combined.extend(row);
+                        combined.extend_from_slice(values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?);
+                        combined.push(ScalarValue::bigint(relation.into()));
+                        combined.push(xmin.clone());
+                        combined.push(xmax.clone());
                         Ok(())
                     };
                     append(&mut combined, 0, leaf, true)?;
@@ -2154,21 +2193,17 @@ impl Session {
                     }
                     values = combined;
                 } else {
-                    values.insert(width, xmax);
-                    // Joined writes append captured source columns after the target.
-                    let slot = width + 1;
-                    values.insert(slot, xmin);
-                    values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
+                    // Insert system fields together so each suffix moves once.
+                    values.splice(width..width, [xmax, xmin, ScalarValue::bigint(leaf.into())]);
                     if !output.versions.is_empty() {
-                        let versions = slot + 2 + width * 2;
+                        let versions = width + 3 + width * 2;
+                        let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.splice(versions..versions, [
                             ScalarValue::bigint(old_table.into()),
                             ScalarValue::bigint(leaf.into()),
+                            present(!matches!(action, catalog::TriggerEvent::Insert)),
+                            present(!matches!(action, catalog::TriggerEvent::Delete)),
                         ]);
-                        let flags = versions + 2;
-                        let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
-                        values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
-                        values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));
                     }
                 }
                 Ok(values::Row::from_values(values))
@@ -2182,7 +2217,8 @@ impl Session {
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
                 ReturningProjection::Query(read) => {
-                    let input = read.returning_input(output.versions.len() + usize::from(output.query_source.is_some()))?;
+                    let joined_ranges = output.versions.len() + usize::from(output.query_source.is_some());
+                    let input = read.returning_input(joined_ranges)?;
                     input.clear();
                     for image in images {
                         input.push(project(image, true)?.into_values());
@@ -2193,7 +2229,7 @@ impl Session {
                         read.execute(parameters, access, context, eval, |mut batches| {
                             let mut chunk = DataChunk::default();
                             while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
-                                for row in super::owned_rows(&chunk, batches.layout()) {
+                                for row in crate::session::owned_rows(&chunk, batches.layout()) {
                                     let row = row?;
                                     control.account_rows(&mut retained, std::slice::from_ref(&row))?;
                                     rows.push(row);
@@ -2202,11 +2238,15 @@ impl Session {
                             Ok(())
                         })
                     });
-                    if let Some(observation) = &output.observation {
-                        observation.execute(access, read, parameters, control, execute)?;
+                    let projected = if let Some(observation) = &output.observation {
+                        observation.execute(access, read, parameters, control, execute)
                     } else {
-                        execute(control)?;
-                    }
+                        execute(control)
+                    };
+                    // A later MERGE arm can keep this plan alive. Release the
+                    // completed action's images as soon as its projection ends.
+                    read.returning_input(joined_ranges)?.clear();
+                    projected?;
                     rows
                 }
             };

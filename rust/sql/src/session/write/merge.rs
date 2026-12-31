@@ -154,19 +154,21 @@ impl Session {
             let mut execute = |context: ExecContext<'_>| functions.evaluate(|eval| {
                 source.execute(parameters, access, context, eval, |mut batches| {
                     let mut chunk = column_batch::DataChunk::default();
-                    let mut row = Vec::new();
+                    let workspace = physical_expr::ExpressionWorkspace::default();
                     while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
                         if let Some(observation) = observation { observation.admit(chunk.logical_len()); }
+                        let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
                         for position in chunk.rows().iter(chunk.physical_len()) {
                             control.check()?;
-                            chunk.row(batches.layout(), position, &mut row).map_err(physical_expr::Error::from)?;
                             let (action, fields) = if let Some(join) = shared {
-                                let Some(projected) = join.project(&row, parameters, eval)? else {
+                                let Some(projected) = join.project(
+                                    &chunk, batches.layout(), &input, position, &workspace, parameters, eval,
+                                )? else {
                                     continue;
                                 };
                                 projected
                             } else {
-                                (branch, std::mem::take(&mut row))
+                                (branch, input.retain(position).map_err(physical_expr::Error::from)?)
                             };
                             control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
                             control.account_bytes(&mut retained, std::mem::size_of_val(&action))?;
@@ -180,7 +182,6 @@ impl Session {
                             }
                             candidates.push(Candidate { action, fields });
                         }
-                        row.clear();
                     }
                     Ok(())
                 })

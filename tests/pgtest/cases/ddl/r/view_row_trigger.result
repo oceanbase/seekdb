@@ -9,3 +9,14 @@ k	label
 1	second
 k	label	status
 1	second	stored
+source_bytes
+8505903
+predicates	first_call
+40	1
+n	bytes
+2	25002
+4	25004
+6	25006
+8	25008
+last_call
+5

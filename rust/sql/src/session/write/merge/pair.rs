@@ -96,6 +96,23 @@ impl SourceInput {
     }
 }
 
+/// The binder lays out the two input ranges followed by any scalar probes.
+/// Keep them separate until an accepted action actually needs a field.
+fn joined_inputs<'a, const N: usize>(
+    ranges: [&'a [ScalarValue]; N],
+) -> impl Fn(physical_expr::InputSlot, &sql_types::SqlType) -> std::result::Result<ScalarValue, physical_expr::Error> + 'a {
+    move |slot, _| {
+        let mut index = slot.0;
+        for range in ranges {
+            if let Some(value) = range.get(index) {
+                return Ok(value.clone());
+            }
+            index -= range.len();
+        }
+        Err(physical_expr::Error::MissingInput)
+    }
+}
+
 struct Branch {
     category: Category,
     guards: Vec<Program>,
@@ -893,32 +910,30 @@ impl PairJoin {
             };
             let t = target.map_or(&null_target, |r| &r.row);
             let s = source.map_or(&null_source, |r| &r.row);
-            let row = values::Row::from_values([t.as_slice(), s.as_slice()].concat());
+            let pair = joined_inputs([t, s]);
+            let guard = physical_expr::ColumnEvaluation::borrowed(&pair, params, eval);
             for (action, branch) in self.branches.iter().enumerate() {
                 if branch.category != category
-                    || !physical_expr::matches_filter(&branch.guards, &row, params, eval)?
+                    || !guard.matches(&branch.guards, |_| {})?
                 {
                     continue;
                 }
+                let mut probes = Vec::with_capacity(branch.probes.len());
+                for (index, (probe, cache)) in branch.probes.iter().zip(&mut cached[action]).enumerate() {
+                    let stats = observations.as_mut().map(|counts| &mut counts[action][index]);
+                    probes.push(probe.evaluate(access, t, params, eval, control, cache, stats)?);
+                }
+                let input = joined_inputs([t, s, &probes]);
+                let evaluation = physical_expr::ColumnEvaluation::borrowed(&input, params, eval);
                 let mut fields = Vec::new();
-                if branch.locator {
+                if branch.locator && !self.discard {
                     fields.push(t[0].clone());
                 }
-                let augmented;
-                let input = if branch.probes.is_empty() {
-                    row.values()
-                } else {
-                    let mut values = row.values().to_vec();
-                    for (index, (probe, cache)) in branch.probes.iter().zip(&mut cached[action]).enumerate() {
-                        let stats = observations.as_mut().map(|counts| &mut counts[action][index]);
-                        values.push(probe.evaluate(access, t, params, eval, control, cache, stats)?);
-                    }
-                    augmented = values;
-                    augmented.as_slice()
-                };
-                let evaluation = physical_expr::ColumnEvaluation::values(input, params, eval);
                 for expr in &branch.fields {
-                    fields.push(evaluation.value(expr)?);
+                    let value = evaluation.value(expr)?;
+                    if !self.discard {
+                        fields.push(value);
+                    }
                 }
                 if self.discard {
                     break;

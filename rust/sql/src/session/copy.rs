@@ -19,7 +19,7 @@ use options::Options;
 use crate::system_view::CopyActivity;
 mod text;
 
-use super::{Reply, Session, TransactionCommand, trigger::Target, write::ViewRows};
+use super::{OutputRow, Reply, Session, TransactionCommand, trigger::Target, write::ViewRows};
 use crate::write::{ModifyTarget, ViewCommand};
 use catalog::{Relation, TriggerEvent};
 use catalog_types::ColumnVisibility;
@@ -600,7 +600,7 @@ impl Session {
                     if !table.policy_allows(row.values(), false)? { continue; }
                     if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                     if copy.options.binary {
-                        binary::write_row(&copy.fields, copy.options.encoding, row.values(), output)?;
+                        binary::write_row(&copy.fields, copy.options.encoding, OutputRow::materialized(row.values()), output)?;
                     } else if copy.options.json {
                         output.write_all(b"{")?;
                         for (index, field) in copy.fields.iter().enumerate() {
@@ -615,7 +615,7 @@ impl Session {
                         }
                         output.write_all(b"}\n")?;
                     } else {
-                        text::write_row(&copy.fields, &copy.options, row.values(), output)?;
+                        text::write_row(&copy.fields, &copy.options, OutputRow::materialized(row.values()), output)?;
                     }
                     writer.record(output, true)?;
                     output.clear();
@@ -642,7 +642,7 @@ impl Session {
         let mut count = 0;
         let mut bytes = Vec::new();
         let mut writer = CopyWriter::start(sink, &copy.options, &progress)?;
-        let mut emit = |columns: &[crate::SelectColumn], row: Option<&[values::ScalarValue]>, names: super::ObjectNames<'_>| {
+        let mut emit = |columns: &[crate::SelectColumn], row: Option<OutputRow<'_>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
                 let mut schema = Vec::with_capacity(columns.len());
@@ -674,9 +674,21 @@ impl Session {
                     for (i, field) in schema.iter().enumerate() {
                         if i > 0 { output.push(b','); }
                         serde_json::to_writer(&mut *output, std::str::from_utf8(&columns[i].name)?)?;
-                        let datum = &row[field.slot];
-                        let value = super::functions::json_value(access, &clock, datum, field.ty)?;
-                        write!(output, ":{value}")?;
+                        output.push(b':');
+                        if matches!(field.ty, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::NAME | Oid::JSON | Oid::JSONB) {
+                            row.with_field(field.slot, &field.logical, |value| {
+                                match value.as_bytes().map_err(physical_expr::Error::from)? {
+                                    None => output.extend_from_slice(b"null"),
+                                    Some(raw) if matches!(field.ty, Oid::JSON | Oid::JSONB) => output.extend_from_slice(raw),
+                                    Some(raw) => serde_json::to_writer(&mut *output, std::str::from_utf8(raw)?)?,
+                                }
+                                Ok(())
+                            })?;
+                        } else {
+                            // Records and polymorphic arrays need the original value metadata.
+                            let value = super::functions::json_value(access, &clock, &row.value(field.slot)?, field.ty)?;
+                            output.extend_from_slice(value.as_bytes());
+                        }
                     }
                     output.extend_from_slice(b"}\n");
                 } else {

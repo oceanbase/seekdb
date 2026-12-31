@@ -22,4 +22,10 @@ merge into endpoint t using (values(1,7),(1,-1),(1,8),(2,9)) s(id,d) on s.id=t.k
  returning merge_action(),s.d,old.n,new.n;
 select kind,k,n from journal order by seq;
 select * from endpoint;
+-- Unselected actions must skip both the division and the trigger.
+merge into endpoint t using (values(1,0),(1,2),(1,null),(1,-1)) s(id,d) on s.id=t.k
+ when matched and s.d>0 then update set n=t.n+14/s.d
+ when matched and s.d<0 then delete
+ returning merge_action(),s.d,old.n,new.n;
+select kind,n from journal where seq>4 order by seq;
 rollback;

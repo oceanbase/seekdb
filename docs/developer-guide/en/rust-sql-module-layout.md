@@ -61,7 +61,18 @@ retains reusable slots. Shared temporary values expire by the end of the batch.
 [Column batches](../../../rust/column-batch/src/lib.rs) carry the visible row set
 and read-only vectors. A forwarded column can share an Arrow array with the
 input. A computed result owns its output buffers until publication. The
-worker can reuse them once the last reader releases them.
+worker can reuse them once the last reader releases them. The chunk carries
+the physical length, columns and selected positions. Each consumer resolves
+its logical position through that selection before accessing a column.
+
+Use validity bits for NULL checks and borrow the byte payload for text and
+binary operations. [Function arguments](../../../rust/sql-function/src/call.rs)
+decode a full SQL value on demand. For a destination that owns its values,
+prepare a [row materializer](../../../rust/column-batch/src/view.rs) on the
+source batch and request the needed fields. It can reuse a repeated field
+within the requested range, including when the first projected alias is
+outside that range. The operator that compacts a selection records its copy
+size in the plan metrics.
 
 For a built-in aggregate, [AggregateCall](../../../rust/physical-plan/src/aggregate.rs)
 binds input slots and a prepared function. The executor creates an
@@ -86,7 +97,10 @@ runs out of space, the join can reopen the scan. A scrollable cursor or a
 materialized join copies a partial batch when it keeps less than one quarter
 of the variable-width payload. Batches without variable-width data use the
 same threshold on row counts. This lets a small result release the input
-buffers that an Arrow slice would otherwise retain.
+buffers that an Arrow slice would otherwise retain. A join tests its
+condition on the two source positions before writing matched fields. A
+wide match can forward both sides as single-position views. A bounded sort
+compares candidate keys before retaining payloads once its heap is active.
 
 [Ordered distinct](../../../rust/executor/src/operator/groups.rs) keeps the
 previous key and narrows the visible row set. Streaming `ROW_NUMBER` and
@@ -94,7 +108,9 @@ previous key and narrows the visible row set. Streaming `ROW_NUMBER` and
 frames that need random access can retain a partition. A
 [projection](../../../rust/executor/src/operator/query/project.rs) evaluates
 ordered targets in a single-position workspace. It releases temporary
-columns before advancing to the next selected position.
+columns before advancing to the next selected position. Independent
+fixed-width siblings can finish on the full batch when a variable-width
+result splits delivery.
 
 [Delivery order](../../../rust/executor/src/operator/order.rs) depends on
 observable effects, fallible operations and the consumer. For example, an
@@ -118,7 +134,12 @@ or previously delivered rows.
 
 A limited PostgreSQL `Execute` can suspend and resume a read. For
 `RETURNING` and writable CTEs, the command runs to completion once.
-Its result moves into the portal with the saved display names. Suspended
+Its result moves into the portal with the saved display names. A live
+[SQL result](../../../rust/sql/src/session/batches.rs) lends its visible
+fields to the receiver for one callback. A suspended response retains the
+display names that were visible for each run of rows. Consecutive batches
+that reference a single constant share its charge until the last batch
+in that run is discarded. Suspended
 portals share [session memory accounting](../../../rust/executor/src/operator/memory.rs).
 Delivery releases each row's payload. Completion, closing the portal or
 ending the transaction releases the remaining storage.

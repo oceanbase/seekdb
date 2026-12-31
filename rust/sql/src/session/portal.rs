@@ -14,6 +14,7 @@
 
 use crate::SelectColumn;
 use executor::{ExecContext, MemoryLimit};
+use super::OutputRow;
 use column_batch::DataChunk;
 use std::num::NonZeroUsize;
 use sql_error::{Diagnostic, SqlState};
@@ -91,10 +92,11 @@ impl Portals {
                 format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());
         }
         if rows.failed { return Err(busy(name)); }
-        rows.current()?.as_ref().and_then(|row| row.get(rows.columns.len())).cloned().ok_or_else(|| {
+        let row = rows.current()?.filter(|row| row.len() > rows.columns.len()).ok_or_else(|| {
             Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-                format!(r#"cursor "{name}" is not positioned on a row"#)).into()
-        })
+                format!(r#"cursor "{name}" is not positioned on a row"#))
+        })?;
+        row.value(rows.columns.len())
     }
 
     pub(super) fn available(&self, name: &str) -> error::Result<()> {
@@ -282,7 +284,7 @@ fn row_bytes(row: &Row) -> usize {
 }
 
 type Pull<'a> = dyn FnMut(NonZeroUsize, &mut DataChunk) -> error::Result<bool> + 'a;
-type Receive<'a> = dyn FnMut(&[SelectColumn], Row) -> error::Result<()> + 'a;
+type Receive<'a> = dyn FnMut(&[SelectColumn], OutputRow<'_>) -> error::Result<()> + 'a;
 
 impl Rows {
     fn seen(&self) -> i64 {
@@ -343,9 +345,8 @@ impl Rows {
                 pull(request, output)
             })?;
             if moved == 0 { break; }
-            let mut row = self.current()?.ok_or_else(sql_error::invalid_row)?;
-            row.truncate(self.columns.len());
-            receive(&self.columns, row)?;
+            let row = self.current()?.ok_or_else(sql_error::invalid_row)?;
+            receive(&self.columns, row.prefix(self.columns.len())?)?;
             fetched += 1;
         }
         Ok(fetched)
@@ -395,16 +396,15 @@ impl Rows {
         Ok(moved as u64)
     }
 
-    fn current(&self) -> error::Result<Option<Row>> {
+    fn current(&self) -> error::Result<Option<OutputRow<'_>>> {
         if self.position <= 0 || self.position > self.seen() {
             return Ok(None);
         }
-        self.cache.row((self.position - 1) as usize).map(Some)
+        self.cache.at((self.position - 1) as usize).map(Some)
     }
 
     pub(super) fn row(&self) -> error::Result<(&[SelectColumn], Option<Row>)> {
-        let mut row = self.current()?;
-        if let Some(row) = &mut row { row.truncate(self.columns.len()); }
+        let row = self.current()?.map(|row| row.prefix(self.columns.len())?.retain()).transpose()?;
         Ok((&self.columns, row))
     }
 }

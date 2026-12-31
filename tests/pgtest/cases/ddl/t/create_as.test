@@ -35,6 +35,13 @@ DROP TABLE copied CASCADE;
 SELECT * FROM dest ORDER BY k;
 CREATE TABLE IF NOT EXISTS dest AS SELECT 8 AS n;
 SELECT * FROM dest ORDER BY k;
+CREATE TABLE snapshot_copy AS
+  SELECT id,payload,payload AS duplicate
+  FROM (SELECT id,CASE WHEN id=3 THEN NULL ELSE repeat('x',16384+id) END AS payload
+        FROM generate_series(1,4) AS src(id) OFFSET 0) q WHERE id<>2;
+SELECT id,octet_length(payload) AS bytes,octet_length(duplicate) AS copied_bytes
+  FROM snapshot_copy ORDER BY id;
+DROP TABLE snapshot_copy;
 DROP TABLE dest,empty_copy,staged;
 --source include/all_catalog_state.inc
 if ($initial != $all_catalog_state) {

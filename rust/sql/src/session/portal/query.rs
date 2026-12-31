@@ -191,7 +191,11 @@ impl Rows {
         query.execution.begin_motion(receive.is_some());
         let result = spi.calls().resume(&mut query.guests, |eval| {
             self.operate(control, motion, is_move, receive, &mut |demand, batch| {
-                query.execution.next(&access, control, eval, demand, batch)
+                if !query.execution.next(&access, control, eval, demand, batch)? {
+                    return Ok(false);
+                }
+                query.execution.prepare_retention(control, batch)?;
+                Ok(true)
             })
         });
         self.failed = result.is_err();

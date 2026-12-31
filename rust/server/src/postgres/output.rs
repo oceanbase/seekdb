@@ -16,14 +16,13 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::BytesMut;
+use bytes::{BufMut, BytesMut};
 use pgwire::api::portal::Format;
 use pgwire::api::results::FieldInfo;
-use pgwire::messages::data::RowDescription;
+use pgwire::messages::data::{DataRow, RowDescription, MESSAGE_TYPE_BYTE_DATA_ROW};
 use pgwire::messages::Message;
 use pgwire::types::format::FormatOptions;
-use values::ScalarValue;
-use sql::SelectColumn;
+use sql::{OutputRow, SelectColumn};
 
 use super::types;
 
@@ -74,13 +73,13 @@ pub(super) fn row_serializer(
 ) -> error::Result<sql::RowSerializer> {
     let format = if binary { Format::UnifiedBinary } else { Format::UnifiedText };
     let fields = output_fields(columns, &format, format_options(session))?;
-    let mut encoder = types::RowEncoder::new(columns, fields)?;
+    let encoder = types::RowEncoder::new(columns, fields)?;
+    let mut buffer = BytesMut::new();
     let zone = session.statement_clock();
     Ok(Box::new(move |columns, values, names| {
-        let row = encoder.encode(columns, values, names, &zone)?;
-        // pgwire stores the field count separately. The buffer already
-        // includes each field's length, including -1 for NULL.
-        Ok((size_of::<i16>() + row.data.len()) as u64)
+        buffer.clear();
+        encoder.encode(columns, values, names, &zone, &mut buffer)?;
+        Ok(buffer.len() as u64)
     }))
 }
 
@@ -137,7 +136,6 @@ impl<'a> Rows<'a> {
             };
             // ParameterStatus takes two C strings in the client encoding.
             // pgwire's String fields only support UTF-8.
-            use bytes::BufMut;
             let len = i32::try_from(6 + name.len() + bytes.len()).map_err(|_| sql_error::invalid_row())?;
             self.pending.put_u8(b'S');
             self.pending.put_i32(len);
@@ -157,7 +155,7 @@ impl<'a> Rows<'a> {
     pub(super) fn write(
         &mut self,
         columns: &[SelectColumn],
-        row: Option<&[ScalarValue]>,
+        row: Option<OutputRow<'_>>,
         names: sql::ObjectNames<'_>,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
@@ -189,8 +187,22 @@ impl<'a> Rows<'a> {
             self.encoder = Some(types::RowEncoder::new(columns, fields)?);
         }
         if let Some(row) = row {
-            let row = self.encoder.as_mut().unwrap().encode(columns, row, names, &self.zone)?;
-            self.append(&row)?;
+            // Write the DataRow body directly into the send buffer. On
+            // failure, only earlier complete frames may reach the client.
+            let encoder = self.encoder.as_ref().unwrap();
+            let start = self.pending.len();
+            self.pending.put_u8(MESSAGE_TYPE_BYTE_DATA_ROW);
+            self.pending.put_i32(0);
+            encoder.encode(columns, row, names, &self.zone, &mut self.pending)
+                .and_then(|()| {
+                    let length = self.pending.len() - start - 1;
+                    if length > DataRow::max_message_length() {
+                        return Err(sql_error::invalid_row());
+                    }
+                    self.pending[start + 1..start + 5].copy_from_slice(&(length as i32).to_be_bytes());
+                    Ok(())
+                })
+                .inspect_err(|_| self.pending.truncate(start))?;
             self.count += 1;
             // Let the client consume the first row even if producing the next
             // row blocks. Batch only the remainder of the result.

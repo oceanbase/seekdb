@@ -588,8 +588,12 @@ impl<T> CompiledWrite<T> {
 /// family or partition tree carry the source OID after all user inputs.
 pub(crate) fn split_routed_input(row: &[values::ScalarValue]) -> error::Result<(catalog::Oid, &[values::ScalarValue])> {
     let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
+    Ok((routed_oid(oid)?, fields))
+}
+
+pub(crate) fn routed_oid(oid: &values::ScalarValue) -> error::Result<catalog::Oid> {
     let id = oid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-    Ok((catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), fields))
+    Ok(catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?))
 }
 
 pub(crate) fn locate_target(name: parser::query::NamedTable<'_>, error: error::Error) -> error::Error {

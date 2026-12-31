@@ -617,7 +617,7 @@ impl QueryHandler {
         };
         let mut output = output::Rows::new(&self.output, format, Some(columns));
         output.set_format(&session);
-        let mut emit = |cols: &[sql::SelectColumn], row: Option<&[ScalarValue]>, names: sql::ObjectNames<'_>| {
+        let mut emit = |cols: &[sql::SelectColumn], row: Option<sql::OutputRow<'_>>, names: sql::ObjectNames<'_>| {
             output.write(cols, row, names)
         };
         let reply = match bound {

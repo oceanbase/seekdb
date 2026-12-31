@@ -230,12 +230,12 @@ impl Probe {
         while self.limit != Some(0) && !(self.limit == Some(1) && result.is_some()) {
             let Some(row) = cursor.next() else { break };
             control.check()?;
-            let input = values::Row::from_values([row.as_slice(), target].concat());
-            if physical_expr::matches_filter(&self.predicates, &input, params, eval)? {
+            let input = super::joined_inputs([row.as_slice(), target]);
+            let evaluation = physical_expr::ColumnEvaluation::borrowed(&input, params, eval);
+            if evaluation.matches(&self.predicates, |_| {})? {
                 if result.is_some() {
                     return Err(physical_expr::Error::SubqueryCardinality.into());
                 }
-                let evaluation = physical_expr::ColumnEvaluation::values(input.values(), params, eval);
                 result = Some(evaluation.value(&self.value)?);
             }
         }

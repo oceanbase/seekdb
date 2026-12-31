@@ -1379,14 +1379,23 @@ def check_portal_lifetime(sock, reader):
 
     # A bounded FETCH binds its own wire portal. Keep its snapshot labels
     # after suspending, and count rows even with an empty target list.
-    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"),
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), (b"C", b"CREATE DOMAIN\0"),
             (b"C", b"DECLARE CURSOR\0"), active], frame(b"Q",
-           b"BEGIN; CREATE TEMP TABLE portal_item(i int); DECLARE names_cursor NO SCROLL CURSOR FOR "
-           b"SELECT 'portal_item'::regclass, 'int4pl'::regproc FROM generate_series(1,2)\0"))
+           b"BEGIN; CREATE TEMP TABLE portal_item(i int); CREATE DOMAIN item_ref AS regclass; "
+           b"DECLARE names_cursor NO SCROLL CURSOR FOR SELECT 'portal_item'::regclass::item_ref, "
+           b"'int4pl'::regproc FROM generate_series(1,2)\0"))
     item = (b"D", wire_values([b"portal_item", b"int4pl"]))
     expect([parsed, bound, item, suspended, active], parse_frame(b"", b"FETCH 2 FROM names_cursor"),
            bind_frame(b"", b"names_page"), execute_frame(b"names_page", 1), sync)
     expect([item, (b"C", b"FETCH 2\0"), active], execute_frame(b"names_page"), sync)
+    expect([(b"C", b"CREATE DOMAIN\0"), active],
+           frame(b"Q", b"CREATE DOMAIN item_refs AS regclass[]\0"))
+    saved = (b"D", wire_values([b"portal_item", b"{portal_item}"]))
+    write_names = parse_frame(b"", b"INSERT INTO portal_item VALUES (1),(2) RETURNING "
+                              b"'portal_item'::regclass::item_ref, ARRAY['portal_item'::regclass]::item_refs")
+    expect([parsed, bound, saved, suspended, active], write_names,
+           bind_frame(b"", b"write_names"), execute_frame(b"write_names", 1), sync)
+    expect([saved, (b"C", b"INSERT 0 2\0"), active], execute_frame(b"write_names"), sync)
     expect([(b"C", b"DECLARE CURSOR\0"), active],
            frame(b"Q", b"DECLARE blanks CURSOR FOR SELECT FROM generate_series(1,2)\0"))
     expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"FETCH 2\0"), active],
@@ -1450,6 +1459,27 @@ def check_portal_lifetime(sock, reader):
         expect([bound, *page_rows, active], bind_frame(b"labels", portal), execute_frame(portal, size), sync)
         if size == 1:
             expect([last_label, (b"C", b"SELECT 1\0"), active], execute_frame(portal), sync)
+
+    # Resolve array elements before the next row changes search_path.
+    expect([(b"C", b"SET\0"), (b"C", b"CREATE FUNCTION\0"), active], frame(b"Q",
+           b"SET LOCAL search_path=public; CREATE FUNCTION wire_path.f() RETURNS int LANGUAGE SQL AS 'SELECT 1'\0"))
+    routines = parse_frame(b"", b"SELECT CASE WHEN i=3 THEN set_config('search_path','wire_path',true) "
+                           b"ELSE 'start' END, CASE WHEN i=2 THEN ARRAY['wire_path.f()'::regprocedure] END "
+                           b"FROM generate_series(1,3) g(i)")
+    expect([parsed, bound, (b"D", wire_values([b"start", None])),
+            (b"D", wire_values([b"start", b"{wire_path.f()}"])), last_label, (b"C", b"SELECT 3\0"), active],
+           routines, bind_frame(b""), execute_frame(), sync)
+
+    # A bounded FETCH buffers its result. The same OID can have different
+    # display names before and after a setting change within that FETCH.
+    expect([(b"C", b"SET\0"), (b"C", b"DECLARE CURSOR\0"), active], frame(b"Q",
+           b"SET LOCAL search_path=public; DECLARE path_cursor NO SCROLL CURSOR FOR "
+           b"SELECT CASE WHEN i=2 THEN set_config('search_path','wire_path',true) ELSE 'start' END, "
+           b"to_regclass('wire_path.item2') FROM generate_series(1,2) g(i)\0"))
+    expect([parsed, bound, first_label, suspended, active], parse_frame(b"", b"FETCH 2 FROM path_cursor"),
+           bind_frame(b"", b"path_page"), execute_frame(b"path_page", 1), sync)
+    expect([(b"D", wire_values([b"wire_path", b"item2"])), (b"C", b"FETCH 2\0"), active],
+           execute_frame(b"path_page"), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
     # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
@@ -1552,6 +1582,15 @@ def check_mixed_formats(sock, reader):
             for i, (_, data) in enumerate(result[2:5], 1):
                 assert data == wire_values([str(i).encode(), expected, None, b"z" * 40960]), (input_fmt, output_fmt, i)
             assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
+
+    # The third row fails on its last field. Preserve the first two frames,
+    # including raw catalog "char" bytes, and discard the unfinished frame.
+    query = (b'SELECT i, (i-4)::"char", CASE WHEN i=3 THEN ROW(i) END '
+             b'FROM generate_series(1,3) g(i)')
+    result = exchange(sock, reader, parse_frame(b"", query), bind_frame(b"", outputs=[0, 1, 1]),
+                      execute_frame(), sync)
+    assert result == [(b"1", b""), (b"2", b""), (b"D", wire_values([b"1", b"\xfd", None])),
+                      (b"D", wire_values([b"2", b"\xfe", None])), (b"E", b"0A000"), ready], result
 
 
 def check_clock_parameters(pg):
@@ -1999,6 +2038,16 @@ def check_describe_declared_cursor_portal(client):
     ]
     # Describe must not materialize away or advance cursor rows.
     assert client.execute("FETCH 1 FROM cur_text").fetchall() == [(1, "abc")]
+
+    # The visible projection and the hidden heap key must use the same
+    # selected position, even when the last batch starts with a rejected row.
+    client.execute("CREATE TEMP TABLE filtered_rows(i int, v text)")
+    client.execute("INSERT INTO filtered_rows SELECT i, 'row ' || i::text FROM generate_series(1,65) g(i)")
+    client.execute("DECLARE filtered NO SCROLL CURSOR FOR SELECT v FROM filtered_rows WHERE i % 3 = 0")
+    selected = client.execute("FETCH 12 FROM filtered", binary=True).fetchall()
+    assert len(selected) == 12 and all(len(row) == 1 for row in selected)
+    changed, = client.execute("UPDATE filtered_rows SET v='seen' WHERE CURRENT OF filtered RETURNING i").fetchone()
+    assert changed % 3 == 0 and selected[-1] == (f"row {changed}",)
 
     client.execute("DECLARE cur_bin BINARY CURSOR FOR SELECT 1::int4 AS id, 'abc'::text AS label")
     res = client.pgconn.describe_portal(b"cur_bin")

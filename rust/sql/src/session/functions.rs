@@ -350,23 +350,17 @@ impl<'a> Calls<'a> {
     /// delivery's snapshot and pending settings are still live.
     pub(super) fn deliver(
         &self, columns: &[crate::SelectColumn], layout: &sql_types::RowLayout,
-        chunk: &column_batch::DataChunk, row: &mut Vec<ScalarValue>, binary: bool,
+        chunk: &column_batch::DataChunk, binary: bool,
         emit: &mut super::RowReceiver<'_>,
     ) -> error::Result<()> {
-        let output = self.output_columns(columns, |slot| {
-            chunk.rows().iter(chunk.physical_len()).map(move |position| {
-                let value = chunk.columns()[slot].read(&layout.columns()[slot].sql_type, position)?;
-                Ok(Cow::Owned(value))
-            })
-        })?;
+        let rows = super::OutputRow::selected(chunk, layout, columns.len())?;
+        let output = self.output_columns(columns, rows.clone())?;
         let mut names = super::ObjectNames::new(Some(super::Labels::Live(self.access)));
         names.binary_cursor = binary;
         names.pending = Some(self.attempt());
-        for position in chunk.rows().iter(chunk.physical_len()) {
-            chunk.row(layout, position, row).map_err(physical_expr::Error::from)?;
-            emit(&output, Some(row.get(..columns.len()).ok_or_else(sql_error::invalid_row)?), names)?;
+        for row in rows {
+            emit(&output, Some(row), names)?;
         }
-        row.clear();
         Ok(())
     }
 
@@ -482,28 +476,28 @@ impl<'a> Calls<'a> {
 
     /// Only a non-null regproc value sent in this batch needs display names.
     /// The prepared metadata and reusable plan columns never retain the map.
-    pub(super) fn output_columns<'columns, 'value, I>(
+    pub(super) fn output_columns<'columns, 'row>(
         &self,
         columns: &'columns [SelectColumn],
-        values: impl Fn(usize) -> I,
-    ) -> error::Result<Cow<'columns, [SelectColumn]>>
-    where
-        I: Iterator<Item = Result<Cow<'value, ScalarValue>, physical_expr::Error>>,
-    {
+        rows: impl Iterator<Item = super::OutputRow<'row>> + Clone,
+    ) -> error::Result<Cow<'columns, [SelectColumn]>> {
         self.returned_records.borrow().validate_live(self.access)?;
         let mut output = Cow::Borrowed(columns);
         for (index, column) in columns.iter().enumerate() {
             let ty = column.descriptor.sql_type.base_type();
             if ty.is_composite() || ty.record_element().is_some() {
-                for value in values(index) {
-                    if let Some(bytes) = value?.as_bytes().map_err(physical_expr::Error::from)? {
-                        physical_expr::record::check_stored(bytes)?;
-                    }
+                for row in rows.clone() {
+                    row.with_field(index, ty, |value| {
+                        if let Some(bytes) = value.as_bytes().map_err(physical_expr::Error::from)? {
+                            physical_expr::record::check_stored(bytes)?;
+                        }
+                        Ok(())
+                    })?;
                 }
             }
             if column.descriptor.sql_type.oid() == Oid::REGPROC {
-                for value in values(index) {
-                    if !value?.is_null() {
+                for row in rows.clone() {
+                    if !row.is_null(index)? {
                         output.to_mut()[index].procedure_labels = Some(self.procedure_labels()?.into_owned());
                         break;
                     }

@@ -14,9 +14,10 @@
 
 //! Transaction-local cursors retain row identity separately from the FETCH projection.
 use physical_plan::OperatorKind;
-use super::{ObjectNames, Reply, Session};
+use super::{ObjectNames, OutputRow, Reply, Session};
 use parser::Node;
 use sql_error::{Diagnostic, SqlState};
+use std::mem::size_of_val;
 use values::ScalarValue;
 
 struct HeapScan {
@@ -30,12 +31,6 @@ struct HeapScan {
 enum HeapOrigin {
     Single,
     Family(std::collections::BTreeSet<u32>),
-}
-
-impl HeapOrigin {
-    fn source(row: &[ScalarValue]) -> Option<u32> {
-        u32::try_from(row.get(row.len().checked_sub(2)?)?.as_i64().ok()??).ok()
-    }
 }
 
 // Keep the plan, its binding slots and its MVCC view together. DECLARE
@@ -102,12 +97,6 @@ struct LockedTarget {
     slots: std::ops::Range<usize>,
 }
 
-impl LockedTarget {
-    fn keys<'a>(&self, row: &'a [ScalarValue]) -> error::Result<&'a [ScalarValue]> {
-        row.get(self.slots.clone()).ok_or_else(sql_error::invalid_row)
-    }
-}
-
 struct LockScan {
     targets: Vec<LockedTarget>,
     start: engine::WritePosition,
@@ -160,11 +149,15 @@ impl Cursor {
         self.batches.as_ref().map_or(self.rows.len(), batches::Batches::len)
     }
 
-    fn row(&self, index: usize) -> error::Result<Vec<ScalarValue>> {
+    fn at_row(&self, index: usize) -> error::Result<OutputRow<'_>> {
         if let Some(batches) = &self.batches {
-            return batches.row(index);
+            return batches.at(index);
         }
-        self.rows.get(index).cloned().ok_or_else(sql_error::invalid_row)
+        self.rows.get(index).map(|row| OutputRow::materialized(row)).ok_or_else(sql_error::invalid_row)
+    }
+
+    fn projected(&self, index: usize) -> error::Result<OutputRow<'_>> {
+        self.at_row(index)?.prefix(self.columns.len())
     }
 
     fn target(&self, motion: Option<parser::CursorMotion>) -> usize {
@@ -185,6 +178,15 @@ impl Cursor {
             |oid| retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid),
             |oid| Ok(resolver.composite_slots(oid)?),
         )
+    }
+
+    fn discard_past(&mut self) {
+        if !self.scroll && self.retention == Retention::Transaction {
+            if let Some(batches) = &mut self.batches {
+                // CURRENT OF can still need the last delivered position.
+                batches.discard_before(self.at.saturating_sub(1));
+            }
+        }
     }
 
     fn move_to(&mut self, motion: parser::CursorMotion, move_only: bool) -> error::Result<std::ops::Range<usize>> {
@@ -288,7 +290,7 @@ pub(super) struct BoundOutput<'a> {
 impl BoundOutput<'_> {
     pub(super) fn deliver(
         portal: Option<&mut Self>, emit: &mut impl FnMut(
-            &[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>,
+            &[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>,
         ) -> error::Result<()>,
         (columns, rows): super::QueryRows, labels: super::SavedLabels,
     ) -> error::Result<()> {
@@ -303,9 +305,42 @@ impl BoundOutput<'_> {
     }
 }
 
+// A FETCH can change search_path between rows. Keep the names that
+// applied at delivery, sharing them across consecutive identical results.
+struct LabelRun {
+    first: usize,
+    labels: super::SavedLabels,
+    bytes: usize,
+}
+
+impl LabelRun {
+    fn save(
+        runs: &mut Vec<Self>, first: usize, labels: super::SavedLabels, held: &mut executor::Reservation,
+    ) -> error::Result<()> {
+        if let Some(previous) = runs.last() {
+            if previous.labels.objects == labels.objects && previous.labels.records == labels.records {
+                return Ok(());
+            }
+        } else if labels.objects.is_empty() && labels.records.is_empty() {
+            return Ok(());
+        }
+        held.reserve_slot(runs)?;
+        let mut bytes = 0usize;
+        for (key, value) in &labels.objects {
+            bytes = bytes.saturating_add(size_of_val(key) + size_of_val(value) + value.capacity());
+        }
+        for (key, value) in &labels.records {
+            bytes = bytes.saturating_add(size_of_val(key) + size_of_val(value) + value.capacity() * size_of::<sql_types::Oid>());
+        }
+        held.grow(bytes)?;
+        runs.push(Self { first, labels, bytes });
+        Ok(())
+    }
+}
+
 struct BufferedResult {
-    rows: std::vec::IntoIter<Vec<ScalarValue>>,
-    labels: Option<super::SavedLabels>,
+    rows: std::iter::Enumerate<std::vec::IntoIter<Vec<ScalarValue>>>,
+    labels: std::vec::IntoIter<LabelRun>,
     command: Option<Reply>,
     held: executor::Reservation,
 }
@@ -314,19 +349,23 @@ impl BufferedResult {
     fn fetch(
         &mut self, columns: &[crate::SelectColumn], max_rows: i32,
         control: executor::ExecContext<'_>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Option<Reply>> {
-        let names = ObjectNames::new(self.labels.as_ref().map(super::Labels::Saved));
         let mut count = 0;
         control.check()?;
         while max_rows == 0 || count < max_rows {
-            let Some(row) = self.rows.next() else {
-                if count == 0 { emit(columns, None, names)?; }
+            let Some((index, row)) = self.rows.next() else {
+                if count == 0 { emit(columns, None, ObjectNames::new(None))?; }
                 return Ok(self.command.take());
             };
-            emit(columns, Some(&row), names)?;
+            let run = self.labels.as_slice().first().filter(|run| run.first <= index);
+            let names = ObjectNames::new(run.map(|run| super::Labels::Saved(&run.labels)));
+            emit(columns, Some(OutputRow::materialized(&row)), names)?;
             control.check()?;
             self.held.release_row(&row);
+            if self.rows.len() == 0 || self.labels.as_slice().get(1).is_some_and(|next| next.first == index + 1) {
+                if let Some(current) = self.labels.next() { self.held.release(current.bytes); }
+            }
             count += 1;
         }
         Ok(None)
@@ -399,7 +438,11 @@ impl Portals {
         &mut self, name: &str, motion: parser::CursorMotion, move_only: bool,
     ) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        cursor.move_to(motion, move_only)
+        let span = cursor.move_to(motion, move_only)?;
+        // A negative absolute position can exhaust the producer while
+        // retaining a suffix. MOVE can release its prefix immediately.
+        if move_only { cursor.discard_past(); }
+        Ok(span)
     }
 
     pub(super) fn has_active_portals(&self) -> bool {
@@ -601,7 +644,7 @@ impl Session {
     /// the same execution, even after a Sync inside an explicit transaction.
     pub fn execute_bound_cursor(
         &mut self, name: &str, statement: &super::PreparedStatement, max_rows: i32,
-        mut emit: impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        mut emit: impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Option<Reply>> {
         let probe = self.cancellation_probe();
         let active_workers = self.instance.active_workers.clone();
@@ -615,24 +658,27 @@ impl Session {
                 let mut output = BoundOutput { name, completed: None };
                 let mut held = session.memory.reserve();
                 let mut rows = Vec::new();
-                let mut labels = None;
+                let mut labels = Vec::new();
                 let reply = session.query_to(statement.sql.as_bytes(), Some((&statement.metadata, values)), false,
                     Some(&mut output), |columns, row, names| {
                         // FETCH can refer to a cursor redeclared since Parse.
                         statement.metadata.validate_result(columns)?;
                         if let Some(row) = row {
                             control.check()?;
+                            held.reserve_slot(&mut rows)?;
+                            let row = row.retain()?;
+                            held.retain_row(&row)?;
                             match names.labels {
-                                Some(super::Labels::Live(_)) => super::write::capture_labels(
-                                    labels.get_or_insert_with(super::SavedLabels::default),
-                                    columns, std::iter::once(row), names,
-                                )?,
-                                Some(super::Labels::Saved(saved)) if labels.is_none() => labels = Some(saved.clone()),
+                                Some(super::Labels::Live(_)) => {
+                                    let mut saved = super::SavedLabels::default();
+                                    super::write::capture_labels(&mut saved, columns, std::iter::once(row.as_slice()), names)?;
+                                    LabelRun::save(&mut labels, rows.len(), saved, &mut held)?;
+                                }
+                                Some(super::Labels::Saved(saved)) if labels.is_empty() => {
+                                    LabelRun::save(&mut labels, rows.len(), saved.clone(), &mut held)?;
+                                }
                                 _ => {}
                             }
-                            held.reserve_slot(&mut rows)?;
-                            let row = row.to_vec();
-                            held.retain_row(&row)?;
                             rows.push(row);
                         }
                         Ok(())
@@ -643,18 +689,10 @@ impl Session {
                         held.grow(completed.capacity().saturating_mul(size_of::<Vec<ScalarValue>>()))?;
                         for row in &completed { held.retain_row(row)?; }
                         rows = completed;
-                        labels = Some(saved);
-                    }
-                    if let Some(saved) = &labels {
-                        for (key, value) in &saved.objects {
-                            held.grow(std::mem::size_of_val(key) + std::mem::size_of_val(value) + value.capacity())?;
-                        }
-                        for (key, value) in &saved.records {
-                            held.grow(std::mem::size_of_val(key) + std::mem::size_of_val(value) + value.capacity() * size_of::<sql_types::Oid>())?;
-                        }
+                        LabelRun::save(&mut labels, 0, saved, &mut held)?;
                     }
                     portal.state = State::Buffered(Box::new(BufferedResult {
-                        rows: rows.into_iter(), labels, command: Some(reply), held,
+                        rows: rows.into_iter().enumerate(), labels: labels.into_iter(), command: Some(reply), held,
                     }));
                 }
                 Ok(())
@@ -716,7 +754,7 @@ impl Session {
         max_rows: i32,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Option<&[ScalarValue]>,
+            Option<OutputRow<'_>>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<(u64, bool)> {
@@ -726,7 +764,7 @@ impl Session {
 
     fn fetch_portal(
         &mut self, name: &str, max_rows: i32,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(u64, bool)> {
         let limit = if max_rows <= 0 { i64::MAX } else { i64::from(max_rows) };
         let motion = parser::CursorMotion::Traverse(limit);
@@ -796,7 +834,7 @@ impl Session {
 
     pub(super) fn cursor(
         &mut self, command: &Node, source: &[u8],
-        emit: &mut impl FnMut(&[crate::SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
@@ -849,7 +887,7 @@ impl Session {
         backward: bool,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Option<&[ScalarValue]>,
+            Option<OutputRow<'_>>,
             ObjectNames<'_>,
         ) -> error::Result<()>,
     ) -> error::Result<u64> {
@@ -884,9 +922,13 @@ impl Session {
         }
         let mut span = span;
         while let Some(index) = if backward { span.next_back() } else { span.next() } {
-            let row = cursor.row(index)?;
-            let values = row.get(..cursor.columns.len()).ok_or_else(sql_error::invalid_row)?;
-            emit(&cursor.columns, Some(values), names)?;
+            emit(&cursor.columns, Some(cursor.projected(index)?), names)?;
+        }
+        if !cursor.scroll {
+            drop(portals);
+            if let Some(cursor) = self.activity.cursors.borrow_mut().entries.get_mut(name).and_then(Portal::cursor_mut) {
+                cursor.discard_past();
+            }
         }
         Ok(count)
     }
@@ -1164,7 +1206,7 @@ impl Session {
             None
         } else {
             cursor.validate_records(access, retain_layout)?;
-            Some(cursor.row(span.start)?[..cursor.columns.len()].to_vec())
+            Some(cursor.projected(span.start)?.retain()?)
         };
         Ok((cursor.columns.clone(), value, span.len() as u64))
     }
@@ -1269,7 +1311,6 @@ impl Session {
             view.bindings.replace(std::mem::take(&mut read.bindings));
             let mut functions = super::functions::Calls::new(self, &view);
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
-            let mut row = Vec::new();
             let suspended = functions.resume(&mut read.guests, |eval| {
                 while let Some(left) = std::num::NonZeroUsize::new(target.saturating_sub(batches.len())) {
                     let mut chunk = column_batch::DataChunk::default();
@@ -1277,7 +1318,7 @@ impl Session {
                         return Ok(false);
                     }
                     if let Delivery::Stream(emit) = &mut delivery {
-                        functions.deliver(&cursor.columns, read.execution.layout(), &chunk, &mut row, cursor.binary, *emit)?;
+                        functions.deliver(&cursor.columns, read.execution.layout(), &chunk, cursor.binary, *emit)?;
                         let positioned = cursor.lock_scan.as_ref().is_some_and(|scan| !scan.targets.is_empty())
                             || cursor.position_source.is_some();
                         if !positioned || chunk.logical_len() < left.get() {
@@ -1285,6 +1326,12 @@ impl Session {
                             continue;
                         }
                     }
+                    let end = batches.len().saturating_add(chunk.logical_len());
+                    if discard && end <= first(end) {
+                        batches.consumed(chunk.logical_len())?;
+                        continue;
+                    }
+                    read.execution.prepare_retention(control, &mut chunk)?;
                     batches.append(chunk)?;
                     if discard { batches.discard_before(first(batches.len())); }
                 }
@@ -1320,8 +1367,8 @@ impl Session {
         let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
         let table = self.read_access()?.positioned_table((&target).into())?;
         let current = cursor.at.checked_sub(1).filter(|i| *i < cursor.len())
-            .map(|index| cursor.row(index)).transpose()?;
-        let row = || current.as_ref().ok_or_else(|| Diagnostic::error(
+            .map(|index| cursor.at_row(index)).transpose()?;
+        let row = || current.ok_or_else(|| Diagnostic::error(
             SqlState::INVALID_CURSOR_STATE, format!(r#"cursor "{name}" is not positioned on a row"#)));
         let unsupported = || Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
             format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name));
@@ -1335,8 +1382,9 @@ impl Session {
                     format!(r#"cursor "{name}" {reason} to table "{}""#, table.name)).into());
             }
             let target = target.ok_or_else(unsupported)?;
-            let keys = target.keys(row()?)?;
-            let (base, key) = target.binding.lock_key(keys)?;
+            let row = row()?;
+            let keys = target.slots.clone().map(|slot| row.value(slot)).collect::<error::Result<Vec<_>>>()?;
+            let (base, key) = target.binding.lock_key(&keys)?;
             if self.read_access()?.snapshot.deleted_since(base.tablet, &key, scan.start)? {
                 return node.missing_current_row().map(Some).ok_or_else(sql_error::unsupported);
             }
@@ -1344,24 +1392,28 @@ impl Session {
                 let (oid, rest) = keys.split_first().ok_or_else(unsupported)?;
                 let id = oid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(unsupported)?;
                 (Some(u32::try_from(id)?), rest)
-            } else { (None, keys) };
+            } else { (None, keys.as_slice()) };
             let [value] = keys else { return Err(unsupported().into()) };
             let column = if table.has_rowid() {
                 catalog::ROWID_NAME
             } else if source.is_none() && table.codec().compact_primary() {
                 std::str::from_utf8(&table.codec().columns()[table.codec().primary_slot()].name)?
             } else { return Err(unsupported().into()) };
-            (column, value, source)
+            (column, value.clone(), source)
         } else {
             let (_, origin) = cursor.position_source.as_ref().filter(|(oid, _)| *oid == table.oid())
                 .ok_or_else(unsupported)?;
             let row = row()?;
             let source = match origin {
                 HeapOrigin::Single => None,
-                HeapOrigin::Family(leaves) => Some(HeapOrigin::source(row)
-                    .filter(|oid| leaves.contains(oid)).ok_or_else(sql_error::invalid_row)?),
+                HeapOrigin::Family(leaves) => {
+                    let slot = row.len().checked_sub(2).ok_or_else(sql_error::invalid_row)?;
+                    let oid = row.value(slot)?.as_i64().ok().flatten().and_then(|id| u32::try_from(id).ok());
+                    Some(oid.filter(|oid| leaves.contains(oid)).ok_or_else(sql_error::invalid_row)?)
+                }
             };
-            (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
+            let slot = row.len().checked_sub(1).ok_or_else(sql_error::invalid_row)?;
+            (catalog::ROWID_NAME, row.value(slot)?, source)
         };
         let id = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
         node.positioned_write_on(column, id, source).map(Some).ok_or_else(sql_error::unsupported)

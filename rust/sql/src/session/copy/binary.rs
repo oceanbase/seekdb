@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{CopyActivity, Encoding, Field, Oid, text};
+use super::{CopyActivity, Encoding, Field, Oid, OutputRow, text};
 use sql_error::{Diagnostic, SqlState};
 use std::io::{BufRead, Read};
-use values::ScalarValue;
+use values::{ScalarValue, ScalarValueView};
 
 pub(super) const HEADER: &[u8] = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 pub(super) const TRAILER: &[u8] = &(-1i16).to_be_bytes();
@@ -178,57 +178,41 @@ pub(super) fn read_rows(
 pub(super) fn write_row(
     fields: &[Field],
     encoding: Encoding,
-    row: &[ScalarValue],
+    row: OutputRow<'_>,
     out: &mut Vec<u8>,
 ) -> error::Result<()> {
     out.extend(i16::try_from(fields.len())?.to_be_bytes());
     for field in fields {
-        let value = &row[field.slot];
-        if value.is_null() {
-            out.extend((-1i32).to_be_bytes());
-            continue;
-        }
-        let at = out.len();
-        out.extend([0; 4]);
-        let integer = || {
-            value
-                .as_i64()
-                .map_err(physical_expr::Error::from)?
-                .ok_or_else(sql_error::invalid_row)
-        };
-        let float = || {
-            value
-                .as_float()
-                .map_err(physical_expr::Error::from)?
-                .ok_or_else(sql_error::invalid_row)
-        };
-        match field.ty {
-            Oid::BOOL => out.push(u8::from(integer()? != 0)),
-            Oid::INT2 => out.extend(i16::try_from(integer()?)?.to_be_bytes()),
-            Oid::INT4 => out.extend(i32::try_from(integer()?)?.to_be_bytes()),
-            Oid::INT8 => out.extend(integer()?.to_be_bytes()),
-            Oid::FLOAT4 => out.extend((float()? as f32).to_be_bytes()),
-            Oid::FLOAT8 => out.extend(float()?.to_be_bytes()),
-            Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
-                let bytes = value
-                    .as_bytes()
-                    .map_err(physical_expr::Error::from)?
-                    .ok_or_else(sql_error::invalid_row)?;
-                if field.ty == Oid::BYTEA || matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
-                {
-                    out.extend_from_slice(bytes);
-                } else {
-                    let text = std::str::from_utf8(bytes)?;
-                    out.extend(
-                        sql_function::conversion::encode_text(encoding, text)
-                            .map_err(physical_expr::Error::from)?,
-                    );
-                }
+        row.with_field(field.slot, &field.logical, |value| {
+            if value.is_null() {
+                out.extend((-1i32).to_be_bytes());
+                return Ok(());
             }
-            _ => return Err(sql_error::unsupported()),
-        }
-        let len = i32::try_from(out.len() - at - 4)?;
-        out[at..at + 4].copy_from_slice(&len.to_be_bytes());
+            let at = out.len();
+            out.extend([0; 4]);
+            match (field.ty, value) {
+                (Oid::BOOL, ScalarValueView::Signed { value, .. }) => out.push(u8::from(value != 0)),
+                (Oid::INT2, ScalarValueView::Signed { value, .. }) => out.extend(i16::try_from(value)?.to_be_bytes()),
+                (Oid::INT4, ScalarValueView::Signed { value, .. }) => out.extend(i32::try_from(value)?.to_be_bytes()),
+                (Oid::INT8, ScalarValueView::Signed { value, .. }) => out.extend(value.to_be_bytes()),
+                (Oid::FLOAT4, ScalarValueView::Float32 { value, .. }) => out.extend(value.to_be_bytes()),
+                (Oid::FLOAT8, ScalarValueView::Float64 { value, .. }) => out.extend(value.to_be_bytes()),
+                (Oid::BYTEA, ScalarValueView::Binary { bytes, .. }) => out.extend_from_slice(bytes),
+                (_, ScalarValueView::Text { bytes, .. }) => {
+                    if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii) {
+                        out.extend_from_slice(bytes);
+                    } else {
+                        let text = std::str::from_utf8(bytes)?;
+                        out.extend(sql_function::conversion::encode_text(encoding, text)
+                            .map_err(physical_expr::Error::from)?);
+                    }
+                }
+                _ => return Err(sql_error::unsupported()),
+            }
+            let len = i32::try_from(out.len() - at - 4)?;
+            out[at..at + 4].copy_from_slice(&len.to_be_bytes());
+            Ok(())
+        })?;
     }
     Ok(())
 }

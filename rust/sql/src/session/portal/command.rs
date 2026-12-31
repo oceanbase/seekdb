@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Portals, ScalarValue, SelectColumn};
-use crate::session::{ObjectNames, Reply, Session};
+use super::{Portals, SelectColumn};
+use crate::session::{ObjectNames, OutputRow, Reply, Session};
 use parser::CursorCommand;
 
 impl Portals {
@@ -26,7 +26,7 @@ impl Session {
     pub(in crate::session) fn run_cursor(
         &mut self,
         command: CursorCommand<'_>,
-        emit: &mut impl FnMut(&[SelectColumn], Option<&[ScalarValue]>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let portals = &self.portals;
         match command {
@@ -68,7 +68,7 @@ impl Session {
                         motion,
                         false,
                         Some(&mut |columns, row| {
-                            emit(columns, Some(&row), ObjectNames::new(Some(crate::session::Labels::Live(&access))))
+                            emit(columns, Some(row), ObjectNames::new(Some(crate::session::Labels::Live(&access))))
                         }),
                     )?;
                     emit(&rows.columns, None, ObjectNames::new(None))?;

@@ -90,7 +90,8 @@ impl ConflictProjection {
                 if projected.is_some() || chunk.logical_len() != 1 {
                     return Err(sql_error::invalid_row());
                 }
-                projected = crate::session::owned_rows(&chunk, batches.layout()).next().transpose()?;
+                let position = chunk.rows().position(0, chunk.physical_len()).ok_or_else(sql_error::invalid_row)?;
+                projected = Some(chunk.materializer(batches.layout()).and_then(|input| input.retain(position)).map_err(physical_expr::Error::from)?);
             }
             Ok(())
         });

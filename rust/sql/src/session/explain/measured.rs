@@ -215,8 +215,8 @@ impl<'a> Analysis<'a> {
                     rows.push(row);
                 }
             } else if let Some(receiver) = &mut receiver {
-                let batch = crate::session::owned_rows(chunk, plan.output_layout()).collect::<error::Result<Vec<_>>>()?;
-                receiver.batch(self.session, access, &functions, plan.columns(), &batch)?;
+                let batch = crate::OutputRow::selected(chunk, plan.output_layout(), plan.columns().len())?;
+                receiver.batch(self.session, access, &functions, plan.columns(), batch)?;
             }
             Ok(())
         })?;

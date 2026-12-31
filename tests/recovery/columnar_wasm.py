@@ -464,6 +464,25 @@ def check(client):
         assert client.execute("FETCH 2 FROM widths").fetchall() == [(2,)] * 2
         assert client.execute("FETCH BACKWARD 2 FROM widths").fetchall() == [(2,), (3,)]
         assert client.execute("FETCH ALL FROM widths").fetchall() == [(2,), (2,), (1,)]
+    # Each pull references the same 1 MiB literal. Counting its allocation
+    # per batch would exhaust the 64 MiB session limit before the rewind.
+    literal = "x" * (1024 * 1024)
+    for cast in ("", "::text"):
+        with client.transaction():
+            client.execute(f"DECLARE shared SCROLL CURSOR FOR "
+                           f"SELECT '{literal}'{cast}, i FROM generate_series(1, 80) g(i)")
+            for _ in range(80):
+                client.execute("MOVE 1 FROM shared")
+            assert client.execute("FETCH FIRST FROM shared").fetchone() == (literal, 1)
+            assert client.execute("FETCH LAST FROM shared").fetchone() == (literal, 80)
+    # ABSOLUTE -3 exhausts the scan. The next motion reads only cached
+    # rows and must release them to make room for the second cursor.
+    with client.transaction():
+        for name in ("suffix_a", "suffix_b"):
+            client.execute(f"DECLARE {name} NO SCROLL CURSOR FOR "
+                           "SELECT repeat('x', 12582912+i) FROM generate_series(1,3) g(i)")
+            assert client.execute(f"MOVE ABSOLUTE -3 FROM {name}").rowcount == 1
+            assert client.execute(f"MOVE ALL FROM {name}").rowcount == 2
     with client.transaction():
         client.execute("DECLARE measurements CURSOR FOR SELECT a FROM measurement WHERE a IS NOT NULL")
         assert client.execute("FETCH 2 FROM measurements").fetchall() == [(1,), (3,)]

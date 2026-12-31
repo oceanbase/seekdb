@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Options, TableCopy, csv, options::OnError};
+use super::{Options, OutputRow, TableCopy, csv, options::OnError};
 use super::super::{Session, Notice};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Oid;
@@ -389,26 +389,27 @@ pub(super) fn write_header<'a>(
 }
 
 pub(super) fn write_row(
-    fields: &[super::Field], options: &Options, row: &[ScalarValue], output: &mut impl Write,
+    fields: &[super::Field], options: &Options, row: OutputRow<'_>, output: &mut impl Write,
 ) -> error::Result<()> {
     for (i, field) in fields.iter().enumerate() {
         if i != 0 { output.write_all(&[options.delimiter])?; }
-        let value = &row[field.slot];
-        if value.is_null() {
-            output.write_all(&options.null)?;
-            continue;
-        }
-        let text = if field.ty == Oid::BYTEA {
-            let bytes = value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-            sql_types::postgres::bytea_output(bytes, options.bytea_escape)
-        } else if field.logical.base_type().is_named_enum() {
-            value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())
-                .map_err(physical_expr::Error::from)?.to_owned()
-        } else {
-            physical_expr::type_output(value, field.ty)?
-        };
-        let force = field.force_quote || (fields.len() == 1 && text == r"\.");
-        write_value(options, text.as_bytes(), force, output)?;
+        row.with_field(field.slot, &field.logical, |value| {
+            if value.is_null() {
+                output.write_all(&options.null)?;
+                return Ok(());
+            }
+            let text = match value {
+                values::ScalarValueView::Text { bytes, collation, .. } if field.ty != Oid::CHAR => {
+                    collation.charset().decode(bytes).map_err(|_| sql_error::invalid_row())?
+                }
+                _ => std::borrow::Cow::Owned(values::text_output::format(
+                    value, field.ty, sql_types::postgres::DateStyle::Iso, None, options.bytea_escape,
+                ).map_err(sql_function::FunctionError::from).map_err(physical_expr::Error::from)?),
+            };
+            let force = field.force_quote || (fields.len() == 1 && text == r"\.");
+            write_value(options, text.as_bytes(), force, output)?;
+            Ok(())
+        })?;
     }
     output.write_all(b"\n")?;
     Ok(())

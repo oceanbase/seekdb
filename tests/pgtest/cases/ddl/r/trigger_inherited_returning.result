@@ -21,3 +21,11 @@ BEFORE	0
 AFTER	2
 BEFORE	0
 AFTER	3
+id	before_bytes	after_bytes	source_bytes
+1	8000	16000	16000
+2	16000	8000	8000
+2	16000	8000	8000
+id	bytes
+1	16000
+2	8000
+2	8000

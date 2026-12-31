@@ -37,3 +37,32 @@ insert into outgoing(k) values(3);
 drop view current_outgoing,outgoing;
 drop table deliveries;
 drop function send_item();
+create sequence view_calls;
+create sequence view_predicates;
+--delimiter //
+create function count_view_calls() returns trigger language plpgsql as $$
+begin
+  perform nextval('view_calls');
+  return old;
+end;
+$$//
+--delimiter ;
+-- Two payloads reach the 256 KiB delivery target. Eight aliases push
+-- the retained total past 64 MiB at row 42. Neither predicate in that
+-- final delivery can run, and no trigger fires on a failed scan.
+create view wide_view as
+  select n,p,p as p2,p as p3,p as p4,p as p5,p as p6,p as p7,p as p8
+  from (select n,repeat('x',202500+n) as p from generate_series(1,42) n offset 0) src;
+create trigger count_changes instead of delete on wide_view for each row execute function count_view_calls();
+select sum(octet_length(p8)) as source_bytes from wide_view;
+--error 53200
+delete from wide_view where nextval('view_predicates')>0;
+select currval('view_predicates') as predicates,nextval('view_calls') as first_call;
+create view filtered_view as
+  select n,repeat('x',25000+n) as payload from generate_series(1,8) n where n%2=0;
+create trigger count_changes instead of delete on filtered_view for each row execute function count_view_calls();
+delete from filtered_view returning n,octet_length(payload) as bytes;
+select currval('view_calls') as last_call;
+drop view filtered_view,wide_view;
+drop function count_view_calls();
+drop sequence view_calls,view_predicates;
