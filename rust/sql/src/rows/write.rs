@@ -586,38 +586,22 @@ fn check_policy(writer: &Writer<'_>, target: &Relation, leaf: &Relation, row: &[
         format!(r#"new row violates row-level security policy{name} for table "{}""#, target.name)).into())
 }
 
-impl StatementWriter for StatementRows<'_, '_> {
-    type Storage = Relation;
-    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
-    type Row<'row> = Row;
-    type Error = error::Error;
-    fn layout(storage: &Relation) -> &RowLayout {
-        storage.codec().layout()
-    }
-
-    fn column_id(storage: &Relation, slot: usize) -> u64 {
-        storage.codec().columns()[slot].id
-    }
-
-    fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
-        self.writer.identity_value(storage, slot)
-    }
-
-    fn visit(
+impl StatementRows<'_, '_> {
+    pub(crate) fn visit(
         &mut self,
         storage: &Relation,
         selection: ScanBounds,
-        consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
+        consume: impl FnMut(Row) -> error::Result<()>,
     ) -> error::Result<()> {
-        self.visit_images(storage, selection, None, consume)
+        self.visit_rows(storage, selection, None, consume)
     }
 
-    fn visit_images(
+    fn visit_rows(
         &mut self,
         storage: &Relation,
         selection: ScanBounds,
         sample: Option<&std::cell::Cell<executor::ImageStats>>,
-        mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
+        mut consume: impl FnMut(Row) -> error::Result<()>,
     ) -> error::Result<()> {
         let current;
         let snapshot = if self.probing_conflict {
@@ -702,6 +686,33 @@ impl StatementWriter for StatementRows<'_, '_> {
             clocks.borrow_mut().append.record(append.finish());
         }
         Ok(())
+    }
+}
+
+impl StatementWriter for StatementRows<'_, '_> {
+    type Storage = Relation;
+    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
+    type Error = error::Error;
+    fn layout(storage: &Relation) -> &RowLayout {
+        storage.codec().layout()
+    }
+
+    fn column_id(storage: &Relation, slot: usize) -> u64 {
+        storage.codec().columns()[slot].id
+    }
+
+    fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
+        self.writer.identity_value(storage, slot)
+    }
+
+    fn visit_images(
+        &mut self,
+        storage: &Relation,
+        selection: ScanBounds,
+        sample: Option<&std::cell::Cell<executor::ImageStats>>,
+        mut consume: impl FnMut(executor::WriteInput<'_>) -> error::Result<()>,
+    ) -> error::Result<()> {
+        self.visit_rows(storage, selection, sample, |row| consume(executor::WriteInput::Stored(row)))
     }
 
     fn image_stats(&self) -> Option<&std::cell::Cell<executor::ImageStats>> {

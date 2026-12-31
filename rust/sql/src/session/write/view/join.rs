@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Read matching view rows for INSTEAD OF triggers.
-use super::{ExecContext, Row, ScalarValue, ScanBounds, StatementWriter, Writer};
+use super::{ExecContext, Row, ScalarValue, ScanBounds, Writer};
 use crate::rows::JoinedView;
 use error::Result;
 use std::collections::HashMap;

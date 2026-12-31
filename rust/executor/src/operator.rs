@@ -45,4 +45,4 @@ pub use full_hash::IntChains;
 mod nested_loop;
 
 mod write;
-pub use write::{read_images, execute_insert, WriteState, ImageStats, StatementWriter, WriteBatch};
+pub use write::{read_images, execute_insert, WriteState, ImageStats, StatementWriter, WriteBatch, WriteInput};

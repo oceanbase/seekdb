@@ -108,7 +108,6 @@ impl ViewRows<'_, '_, '_> {
 impl StatementWriter for ViewRows<'_, '_, '_> {
     type Storage = TriggerView;
     const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
-    type Row<'row> = Row;
     type Error = error::Error;
 
     fn layout(view: &TriggerView) -> &sql_types::RowLayout {
@@ -123,19 +122,21 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         Err(catalog::Error::InvalidCatalog.into())
     }
 
-    fn visit(
+    fn visit_images(
         &mut self,
         view: &TriggerView,
         selection: ScanBounds,
-        mut consume: impl FnMut(Row) -> error::Result<()>,
+        _sample: Option<&std::cell::Cell<executor::ImageStats>>,
+        mut consume: impl FnMut(executor::WriteInput<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
         if !matches!(selection, ScanBounds::Full) {
             return Err(sql_error::invalid_row());
         }
         if let Some(row) = self.old {
-            return consume(Row::from_values(row.to_vec()));
+            return consume(executor::WriteInput::Stored(Row::from_values(row.to_vec())));
         }
         if let Some(join) = view.join.as_deref() {
+            let consume = |row| consume(executor::WriteInput::Stored(row));
             if let Some(stats) = self.terms.and_then(|t| t.view_join.as_deref()) {
                 return join::visit::<true>(&mut stats.borrow_mut(),
                     self.writer, join, self.control, self.eval, consume);
@@ -152,22 +153,10 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
             stored = crate::select::plan_stored(resolver, self.access, oid, resolver.view_source(oid)?)?;
             (&stored, self.control)
         };
-        let mut retained = 0;
         plan.execute(&[], self.access, control, self.eval, |mut batches| {
             let mut chunk = column_batch::DataChunk::default();
-            let mut delivery = Vec::new();
             while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
-                // Admit the entire delivery before its first trigger. Move the
-                // charged rows into the consumer without decoding them again.
-                for row in crate::session::owned_rows(&chunk, batches.layout()) {
-                    let row = row?;
-                    self.control.account_rows(&mut retained, std::slice::from_ref(&row))?;
-                    delivery.push(row);
-                }
-                chunk.clear();
-                for row in delivery.drain(..) {
-                    consume(Row::from_values(row))?;
-                }
+                consume(executor::WriteInput::Batch(&chunk, batches.layout()))?;
             }
             Ok(())
         })

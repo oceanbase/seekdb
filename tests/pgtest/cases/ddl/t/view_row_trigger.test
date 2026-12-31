@@ -55,6 +55,12 @@ create view wide_view as
   from (select n,repeat('x',202500+n) as p from generate_series(1,42) n offset 0) src;
 create trigger count_changes instead of delete on wide_view for each row execute function count_view_calls();
 select sum(octet_length(p8)) as source_bytes from wide_view;
+-- A rejected image does not survive the input batch, including repeated columns.
+delete from wide_view where n<0;
+create view wide_rejected as select n,repeat('x',1048576+n) as p from generate_series(1,70) n;
+create trigger count_changes instead of delete on wide_rejected for each row execute function count_view_calls();
+delete from wide_rejected where n<0;
+drop view wide_rejected;
 --error 53200
 delete from wide_view where nextval('view_predicates')>0;
 select currval('view_predicates') as predicates,nextval('view_calls') as first_call;
