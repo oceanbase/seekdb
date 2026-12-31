@@ -257,6 +257,14 @@ impl ReadExecution {
     }
 }
 
+fn named_read(
+    access: &Access<'_>, query: crate::QuerySource<'_>, metadata: &PreparedMetadata, values: &[ScalarValue],
+) -> error::Result<ReadExecution> {
+    let (plan, _, choice) = prepared::plan(access, query, metadata, values, false)?;
+    let values = crate::relation_names::bind(access, metadata.binding_parameters(), values)?.into_owned();
+    Ok(ReadExecution::Prepared(plan, values, choice))
+}
+
 fn write_targets<'a>(prepared: Option<(&'a PreparedMetadata, &[ScalarValue])>) -> &'a [catalog::RelationVersion] {
     prepared.map_or(&[], |(metadata, _)| &metadata.write_targets)
 }
@@ -1394,13 +1402,13 @@ impl Session {
                 self.emit_rows(rows, &mut emit)
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization()
-                && (result_portal.is_none() || !Self::cursor_definitions(query)) => {
+                && (result_portal.is_none() || !Self::resumable_with(query, execution_parameters(prepared).1)) => {
                 self.materialized_query(query, prepared, result_portal, &mut emit).map_err(|err| parsed.locate(err))
             }
             Statement::Select { query, explain: None } if result_portal.is_some() => {
                 let name = result_portal.ok_or_else(sql_error::invalid_row)?.name;
                 let (metadata, values) = prepared.ok_or_else(sql_error::invalid_parameters)?;
-                self.open_bound_read(name, query, metadata, values).map_err(|err| parsed.locate(err))?;
+                self.open_bound_read(name, query, metadata, values, false).map_err(|err| parsed.locate(err))?;
                 Ok(Reply::Rows)
             }
             Statement::Select {
@@ -1443,7 +1451,6 @@ impl Session {
                     }
                     return self.materialized_query(query, prepared, result_portal, emit);
                 }
-                let types = statement.metadata.binding_parameters();
                 if let Some(output) = explain {
                     let compile = |access: &Access<'_>| prepared::ExplainedRead::compile(
                         access, query, &statement.metadata, &values, output,
@@ -1462,11 +1469,19 @@ impl Session {
                     };
                     return self.emit_rows(rows, emit);
                 }
-                self.execute_read(emit, |access, _| {
-                    let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
-                    let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                    Ok(ReadExecution::Prepared(plan, values, choice))
-                }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+                if let Some(portal) = result_portal {
+                    if query.node.requires_cte_materialization() {
+                        // WITH inputs bind separately and bypass the ordinary PlanChoice.
+                        statement.metadata.usage.record(values.is_empty() || self.force_generic_plan());
+                        if !Self::resumable_with(query, &values) {
+                            return self.materialized_query(query, Some((&statement.metadata, &values)), Some(portal), emit);
+                        }
+                    }
+                    self.open_bound_read(portal.name, query, &statement.metadata, &values, true)?;
+                    return Ok(Reply::Rows);
+                }
+                let result = self.execute_read(emit, |access, _| named_read(access, query, &statement.metadata, &values));
+                result.map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
                     // The recompiled SQL belongs to PREPARE. Its offset
                     // cannot be applied to the current EXECUTE text.
                     Ok(located) => located.diagnostic.into(),

@@ -861,6 +861,13 @@ DECLARE dynamic_read NO SCROLL CURSOR FOR
  WITH t AS MATERIALIZED (SELECT nextval('lazy_cte') AS n) SELECT n FROM t LIMIT (nextval('lazy_cte')-6);
 FETCH ALL FROM dynamic_read;
 SELECT currval('lazy_cte') AS bound_only;
+DECLARE branches NO SCROLL CURSOR FOR
+ WITH b AS MATERIALIZED (SELECT nextval('lazy_cte') AS n), a AS MATERIALIZED (SELECT 7::bigint AS n)
+ SELECT n FROM a UNION ALL SELECT n FROM b;
+FETCH 1 FROM branches;
+SELECT currval('lazy_cte') AS before_b;
+FETCH 1 FROM branches;
+SELECT currval('lazy_cte') AS after_b;
 ROLLBACK;
 
 -- Leave no temporary objects or routines for the next session on this instance.

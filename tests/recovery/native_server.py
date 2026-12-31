@@ -1364,6 +1364,40 @@ def check_portal_lifetime(sock, reader):
     expect([(b"E", b"22012"), failed], execute_frame(b"cte_read", 1), sync)
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
 
+    # SQL EXECUTE and a recursive input must respect the same outer demand.
+    expect([(b"C", b"PREPARE\0"), idle], frame(b"Q", b"PREPARE limited_read AS "
+           b"SELECT 7/(2-i) FROM generate_series(1,2) g(i)\0"))
+    for sql in (b"EXECUTE limited_read", b"WITH RECURSIVE steps(n) AS MATERIALIZED "
+                b"(SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<2) SELECT 7/(2-n) FROM steps"):
+        expect([(b"C", b"BEGIN\0"), active], begin)
+        expect([parsed, bound, row[0], suspended, active],
+               parse_frame(b"", sql), bind_frame(b"", b"outer"), execute_frame(b"outer", 1), sync)
+        expect([(b"E", b"22012"), failed], execute_frame(b"outer", 1), sync)
+        expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # The bound EXECUTE and the prepared statement it names have separate usage.
+    expect([parsed, bound, (b"D", wire_values([b"1"])), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"", b"SELECT generic_plans FROM pg_prepared_statements WHERE name='limited_read'"),
+           bind_frame(b""), execute_frame(), sync)
+
+    expect([(b"C", b"PREPARE\0"), idle], frame(b"Q", b"PREPARE limited_cte AS "
+           b"WITH t AS MATERIALIZED (SELECT 7 AS n) SELECT n FROM t\0"))
+    expect([parsed, bound, row[0], suspended, (b"C", b"SELECT 0\0"), idle],
+           parse_frame(b"", b"EXECUTE limited_cte"), bind_frame(b""), execute_frame(max_rows=1), execute_frame(), sync)
+    expect([parsed, bound, (b"D", wire_values([b"1"])), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"", b"SELECT generic_plans FROM pg_prepared_statements WHERE name='limited_cte'"),
+           bind_frame(b""), execute_frame(), sync)
+
+    # A portal bound before a savepoint can outlive its execution snapshot.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), (b"C", b"INSERT 0 2\0"), active],
+           frame(b"Q", b"BEGIN; CREATE TABLE counted(i int); INSERT INTO counted VALUES (7),(8)\0"))
+    expect([parsed, bound, active], parse_frame(b"", b"SELECT i FROM counted"), bind_frame(b"", b"older"), sync)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT before_run\0"))
+    expect([row[0], suspended, active], execute_frame(b"older", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), active], frame(b"Q", b"ROLLBACK TO before_run\0"))
+    expect([(b"E", b"55000"), failed], execute_frame(b"older", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
     # One read attempt owns the settings of its inputs and outer projection.
     expect([(b"C", b"BEGIN\0"), (b"C", b"SET\0"), active],
            frame(b"Q", b"BEGIN; SET LOCAL search_path=public\0"))
