@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
+    roles: Mutex<HashMap<u32, usize>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -32,12 +33,42 @@ enum Admission {
 
 pub struct Connection {
     guard: AdmissionGuard,
+    role: Option<u32>,
     pub(super) db: DatabaseId,
 }
 
 impl Connection {
+    // 限额跨数据库共享，绑定登录时的角色 OID。无限制时也计数，以便后续调低上限。
+    pub fn admit_role(&mut self, login: &super::LoginRole) -> bool {
+        if let Some(id) = self.role {
+            return id == login.id;
+        }
+        let mut roles = self.guard.directory.roles.lock().unwrap();
+        let count = roles.get(&login.id).copied().unwrap_or_default();
+        if !login.superuser && login.connection_limit >= 0 && count as i64 >= login.connection_limit {
+            return false;
+        }
+        roles.insert(login.id, count + 1);
+        self.role = Some(login.id);
+        true
+    }
+
     pub fn name(&self) -> &str {
         &self.guard.name
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(id) = self.role {
+            let mut roles = self.guard.directory.roles.lock().unwrap();
+            if let Some(count) = roles.get_mut(&id) {
+                *count -= 1;
+                if *count == 0 {
+                    roles.remove(&id);
+                }
+            }
+        }
     }
 }
 
@@ -70,7 +101,7 @@ impl Directory {
         };
         let snapshot = engine.current_view()?;
         let db = ClusterCatalog.shared(&snapshot).database(name)?.db;
-        Ok(Connection { guard, db })
+        Ok(Connection { guard, role: None, db })
     }
     pub fn start_drop(self: &Arc<Self>, name: &str) -> Option<AdmissionGuard> {
         // A client close and the next connection's DROP can arrive on

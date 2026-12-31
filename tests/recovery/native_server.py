@@ -229,6 +229,62 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_role_limits(admin, login):
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE independent LOGIN CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE ROLE exempt LOGIN SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+
+    def attempt(name="limited"):
+        try:
+            return login(name, password)
+        except psycopg.OperationalError as error:
+            assert f'too many connections for role "{name}"' in str(error), error
+            return None
+
+    def acquire(name="limited"):
+        # 客户端关闭套接字后，等待服务端工作线程释放最后一个引用。
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            client = attempt(name)
+            if client is not None:
+                return client
+            time.sleep(0.025)
+        raise AssertionError("connection slot was not released")
+
+    with closing(acquire()) as first:
+        assert attempt() is None
+        with closing(acquire("independent")), closing(acquire("exempt")):
+            assert attempt("independent") is None
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT -1")
+        with closing(acquire()), closing(acquire()):
+            admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+            assert attempt() is None
+        admin.execute("ALTER ROLE limited CONNECTION LIMIT 0")
+        assert attempt() is None
+        assert first.execute("SELECT 1").fetchone() == (1,)
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+    for _ in range(4):
+        with closing(acquire()):
+            assert attempt() is None
+
+    # 所有竞争者返回前保留成功连接，防止串行复用同一个名额。
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 2")
+    barrier = Barrier(6)
+
+    def race(_):
+        barrier.wait(timeout=10)
+        return attempt()
+
+    with ExitStack() as keep, ThreadPoolExecutor(max_workers=6) as pool:
+        clients = [keep.enter_context(closing(c)) for c in pool.map(race, range(6)) if c is not None]
+        assert len(clients) == 2, len(clients)
+    admin.execute("ALTER ROLE limited CONNECTION LIMIT 1")
+    with closing(acquire()):
+        assert attempt() is None
+    admin.execute("DROP ROLE limited, independent, exempt")
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
@@ -252,6 +308,7 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_role_limits(admin, lambda user, password: fresh(port, password, user))
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
@@ -286,6 +343,8 @@ def run_role_login(binary, work):
             admin.execute("ALTER ROLE app_login NOLOGIN")
             rejected(port, second)
             admin.execute("ALTER ROLE app_login LOGIN")
+            admin.execute("ALTER ROLE app_login CONNECTION LIMIT 1")
+            rejected(port, first)
             admin.execute("REVOKE CONNECT ON DATABASE test FROM PUBLIC")
             try:
                 fresh(port, second).close()

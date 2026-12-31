@@ -1,3 +1,8 @@
+rolname	rolconnlimit
+db_builder	2
+slot_role	1
+rolconnlimit
+-1
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 f	t	f	t	t
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
