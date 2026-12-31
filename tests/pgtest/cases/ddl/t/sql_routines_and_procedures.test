@@ -69,9 +69,75 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(4) AS atomic_value;
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(4) AS atomic_value;
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(4) AS atomic_value;
+
+CREATE ROLE atomic_owner;
+CREATE ROLE atomic_caller;
+GRANT CREATE ON SCHEMA public TO atomic_owner;
+SET ROLE atomic_owner;
+CREATE FUNCTION atomic_actor() RETURNS name LANGUAGE sql RETURN current_user;
+CREATE SEQUENCE atomic_secret START 42;
+CREATE FUNCTION atomic_read(v int) RETURNS bigint LANGUAGE sql RETURN nextval('atomic_secret') / v;
+--error 2BP01
+DROP SEQUENCE atomic_secret;
+RESET ROLE;
+SET ROLE atomic_caller;
+SELECT atomic_actor() AS effective_role, current_user AS caller;
+--error 42501
+ALTER FUNCTION atomic_read(int) SECURITY DEFINER;
+--error 42501
+SELECT atomic_read(2);
+RESET ROLE;
+SET ROLE atomic_owner;
+ALTER FUNCTION atomic_actor() SECURITY DEFINER;
+ALTER FUNCTION atomic_read(int) SECURITY DEFINER;
+REVOKE EXECUTE ON FUNCTION atomic_read(int) FROM PUBLIC;
+RESET ROLE;
+SET ROLE atomic_caller;
+--error 42501
+SELECT atomic_read(2);
+RESET ROLE;
+SET ROLE atomic_owner;
+GRANT EXECUTE ON FUNCTION atomic_read(int) TO atomic_caller;
+--error 2BP01
+DROP SEQUENCE atomic_secret;
+RESET ROLE;
+SET ROLE atomic_caller;
+SELECT atomic_actor() AS effective_role, current_user AS caller;
+SELECT atomic_read(2) AS private_value;
+SELECT current_user AS caller_after_success;
+--error 22012
+SELECT atomic_read(0);
+SELECT current_user AS caller_after_error;
+--error 42501
+SELECT nextval('atomic_secret');
+--error 42501
+ALTER FUNCTION atomic_read(int) SECURITY INVOKER;
+RESET ROLE;
+SET ROLE atomic_owner;
+ALTER FUNCTION atomic_actor() SECURITY INVOKER;
+ALTER FUNCTION atomic_read(int) SECURITY INVOKER;
+--error 2BP01
+DROP SEQUENCE atomic_secret;
+RESET ROLE;
+SET ROLE atomic_caller;
+SELECT atomic_actor() AS effective_role, current_user AS caller;
+--error 42501
+SELECT atomic_read(2);
+SELECT current_user AS caller_after_denied;
+RESET ROLE;
+DROP FUNCTION atomic_actor(), atomic_read(int);
+DROP SEQUENCE atomic_secret;
+REVOKE CREATE ON SCHEMA public FROM atomic_owner;
+DROP ROLE atomic_owner;
+DROP ROLE atomic_caller;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

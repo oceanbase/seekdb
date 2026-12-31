@@ -34,6 +34,39 @@ CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  LANGUAGE sql
 RETURN (v + 1)
 
+atomic_value
+5
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+ SECURITY DEFINER
+RETURN (v + 1)
+
+atomic_value
+5
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+RETURN (v + 1)
+
+atomic_value
+5
+effective_role	caller
+atomic_caller	atomic_caller
+effective_role	caller
+atomic_owner	atomic_caller
+private_value
+21
+caller_after_success
+atomic_caller
+caller_after_error
+atomic_caller
+effective_role	caller
+atomic_caller	atomic_caller
+caller_after_denied
+atomic_caller
 def_v1
 1
 def_v2

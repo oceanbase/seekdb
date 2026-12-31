@@ -182,6 +182,9 @@ impl Session {
                 std::sync::Arc::make_mut(&mut block.definition)
                     .specialize(types, |oid| resolver.function_type(oid))?;
             }
+            if matches!(block.definition.body, query::FunctionBody::Expression(_)) {
+                return self.run_sql_body(access, &block, args, &[], pending, settings);
+            }
             // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
             // follows the existing SQL utility path, including VOID results.
             if block.source.is_empty() {
