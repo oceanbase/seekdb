@@ -1,0 +1,95 @@
+region	order_id	qty	note
+1	10	12	upd1
+2	21	3	new2
+region	order_id	qty
+region	order_id	qty	note
+1	10	99	apply
+region	order_id	qty	note
+2	22	4	ins2
+region	order_id	qty	note
+1	10	99	apply
+2	20	8	init2
+part	region	order_id	qty	note
+pcc_orders_east	1	10	99	apply
+pcc_orders_west	2	20	8	init2
+pcc_orders_west	2	21	3	new2
+pcc_orders_west	2	22	4	ins2
+east_count
+1
+west_count
+3
+k	v
+10	a2
+150	b2
+160	c
+k	v
+20	d
+k	v
+15	moved_same
+k	v
+115	moved_cross
+part	k	v
+pcc_pk_lo	20	d
+pcc_pk_hi	115	moved_cross
+pcc_pk_hi	150	b2
+pcc_pk_hi	160	c
+k	c	r	v
+1	10	1	100
+k	v
+1	10
+k	v
+1	25
+k	v
+k	v
+1	25
+k	v
+1	10
+k	tag	v
+1	NULL	15
+k	tag	v
+k	tag	v
+1	a	20
+1	NULL	15
+k	code	extra	v
+1	x	100	2
+k	v
+1	20
+k	v
+1	one
+2	updated_attached
+k	v
+1	via_added_pk
+k	v
+2	via_added_pk_leaf
+part	k	v
+pcc_att_p1	1	via_added_pk
+pcc_att_leaf	2	via_added_pk_leaf
+k	s	v
+1	5	101
+1	15	202
+1	18	300
+k	s	v
+1	5	105
+part	k	s	v
+pcc_sub_l1	1	5	105
+pcc_sub_l2	1	15	202
+pcc_sub_l2	1	18	300
+region	order_id	qty	note
+2	20	42	prepared_upd
+region	order_id	qty	note
+1	11	6	prepared_ins
+room	booking
+[0,1)	[5,9)
+part	room	booking
+pcc_slot_a	[0,1)	[1,5)
+pcc_slot_a	[0,1)	[5,9)
+pcc_slot_b	[1,2)	[1,5)
+part	region	order_id	qty	note
+pcc_orders_east	1	10	99	apply
+pcc_orders_east	1	11	6	prepared_ins
+pcc_orders_west	2	20	42	prepared_upd
+pcc_orders_west	2	21	3	new2
+pcc_orders_west	2	22	4	ins2
+part	k	v
+pcc_att_p1	1	via_added_pk
+pcc_att_leaf	2	via_added_pk_leaf

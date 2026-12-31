@@ -1,0 +1,232 @@
+--disable_query_log
+-- 1. LIST-partitioned table with named UNIQUE constraint (including partition key)
+CREATE TABLE pcc_orders (
+    region int,
+    order_id int,
+    qty int,
+    note text,
+    CONSTRAINT pcc_orders_key UNIQUE (region, order_id)
+) PARTITION BY LIST (region);
+CREATE TABLE pcc_orders_east PARTITION OF pcc_orders FOR VALUES IN (1);
+CREATE TABLE pcc_orders_west PARTITION OF pcc_orders FOR VALUES IN (2);
+INSERT INTO pcc_orders VALUES (1, 10, 5, 'init1'), (2, 20, 8, 'init2');
+INSERT INTO pcc_orders VALUES (1, 10, 7, 'upd1'), (2, 21, 3, 'new2')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key
+    DO UPDATE SET qty = pcc_orders.qty + excluded.qty, note = excluded.note
+    RETURNING region, order_id, qty, note;
+INSERT INTO pcc_orders VALUES (1, 10, 99, 'skip')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key
+    DO UPDATE SET qty = excluded.qty WHERE pcc_orders.qty > 100
+    RETURNING region, order_id, qty;
+INSERT INTO pcc_orders VALUES (1, 10, 99, 'apply')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key
+    DO UPDATE SET qty = excluded.qty, note = excluded.note WHERE excluded.qty > pcc_orders.qty
+    RETURNING region, order_id, qty, note;
+INSERT INTO pcc_orders VALUES (1, 10, 1, 'noop'), (2, 22, 4, 'ins2')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key DO NOTHING
+    RETURNING region, order_id, qty, note;
+INSERT INTO pcc_orders VALUES (1, 10, 0, 'sel'), (2, 20, 0, 'sel')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key DO SELECT
+    RETURNING region, order_id, qty, note;
+--error 21000
+INSERT INTO pcc_orders VALUES (1, 10, 1, 'a'), (1, 10, 2, 'b')
+    ON CONFLICT ON CONSTRAINT pcc_orders_key DO UPDATE SET qty = excluded.qty;
+SELECT tableoid::regclass AS part, region, order_id, qty, note FROM pcc_orders ORDER BY region, order_id;
+SELECT count(*) AS east_count FROM pcc_orders_east;
+SELECT count(*) AS west_count FROM pcc_orders_west;
+
+-- 2. RANGE-partitioned table with named PRIMARY KEY constraint
+CREATE TABLE pcc_pk (
+    k int,
+    v text,
+    CONSTRAINT pcc_pk_con PRIMARY KEY (k)
+) PARTITION BY RANGE (k);
+CREATE TABLE pcc_pk_lo PARTITION OF pcc_pk FOR VALUES FROM (0) TO (100);
+CREATE TABLE pcc_pk_hi PARTITION OF pcc_pk FOR VALUES FROM (100) TO (200);
+INSERT INTO pcc_pk VALUES (10, 'a'), (150, 'b');
+INSERT INTO pcc_pk VALUES (10, 'a2'), (150, 'b2'), (160, 'c')
+    ON CONFLICT ON CONSTRAINT pcc_pk_con DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+INSERT INTO pcc_pk VALUES (10, 'ignored'), (20, 'd')
+    ON CONFLICT ON CONSTRAINT pcc_pk_con DO NOTHING
+    RETURNING k, v;
+-- Partition key update within same partition and across partitions
+INSERT INTO pcc_pk VALUES (10, 'moved_same')
+    ON CONFLICT ON CONSTRAINT pcc_pk_con DO UPDATE SET k = 15, v = excluded.v
+    RETURNING k, v;
+INSERT INTO pcc_pk VALUES (15, 'moved_cross')
+    ON CONFLICT ON CONSTRAINT pcc_pk_con DO UPDATE SET k = 115, v = excluded.v
+    RETURNING k, v;
+SELECT tableoid::regclass AS part, k, v FROM pcc_pk ORDER BY k;
+
+-- 3. Error diagnostics: missing constraint (42704), standalone index (42704), CHECK/FK (42809), sibling unique (23505)
+CREATE TABLE pcc_ref (id int PRIMARY KEY);
+INSERT INTO pcc_ref VALUES (1);
+CREATE TABLE pcc_err (
+    k int,
+    c int,
+    r int,
+    v int,
+    CONSTRAINT pcc_err_u UNIQUE (k),
+    CONSTRAINT pcc_err_u2 UNIQUE (k, c),
+    CONSTRAINT pcc_err_chk CHECK (v >= 0),
+    CONSTRAINT pcc_err_fk FOREIGN KEY (r) REFERENCES pcc_ref(id)
+) PARTITION BY LIST (k);
+CREATE TABLE pcc_err1 PARTITION OF pcc_err FOR VALUES IN (1);
+CREATE UNIQUE INDEX pcc_err_idx ON pcc_err (k, v);
+INSERT INTO pcc_err VALUES (1, 10, 1, 100);
+--error 42704
+INSERT INTO pcc_err VALUES (1, 10, 1, 200) ON CONFLICT ON CONSTRAINT pcc_missing DO UPDATE SET v = excluded.v;
+--error 42704
+INSERT INTO pcc_err VALUES (1, 10, 1, 200) ON CONFLICT ON CONSTRAINT pcc_missing DO NOTHING;
+--error 42704
+INSERT INTO pcc_err VALUES (1, 10, 1, 200) ON CONFLICT ON CONSTRAINT pcc_err_idx DO NOTHING;
+--error 42809
+INSERT INTO pcc_err VALUES (1, 10, 1, 200) ON CONFLICT ON CONSTRAINT pcc_err_chk DO NOTHING;
+--error 42809
+INSERT INTO pcc_err VALUES (1, 10, 1, 200) ON CONFLICT ON CONSTRAINT pcc_err_fk DO UPDATE SET v = excluded.v;
+--error 23505
+INSERT INTO pcc_err VALUES (1, 20, 1, 300) ON CONFLICT ON CONSTRAINT pcc_err_u2 DO NOTHING;
+SELECT k, c, r, v FROM pcc_err ORDER BY k;
+
+-- 4. Deferrable unique and PK constraints MUST return 55000 while immediate constraint still works
+CREATE TABLE pcc_def (
+    k int,
+    v int,
+    CONSTRAINT pcc_def_u UNIQUE (k) DEFERRABLE
+) PARTITION BY LIST (k);
+CREATE TABLE pcc_def1 PARTITION OF pcc_def DEFAULT;
+INSERT INTO pcc_def VALUES (1, 10);
+--error 55000
+INSERT INTO pcc_def VALUES (1, 20) ON CONFLICT ON CONSTRAINT pcc_def_u DO UPDATE SET v = excluded.v;
+--error 55000
+INSERT INTO pcc_def VALUES (1, 20) ON CONFLICT ON CONSTRAINT pcc_def_u DO NOTHING;
+SELECT k, v FROM pcc_def;
+ALTER TABLE pcc_def ADD CONSTRAINT pcc_def_imm UNIQUE (k);
+INSERT INTO pcc_def VALUES (1, 25) ON CONFLICT ON CONSTRAINT pcc_def_imm DO UPDATE SET v = excluded.v RETURNING k, v;
+INSERT INTO pcc_def VALUES (1, 30) ON CONFLICT ON CONSTRAINT pcc_def_imm DO NOTHING RETURNING k, v;
+--error 55000
+INSERT INTO pcc_def VALUES (1, 40) ON CONFLICT ON CONSTRAINT pcc_def_u DO UPDATE SET v = excluded.v;
+SELECT k, v FROM pcc_def;
+
+CREATE TABLE pcc_def_pk (
+    k int,
+    v int,
+    CONSTRAINT pcc_def_pk_con PRIMARY KEY (k) DEFERRABLE INITIALLY DEFERRED
+) PARTITION BY LIST (k);
+CREATE TABLE pcc_def_pk1 PARTITION OF pcc_def_pk DEFAULT;
+INSERT INTO pcc_def_pk VALUES (1, 10);
+--error 55000
+INSERT INTO pcc_def_pk VALUES (1, 20) ON CONFLICT ON CONSTRAINT pcc_def_pk_con DO UPDATE SET v = excluded.v;
+--error 55000
+INSERT INTO pcc_def_pk VALUES (1, 20) ON CONFLICT ON CONSTRAINT pcc_def_pk_con DO NOTHING;
+SELECT k, v FROM pcc_def_pk;
+
+-- 5. NULLS NOT DISTINCT, INCLUDE columns, reversed key order, dropped parent column
+CREATE TABLE pcc_nnd (
+    k int,
+    tag text,
+    v int,
+    CONSTRAINT pcc_nnd_u UNIQUE NULLS NOT DISTINCT (k, tag),
+    CONSTRAINT pcc_reg_u UNIQUE (k, tag)
+) PARTITION BY LIST (k);
+CREATE TABLE pcc_nnd1 PARTITION OF pcc_nnd FOR VALUES IN (1);
+INSERT INTO pcc_nnd VALUES (1, NULL, 10), (1, 'a', 20);
+INSERT INTO pcc_nnd VALUES (1, NULL, 15) ON CONFLICT ON CONSTRAINT pcc_nnd_u DO UPDATE SET v = excluded.v RETURNING k, tag, v;
+INSERT INTO pcc_nnd VALUES (1, NULL, 99) ON CONFLICT ON CONSTRAINT pcc_nnd_u DO NOTHING RETURNING k, tag, v;
+--error 23505
+INSERT INTO pcc_nnd VALUES (1, NULL, 88) ON CONFLICT ON CONSTRAINT pcc_reg_u DO UPDATE SET v = excluded.v;
+SELECT k, tag, v FROM pcc_nnd ORDER BY k, tag;
+
+CREATE TABLE pcc_inc (
+    k int,
+    code text,
+    extra int,
+    v int,
+    CONSTRAINT pcc_inc_u UNIQUE (code, k) INCLUDE (extra)
+) PARTITION BY LIST (k);
+CREATE TABLE pcc_inc1 PARTITION OF pcc_inc FOR VALUES IN (1);
+INSERT INTO pcc_inc VALUES (1, 'x', 100, 1);
+INSERT INTO pcc_inc VALUES (1, 'x', 999, 2) ON CONFLICT ON CONSTRAINT pcc_inc_u DO UPDATE SET v = excluded.v RETURNING k, code, extra, v;
+
+CREATE TABLE pcc_drop (gone text, k int, v int) PARTITION BY LIST (k);
+ALTER TABLE pcc_drop DROP COLUMN gone;
+ALTER TABLE pcc_drop ADD CONSTRAINT pcc_drop_u UNIQUE (k);
+CREATE TABLE pcc_drop1 PARTITION OF pcc_drop FOR VALUES IN (1);
+INSERT INTO pcc_drop VALUES (1, 10);
+INSERT INTO pcc_drop VALUES (1, 20) ON CONFLICT ON CONSTRAINT pcc_drop_u DO UPDATE SET v = excluded.v RETURNING k, v;
+
+-- 6. ATTACH PARTITION with different constraint name & column layout, multi-level sub-partitions, DETACH + ADD CONSTRAINT
+CREATE TABLE pcc_att (k int, v text, CONSTRAINT pcc_att_parent_u UNIQUE (k)) PARTITION BY LIST (k);
+CREATE TABLE pcc_att_p1 PARTITION OF pcc_att FOR VALUES IN (1);
+CREATE TABLE pcc_att_leaf (drop_me int, v text, k int, CONSTRAINT pcc_custom_leaf_u UNIQUE (k));
+ALTER TABLE pcc_att_leaf DROP COLUMN drop_me;
+INSERT INTO pcc_att_leaf (k, v) VALUES (2, 'pre_attach');
+ALTER TABLE pcc_att ATTACH PARTITION pcc_att_leaf FOR VALUES IN (2);
+INSERT INTO pcc_att VALUES (1, 'one'), (2, 'updated_attached')
+    ON CONFLICT ON CONSTRAINT pcc_att_parent_u DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+ALTER TABLE pcc_att DETACH PARTITION pcc_att_leaf;
+ALTER TABLE pcc_att ADD CONSTRAINT pcc_att_added_pk PRIMARY KEY (k);
+INSERT INTO pcc_att VALUES (1, 'via_added_pk')
+    ON CONFLICT ON CONSTRAINT pcc_att_added_pk DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+ALTER TABLE pcc_att_leaf ALTER COLUMN k SET NOT NULL;
+ALTER TABLE pcc_att ATTACH PARTITION pcc_att_leaf FOR VALUES IN (2);
+INSERT INTO pcc_att VALUES (2, 'via_added_pk_leaf')
+    ON CONFLICT ON CONSTRAINT pcc_att_added_pk DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+SELECT tableoid::regclass AS part, k, v FROM pcc_att ORDER BY k;
+
+CREATE TABLE pcc_sub (k int, s int, v int, CONSTRAINT pcc_sub_pk PRIMARY KEY (k, s)) PARTITION BY LIST (k);
+CREATE TABLE pcc_sub_mid PARTITION OF pcc_sub FOR VALUES IN (1) PARTITION BY RANGE (s);
+CREATE TABLE pcc_sub_l1 PARTITION OF pcc_sub_mid FOR VALUES FROM (0) TO (10);
+CREATE TABLE pcc_sub_l2 PARTITION OF pcc_sub_mid FOR VALUES FROM (10) TO (20);
+INSERT INTO pcc_sub VALUES (1, 5, 100), (1, 15, 200);
+INSERT INTO pcc_sub VALUES (1, 5, 101), (1, 15, 202), (1, 18, 300)
+    ON CONFLICT ON CONSTRAINT pcc_sub_pk DO UPDATE SET v = excluded.v
+    RETURNING k, s, v;
+INSERT INTO pcc_sub_mid VALUES (1, 5, 105)
+    ON CONFLICT ON CONSTRAINT pcc_sub_mid_pkey DO UPDATE SET v = excluded.v
+    RETURNING k, s, v;
+SELECT tableoid::regclass AS part, k, s, v FROM pcc_sub ORDER BY k, s;
+
+-- 7. PREPARE / EXECUTE and empty partitioned table (0 leaves)
+PREPARE pcc_exec(int, int, int, text) AS
+    INSERT INTO pcc_orders VALUES ($1, $2, $3, $4)
+    ON CONFLICT ON CONSTRAINT pcc_orders_key DO UPDATE SET qty = excluded.qty, note = excluded.note
+    RETURNING region, order_id, qty, note;
+EXECUTE pcc_exec(2, 20, 42, 'prepared_upd');
+EXECUTE pcc_exec(1, 11, 6, 'prepared_ins');
+DEALLOCATE pcc_exec;
+
+CREATE TABLE pcc_empty (k int, v int, CONSTRAINT pcc_empty_u UNIQUE (k)) PARTITION BY LIST (k);
+INSERT INTO pcc_empty SELECT 1, 10 WHERE false ON CONFLICT ON CONSTRAINT pcc_empty_u DO UPDATE SET v = excluded.v;
+--error 23514
+INSERT INTO pcc_empty VALUES (1, 10) ON CONFLICT ON CONSTRAINT pcc_empty_u DO UPDATE SET v = excluded.v;
+--error 23514
+INSERT INTO pcc_empty VALUES (1, 10) ON CONFLICT ON CONSTRAINT pcc_empty_u DO NOTHING;
+
+-- 8. Partitioned exclusion constraint (DO NOTHING supported, DO UPDATE rejected with 42809)
+CREATE TABLE pcc_slots (
+    room int4range,
+    booking int4range,
+    CONSTRAINT pcc_slot_limit EXCLUDE USING gist (room WITH =, booking WITH &&)
+) PARTITION BY LIST (room);
+CREATE TABLE pcc_slot_a PARTITION OF pcc_slots FOR VALUES IN ('[0,1)');
+CREATE TABLE pcc_slot_b PARTITION OF pcc_slots DEFAULT;
+INSERT INTO pcc_slots VALUES ('[0,1)', '[1,5)'), ('[1,2)', '[1,5)');
+INSERT INTO pcc_slots VALUES ('[0,1)', '[3,7)'), ('[0,1)', '[5,9)'), ('[1,2)', '[2,4)')
+    ON CONFLICT ON CONSTRAINT pcc_slot_limit DO NOTHING
+    RETURNING room, booking;
+--error 42809
+INSERT INTO pcc_slots VALUES ('[0,1)', '[3,7)')
+    ON CONFLICT ON CONSTRAINT pcc_slot_limit DO UPDATE SET booking = excluded.booking;
+SELECT tableoid::regclass AS part, room, booking FROM pcc_slots ORDER BY room::text, booking::text;
+
+-- 9. Crash recovery check
+--kill
+--start
+SELECT tableoid::regclass AS part, region, order_id, qty, note FROM pcc_orders ORDER BY region, order_id;
+SELECT tableoid::regclass AS part, k, v FROM pcc_att ORDER BY k;
+DROP TABLE pcc_slots, pcc_empty, pcc_sub, pcc_att, pcc_drop, pcc_inc, pcc_nnd, pcc_def_pk, pcc_def, pcc_err, pcc_ref, pcc_pk, pcc_orders;

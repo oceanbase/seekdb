@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE pcc_rr_u (x int);
+CREATE TABLE pcc_rr_p (k int UNIQUE, v int) PARTITION BY LIST (k);
+CREATE TABLE pcc_rr_p1 PARTITION OF pcc_rr_p FOR VALUES IN (1);
+CREATE TABLE pcc_rr_p2 (k int, v int);
+INSERT INTO pcc_rr_p VALUES (1, 10);
+
+-- Pin a REPEATABLE READ snapshot in default before p2 is attached by peer.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT x FROM pcc_rr_u;
+
+--connect peer
+ALTER TABLE pcc_rr_p ATTACH PARTITION pcc_rr_p2 FOR VALUES IN (2);
+
+-- Must resolve the parent constraint against the locked catalog snapshot,
+-- never failing with InvalidCatalog against the older RR snapshot.
+--switch default
+INSERT INTO pcc_rr_p VALUES (1, 20)
+    ON CONFLICT ON CONSTRAINT pcc_rr_p_k_key
+    DO UPDATE SET v = excluded.v
+    RETURNING v;
+INSERT INTO pcc_rr_p VALUES (1, 25)
+    ON CONFLICT (k)
+    DO UPDATE SET v = excluded.v
+    RETURNING v;
+COMMIT;
+
+--switch peer
+INSERT INTO pcc_rr_p VALUES (2, 30)
+    ON CONFLICT ON CONSTRAINT pcc_rr_p_k_key
+    DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+INSERT INTO pcc_rr_p VALUES (2, 40)
+    ON CONFLICT ON CONSTRAINT pcc_rr_p_k_key
+    DO UPDATE SET v = excluded.v
+    RETURNING k, v;
+SELECT tableoid::regclass AS part, k, v FROM pcc_rr_p ORDER BY k;
+
+--switch default
+--disconnect peer
+DROP TABLE pcc_rr_p, pcc_rr_u;

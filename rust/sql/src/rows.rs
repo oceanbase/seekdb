@@ -358,7 +358,11 @@ impl Access<'_> {
     }
 
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
-        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
+        self.resolver_at(&self.snapshot)
+    }
+
+    pub fn resolver_at<'a>(&'a self, snapshot: &'a Snapshot) -> error::Result<catalog::Resolver<'a, 'a>> {
+        let mut resolver = self.instance.catalog()?.resolver(snapshot).with_search_path(self.path);
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
             resolver = resolver.with_date_style(style);
         }

@@ -15,6 +15,16 @@
 //! Catalog inspection on the statement snapshot, with the caller's search path.
 use super::*;
 
+/// Resolved storage arbiters and parent key metadata for a partitioned
+/// table's named unique, primary-key, or exclusion constraint.
+pub struct PartitionConstraintArbiter {
+    pub arbiters: Vec<storage_row::TabletId>,
+    pub key_columns: Vec<u64>,
+    pub immediate: bool,
+    pub exclusion: bool,
+    pub nulls_not_distinct: bool,
+}
+
 // PostgreSQL 19 pg_ts_dict.dat. Use the same catalog entries for input and output.
 const BUILTIN_DICTIONARIES: &[(Oid, &str)] = &[(Oid(3765), "simple")];
 
@@ -915,34 +925,96 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    fn collect_partition_arbiters(
+        self,
+        table: &crate::Relation,
+        index: Oid,
+        targets: &mut Vec<storage_row::TabletId>,
+    ) -> Result<()> {
+        let children = self.partition_tree(index)?.into_iter()
+            .filter_map(|(id, _, leaf, _)| leaf.then_some(id))
+            .collect::<std::collections::BTreeSet<_>>();
+        for leaf in table.leaves() {
+            // The leaf reports duplicate primary keys on its base tablet.
+            // The parent index tree carries catalog OIDs for both kinds.
+            if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
+                targets.push(leaf.leaf()?.base.tablet);
+                continue;
+            }
+            let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                .ok_or(Error::InvalidCatalog)?;
+            targets.push(leaf.index_target(child.oid)?.tablet);
+        }
+        Ok(())
+    }
+
+    /// Resolve a named constraint on a partitioned table to its leaf arbiter
+    /// tablets and parent key column IDs using the current catalog snapshot.
+    pub fn partition_constraint_arbiter(
+        self,
+        table: &crate::Relation,
+        name: &[u8],
+    ) -> Result<PartitionConstraintArbiter> {
+        let oid = self.unique_constraint_index(table.oid(), name)?;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let exclusion = index.indisexclusion != 0;
+        let nulls_not_distinct = index.indnullsnotdistinct != 0;
+        if index.indimmediate == 0 {
+            return Ok(PartitionConstraintArbiter {
+                arbiters: Vec::new(),
+                key_columns: Vec::new(),
+                immediate: false,
+                exclusion,
+                nulls_not_distinct,
+            });
+        }
+        if index.indisvalid == 0 || (!exclusion && (index.indisunique == 0 || index.indpred.is_some())) {
+            return Err(Error::UnsupportedConstraint);
+        }
+        let mut arbiters = Vec::new();
+        self.collect_partition_arbiters(table, oid, &mut arbiters)?;
+        let key_columns = if exclusion {
+            Vec::new()
+        } else {
+            index.indkey.split_ascii_whitespace()
+                .take(usize::try_from(index.indnkeyatts)?)
+                .map(|key| {
+                    let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+                    if n == 0 {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                    let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
+                    Ok(u64::try_from(attr._id)?)
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        Ok(PartitionConstraintArbiter {
+            arbiters,
+            key_columns,
+            immediate: true,
+            exclusion,
+            nulls_not_distinct,
+        })
+    }
+
     /// Infer uniqueness on the named relation, then map only attached
     /// descendants of the matching indexes to storage-level arbiters.
     pub fn partition_arbiters(
         self, table: &crate::Relation, fields: &[u64], options: &[(crate::InferenceKey, crate::ColumnKey)],
-    ) -> Result<(Vec<storage_row::TabletId>, bool)> {
+    ) -> Result<(Vec<storage_row::TabletId>, bool, bool)> {
         let mut targets = Vec::new();
         let mut nulls_not_distinct = false;
+        let mut matched = false;
         for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
             if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
                 || index.indpred.is_some() || !self.infer_index(table, index.indexrelid, fields, &[], options)? {
                 continue;
             }
+            matched = true;
             nulls_not_distinct |= index.indnullsnotdistinct != 0;
-            let children = self.partition_tree(index.indexrelid)?.into_iter()
-                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
-            for leaf in table.leaves() {
-                // The leaf reports duplicate primary keys on its base tablet.
-                // The parent index tree carries catalog OIDs for both kinds.
-                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
-                    targets.push(leaf.leaf()?.base.tablet);
-                    continue;
-                }
-                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
-                    .ok_or(Error::InvalidCatalog)?;
-                targets.push(leaf.index_target(child.oid)?.tablet);
-            }
+            self.collect_partition_arbiters(table, index.indexrelid, &mut targets)?;
         }
-        Ok((targets, nulls_not_distinct))
+        Ok((targets, nulls_not_distinct, matched))
     }
 
     /// Base columns of candidate join indexes in planner traversal order.
