@@ -369,7 +369,7 @@ impl<'a> Calls<'a> {
         if let Some(labels) = self.labels.get() {
             return Ok(labels);
         }
-        let labels = ProcedureLabels::load(self.access.resolver()?)?;
+        let labels = ProcedureLabels::load(self.access.session_resolver()?)?;
         Ok(self.labels.get_or_init(|| Arc::new(labels)))
     }
 
@@ -425,17 +425,17 @@ impl<'a> Calls<'a> {
         use system_view::text;
         match (function, arguments) {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
+Ok(text(self.access.session_resolver()?.object_name(kind, Oid(id as u32))?))
             }
             (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
                 self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
             )),
             (ObjectId(ty @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)), [name]) => {
-                Ok(ScalarValue::bigint(binding::registered_object(self.access.resolver()?, ty, text_arg(name)?)?.into()))
+                Ok(ScalarValue::bigint(binding::registered_object(self.access.session_resolver()?, ty, text_arg(name)?)?.into()))
             }
             (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc | ToObject(_), [name]) => {
                 let raw = text_arg(name)?.trim();
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let catalog = binding::state::Binder::simple(resolver);
                 let lookup = || -> error::Result<ScalarValue> {
                     if let ToObject(ty) = function {
@@ -478,11 +478,11 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 })
             }
             (ObjectId(Oid::REGCLASS), [name]) => {
-                let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
+                let oid = binding::catalog::regclass_input(self.access.session_resolver()?, text_arg(name)?)?;
                 Ok(ScalarValue::bigint(oid.into()))
             }
             (ObjectId(Oid::REGTYPE), [name]) => {
-                let catalog = binding::state::Binder::simple(self.access.resolver()?);
+                let catalog = binding::state::Binder::simple(self.access.session_resolver()?);
                 Ok(ScalarValue::bigint(binding::regtype_input(&catalog, text_arg(name)?)?.into()))
             }
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -504,7 +504,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 let Some((schema, name)) = parsed else {
                     return if matches!(function, ObjectId(_)) { Err(sql_error::syntax()) } else { Ok(ScalarValue::NULL) };
                 };
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 if matches!(function, ObjectId(sql_types::postgres::Oid::REGPROC)) {
                     let binder = binding::state::Binder::simple(resolver);
                     return Ok(ScalarValue::bigint(binding::procedure_name_input(&binder, raw)?.into()));
@@ -532,20 +532,20 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
 
             }
             (PartitionKey, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.partition_key(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
+Ok(self.access.session_resolver()?.partition_key(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
             }
             (PartitionConstraint, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
+Ok(self.access.session_resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
             }
             (RelationIsUpdatable, [id, triggers]) => {
-                let mask = self.access.resolver()?.relation_is_updatable(
+                let mask = self.access.session_resolver()?.relation_is_updatable(
                     oid_arg(id)?, triggers.as_i64() == Ok(Some(1)),
                 )?;
                 Ok(ScalarValue::bigint(mask.into()))
             }
             (ColumnIsUpdatable, [id, number, triggers]) => {
                 let number = number.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                let granted = self.access.resolver()?.column_is_updatable(
+                let granted = self.access.session_resolver()?.column_is_updatable(
                     oid_arg(id)?, number.try_into()?, triggers.as_i64() == Ok(Some(1)),
                 )?;
                 Ok(ScalarValue::boolean(granted))
@@ -554,17 +554,17 @@ Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarVa
                 self.hash_partition(id, modulus, remainder, keys, variadic)
             }
             (PartitionRoot, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
+Ok(self.access.session_resolver()?.ancestors(Oid(id as u32))?.last()
                     .map_or(ScalarValue::NULL, |oid| ScalarValue::bigint((*oid).into())))
             }
-            (StatisticsDefinition, [id]) => Ok(self.access.resolver()?.statistics_definition(oid_arg(id)?)?
+            (StatisticsDefinition, [id]) => Ok(self.access.session_resolver()?.statistics_definition(oid_arg(id)?)?
                 .map_or(ScalarValue::NULL, text)),
-            (StatisticsExpressions, [id]) => Ok(self.access.resolver()?.statistics_expressions(oid_arg(id)?)?
+            (StatisticsExpressions, [id]) => Ok(self.access.session_resolver()?.statistics_expressions(oid_arg(id)?)?
                 .map_or(ScalarValue::NULL, |values| physical_expr::text_array(values.into_iter().map(Some).collect()))),
-            (StatisticsColumns, [id]) => Ok(self.access.resolver()?.statistics_columns(oid_arg(id)?)?
+            (StatisticsColumns, [id]) => Ok(self.access.session_resolver()?.statistics_columns(oid_arg(id)?)?
                 .map_or(ScalarValue::NULL, text)),
             (Publishable, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.publishable(Oid(id as u32))?
+Ok(self.access.session_resolver()?.publishable(Oid(id as u32))?
                     .map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
             }
             (Version, []) => Ok(text("PostgreSQL 19.0 (seekdb)")),
@@ -591,13 +591,13 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
             (User, []) => Ok(text(self.session.execution_settings().current_user())),
             (SessionUser, []) => Ok(text(self.session.settings.session_user())),
             (UserById, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
+Ok(text(self.access.session_resolver()?.user_name(Oid(oid as u32))?))
             }
             (CurrentSchemas, [implicit]) =>{let implicit=implicit.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let pending = self.pending().borrow();
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
-                let names = self.access.resolver()?.with_search_path(self.session.path_for(settings))
+                let names = self.access.session_resolver()?.with_search_path(self.session.path_for(settings))
                     .current_schemas(implicit != 0)?;
                 Ok(physical_expr::text_array(names.into_iter().map(Some).collect()))
 
@@ -605,7 +605,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             (ViewPredicate(oid), args) => {
                 let cached = self.view_filters.borrow().get(&oid).cloned();
                 let plan = if let Some(plan) = cached { plan } else {
-                    let resolver = self.access.resolver()?;
+                    let resolver = self.access.session_resolver()?;
                     let plan = Arc::new(crate::select::plan_stored(
                         resolver, self.access, oid, resolver.view_predicate(oid)?,
                     )?);
@@ -634,7 +634,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 // the call on those two slots once per statement and snapshot.
                 let cached = self.comparisons.borrow().get(&oid).cloned();
                 let program = if let Some(program) = cached { program } else {
-                    let def = self.access.resolver()?.comparison_function(oid)?;
+                    let def = self.access.session_resolver()?.comparison_function(oid)?;
                     let operands = def.args.iter().enumerate().map(|(i, ty)| {
                         query::Expr::Column(query::ColumnRef::Column(query::Var {
                             relation: query::RelationIndex(0),
@@ -767,7 +767,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(text(if from.is_empty() { input.to_owned() } else { input.replace(from, to) }))
 
             }
-            (FunctionDefinition, [id]) => Ok(self.access.resolver()?
+            (FunctionDefinition, [id]) => Ok(self.access.session_resolver()?
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
             (Repeat, [value, count]) => {
                 let input = text_arg(value)?;
@@ -830,23 +830,23 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (Format, [pattern, values @ ..]) => format_values(pattern, values),
             (CatalogVisible(class), [id]) => {
-                let visible = self.access.resolver()?.catalog_visible(class, oid_arg(id)?)?;
+                let visible = self.access.session_resolver()?.catalog_visible(class, oid_arg(id)?)?;
                 Ok(visible.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
             }
-            (SharedDescription, [id, class]) => Ok(self.access.resolver()?
+            (SharedDescription, [id, class]) => Ok(self.access.session_resolver()?
                 .shared_description(oid_arg(id)?, text_arg(class)?)?.map_or(ScalarValue::NULL, text)),
-            (TablespaceLocation, [id]) => Ok(self.access.resolver()?
+            (TablespaceLocation, [id]) => Ok(self.access.session_resolver()?
                 .tablespace_location(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
-            (TablespaceSize, [id]) => Ok(self.access.resolver()?
+            (TablespaceSize, [id]) => Ok(self.access.session_resolver()?
                 .tablespace_size(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
-            (TablespaceSizeByName, [name]) => Ok(self.access.resolver()?
+            (TablespaceSizeByName, [name]) => Ok(self.access.session_resolver()?
                 .tablespace_size_by_name(text_arg(name)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
-            (DatabaseSizeByOid, [id]) => Ok(self.access.resolver()?
+            (DatabaseSizeByOid, [id]) => Ok(self.access.session_resolver()?
                 .database_size_by_oid(oid_arg(id)?)?.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v as i64))),
             (DatabaseSize, [name]) =>
-                Ok(ScalarValue::bigint(self.access.resolver()?.database_size(text_arg(name)?)? as i64)),
+                Ok(ScalarValue::bigint(self.access.session_resolver()?.database_size(text_arg(name)?)? as i64)),
             (HasRole, [actors @ .., role, privilege]) => {
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let resolve = |value: &ScalarValue| -> error::Result<Oid> {
                     if value.as_i64().is_ok() {
                         oid_arg(value)
@@ -885,17 +885,17 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(text(size_pretty(bytes)))
             }
             (RelationFilenode, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?
+Ok(self.access.session_resolver()?
                 .relation_filenode(Oid(id as u32))?
                 .map_or(ScalarValue::NULL, |node| ScalarValue::bigint(node.into())))
             }
             (FilenodeRelation, [space, node]) =>{let space=space.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let node=node.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?
+Ok(self.access.session_resolver()?
                 .filenode_relation(Oid(space as u32), Oid(node as u32))?
                 .map_or(ScalarValue::NULL, |relation| ScalarValue::bigint(relation.into())))
             }
             (RelationSize, [id, rest @ ..]) => {
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let oid = oid_arg(id)?;
                 let fork = rest.first().map(text_arg).transpose()?.unwrap_or("main");
                 let bytes = if fork == "main" {
@@ -914,13 +914,13 @@ Ok(self.access.resolver()?
                 Ok(bytes.map_or(ScalarValue::NULL, |n| ScalarValue::bigint(n as i64)))
             }
             (TableSize, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.table_size(Oid(id as u32))?
+Ok(self.access.session_resolver()?.table_size(Oid(id as u32))?
                 .map_or(ScalarValue::NULL, |bytes| ScalarValue::bigint(bytes as i64)))
             }
             (RuleDefinition, [id, rest @ ..]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let pretty = rest.len()==1 && rest[0].as_i64()==Ok(Some(1));
-                Ok(self.access.resolver()?.rule_sql(Oid(id as u32), pretty)?.map_or(ScalarValue::NULL, text))
+                Ok(self.access.session_resolver()?.rule_sql(Oid(id as u32), pretty)?.map_or(ScalarValue::NULL, text))
 
             }
             (ObjectDescription, [id, rest @ ..]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -929,19 +929,19 @@ Ok(self.access.resolver()?.table_size(Oid(id as u32))?
                     [name] => Some(std::str::from_utf8(name.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?).map_err(|_| sql_error::invalid_row())?),
                     _ => None,
                 };
-                Ok(self.access.resolver()?.description(Oid(id as u32), class, 0)?.map_or(ScalarValue::NULL, text))
+                Ok(self.access.session_resolver()?.description(Oid(id as u32), class, 0)?.map_or(ScalarValue::NULL, text))
 
             }
             (ColumnDescription, [id, n]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let n=n.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map_or(ScalarValue::NULL, text))
+Ok(self.access.session_resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map_or(ScalarValue::NULL, text))
             }
             (FunctionSqlBody, [id]) => {
-                let body = self.access.resolver()?.function_sql_body(oid_arg(id)?)?;
+                let body = self.access.session_resolver()?.function_sql_body(oid_arg(id)?)?;
                 Ok(body.map_or(ScalarValue::NULL, text))
             }
             (FunctionArguments | FunctionIdentityArguments, [id]) => {
                 let oid = Oid(id.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as u32);
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let args = if matches!(function, FunctionIdentityArguments) {
                     resolver.function_identity_arguments(oid)?
                 } else {
@@ -950,11 +950,11 @@ Ok(self.access.resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map
                 Ok(args.map_or(ScalarValue::NULL, text))
             }
             (FunctionResult, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
+Ok(self.access.session_resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
             }
             (TableVisible | FunctionVisible | TypeVisible, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let oid = Oid(oid as u32);
                 let visible = match function {
                     TableVisible => resolver.table_visible(oid)?,
@@ -967,22 +967,22 @@ Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::
             (IndexDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let column=rest.first().and_then(|v|v.as_i64().ok().flatten()).unwrap_or_default();
-                Ok(self.access.resolver()?.index_definition(Oid(oid as u32), column, rest.get(1).is_some_and(|v|v.as_i64()==Ok(Some(1))))?
+                Ok(self.access.session_resolver()?.index_definition(Oid(oid as u32), column, rest.get(1).is_some_and(|v|v.as_i64()==Ok(Some(1))))?
                     .map_or(ScalarValue::NULL, text))
 
             }
             (TriggerDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.trigger_definition(
+Ok(self.access.session_resolver()?.trigger_definition(
                     Oid(oid as u32), rest.first().is_some_and(|v|v.as_i64()==Ok(Some(1))),
                 )?.map_or(ScalarValue::NULL, text))
             }
             (DescribeObject, [class, object, sub]) => {
                 let sub = sub.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                Ok(self.access.resolver()?.describe_object(oid_arg(class)?, oid_arg(object)?, sub)?
+                Ok(self.access.session_resolver()?.describe_object(oid_arg(class)?, oid_arg(object)?, sub)?
                     .map_or(ScalarValue::NULL, text))
             }
             (ConstraintDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.constraint_definition(
+Ok(self.access.session_resolver()?.constraint_definition(
                     Oid(oid as u32), rest.first().is_some_and(|v|v.as_i64()==Ok(Some(1))),
                 )?
                     .map_or(ScalarValue::NULL, text))
@@ -991,13 +991,13 @@ Ok(self.access.resolver()?.constraint_definition(
 
                 let node = std::str::from_utf8(node).map_err(|_| sql_error::invalid_row())?;
                 let pretty = rest.first().is_some_and(|v| v.as_i64() == Ok(Some(1)));
-                Ok(self.access.resolver()?.expression_definition(node, Oid(rel as u32), pretty)?
+                Ok(self.access.session_resolver()?.expression_definition(node, Oid(rel as u32), pretty)?
                     .map_or(ScalarValue::NULL, text))
 
             }
             (BaseType, [value]) => {
                 let id = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let mut oid = Oid(id as u32);
                 let mut seen = std::collections::BTreeSet::new();
                 loop {
@@ -1013,12 +1013,12 @@ Ok(self.access.resolver()?.constraint_definition(
             (FormatType, [oid, m]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let typmod=m.as_i64().map_err(physical_expr::Error::from)?.map(|m|m as i32);
-                Ok(text(self.access.resolver()?.format_type(Oid(oid as u32), typmod)?))
+                Ok(text(self.access.session_resolver()?.format_type(Oid(oid as u32), typmod)?))
 
             }
             (MyTempSchema, []) => {
                 let oid = match self.session.temporary.get() {
-                    Some(ns) => self.access.resolver()?.namespace_oid(ns.name())?,
+                    Some(ns) => self.access.session_resolver()?.namespace_oid(ns.name())?,
                     None => None,
                 };
                 Ok(ScalarValue::bigint(oid.map_or(0, Into::into)))
@@ -1034,7 +1034,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 }
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
                 let path = self.session.path_for(settings);
-                let resolver = self.access.resolver()?.with_search_path(path);
+                let resolver = self.access.session_resolver()?.with_search_path(path);
                 // pg_temp as the first usable entry is a request to create the
                 // namespace lazily. A previous creation may have rolled back.
                 let mut schema = resolver.current_schema()?;
@@ -1062,7 +1062,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (RangeConstructor(oid), args) => {
                 let subtype =
-                    self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
+                    self.access.session_resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
                 range::construct(oid, subtype, args)
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
@@ -1071,7 +1071,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = match cache.entry(oid) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into())
+                        entry.insert(self.access.session_resolver()?.domain_input_checks(oid)?.into())
                     }
                 };
                 // A function invoked by a CHECK can itself coerce another domain.
@@ -1099,7 +1099,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let fields = match cache.entry(oid) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        let fields = self.access.resolver()?.composite_fields(oid)?;
+                        let fields = self.access.session_resolver()?.composite_fields(oid)?;
                         entry.insert(fields.into_iter().map(|(_, ty)| ty).collect())
                     }
                 };
@@ -1110,7 +1110,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 })
             }
             (EnumRange(oid), [_] | [_, _]) => {
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
                 let members = ty.enum_members().ok_or_else(sql_error::invalid_row)?;
                 let mut start = 0;
@@ -1129,7 +1129,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(text(sql_types::postgres::Array::vector(1, items).to_string()))
             }
             (EnumEndpoint { ty: oid, last }, [_]) => {
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
                 let members = ty.enum_members().ok_or_else(sql_error::invalid_row)?.entries();
                 let endpoint = if last { members.last() } else { members.first() };
@@ -1142,7 +1142,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
             }
             (EnumInput(oid), [raw]) => {
-                let resolver = self.access.resolver()?;
+                let resolver = self.access.session_resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
                 let member = binding::catalog::enum_input(resolver, &ty, text_arg(raw)?)?;
                 Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
@@ -1167,7 +1167,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let Some(owner) = self.access.instance.backends.owner(pid) else {
                     return Ok(ScalarValue::boolean(false));
                 };
-                self.access.resolver()?.check_terminate_backend(owner)?;
+                self.access.session_resolver()?.check_terminate_backend(owner)?;
                 // Sessions share a process. Never deliver an OS signal using a session ID.
                 Err(sql_error::unsupported())
             }
@@ -1511,7 +1511,7 @@ impl Calls<'_> {
             }
             (SessionFunction::PartitionTree, [id]) => {
                 let id = oid_arg(id).map_err(function_error)?;
-                let rows = self.access.resolver().and_then(|r| Ok(r.partition_tree(id)?))
+                let rows = self.access.session_resolver().and_then(|r| Ok(r.partition_tree(id)?))
                     .map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|(id, parent, leaf, level)| vec![
                     ScalarValue::bigint(id.into()), parent.map_or(ScalarValue::NULL, |oid| ScalarValue::bigint(oid.into())),
@@ -1593,7 +1593,7 @@ impl Calls<'_> {
 
                 let rows = self
                     .access
-                    .resolver()
+                    .session_resolver()
                     .and_then(|resolver| Ok(resolver.ancestors(catalog::Oid(id as u32))?))
                     .map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|oid| vec![ScalarValue::bigint(oid.into())])))
@@ -1632,7 +1632,7 @@ impl ExecutionServices for Calls<'_> {
         {
             let resolver = self
                 .access
-                .resolver()
+                .session_resolver()
                 .map_err(|e| self.service_failure(e))?;
             self.returned_records
                 .borrow_mut()
@@ -1700,7 +1700,7 @@ impl ExecutionServices for Calls<'_> {
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
         let fields = self
             .access
-            .resolver()
+            .session_resolver()
             .and_then(|resolver| {
                 let base = match resolver.domain_type(oid)? {
                     Some(domain) if domain.base_type().is_composite() => domain.base_type().oid(),
@@ -1807,7 +1807,7 @@ impl ExecutionServices for Calls<'_> {
         }
         let namespace = self
             .access
-            .resolver()
+            .session_resolver()
             .and_then(|resolver| Ok(resolver.current_schema()?))
             .map_err(|error| self.service_failure(error))?;
         Ok(self
@@ -1827,7 +1827,7 @@ impl ExecutionServices for Calls<'_> {
     fn pl_return_context(&self, oid: Oid) -> Option<String> {
         // Compiled scalar PL routines have no interpreter frame. Recover
         // their RETURN location only on an error, using the active catalog.
-        let resolver = self.access.resolver().ok()?;
+        let resolver = self.access.session_resolver().ok()?;
         let name = resolver.object_name(Oid::REGPROCEDURE, oid).ok()?;
         let source = resolver.plpgsql_source(oid).ok()?;
         let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX })?;

@@ -125,7 +125,7 @@ pub(in crate::session) fn json_value(
     let ty = if ty == Oid::ANYARRAY { value.array_type().unwrap_or(ty) } else { ty };
     if !ty.is_builtin() {
         if let Some(access) = access {
-            let resolver = access.resolver()?;
+            let resolver = access.session_resolver()?;
             if let Some(array) = resolver.array_type(ty)? {
                 if array.enum_element().is_some() {
                     let labels = array.enum_array_text(text_arg(value)?).ok_or_else(sql_error::invalid_row)?;
@@ -190,7 +190,7 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
             let Ok(oid) = text.parse::<u32>() else { return quote(text) };
-            quote(&access.ok_or_else(sql_error::unsupported)?.resolver()?.object_name(kind, catalog::Oid(oid))?)
+            quote(&access.ok_or_else(sql_error::unsupported)?.session_resolver()?.object_name(kind, catalog::Oid(oid))?)
         }
         Some(Oid::BOOL) => Ok(match text {
             "t" | "true" => "true",
@@ -234,7 +234,7 @@ fn json_field(access: Option<&super::Access<'_>>, clock: &crate::StatementClock,
             let columns = if let Some(fields) = ty.record_fields() {
                 fields.to_vec()
             } else {
-                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.base_type().oid())?
+                access.ok_or_else(sql_error::unsupported)?.session_resolver()?.composite_fields(ty.base_type().oid())?
             };
             let mut values = values::record::parse(text.as_bytes())
                 .map_err(|_| sql_error::invalid_row())?;

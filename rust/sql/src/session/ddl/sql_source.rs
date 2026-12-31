@@ -47,7 +47,7 @@ impl Session {
         let access = Access {
             memory: &self.memory,
             statement: None,
-            path: self.search_path(),
+            path: self.search_path(), trusted_names: false,
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             settings: Some((self.config.as_ref(), self.execution_settings())),

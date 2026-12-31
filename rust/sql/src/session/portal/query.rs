@@ -153,7 +153,7 @@ impl Rows {
             transaction_micros: Some(session.transaction_timestamp),
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),
-            path: session.path_for(settings),
+            path: session.path_for(settings), trusted_names: false,
             bindings: RefCell::new(std::mem::take(&mut query.bindings)),
             instance: &session.instance,
             reads: None,

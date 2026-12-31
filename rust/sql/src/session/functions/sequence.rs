@@ -22,7 +22,7 @@ impl Calls<'_> {
         let role = Oid(self.session.execution_settings().current_role());
         let oid = oid_arg(id)?;
         if function == SessionFunction::SequenceParameters {
-            return Ok(self.access.resolver()?.sequence_parameters(oid, role)?);
+            return Ok(self.access.session_resolver()?.sequence_parameters(oid, role)?);
         }
         let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
         let edit = self.access.instance.engine().catalog_transaction(tx);
@@ -42,7 +42,7 @@ impl Calls<'_> {
                 let role = Oid(self.session.execution_settings().current_role());
                 let value =
                     self.access
-                        .resolver()?
+                        .session_resolver()?
                         .sequence_last_value(oid_arg(id)?, role, &edit)?;
                 Ok(value.map_or(ScalarValue::NULL, ScalarValue::bigint))
             }
@@ -109,7 +109,7 @@ impl Calls<'_> {
             (LastValue, []) => {
                 let cache = self.session.sequences.borrow();
                 if let Some(oid) = cache.last() {
-                    if self.access.resolver()?.relation_label(oid)?.is_some() {
+                    if self.access.session_resolver()?.relation_label(oid)?.is_some() {
                         let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                         self.access.instance.catalog()?.sequence(
                             &self.access.instance.engine().catalog_transaction(tx),

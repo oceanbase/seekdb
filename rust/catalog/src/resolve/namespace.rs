@@ -38,6 +38,16 @@ impl<'a> SearchPath<'a> {
         Self { temporary: namespace, ..self }
     }
 
+    /// Bind a stored body run with its owner's privileges. The caller
+    /// controls the session path and could otherwise substitute an operator
+    /// or function of its own. As in PostgreSQL's recommended setting for
+    /// such functions, temporary objects are searched last.
+    pub fn trusted(self) -> Self {
+        static PATH: std::sync::LazyLock<[String; 2]> =
+            std::sync::LazyLock::new(|| [SYSTEM.to_owned(), "pg_temp".to_owned()]);
+        Self { configured: &*PATH, ..self }
+    }
+
     fn temporary_name(self) -> Option<&'a str> {
         self.temporary.map(TemporaryNamespace::name)
     }
@@ -431,6 +441,16 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.find_in_path(schema, |ns| {
             Ok(self.reader.operator_by_signature(symbol, left, right, ns)?.map(|row| row.oid))
         })
+    }
+
+    /// Qualify an operator that the search path hides or does not contain.
+    pub(super) fn qualified_operator(self, oid: Oid) -> Result<String> {
+        let op = self.reader.require::<Operator>(oid)?;
+        if self.operator_oid(None, &op.oprname, op.oprleft, op.oprright)? == Some(oid) {
+            return Ok(op.oprname);
+        }
+        let schema = self.reader.require::<Namespace>(op.oprnamespace)?.nspname;
+        Ok(format!("OPERATOR({}.{})", super::identifier::quote(schema), op.oprname))
     }
 
     pub fn operator_symbol(self, oid: Oid) -> Result<String> {

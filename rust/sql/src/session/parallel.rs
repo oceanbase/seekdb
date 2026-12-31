@@ -221,6 +221,7 @@ impl Session {
             common: &[],
             transition_tables: &[],
             path: self.search_path(),
+            trusted_names: false,
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),
             owner: Some(owner),

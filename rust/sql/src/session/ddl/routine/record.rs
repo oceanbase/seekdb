@@ -49,6 +49,7 @@ impl Session {
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
             let nested = NestedSql::new(self, owner, control)
+                .with_trusted_names(access.trusted_names)
                 .with_snapshot((volatility != Volatility::Volatile).then_some(&access.snapshot));
             match statement {
                 crate::Statement::Write(write) if volatility == Volatility::Volatile => nested

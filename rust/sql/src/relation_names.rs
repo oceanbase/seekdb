@@ -85,7 +85,7 @@ impl<'a> RelationNames<'a> {
         let resolver = self
             .access
             .ok_or(catalog::Error::InvalidCatalog)?
-            .resolver()?;
+            .session_resolver()?;
         let label: Arc<str> = match resolver.relation_label(oid)? {
             Some(name) => name.into(),
             None => return Ok(oid.to_string().into()),
@@ -110,7 +110,7 @@ impl<'a> RelationNames<'a> {
                 let resolver = self
                     .access
                     .ok_or(Error::MissingInput)?
-                    .resolver()
+                    .session_resolver()
                     .map_err(|_| Error::InvalidRow)?;
                 let oid = lookup(resolver, text)?;
                 Ok(ScalarValue::bigint(oid.into()))

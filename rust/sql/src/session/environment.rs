@@ -55,7 +55,7 @@ impl Environment<'_> {
             common: &[], transition_tables: self.transitions,
             transaction_micros: Some(self.session.transaction_timestamp),
             statement_settings: Some(self.attempt),
-            path: self.session.path_for(settings),
+            path: self.session.path_for(settings), trusted_names: false,
             settings: Some((self.session.config.as_ref(), settings)),
             bindings: Default::default(),
             owner: Some(self.transaction()),

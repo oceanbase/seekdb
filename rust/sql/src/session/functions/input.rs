@@ -44,7 +44,7 @@ impl Calls<'_> {
         value: &ScalarValue,
         name: &ScalarValue,
     ) -> error::Result<Option<Diagnostic>> {
-        let resolver = self.access.resolver()?;
+        let resolver = self.access.session_resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let (oid, modifier) = binding::input_type(&catalog, text_arg(name)?)?;
         if oid == Oid::REGTYPE {
@@ -149,15 +149,15 @@ impl Calls<'_> {
             oid if base.is_named_enum() => self.invoke(SessionFunction::EnumInput(oid), args)?,
             oid if base.is_composite() => self.invoke(SessionFunction::RecordInput(oid), args)?,
             Oid::REGCLASS => ScalarValue::bigint(
-                binding::catalog::regclass_input(self.access.resolver()?, raw)?.into(),
+                binding::catalog::regclass_input(self.access.session_resolver()?, raw)?.into(),
             ),
             Oid::REGCONFIG => ScalarValue::bigint(sql_types::postgres::SearchConfig::parse_oid(raw)
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_OBJECT,
                     format!(r#"text search configuration "{raw}" does not exist"#)))?.into()),
             oid @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDATABASE | Oid::REGCOLLATION | Oid::REGDICTIONARY) =>
-                ScalarValue::bigint(binding::registered_object(self.access.resolver()?, oid, raw)?.into()),
+                ScalarValue::bigint(binding::registered_object(self.access.session_resolver()?, oid, raw)?.into()),
             Oid::REGPROCEDURE => {
-                let catalog = binding::state::Binder::simple(self.access.resolver()?);
+                let catalog = binding::state::Binder::simple(self.access.session_resolver()?);
                 ScalarValue::bigint(binding::procedure_input(&catalog, raw)?.into())
             }
             oid @ (Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC) => {
