@@ -193,3 +193,41 @@ EXECUTE nested_pair(1);
 --disconnect join_reader
 --switch default
 DROP TABLE pc_left,pc_right;
+
+-- A saved plan cannot carry UPDATE privileges or an old policy into a new snapshot.
+CREATE ROLE pc_limited;
+CREATE TABLE pc_secured (id int PRIMARY KEY, v int);
+INSERT INTO pc_secured VALUES (1,10),(2,20);
+GRANT SELECT, UPDATE ON pc_secured TO pc_limited;
+--connect pc_user
+SET ROLE pc_limited;
+SET plan_cache_mode=force_generic_plan;
+PREPARE pc_w(int) AS UPDATE pc_secured SET v=v+1 WHERE id=$1 RETURNING v;
+PREPARE pc_l(int) AS SELECT v FROM pc_secured WHERE id=$1 FOR UPDATE;
+EXECUTE pc_w(1);
+EXECUTE pc_w(2);
+EXECUTE pc_l(1);
+EXECUTE pc_l(2);
+--switch default
+REVOKE UPDATE ON pc_secured FROM pc_limited;
+--switch pc_user
+--error 42501
+EXECUTE pc_w(1);
+--error 42501
+EXECUTE pc_l(1);
+PREPARE pc_r(int) AS SELECT v FROM pc_secured WHERE id=$1;
+EXECUTE pc_r(1);
+--switch default
+ALTER TABLE pc_secured ENABLE ROW LEVEL SECURITY;
+CREATE POLICY pc_first ON pc_secured TO pc_limited USING (id=1);
+--switch pc_user
+EXECUTE pc_r(1);
+EXECUTE pc_r(2);
+--switch default
+DROP POLICY pc_first ON pc_secured;
+--switch pc_user
+EXECUTE pc_r(1);
+--disconnect pc_user
+--switch default
+DROP TABLE pc_secured;
+DROP ROLE pc_limited;
