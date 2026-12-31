@@ -94,6 +94,16 @@ pub(super) fn take_info(diagnostic: &mut Diagnostic) -> ErrorInfo {
     info
 }
 
+/// Whether the error only says that the statement or its output was cut short.
+pub(super) fn is_interruption(error: &PgWireError) -> bool {
+    match error {
+        PgWireError::IoError(_) => true,
+        PgWireError::ApiError(source) => source.downcast_ref::<Diagnostic>()
+            .is_some_and(|report| matches!(report.state, SqlState::QUERY_CANCELED | SqlState::ADMIN_SHUTDOWN)),
+        _ => false,
+    }
+}
+
 pub(super) fn error(state: SqlState, message: impl Into<String>) -> PgWireError {
     diagnostic(Diagnostic::error(state, message))
 }

@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::SelectColumn;
+use crate::{SelectColumn, Termination};
 use catalog::SystemView;
 use catalog_types::{Column, ColumnVisibility};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use values::ScalarValue;
 use variables::instance::Configuration;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 /// Keep the last statement after it finishes, including on error.
@@ -120,30 +120,44 @@ impl Drop for QueryActivity {
 #[derive(Default)]
 pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
 
-struct Backend {
+pub(crate) struct Backend {
     database: (sql_types::postgres::Oid, String),
     user: (sql_types::postgres::Oid, String),
     activity: Arc<BackendActivity>,
+    termination: Arc<Termination>,
+}
+
+impl Backend {
+    pub(crate) fn new(
+        connection: &catalog::Connection,
+        settings: &variables::SessionSettings,
+        activity: Arc<BackendActivity>,
+        termination: Arc<Termination>,
+    ) -> Self {
+        Self {
+            database: (connection.catalog().database_oid(), connection.name().to_owned()),
+            user: (sql_types::postgres::Oid(settings.login_role()), settings.session_user().to_owned()),
+            activity,
+            termination,
+        }
+    }
 }
 
 impl Backends {
-    pub(crate) fn register(
-        &self,
-        pid: i32,
-        connection: &catalog::Connection,
-        user: &str,
-        activity: Arc<BackendActivity>,
-    ) {
-        // The server currently authenticates only the bootstrap role.
-        self.0.lock().unwrap().insert(pid, Backend {
-            database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
-            activity,
-        });
+    /// Returns false if a live session already has this PID.
+    pub(crate) fn register(&self, pid: i32, backend: Backend) -> bool {
+        match self.0.lock().unwrap().entry(pid) {
+            Entry::Vacant(entry) => {
+                entry.insert(backend);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    /// The authenticated role of a session and the handle that ends it.
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<Termination>)> {
+        self.0.lock().unwrap().get(&pid).map(|backend| (backend.user.0, Arc::clone(&backend.termination)))
     }
 
     pub(crate) fn remove(&self, pid: i32) {

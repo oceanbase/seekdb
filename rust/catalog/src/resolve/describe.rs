@@ -313,7 +313,12 @@ impl Resolver<'_, '_> {
     pub fn check_terminate_backend(self, target: Oid) -> Result<()> {
         let actor = self.current_role()?;
         if self.reader.superuser(actor)? { return Ok(()); }
-        let detail = if self.reader.superuser(target)? {
+        // A role can be dropped while it still has an open session.
+        let superuser = match self.reader.superuser(target) {
+            Err(Error::RoleNotFound) => false,
+            result => result?,
+        };
+        let detail = if superuser {
             "Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER attribute."
         } else if self.has_role_id(actor, target, "USAGE")? || self.has_role_id(actor, Oid(4200), "USAGE")? {
             return Ok(());

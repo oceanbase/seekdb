@@ -84,8 +84,20 @@ pub(super) fn row_serializer(
     }))
 }
 
+/// The synchronous side of a connection, used while a statement runs.
+pub(super) struct ClientSocket {
+    stream: Arc<TcpStream>,
+    termination: Arc<sql::Termination>,
+}
+
+impl ClientSocket {
+    pub(super) fn new(stream: Arc<TcpStream>, termination: Arc<sql::Termination>) -> Self {
+        Self { stream, termination }
+    }
+}
+
 pub(super) struct Rows<'a> {
-    socket: &'a TcpStream,
+    socket: &'a ClientSocket,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -97,7 +109,7 @@ pub(super) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(super) fn new(
-        socket: &'a TcpStream,
+        socket: &'a ClientSocket,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
@@ -227,14 +239,15 @@ impl<'a> Rows<'a> {
     }
 }
 
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_frame(socket: &ClientSocket, frame: &[u8]) -> io::Result<()> {
     write_bytes(socket, frame).inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
-        let _ = socket.shutdown(Shutdown::Both);
+        let _ = socket.stream.shutdown(Shutdown::Both);
     })
 }
 
-fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+fn write_bytes(client: &ClientSocket, mut frame: &[u8]) -> io::Result<()> {
+    let mut socket = client.stream.as_ref();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {
@@ -244,6 +257,11 @@ fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(written) => frame = &frame[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            // The frame may be incomplete. As in PostgreSQL, a client that is
+            // not reading gets no FATAL message.
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && client.termination.requested() => {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
