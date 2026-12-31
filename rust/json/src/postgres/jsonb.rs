@@ -279,8 +279,12 @@ impl<'a> Node<'a> {
         super::escape::unquote(raw)
     }
 
+    pub fn encoded_len(self) -> usize {
+        self.data.len() + 2 // version and tag
+    }
+
     pub fn to_bytes(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.data.len() + 2);
+        let mut out = Vec::with_capacity(self.encoded_len());
         out.extend_from_slice(&[VERSION, self.tag]);
         out.extend_from_slice(self.data);
         out

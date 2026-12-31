@@ -146,6 +146,7 @@ impl JsonVariables {
     pub fn input<'a>(&'a self, doc: &'a ScalarValue, path: &'a ScalarValue) -> JsonPathInput<'a> {
         JsonPathInput {
             doc,
+            position: None,
             path,
             vars: self.object.as_ref(),
             passing: &self.arguments,
@@ -156,6 +157,7 @@ impl JsonVariables {
 #[derive(Clone, Copy)]
 pub struct JsonPathInput<'a> {
     pub(super) doc: &'a ScalarValue,
+    pub(super) position: Option<pg::jsonb::Position>,
     pub(super) path: &'a ScalarValue,
     pub(super) vars: Option<&'a ScalarValue>,
     pub(super) passing: &'a [(String, Argument)],
@@ -368,10 +370,75 @@ pub fn json_response(
 
 mod scan;
 
+pub(super) fn document_root(
+    image: &[u8],
+    position: Option<pg::jsonb::Position>,
+) -> Result<Document<'_>> {
+    match position {
+        Some(pos) => pos.resume(image),
+        None => Document::root(image),
+    }
+    .map_err(invalid)
+}
+
+/// Keep the immutable owner and the absolute offset together. A nested
+/// path changes its context root without copying or rebasing the subtree.
+pub struct JsonTableItem {
+    doc: ScalarValue,
+    position: Option<pg::jsonb::Position>,
+}
+
+impl JsonTableItem {
+    fn borrowed(doc: &ScalarValue, node: Document<'_>) -> Option<Self> {
+        let data = doc.packed_json(Oid::JSONB)?;
+        Some(Self {
+            doc: doc.clone(),
+            position: Some(node.position(data).ok()?),
+        })
+    }
+
+    pub(super) fn from_item(
+        doc: &ScalarValue,
+        item: &Item<'_>,
+        held: &mut Reservation<'_>,
+    ) -> Result<Self> {
+        let data = match item.value {
+            Content::Container(node) => {
+                if let Some(row) = Self::borrowed(doc, node) {
+                    return Ok(row);
+                }
+                // PASSING and generated values can belong to another image.
+                held.add(node.encoded_len())?;
+                node.to_bytes()
+            }
+            _ => {
+                let data = pg::jsonb::encode(&item.text()?).map_err(invalid)?;
+                held.add(data.len())?;
+                data
+            }
+        };
+        Ok(Self {
+            doc: ScalarValue::from_json_storage(Oid::JSONB, data)?,
+            position: None,
+        })
+    }
+
+    pub fn input<'a>(
+        &'a self,
+        vars: &'a JsonVariables,
+        path: &'a ScalarValue,
+    ) -> JsonPathInput<'a> {
+        JsonPathInput {
+            position: self.position,
+            ..vars.input(&self.doc, path)
+        }
+    }
+}
+
 pub struct JsonDocuments(Source);
 enum Source {
     Scan(scan::Scan),
-    Matches(std::vec::IntoIter<ScalarValue>),
+    Matches(std::vec::IntoIter<JsonTableItem>),
 }
 
 impl JsonDocuments {
@@ -409,10 +476,13 @@ impl JsonDocuments {
         &mut self,
         vars: &JsonVariables,
         ctx: FunctionContext<'_>,
-    ) -> Result<Option<ScalarValue>> {
+    ) -> Result<Option<JsonTableItem>> {
         match &mut self.0 {
             Source::Matches(rows) => Ok(rows.next()),
-            Source::Scan(scan) => scan.next(vars, ctx),
+            Source::Scan(scan) => scan
+                .next(vars, ctx)?
+                .map(|(doc, node)| JsonTableItem::borrowed(doc, node).ok_or(Error::InvalidProgram))
+                .transpose(),
         }
     }
 }
@@ -457,7 +527,16 @@ impl JsonPathRows {
 
     pub fn next_row(&mut self, ctx: FunctionContext<'_>) -> Result<Option<Vec<ScalarValue>>> {
         match &mut self.0 {
-            PathRows::Scan(scan, vars) => Ok(scan.next(vars, ctx)?.map(|value| vec![value])),
+            PathRows::Scan(scan, vars) => scan
+                .next(vars, ctx)?
+                .map(|(_, node)| {
+                    // Escaping SQL values must not pin the entire input document.
+                    Ok(vec![ScalarValue::from_json_storage(
+                        Oid::JSONB,
+                        node.to_bytes(),
+                    )?])
+                })
+                .transpose(),
             PathRows::Buffered(rows) => rows.next().transpose(),
         }
     }

@@ -286,7 +286,7 @@ impl<'a> Execution<'a> {
     fn open(
         context: FunctionContext<'a>,
         path: &Program<'_>,
-        document: &'a [u8],
+        root: Document<'a>,
         vars: Option<&'a [u8]>,
         passing: &'a [(String, sql_json::Argument)],
         tz: bool,
@@ -302,7 +302,7 @@ impl<'a> Execution<'a> {
         }
         Ok(Self {
             context,
-            root: Document::root(document).map_err(invalid)?,
+            root,
             vars,
             passing,
             lax: path.lax,
@@ -347,7 +347,7 @@ enum Mode<'a> {
     Match,
     First,
     Array,
-    Documents(&'a mut dyn FnMut(ScalarValue) -> Result<()>),
+    Documents(&'a mut dyn FnMut(sql_json::JsonTableItem) -> Result<()>),
     Rows(&'a mut dyn FnMut(&str, Option<datetime::Temporal>) -> Result<()>),
 }
 
@@ -371,6 +371,7 @@ fn run(
     };
     let input = sql_json::JsonPathInput {
         doc,
+        position: None,
         path,
         vars,
         passing: &[],
@@ -388,6 +389,7 @@ fn execute(
     context.control.check()?;
     let sql_json::JsonPathInput {
         doc,
+        position,
         path,
         vars,
         passing,
@@ -403,7 +405,7 @@ fn execute(
     let exec = Execution::open(
         context,
         &path,
-        &document,
+        sql_json::document_root(&document, position)?,
         vars.as_deref(),
         passing,
         tz,
@@ -451,14 +453,8 @@ fn execute(
                 array.push_str(&raw);
             }
             Mode::Documents(push) => {
-                // Preserve the binary representation when a matched subtree
-                // becomes the context item of another path.
-                let data = match value.value {
-                    Content::Container(node) => node.to_bytes(),
-                    _ => pg::jsonb::encode(&value.text()?).map_err(invalid)?,
-                };
-                held.add(size_of::<ScalarValue>() + data.len())?;
-                push(ScalarValue::from_json_storage(Oid::JSONB, data)?)?;
+                held.add(size_of::<sql_json::JsonTableItem>())?;
+                push(sql_json::JsonTableItem::from_item(doc, &value, &mut held)?)?;
             }
             Mode::Rows(push) => {
                 let raw = value.text()?;

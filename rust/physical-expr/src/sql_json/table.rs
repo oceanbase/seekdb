@@ -16,7 +16,7 @@ use super::{
     result, Behavior, Error, EvalContext, Expr, Operation, PhysicalExpr, PhysicalExprKind, Row,
     ScalarValue, SessionFunction,
 };
-use sql_function::JsonDocuments;
+use sql_function::{JsonDocuments, JsonTableItem};
 use sql_types::postgres::sql_json::Options;
 
 struct Frame {
@@ -25,7 +25,7 @@ struct Frame {
     start: usize,
     width: usize,
     ordinal: usize,
-    current: Option<ScalarValue>,
+    current: Option<JsonTableItem>,
     branches: Vec<(usize, Expr)>,
     matched: bool,
 }
@@ -154,7 +154,7 @@ impl JsonTableRows {
                         .ok_or(Error::InvalidProgram)?
                         .len();
                     let items = JsonDocuments::open(
-                        self.vars.input(doc, &eval(path)?),
+                        doc.input(&self.vars, &eval(path)?),
                         false,
                         ctx.functions,
                     )?;
@@ -203,7 +203,7 @@ impl JsonTableRows {
                         self.row[index] = result(
                             opt,
                             Some(name),
-                            self.vars.input(&doc, &eval(path)?),
+                            doc.input(&self.vars, &eval(path)?),
                             defaults,
                             ty,
                             ctx,

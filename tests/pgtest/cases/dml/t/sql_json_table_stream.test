@@ -19,3 +19,9 @@ SELECT * FROM JSON_TABLE('[{"a":1},{"a":2}]', '$[*]?(@.a == 1 || @.a == $missing
  COLUMNS (n int PATH '$.a')) jt LIMIT 1;
 SELECT * FROM JSON_TABLE('[{"a":1}]', '$[*]?(@.a == 1 || @.a == $missing)'
  COLUMNS (n int PATH '$.a')) jt;
+SELECT * FROM JSON_TABLE('[{"k":1,"z":[{"k":11,"a":[100,101]}]},{"k":2,"z":[{"k":22,"a":[200]}]}]',
+ '$[*]' COLUMNS (k int, NESTED '$.z[*]' COLUMNS (child int PATH '$.k',
+ NESTED '$.a[*]' COLUMNS (a int PATH '$')))) jt;
+SELECT * FROM JSON_TABLE('[{"x":[1,2]},{"x":[3,4]}]', '$[*]' COLUMNS (NESTED '$.x[1,0]' COLUMNS (n int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE('{"items":[{"id":1},{"id":2}]}','$.items[*]' PASSING '{"id":55}'::jsonb AS other
+ COLUMNS (i int PATH '$.id', NESTED '$other' COLUMNS (j int PATH '$.id'))) jt;

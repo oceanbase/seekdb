@@ -149,3 +149,48 @@ fn silent_path_propagates_cancellation_between_pulls() {
         ));
     });
 }
+
+#[test]
+fn nested_row_contexts_outlive_the_parent_scan_under_a_small_budget() {
+    use sql_function::{JsonDocuments, JsonVariables};
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let vars = JsonVariables::default();
+        let path = |s| {
+            ScalarValue::from_json_storage(
+                Oid::JSONPATH,
+                json::postgres::jsonpath::parse(s).unwrap(),
+            )
+            .unwrap()
+        };
+        let document = format!(
+            r#"[{{"pad":"{}","child":[{{"id":17}}]}}]"#,
+            "x".repeat(32768)
+        );
+        for expr in ["strict $[0]", "$[*]"] {
+            let parent = {
+                let doc = ScalarValue::from_json_storage(
+                    Oid::JSONB,
+                    json::postgres::jsonb::encode(&document).unwrap(),
+                )
+                .unwrap();
+                let mut rows =
+                    JsonDocuments::open(vars.input(&doc, &path(expr)), true, ctx).unwrap();
+                rows.next_document(&vars, ctx).unwrap().unwrap()
+            };
+            let mut children = JsonDocuments::open(
+                parent.input(&vars, &path("$.child[*]?(@.id == 17)")),
+                true,
+                ctx,
+            )
+            .unwrap();
+            drop(parent);
+            assert!(children.next_document(&vars, ctx).unwrap().is_some());
+            assert!(children.next_document(&vars, ctx).unwrap().is_none());
+        }
+    });
+}

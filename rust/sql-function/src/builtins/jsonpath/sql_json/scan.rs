@@ -19,6 +19,7 @@ use pg::{jsonb::Position, jsonpath::program::StepPosition};
 
 pub(super) struct Scan {
     doc: ScalarValue,
+    position: Option<Position>,
     path: ScalarValue,
     branches: Vec<Branch>,
     started: bool,
@@ -128,6 +129,7 @@ impl Scan {
         let data = input.doc.json_storage(Oid::JSONB)?;
         Ok(Some(Self {
             doc: packed(input.doc, Oid::JSONB, data)?,
+            position: input.position,
             path: packed(input.path, Oid::JSONPATH, code)?,
             branches: Vec::new(),
             started: false,
@@ -139,7 +141,7 @@ impl Scan {
         &mut self,
         vars: &JsonVariables,
         ctx: FunctionContext<'_>,
-    ) -> Result<Option<ScalarValue>> {
+    ) -> Result<Option<(&ScalarValue, Document<'_>)>> {
         ctx.control.check()?;
         if self.started && self.branches.is_empty() {
             return Ok(None);
@@ -163,10 +165,11 @@ impl Scan {
             .memory_budget_bytes()
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        let root = document_root(data, self.position)?;
         let exec = Execution::open(
             ctx,
             &path,
-            data,
+            root,
             variables.as_deref(),
             &vars.arguments,
             self.tz,
@@ -180,7 +183,7 @@ impl Scan {
             let Op::Chain(_, steps) = path.expr.read().map_err(invalid)? else {
                 return Err(Error::InvalidProgram);
             };
-            Some((exec.root, steps, true))
+            Some((root, steps, true))
         };
         loop {
             exec.check()?;
@@ -204,10 +207,7 @@ impl Scan {
                 )
             };
             let Some((step, tail)) = steps.split_first().map_err(invalid)? else {
-                return Ok(Some(ScalarValue::from_json_storage(
-                    Oid::JSONB,
-                    node.to_bytes(),
-                )?));
+                return Ok(Some((&self.doc, node)));
             };
             let implicit = exec.unwrap_step(node.kind(), &step, unwrap);
             if implicit
