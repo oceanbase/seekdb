@@ -194,7 +194,15 @@ impl<'a> Columns<'a> {
     }
 
     pub(in crate::operator) fn append(&mut self, row: &[ScalarValue]) -> Result<bool, Error> {
-        if row.len() != self.layout.len() || self.count >= self.capacity {
+        self.append_fields(row.len(), |slot, writer| Ok(writer.append(&row[slot])?))
+    }
+
+    fn append_fields(
+        &mut self,
+        width: usize,
+        mut write: impl FnMut(usize, &mut ColumnWriter<'_>) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        if width != self.layout.len() || self.count >= self.capacity {
             return Err(Error::InvalidRow);
         }
         if self.count == 0 {
@@ -217,27 +225,31 @@ impl<'a> Columns<'a> {
         let mut bytes = 0usize;
         for (index, writer) in self.writers.iter_mut().enumerate() {
             let slot = self.slots.map_or(index, |slots| slots[index]);
-            writer.append(&row[slot])?;
+            write(slot, writer)?;
             bytes = bytes.saturating_add(writer.bytes_written());
         }
         self.count += 1;
         Ok(self.count < self.capacity && bytes < SCAN_BYTES)
     }
 
-    // A set iterator transfers the row to us. Until the copy into
-    // Arrow finishes both the source and the destination are live.
-    fn append_set(
+    fn append_set<'v>(
         &mut self,
         row: Vec<ScalarValue>,
-        forwarded: usize,
+        forwarded: impl Fn(usize) -> Result<Option<(&'v Vector, usize)>, Error>,
         memory: &super::MemoryBudget,
     ) -> Result<bool, Error> {
+        // The set iterator transfers owned values. Direct fields still
+        // belong to the input and occupy only a NULL placeholder in row.
         let mut held = memory.reserve();
-        held.grow(row_bytes(&row).saturating_sub(forwarded))
+        held.grow(row_bytes(&row))
             .map_err(|_| column_batch::BatchError::MemoryLimit)?;
-        let result = self.append(&row);
-        drop(row);
-        result
+        self.append_fields(row.len(), |slot, writer| {
+            match forwarded(slot)? {
+                Some((vector, position)) => writer.append_from(vector, position)?,
+                None => writer.append(&row[slot])?,
+            }
+            Ok(())
+        })
     }
 
     pub(in crate::operator) fn finish(self, output: &mut DataChunk) -> Result<bool, Error> {
@@ -522,12 +534,12 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                     let (expansion, _) = active.as_mut().ok_or(Error::InvalidProgram)?;
                     let evaluation = physical_expr::ColumnEvaluation::borrowed(&read, params, eval.at(columns.count, cache));
                     if let Some(row) = expansion.advance(&evaluation, targets)? {
-                        let forwarded = targets
-                            .iter()
-                            .zip(&row)
-                            .filter(|(expr, _)| expr.input_slot().is_some())
-                            .map(|(_, value)| value.retained_payload_bytes())
-                            .sum();
+                        let forwarded = |slot: usize| {
+                            project_set::forwarded(&targets[slot]).map(|source| {
+                                let vector = input.columns().get(source).ok_or(Error::MissingInput)?;
+                                Ok((vector, position))
+                            }).transpose()
+                        };
                         if !columns.append_set(row, forwarded, ctx.memory)? {
                             break;
                         }
@@ -576,7 +588,7 @@ impl<E: Send + From<Error> + From<ReadInterruption> + From<MemoryLimit> + 'stati
                     let Some(row) = rows.next().transpose()? else {
                         break;
                     };
-                    if !columns.append_set(row, 0, ctx.memory)? {
+                    if !columns.append_set(row, |_| Ok(None), ctx.memory)? {
                         break;
                     }
                 }

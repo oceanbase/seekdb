@@ -28,6 +28,14 @@ struct SetTarget {
     fields: Option<Vec<sql_types::SqlType>>,
 }
 
+// Direct fields can be copied straight into the Arrow writer. Composite
+// inputs must still pass through the expression's stored-record checks.
+pub(super) fn forwarded(expr: &PhysicalExpr) -> Option<usize> {
+    let slot = expr.input_slot()?;
+    let base = expr.result_type().base_type();
+    (!base.is_composite() && base.record_element().is_none()).then_some(slot.0)
+}
+
 impl Expansion {
     pub(super) fn new(
         evaluation: &ColumnEvaluation<'_>,
@@ -83,7 +91,7 @@ impl Expansion {
         // including the call that discovers that all sets are exhausted.
         if self.sets.len() < targets.len() {
             for (slot, expr) in targets.iter().enumerate() {
-                if !expr.returns_set() {
+                if !expr.returns_set() && forwarded(expr).is_none() {
                     row[slot] = evaluation.value(expr)?;
                 }
             }

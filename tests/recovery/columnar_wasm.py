@@ -257,7 +257,7 @@ def check(client):
     # source batch together until the plugin receives its dense arguments.
     client.execute("CREATE TEMP TABLE selected_ids(id int, tag int)")
     client.execute("INSERT INTO selected_ids SELECT i, i%8 FROM generate_series(1,1312) AS g(i)")
-    for condition in ("tag = 1", "tag = 1 OR id = 0"):
+    for condition in ("tag = 1", "tag = 1 OR id = 0", "tag % 8 = 1"):
         selected = client.execute(f"""
             SELECT batch_width(id::float8) FROM selected_ids WHERE {condition}
         """).fetchall()
@@ -617,6 +617,8 @@ def check(client):
         """, "result byte limit exceeded")
     assert client.execute("SELECT count(*) FROM window_destination").fetchone() == (0,)
     expect_guest_error(client, "SELECT limited_wasm(value) FROM tiny_strings", "result byte limit exceeded")
+    expect_guest_error(client, "SELECT limited_wasm(value) FROM tiny_strings WHERE octet_length(value) > 0",
+                       "result byte limit exceeded")
     expect_guest_error(client, "SELECT NULL::int4, limited_wasm(value) FROM tiny_strings",
                        "result byte limit exceeded")
     client.execute("""

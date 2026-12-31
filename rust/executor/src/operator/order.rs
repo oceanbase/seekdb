@@ -290,7 +290,9 @@ impl Consumer {
                 Kind::LockRows { .. } => Effect::Observable,
                 Kind::ProjectSet { targets, .. } => {
                     combines_groups = true;
-                    Effect::observable_if(targets.iter().any(|expr| !expr.independent()))
+                    // Opening the next set can fail before a downstream
+                    // sequence operation has seen this set's last row.
+                    Effect::observable_if(observable || targets.iter().any(|expr| !expr.independent()))
                 }
                 Kind::Values { rows } => {
                     return earlier
@@ -445,7 +447,12 @@ impl Consumer {
                     Effect::None
                 }
             };
-            if earlier && effect != Effect::None {
+            // Independent expressions may report either genuine error.
+            // Only an observable action, or a live stream that publishes
+            // a successful prefix, needs the two operators interleaved.
+            if earlier && effect != Effect::None
+                && (observable || effect == Effect::Observable || self == Self::Stream)
+            {
                 return true;
             }
             downstream = downstream.max(effect);

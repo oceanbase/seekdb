@@ -40,3 +40,5 @@ final_value
 id	l	r	a	b	width
 1	13	14	firstfirst	firstfirst	10
 3	15	16	lastlast	lastlast	8
+after_error
+17

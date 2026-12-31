@@ -221,7 +221,19 @@ impl<'a> ColumnWriter<'a> {
 
     /// A compact copy stays within the same SQL declaration. Borrow
     /// large fields directly from the source until the append completes.
-    pub(super) fn append_from(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
+    pub fn append_from(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if self.destinations.is_some() {
+            return Err(Error::InvalidRow.into());
+        }
+        let result = self.copy_value(vector, index);
+        self.failure = result.err();
+        result
+    }
+
+    fn copy_value(&mut self, vector: &Vector, index: usize) -> Result<(), BatchError> {
         if let Vector::Array(array) = vector {
             if has_raw_bytes(self.declaration.base_type()) {
                 if self.len >= self.capacity || index >= array.len() {

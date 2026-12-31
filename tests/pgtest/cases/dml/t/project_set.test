@@ -30,4 +30,8 @@ SELECT currval('effect_order_seq') AS final_value;
 SELECT id, nextval('effect_order_seq') AS l, nextval('effect_order_seq') AS r, repeat(payload,2) AS a, repeat(payload,2) AS b, length(repeat(payload, 2)) AS width
 FROM effect_ids WHERE id <> 2;
 DROP TABLE effect_ids;
+-- A later set's invalid step cannot suppress this row's outer nextval.
+--error 22023
+SELECT generate_series(1,1,2-i) + nextval('effect_order_seq') FROM generate_series(1,2) g(i);
+SELECT currval('effect_order_seq') AS after_error;
 DROP SEQUENCE effect_order_seq;
