@@ -29,6 +29,7 @@ target/release/seekdb --base-dir ./instance
 
 The server listens on `0.0.0.0:5432`. Without a password, only loopback
 connections are allowed. Set `SEEKDB_ROOT_PASSWORD` before startup for remote access.
+To encrypt client connections, see [TLS setup](tls.md).
 
 In another terminal, check that the query returns `1`.
 
