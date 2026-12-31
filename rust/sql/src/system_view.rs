@@ -124,9 +124,10 @@ pub(crate) struct Backends {
     exited: Condvar,
 }
 
+#[derive(Clone)]
 struct Backend {
     database: (sql_types::postgres::Oid, String),
-    user: (sql_types::postgres::Oid, String),
+    user: sql_types::postgres::Oid,
     activity: Arc<BackendActivity>,
 }
 
@@ -148,7 +149,7 @@ impl Backends {
         });
         slot.insert(Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(settings.session_role()), settings.session_user().to_owned()),
+            user: sql_types::postgres::Oid(settings.session_role()),
             activity: activity.clone(),
         });
         Some(activity)
@@ -157,7 +158,7 @@ impl Backends {
     // Pin the same connection for authorization, signaling and waiting, even
     // if it disconnects and its logical PID is reused in the meantime.
     pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendActivity>)> {
-        self.sessions.lock().unwrap().get(&pid).map(|backend| (backend.user.0, backend.activity.clone()))
+        self.sessions.lock().unwrap().get(&pid).map(|backend| (backend.user, backend.activity.clone()))
     }
 
     pub(crate) fn wait_for_exit(&self, pid: i32, target: &Arc<BackendActivity>, timeout: Duration) -> bool {
@@ -178,7 +179,7 @@ impl Backends {
             let status = activity.as_ref()?;
             let mut row = vec![ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.database.0.into()),
                 text(&backend.database.1)];
-            if settings.superuser() || settings.current_role() == backend.user.0.0 {
+            if settings.superuser() || settings.current_role() == backend.user.0 {
                 row.push(ScalarValue::bigint(status.relation.into()));
                 row.push(text(if status.input { "COPY FROM" } else { "COPY TO" }));
                 row.push(text(if status.file { "FILE" } else { "PIPE" }));
@@ -195,10 +196,14 @@ impl Backends {
         &self,
         waiting: &BTreeMap<u32, engine::LockWaitKind>,
         settings: &variables::SessionSettings,
-    ) -> Vec<Vec<ScalarValue>> {
+        resolver: catalog::Resolver<'_, '_>,
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
         use engine::LockWaitKind;
-        self.sessions.lock().unwrap().iter().map(|(&pid, backend)| {
-            let visible = settings.superuser() || settings.current_role() == backend.user.0.0;
+        // Resolve login names in the query's catalog view without holding the registry lock.
+        let sessions = self.sessions.lock().unwrap().clone();
+        sessions.into_iter().map(|(pid, backend)| {
+            let name = resolver.user_name(backend.user)?;
+            let visible = settings.superuser() || settings.current_role() == backend.user.0;
             let status = backend.activity.status.lock().unwrap();
             let wait = if !visible {
                 None
@@ -213,16 +218,16 @@ impl Backends {
                 }))
             };
             let state = if status.disabled { "disabled" } else if status.active { "active" } else { "idle" };
-            vec![
+            Ok(vec![
                 ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
-                ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
+                ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.into()), text(name),
                 wait.map_or(ScalarValue::NULL, |(kind, _)| text(kind)),
                 wait.map_or(ScalarValue::NULL, |(_, event)| text(event)),
                 if visible { text(state) } else { ScalarValue::NULL },
                 status.query_id.filter(|_| visible).map_or(ScalarValue::NULL, ScalarValue::bigint),
                 if visible { text(&status.query) } else { text("<insufficient privilege>") },
                 text("client backend"),
-            ]
+            ])
         }).collect()
     }
 }

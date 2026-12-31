@@ -1407,12 +1407,21 @@ impl Calls<'_> {
         let warn = |message| self.session.notices.borrow_mut().push(super::Notice::new(
             "WARNING", SqlState::WARNING, message,
         ));
-        let backends = &self.access.instance.backends;
+        let instance = self.access.instance;
+        let backends = &instance.backends;
         let Some((owner, target)) = backends.target(pid) else {
             warn(format!("PID {pid} is not a PostgreSQL backend process"));
             return Ok(false);
         };
-        self.access.resolver()?.check_terminate_backend(self.access.actor()?, owner)?;
+        // A saved query snapshot can predate a committed REVOKE. Check the
+        // latest catalog, including the caller's own changes, before signaling.
+        {
+            let snapshot = match self.access.owner {
+                Some(tx) => instance.engine().catalog_snapshot(tx)?,
+                None => instance.engine().snapshot(None)?,
+            };
+            instance.catalog()?.resolver(&snapshot).check_terminate_backend(self.access.actor()?, owner)?;
+        }
         (target.terminate)();
         if pid == self.session.client_id as i32 {
             return Err(Diagnostic::admin_shutdown().into());
@@ -1431,7 +1440,9 @@ impl Calls<'_> {
             if let Some(deadline) = control.deadline() {
                 wait = wait.min(deadline.saturating_duration_since(Instant::now()));
             }
-            if backends.wait_for_exit(pid, &target, wait) {
+            let exited = backends.wait_for_exit(pid, &target, wait);
+            control.check()?;
+            if exited {
                 return Ok(true);
             }
             if start.elapsed() >= limit {

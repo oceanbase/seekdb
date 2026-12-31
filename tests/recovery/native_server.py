@@ -273,10 +273,12 @@ def run_role_login(binary, work):
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
             with closing(fresh(port, first)) as user:
                 # The login role owns the backend even before its first statement.
-                assert admin.execute(
+                login_pid = user.info.backend_pid
+                activity = (
                     "SELECT a.usename, r.rolname FROM pg_stat_activity a JOIN pg_roles r ON a.usesysid=r.oid "
-                    "WHERE a.pid=%s", (user.info.backend_pid,),
-                ).fetchone() == ("app_login", "app_login")
+                    "WHERE a.pid=%s"
+                )
+                assert admin.execute(activity, (login_pid,)).fetchone() == ("app_login", "app_login")
                 check_identity(user)
                 with closing(fresh(port, first)) as peer:
                     pid = peer.info.backend_pid
@@ -289,8 +291,22 @@ def run_role_login(binary, work):
                     admin.execute("ALTER ROLE app_login RENAME TO renamed_login")
                     assert user.execute("SELECT pg_terminate_backend(%s)", (pid,)).fetchone() == (True,)
                     expect_terminated(peer)
+                admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{second}'")
+                with closing(fresh(port, second)) as caller:
+                    assert admin.execute(activity, (login_pid,)).fetchone() == ("renamed_login", "renamed_login")
+                    assert admin.execute("SELECT pid FROM pg_stat_activity WHERE usename='app_login'").fetchall() == [
+                        (caller.info.backend_pid,)
+                    ]
+                    # A saved SQL snapshot must not preserve revoked signaling privileges.
+                    admin.execute("GRANT pg_signal_backend TO app_login")
+                    caller.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    assert caller.execute("SELECT pg_has_role('pg_signal_backend', 'USAGE')").fetchone() == (True,)
+                    admin.execute("REVOKE pg_signal_backend FROM app_login")
+                    expect_error(caller, f"SELECT pg_terminate_backend({login_pid})", "42501")
+                    caller.execute("ROLLBACK")
+                    assert user.execute("SELECT 42").fetchone() == (42,)
                 # Reusing the old name must not grant the new role's privileges.
-                admin.execute("CREATE ROLE app_login SUPERUSER")
+                admin.execute("ALTER ROLE app_login SUPERUSER")
                 with closing(connect(port, bootstrap)) as protected:
                     expect_error(user, f"SELECT pg_terminate_backend({protected.info.backend_pid})", "42501")
                     assert protected.execute("SELECT 42").fetchone() == (42,)
@@ -2476,6 +2492,10 @@ def check_terminate_backend(port, password, waiter, observer, pool):
             observer.execute("SET statement_timeout='500ms'")
             expect_error(observer, f"SELECT pg_sleep(0.3), pg_terminate_backend({pid}, 350)",
                          "57014", "canceling statement due to statement timeout")
+            assert warnings == [], warnings
+            # If one wakeup crosses both deadlines, cancellation takes precedence.
+            observer.execute("SET statement_timeout='10ms'")
+            expect_error(observer, f"SELECT pg_terminate_backend({pid}, 10)", "57014")
             assert warnings == [], warnings
             observer.execute("RESET statement_timeout")
         finally:
