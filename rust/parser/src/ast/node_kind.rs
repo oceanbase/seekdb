@@ -132,7 +132,6 @@ pub enum NodeKind {
     CollectionType,
     ArrayLiteral,
     ArrayConstructor,
-    JsonArray,
     ArrayTarget,
     ArraySlice,
     ArraySubscript,

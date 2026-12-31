@@ -1858,14 +1858,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     opt.render(&args, &ty, result, widths)
                         .ok_or(Error::InvalidCatalog)?
                 }
-                Function::JsonArray { absent, returning } => {
-                    let ty = match *returning {
-                        Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
-                        _ => return Err(Error::InvalidCatalog),
-                    };
-                    let nulls = if *absent { "" } else { " NULL ON NULL" };
-                    format!("JSON_ARRAY({}{nulls} RETURNING {ty})", self.args(operands)?)
-                }
                 Function::JsonRecord { pretty } => format!("row_to_json({})",
                     self.args(operands.get(..1 + usize::from(*pretty)).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor if self.pretty => {

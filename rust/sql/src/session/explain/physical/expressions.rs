@@ -1167,24 +1167,6 @@ pub(super) fn term(
             opt.render(&args, &ty, expr.result_type(), widths)
         }
         Expr::SessionCall {
-            function: SessionFunction::JsonArray { absent, .. },
-            arguments,
-            ..
-        } => {
-            // Lowering converts each operand separately to preserve the
-            // difference between SQL NULL and a JSON null literal.
-            let fields = arguments
-                .iter()
-                .map(|argument| child(json_operand(argument)?))
-                .collect::<Option<Vec<_>>>()?;
-            let nulls = if *absent { "" } else { " NULL ON NULL" };
-            let ty = expr.result_type().oid().display_name();
-            Some(format!(
-                "JSON_ARRAY({}{nulls} RETURNING {ty})",
-                fields.join(", ")
-            ))
-        }
-        Expr::SessionCall {
             function:
                 SessionFunction::UserComparison {
                     operator: Some(oid),

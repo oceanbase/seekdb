@@ -70,7 +70,6 @@ pub enum Function {
     ArrayComparison { procedure: ProcedureRef, all: bool },
     /// The row is followed by its optional formatting flag and field names.
     JsonRecord { pretty: bool },
-    JsonArray { absent: bool, returning: Oid },
     SqlJson(sql_types::postgres::sql_json::Options),
     /// FROM unnest(a, b, ...) pairs independently typed arrays by position.
     UnnestArrays,
@@ -497,7 +496,7 @@ impl Function {
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
             Self::SqlJson(opt) if opt.immutable => Volatility::Immutable,
-            Self::SqlJson(_) | Self::JsonRecord { .. } | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
+            Self::SqlJson(_) | Self::JsonRecord { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }

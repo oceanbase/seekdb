@@ -283,7 +283,24 @@ fn construct<'a>(
             "duplicate JSON object key value",
         )
     };
-    let raw = if opt.op == Operation::Object {
+    let raw = if opt.op == Operation::Array {
+        let mut out = String::from("[");
+        for expr in args {
+            let value = eval(expr)?;
+            if opt.absent && value.is_null() {
+                continue;
+            }
+            if out.len() > 1 {
+                out.push_str(", ");
+            }
+            out.push_str(
+                charset::decode_utf8(value.as_bytes()?.unwrap_or(b"null"))
+                    .map_err(|_| Error::InvalidText)?,
+            );
+        }
+        out.push(']');
+        out
+    } else if opt.op == Operation::Object {
         let mut names = std::collections::HashSet::new();
         let mut out = String::from("{");
         for pair in args.as_chunks::<2>().0 {
@@ -296,7 +313,13 @@ fn construct<'a>(
             })?;
             let name = charset::decode_utf8(name).map_err(|_| Error::InvalidText)?;
             if opt.unique && !names.insert(name.to_owned()) {
-                return Err(duplicate());
+                if ty.base_type().oid() == Oid::JSONB {
+                    return Err(duplicate());
+                }
+                return Err(Error::Function(Box::new(Diagnostic::error(
+                    SqlState::DUPLICATE_JSON_OBJECT_KEY_VALUE,
+                    format!("duplicate JSON object key value: {name}"),
+                ))));
             }
             let value = eval(&pair[1])?;
             if value.is_null() && opt.absent {
@@ -339,7 +362,7 @@ fn construct<'a>(
         if text.as_bytes().contains(&0) {
             return Err(fail(
                 SqlState::CHARACTER_NOT_IN_REPERTOIRE,
-                "invalid byte sequence for encoding UTF8: 0x00",
+                r#"invalid byte sequence for encoding "UTF8": 0x00"#,
             ));
         }
         if opt.op == Operation::IsJson {

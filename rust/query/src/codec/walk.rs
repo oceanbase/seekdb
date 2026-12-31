@@ -1071,6 +1071,7 @@ impl<C: Catalog> Context<'_, C> {
                             + usize::from(options.error == Behavior::Default);
                         arity == inputs + defaults
                     }
+                    Operation::Array => true,
                     Operation::Object => arity.is_multiple_of(2),
                     Operation::Ordinality => arity == 0,
                     Operation::Nested | Operation::Table => {
@@ -1109,11 +1110,6 @@ impl<C: Catalog> Context<'_, C> {
                     _ => arity == 1,
                 };
                 if !valid {
-                    return Err(Error::InvalidDefinition);
-                }
-            }
-            Function::JsonArray { returning, .. } => {
-                if result.oid() != returning || !matches!(returning, TypeOid::JSON | TypeOid::JSONB | TypeOid::TEXT | TypeOid::BYTEA) {
                     return Err(Error::InvalidDefinition);
                 }
             }

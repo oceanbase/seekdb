@@ -753,7 +753,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                             argument = argument.prepare_json_default(*opt, &result_type)?;
                         }
                     }
-                    if matches!(opt.op, Operation::Scalar | Operation::Object) {
+                    if matches!(opt.op, Operation::Scalar | Operation::Object | Operation::Array) {
                         let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
                         let function = if opt.op == Operation::Object && i % 2 == 0 {
                             SessionFunction::JsonKey(ty)
@@ -774,21 +774,6 @@ impl<'a> PhysicalExprBuilder<'a> {
                 PhysicalExprKind::SessionCall {
                     fields: Box::default(),
                     function: SessionFunction::SqlJson(*opt),
-                    arguments,
-                }
-            }
-            Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
-                use sql_types::postgres::routines::SessionFunction;
-                let mut arguments = Vec::with_capacity(operands.len());
-                for field in operands {
-                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
-                    // Strict conversion preserves SQL NULL separately from a JSON null.
-                    arguments.push(Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
-                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
-                    }, Oid::JSON.sql_type())?);
-                }
-                PhysicalExprKind::SessionCall { fields: Box::default(),
-                    function: SessionFunction::JsonArray { absent: *absent, binary: *returning == Oid::JSONB },
                     arguments,
                 }
             }

@@ -664,14 +664,6 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(text(if pretty.as_i64() == Ok(Some(1)) { json::line_feeds(raw) } else { raw }))
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
-            (JsonArray { absent, binary }, args) => {
-                if absent && args.iter().any(ScalarValue::is_null) {
-                    let kept = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
-                    json::build(&kept, false, binary)
-                } else {
-                    json::build(args, false, binary)
-                }
-            }
             (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args, None),
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),

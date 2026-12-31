@@ -214,7 +214,11 @@ pub(crate) fn bind_json_rows(
     use sql_types::postgres::routines::SessionFunction;
     let mut direct = false;
     let (values, keys): (&mut [Expr], bool) = match expr {
-        Expr::Call { function: Function::JsonArray { .. }, operands, .. } => (operands, false),
+        Expr::Call { function: Function::SqlJson(options), operands, .. } => match options.op {
+            sql_types::postgres::sql_json::Operation::Array => (operands, false),
+            sql_types::postgres::sql_json::Operation::Object => (operands, true),
+            _ => return Ok(()),
+        },
         Expr::Call { function, operands, .. } => match function.implementation() {
             Some(Implementation::Session(SessionFunction::ToJson(_))) => {
                 direct = true;

@@ -15,7 +15,7 @@
 //! Parse trees retain default expressions separately from the path and
 //! variables. Their order is ON EMPTY followed by ON ERROR.
 use crate::node::{Kind, Name, Node, Operator};
-use sql_types::postgres::sql_json::{Behavior, Operation, Options, Wrapper};
+use sql_types::postgres::sql_json::{Behavior, Encoding, Operation, Options};
 
 impl Node {
     pub(crate) fn json_expression(options: Options, target: Option<Self>, args: Vec<Self>) -> Self {
@@ -26,6 +26,38 @@ impl Node {
         );
         node.operator = Some(Operator::SqlJson(options));
         node
+    }
+
+    /// FORMAT belongs to the input or RETURNING clause, independently
+    /// of a JSON_TABLE column's name. Keep its source location on the
+    /// target link for binding diagnostics only.
+    pub(crate) fn with_json_format(mut self, format: Option<(usize, Option<Name>)>) -> Self {
+        let Some((start, name)) = format else {
+            return self;
+        };
+        let Some(Operator::SqlJson(opt)) = &mut self.operator else {
+            return self;
+        };
+        opt.format_json = true;
+        let target = &mut self.children[0];
+        target.start = start;
+        if let Some(name) = name {
+            opt.encoding = match name.text.as_str() {
+                "utf8" => Encoding::Utf8,
+                "utf16" | "utf32" => Encoding::Unsupported,
+                _ => {
+                    target.start = name.start;
+                    target.text = name.text.into();
+                    Encoding::Invalid
+                }
+            };
+        }
+        self
+    }
+
+    pub fn json_format_location(&self) -> (usize, &str) {
+        let target = &self.unparenthesized().children[0];
+        (target.start, target.text.as_str())
     }
 
     pub fn sql_json(&self) -> Option<(Options, Option<&Self>, &[Self])> {
@@ -49,9 +81,6 @@ impl Node {
         mut args: Vec<Self>,
         responses: Vec<(bool, Behavior, Option<Node>)>,
     ) -> Result<Self, &'static str> {
-        if opt.omit_quotes && opt.wrapper != Wrapper::Without {
-            return Err("OMIT QUOTES cannot be specified with an array wrapper");
-        }
         let mut defaults = [None, None];
         for (error, behavior, value) in responses {
             if !error && opt.error != Behavior::Implicit {

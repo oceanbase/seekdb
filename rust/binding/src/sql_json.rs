@@ -30,7 +30,7 @@ fn call(opt: Options, values: Vec<Expr>, return_type: SqlType) -> Expr {
         operands: values.into(),
         return_type,
         sql: None,
-        nullable: true,
+        nullable: !matches!(opt.op, Operation::Array | Operation::Object),
     }
 }
 
@@ -46,12 +46,30 @@ fn input(catalog: &dyn Builtins, value: &mut Expr, target: Oid) -> error::Result
     Ok(())
 }
 
-fn context(catalog: &dyn Builtins, values: &mut [Expr]) -> error::Result<()> {
+fn context(
+    catalog: &dyn Builtins,
+    values: &mut [Expr],
+    path_node: Option<&Node>,
+) -> error::Result<()> {
     let [doc, path, vars, ..] = values else {
         return Err(sql_error::syntax());
     };
     input(catalog, doc, Oid::JSONB)?;
-    input(catalog, path, Oid::JSONPATH)?;
+    let source = path.sql_type();
+    if let Err(error) = input(catalog, path, Oid::JSONPATH) {
+        if let (Some(source), Some(path_node)) = (source, path_node) {
+            if Diagnostic::from_error(&error).is_some_and(|d| d.state == SqlState::CANNOT_COERCE) {
+                let label = catalog.type_label(source.oid())?;
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("JSON path expression must be of type jsonpath, not of type {label}"),
+                )
+                .at_offset(path_node.span().start)
+                .into());
+            }
+        }
+        return Err(error);
+    }
     input(catalog, vars, Oid::JSONB)
 }
 
@@ -121,7 +139,7 @@ pub(crate) fn table(
     strict: bool,
     label: &[u8],
 ) -> error::Result<(Expr, Fields)> {
-    context(catalog, &mut values)?;
+    context(catalog, &mut values, None)?;
     check_names(layout, &mut std::collections::HashSet::from([label]))?;
     let fields = columns(layout, &values[3..])?;
     let result = SqlType::anonymous_record(fields.clone()).ok_or_else(sql_error::unsupported)?;
@@ -142,34 +160,49 @@ pub(crate) fn bind(
     let ty = target
         .map(|target| crate::declaration::input::record_column(catalog, target))
         .transpose()?;
-    match opt.encoding {
-        Encoding::Unsupported => {
-            return Err(Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "unsupported JSON encoding",
-            )
-            .into())
-        }
-        Encoding::Invalid => {
-            return Err(Diagnostic::error(
-                SqlState::INVALID_PARAMETER_VALUE,
-                "unrecognized JSON encoding",
-            )
-            .into())
-        }
-        Encoding::Utf8
-            if opt.op != Operation::Parse
-                && ty
-                    .as_ref()
-                    .is_none_or(|t| t.base_type().oid() != Oid::BYTEA) =>
-        {
-            return Err(Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "cannot set JSON encoding for non-bytea output types",
-            )
-            .into())
-        }
-        _ => {}
+    let (position, encoding_name) = node.json_format_location();
+    if opt.op == Operation::Value && !opt.column && opt.format_json {
+        return Err(Diagnostic::error(
+            SqlState::SYNTAX_ERROR,
+            "cannot specify FORMAT JSON in RETURNING clause of JSON_VALUE()",
+        )
+        .at_offset(position)
+        .into());
+    }
+    if opt.omit_quotes && opt.wrapper != Wrapper::Without {
+        return Err(Diagnostic::error(
+            SqlState::SYNTAX_ERROR,
+            "SQL/JSON QUOTES behavior must not be specified when WITH WRAPPER is used",
+        )
+        .at_offset(node.span().start)
+        .into());
+    }
+    if opt.encoding == Encoding::Invalid {
+        return Err(Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE,
+            format!("unrecognized JSON encoding: {encoding_name}"),
+        )
+        .at_offset(position)
+        .into());
+    }
+    if opt.encoding != Encoding::Unspecified
+        && opt.op != Operation::Parse
+        && ty
+            .as_ref()
+            .is_none_or(|t| t.base_type().oid() != Oid::BYTEA)
+    {
+        return Err(Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot set JSON encoding for non-bytea output types",
+        )
+        .at_offset(position)
+        .into());
+    }
+    if opt.encoding == Encoding::Unsupported {
+        let mut report =
+            Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported JSON encoding");
+        report.hint = Some("Only UTF8 JSON encoding is supported.".into());
+        return Err(report.at_offset(position).into());
     }
     if ty.as_ref().is_some_and(|t| t.oid().pseudo()) {
         return Err(Diagnostic::error(
@@ -180,19 +213,20 @@ pub(crate) fn bind(
     }
     if matches!(
         opt.op,
-        Operation::Object | Operation::ArrayQuery | Operation::Serialize
+        Operation::Object | Operation::Array | Operation::ArrayQuery | Operation::Serialize
     ) {
         if let Some(target) = &ty {
             let oid = target.base_type().oid();
             if opt.op == Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB) {
-                return Err(Diagnostic::error(
+                let mut report = Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     format!(
                         "cannot use type {} in RETURNING clause of JSON_SERIALIZE()",
                         oid.display_name()
                     ),
-                )
-                .into());
+                );
+                report.hint = Some("Try returning a string type or bytea.".into());
+                return Err(report.into());
             }
             if !(matches!(oid, Oid::TEXT | Oid::BYTEA | Oid::VARCHAR | Oid::BPCHAR)
                 || opt.op != Operation::Serialize && matches!(oid, Oid::JSON | Oid::JSONB))
@@ -226,7 +260,7 @@ pub(crate) fn bind(
                 input(catalog, &mut values[0], Oid::JSONPATH)?;
                 1
             } else {
-                context(catalog, &mut values)?;
+                context(catalog, &mut values, syntax.get(1))?;
                 3
             };
             let result = ty.unwrap_or_else(|| {
@@ -324,10 +358,21 @@ pub(crate) fn bind(
                     | Oid::JSONB
                     | Oid::BYTEA
             ) {
+                if opt.op == Operation::IsJson {
+                    let declared = values[0].sql_type().map_or(source, |ty| ty.oid());
+                    let label = catalog.type_label(declared)?;
+                    return Err(Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,
+                        format!("cannot use type {label} in IS JSON predicate"),
+                    )
+                    .at_offset(syntax[0].span().start)
+                    .into());
+                }
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     format!("cannot cast type {} to json", source.display_name()),
                 )
+                .at_offset(syntax[0].span().start)
                 .into());
             }
             match opt.op {
@@ -336,11 +381,12 @@ pub(crate) fn bind(
                 _ => Oid::JSON.sql_type(),
             }
         }
-        Operation::Object => ty.unwrap_or_else(|| {
+        Operation::Array | Operation::Object => ty.unwrap_or_else(|| {
+            let object = opt.op == Operation::Object;
             if values
                 .iter()
-                .skip(1)
-                .step_by(2)
+                .skip(usize::from(object))
+                .step_by(if object { 2 } else { 1 })
                 .any(|e| e.sql_type().is_some_and(|t| t.oid() == Oid::JSONB))
             {
                 Oid::JSONB.sql_type()

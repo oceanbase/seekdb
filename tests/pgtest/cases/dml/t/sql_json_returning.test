@@ -1,0 +1,50 @@
+--disable_query_log
+-- Constructors, query arrays and aggregates share SQL/JSON type and format rules.
+select json_array('a' returning varchar(6)) as arr, pg_typeof(json_array('a' returning varchar(6))) as ty;
+--error 22001
+select json_array('a' returning varchar(2));
+--error 42846
+select json_array(1 returning int);
+select json_array('null' format json, null absent on null returning json) as keep_json_null,
+       json_array('1' format json, 'x'::text) as mixed;
+select json_array((1,2), null, array[1,2]) as nested;
+--error 0A000
+select json_array(returning text format json encoding utf8);
+--error 22023
+select json_array(returning text format json encoding bad);
+--error 0A000
+select json_array(returning bytea format json encoding utf16);
+--error 0A000
+select json_arrayagg(i returning text format json encoding utf8) from generate_series(1,2) t(i);
+--error 0A000
+select json_objectagg(i:i returning bytea format json encoding utf16) from generate_series(1,2) t(i);
+--error 0A000
+select json_array(select 1 returning text format json encoding utf8);
+create view jarr_view as select json_array('a' returning varchar(10)) as a, json_array(2, null null on null) as b;
+select * from jarr_view;
+drop view jarr_view;
+--error 22030
+select json_object('a"b':1,'a"b':2 with unique keys);
+--error 22030
+select json_object('a':null,'a':2 absent on null with unique keys returning jsonb);
+--error 42601
+select json();
+--error 42601
+select json_scalar();
+--error 42601
+select json_serialize();
+--error 42601
+select json_value('1','$' returning int format json);
+--error 42601
+select json_query('1','$' with conditional wrapper omit quotes);
+--error 42601
+select * from json_table('{}','$' columns(x json path '$.a' with wrapper omit quotes));
+--error 42804
+select json_exists('1',1.5);
+--error 42804
+select json_value('1', date '2001-01-01');
+--error 42804
+select json_query('1', json '"$"');
+--error 42804
+select 1 is json;
+select json_value('1', '$'::varchar) as v, json_query('1', '$' with wrapper keep quotes) as q;

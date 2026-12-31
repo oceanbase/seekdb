@@ -30,6 +30,7 @@ pub enum Operation {
     Parse,
     IsJson,
     ArrayQuery,
+    Array,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -138,7 +139,7 @@ impl Options {
             Operation::Serialize => "json_serialize",
             Operation::Parse => "json",
             Operation::IsJson => "is_json",
-            Operation::ArrayQuery => "json_array",
+            Operation::ArrayQuery | Operation::Array => "json_array",
         }
     }
 }
@@ -174,6 +175,10 @@ impl Options {
                     Shape::Scalar => " SCALAR",
                 };
                 return Some(format!("({} IS JSON{kind}{unique})", args.first()?));
+            }
+            Array => {
+                let nulls = if self.absent { "" } else { " NULL ON NULL" };
+                return Some(format!("JSON_ARRAY({}{nulls} RETURNING {target})", args.join(", ")));
             }
             Object => {
                 let pairs = args
