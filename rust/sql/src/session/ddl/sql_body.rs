@@ -101,6 +101,19 @@ impl Session {
         // Keep events local until the complete routine has succeeded.
         let checks = RefCell::default();
         let result = self.with_routine_role(tx, role, block.definer, || {
+            if let query::FunctionBody::Expression(expr) = &block.definition.body {
+                // 进入所有者身份后再检查嵌套调用。直接执行已绑定的树，避免按调用者的路径重新解析名称。
+                let resolver = access.resolver()?;
+                for oid in expr.called_functions() {
+                    resolver.require_execute(oid)?;
+                }
+                let columns = (1..=args.len() as u64).collect::<Vec<_>>();
+                let program = plan_builder::build_session_expression(expr, &columns)
+                    .map_err(|_| sql_error::unsupported())?;
+                return functions::Calls::new(self, &access)
+                    .with_checks(&checks)
+                    .evaluate(|eval| Ok(program.evaluate_with_context(args, eval)?));
+            }
             self.run_sql_commands(&access, block, args, commands, &checks)
         });
         if matches!(settings.get(variables::Key::ClientMinMessages),

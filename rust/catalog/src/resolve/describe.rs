@@ -413,7 +413,7 @@ impl Resolver<'_, '_> {
     }
 
     fn render_sql_body(self, p: &Proc) -> Result<String> {
-        let function = self.load_function(p.clone())?;
+        let function = self.function_program(p)?.0;
         Ok(match &function.body {
             query::FunctionBody::Expression(expr) => {
                 let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;

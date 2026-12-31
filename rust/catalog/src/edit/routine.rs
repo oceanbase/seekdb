@@ -511,7 +511,9 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
+                if old.prolang == Proc::SQL && old.prosqlbody.is_some()
+                    && old.prokind != sql_types::postgres::routines::ProcedureKind::Function
+                {
                     return Err(Error::UnsupportedRoutineSecurity);
                 }
                 if old.prorettype != Oid::TRIGGER

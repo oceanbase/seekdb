@@ -177,8 +177,11 @@ impl Resolver<'_, '_> {
     pub fn block_function(self, oid: Oid) -> Result<BlockFunction> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
+        // 执行入口需要原始表达式。调用方只拿到禁止内联的例程签名。
+        let definition = self.function_program(&proc)?.0;
+        if matches!(definition.body, query::FunctionBody::Expression(_))
+            && !definition.uses_block() && proc.prosecdef == 0
+        {
             return Err(Error::InvalidCatalog);
         }
         let config = proc.function_settings()?;
@@ -209,7 +212,20 @@ impl Resolver<'_, '_> {
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_definition(p)?.0)
+        let mut function = self.function_program(&p)?.0;
+        // SQL 标准表达式没有 prosrc。保留已绑定的函数体及其依赖，并让调用经过会话权限边界。
+        if p.prosecdef != 0 && p.prosqlbody.is_some()
+            && matches!(function.body, query::FunctionBody::Expression(_))
+        {
+            Arc::make_mut(&mut function).body = query::FunctionBody::SqlQuery {
+                result: p.prorettype,
+                outputs: Vec::new(),
+                updates: Vec::new(),
+                select: None,
+                insert: None,
+            };
+        }
+        Ok(function)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
