@@ -501,7 +501,7 @@ fn resume_leaf(
         let next = || -> error::Result<Option<Vec<ScalarValue>>> {
             let (key, value) = record?;
             let leaf = &table.leaves()[index];
-            let (data, writer) = leaf.codec().decode_with_writer(&key, &value, read.columns())?;
+            let (data, writer) = leaf.codec().decode_with_writer(&key, storage_row::RowView::Shared(&value), read.columns())?;
             let parent = table.codec().layout();
             let data = leaf.parent_row(parent, data)?;
             if !table.policy_allows(data.values(), false)? { return Ok(None); }

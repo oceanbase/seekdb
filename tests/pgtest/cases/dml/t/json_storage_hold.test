@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE json_hold(id int PRIMARY KEY, d jsonb, p jsonpath);
+INSERT INTO json_hold SELECT i,jsonb_build_object('n',i,'pad',repeat('a',65536),'v',jsonb_build_array(i,i+1)), '$.v[*]'::jsonpath FROM generate_series(1,4) s(i);
+BEGIN;
+DECLARE held CURSOR FOR SELECT id, jsonb_path_query_array(d,p) AS v, length(d->>'pad') AS len FROM json_hold ORDER BY id;
+FETCH 1 FROM held;
+SAVEPOINT original;
+UPDATE json_hold SET d=jsonb_set(d,'{v}','[8,9]'),p='$.v[1]' WHERE id>=2;
+DELETE FROM json_hold WHERE id=3;
+SELECT id,jsonb_path_query_array(d,p) AS v FROM json_hold ORDER BY id;
+FETCH ALL FROM held;
+ROLLBACK TO original;
+SELECT id,d->'v' AS v, length(d->>'pad') AS len FROM json_hold ORDER BY id;
+COMMIT;
+DROP TABLE json_hold;
+CREATE TABLE stored_path(id int PRIMARY KEY, p jsonpath);
+INSERT INTO stored_path VALUES (1, ('$.a == "' || repeat('z',8192) || '"')::jsonpath);
+SELECT id, jsonb_path_match(jsonb_build_object('a',repeat('z',8192)),p) AS hit, length(p::text) AS len FROM stored_path;
+DROP TABLE stored_path;

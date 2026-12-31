@@ -24,16 +24,38 @@ use std::{
 };
 
 #[derive(Debug)]
+enum Image {
+    Owned(Vec<u8>),
+    Field(Arc<[u8]>, std::range::Range<usize>),
+}
+
+impl Image {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(data) => data,
+            Self::Field(row, range) => &row[*range],
+        }
+    }
+
+    fn retained(&self) -> usize {
+        match self {
+            Self::Owned(data) => data.capacity(),
+            Self::Field(row, _) => row.len(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Packed {
     pub(super) oid: Oid,
-    data: Vec<u8>,
+    data: Image,
     text_bytes: OnceLock<usize>,
     text: OnceLock<Result<Box<str>, Error>>,
 }
 
 impl PartialEq for Packed {
     fn eq(&self, other: &Self) -> bool {
-        self.oid == other.oid && self.data == other.data
+        self.oid == other.oid && self.data.bytes() == other.data.bytes()
     }
 }
 
@@ -42,9 +64,9 @@ impl Packed {
         self.text
             .get_or_init(|| {
                 match self.oid {
-                    Oid::JSONB => jsonb::Node::root(&self.data).and_then(|root| root.text()),
+                    Oid::JSONB => jsonb::Node::root(self.data.bytes()).and_then(|root| root.text()),
                     Oid::JSONPATH => {
-                        jsonpath::program::Program::read(&self.data).and_then(|p| p.text())
+                        jsonpath::program::Program::read(self.data.bytes()).and_then(|p| p.text())
                     }
                     _ => return Err(Error::TypeMismatch),
                 }
@@ -63,25 +85,40 @@ impl Packed {
         // its text. Reserve the potential cache without formatting it.
         let text_bytes = self.text_bytes.get_or_init(|| {
             if self.oid == Oid::JSONB && self.text.get().is_none() {
-                jsonb::Node::root(&self.data)
+                jsonb::Node::root(self.data.bytes())
                     .and_then(jsonb::Node::text_len)
-                    .unwrap_or(self.data.len())
+                    .unwrap_or(self.data.bytes().len())
             } else {
                 self.text().map_or(0, <[u8]>::len)
             }
         });
-        size_of::<Self>() + self.data.capacity() + text_bytes
+        size_of::<Self>() + self.data.retained() + text_bytes
     }
 }
 
 impl ScalarValue {
     pub fn from_json_storage(oid: Oid, data: Vec<u8>) -> Result<Self, Error> {
+        Self::packed_value(oid, Image::Owned(data))
+    }
+
+    /// Only a field occupying most of the row may retain its owner.
+    /// Missing columns can supply bytes from a schema default instead.
+    pub fn from_json_field(oid: Oid, bytes: &[u8], row: &Arc<[u8]>) -> Result<Self, Error> {
+        if bytes.len() > row.len() / 2 {
+            if let Some(range) = row.subslice_range(bytes) {
+                return Self::packed_value(oid, Image::Field(Arc::clone(row), range));
+            }
+        }
+        Self::from_json_storage(oid, bytes.to_vec())
+    }
+
+    fn packed_value(oid: Oid, data: Image) -> Result<Self, Error> {
         match oid {
             Oid::JSONB => {
-                jsonb::Node::root(&data).map_err(|_| Error::InvalidRow)?;
+                jsonb::Node::root(data.bytes()).map_err(|_| Error::InvalidRow)?;
             }
             Oid::JSONPATH => {
-                jsonpath::program::Program::read(&data).map_err(|_| Error::InvalidRow)?;
+                jsonpath::program::Program::read(data.bytes()).map_err(|_| Error::InvalidRow)?;
             }
             _ => return Err(Error::TypeMismatch),
         }
@@ -95,7 +132,7 @@ impl ScalarValue {
 
     pub fn packed_json(&self, oid: Oid) -> Option<&[u8]> {
         match &self.0 {
-            Repr::Json(value) if value.oid == oid => Some(&value.data),
+            Repr::Json(value) if value.oid == oid => Some(value.data.bytes()),
             _ => None,
         }
     }

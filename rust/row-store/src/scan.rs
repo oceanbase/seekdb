@@ -76,7 +76,7 @@ impl<I: RowScan> RowCursor<'_, I> {
 
     pub fn advance_with_writer(&mut self) -> Result<Option<(Row, Option<u32>)>, Error> {
         self.rows
-            .next_with(|key, row| self.codec.decode_with_writer(key, row.bytes(), self.columns))
+            .next_with(|key, row| self.codec.decode_with_writer(key, row, self.columns))
             .map_err(Error::Engine)?
             .transpose()
     }

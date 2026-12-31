@@ -16,7 +16,7 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_types::native_table::VersionedColumns;
 use catalog_types::{Column, ColumnVisibility, ColumnWidth};
-use storage_row::{Encoder, Layout, StorageType};
+use storage_row::{Encoder, Layout, RowView, StorageType};
 use sql_types::{ColumnDesc, RowLayout};
 use sql_types::{IntegerWidth, SqlType};
 use values::{Row, ScalarValue, ScalarValueView};
@@ -586,13 +586,13 @@ impl RowCodec {
         row: &[u8],
         selected: Option<&[u32]>,
     ) -> Result<Row, Error> {
-        self.decode_with_writer(key, row, selected).map(|(row, _)| row)
+        self.decode_with_writer(key, RowView::Borrowed(row), selected).map(|(row, _)| row)
     }
 
     pub fn decode_with_writer(
         &self,
         key: &[u8],
-        row: &[u8],
+        row: RowView<'_>,
         selected: Option<&[u32]>,
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
@@ -601,10 +601,10 @@ impl RowCodec {
         Ok((Row::from_values(values), writer))
     }
 
-    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+    pub(crate) fn decode_fields(&self, row: RowView<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
-        self.visit_values(row, selected, |slot, column, bytes| {
+        self.visit_values(row.bytes(), selected, |slot, column, bytes| {
             if !self.compact_primary && self.primary_slots.contains(&slot)
                 && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
                 let mut residue = bytes?;
@@ -616,7 +616,7 @@ impl RowCodec {
                 // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
                 None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
                     && bytes == Some(b"{}") => ScalarValue::empty_vector(),
-                None => decode_value(bytes, column)?,
+                None => decode_value(bytes, column, row)?,
             };
             Some(())
         })
@@ -791,7 +791,7 @@ fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
     }
 }
 
-fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue> {
+fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc, row: RowView<'_>) -> Option<ScalarValue> {
     let declaration = column.sql_type.base_type();
     match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValue::NULL),
@@ -815,7 +815,10 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc) -> Option<ScalarValue
             }
         }
         (Some(bytes), StorageType::Bytes) if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
-            ScalarValue::from_json_storage(declaration.oid(), bytes.to_vec()).ok()
+            match row {
+                RowView::Shared(owner) => ScalarValue::from_json_field(declaration.oid(), bytes, owner),
+                RowView::Borrowed(_) => ScalarValue::from_json_storage(declaration.oid(), bytes.to_vec()),
+            }.ok()
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),
         (Some(bytes), StorageType::Bytes) => {
