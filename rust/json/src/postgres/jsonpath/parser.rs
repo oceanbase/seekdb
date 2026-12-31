@@ -38,6 +38,7 @@ impl Scope {
 }
 
 struct State {
+    comments: bool,
     out: RefCell<Builder>,
     error: Cell<Option<Error>>,
     operators: Cell<usize>,
@@ -121,7 +122,11 @@ peg::parser! {
     grammar syntax(state: &State) for str {
         rule comment()
             = "/*" (!"*/" [_])* ("*/" / { state.report(Error::Syntax("/*".into())); })
-        rule _() = quiet!{([c if c.is_whitespace()] / comment())*} pos:position!() {
+        // A comment interrupts the scanner before it emits a bare identifier.
+        // Numbers, quoted strings and $variables already form complete tokens.
+        rule trivia() = [c if c.is_whitespace()] {}
+            / when(state.comments) (!['0'..='9'] unquoted())? comment()
+        rule _() = quiet!{trivia()*} pos:position!() {
             state.furthest.set(pos.max(state.furthest.get()));
         }
 
@@ -131,9 +136,10 @@ peg::parser! {
                 None => RuleResult::Failed,
             }} _
 
-        rule word() -> String
+        rule unquoted() -> String
             = &[c if !lexer::delimiter(c)]
-              s:#{|input, pos| state.scan(input, pos, |s| lexer::string(s, false))} _ { s }
+              s:#{|input, pos| state.scan(input, pos, |s| lexer::string(s, false))} { s }
+        rule word() -> String = s:unquoted() _ { s }
         rule quoted() -> String
             = "\"" s:#{|input, pos| state.scan(input, pos, |s| lexer::string(s, true))} _ { s }
         rule number() -> String
@@ -224,9 +230,10 @@ peg::parser! {
                 if !ctx.index { state.report(Error::Last); }
                 state.out().last()
             }
-            / !kw("exists") s:word() {
+            / !kw("exists") s:unquoted() space:$([c if c.is_whitespace()]*) _ {
                 if !matches!(s.as_str(), "true" | "false" | "null") {
-                    state.report(Error::Syntax(String::new()));
+                    // The scanner reports the whitespace terminating an invalid literal.
+                    state.report(Error::Syntax(space.to_owned()));
                 }
                 state.out().literal(&s)
             }
@@ -301,6 +308,7 @@ peg::parser! {
 
 pub fn parse(input: &str) -> Result<Vec<u8>> {
     let state = State {
+        comments: input.contains("/*"),
         out: RefCell::new(Builder::new(input.len())),
         error: Cell::default(),
         operators: Cell::default(),

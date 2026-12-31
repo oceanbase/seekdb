@@ -1,0 +1,6 @@
+--disable_query_log
+SELECT 'true /* block */'::jsonpath AS predicate, '$.foo/**/bar'::jsonpath AS member;
+--error 42601
+SELECT '$.foo/**/.bar'::jsonpath;
+--error 42601
+SELECT 'bad  word'::jsonpath;
