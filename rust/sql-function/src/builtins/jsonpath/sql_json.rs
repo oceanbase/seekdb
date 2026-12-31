@@ -735,6 +735,7 @@ impl JsonPathRows {
         Ok(Self(rows))
     }
 
+    #[inline]
     pub fn next_value(&mut self, ctx: FunctionContext<'_>) -> Result<Option<ScalarValue>> {
         match &mut self.0 {
             PathRows::Scan(scan, vars) => scan

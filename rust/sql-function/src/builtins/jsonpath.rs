@@ -353,6 +353,7 @@ enum Mode<'a> {
     Rows(&'a mut dyn FnMut(&str, Option<datetime::Temporal>) -> Result<()>),
 }
 
+#[inline]
 fn output(raw: &str) -> Result<ScalarValue> {
     Ok(ScalarValue::from_jsonb_text(raw)?)
 }

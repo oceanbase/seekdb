@@ -103,6 +103,7 @@ impl Branch {
 
     // Only consume a sibling here when its result is known. Mixed types
     // and containers resume at the original step with the same index.
+    #[inline]
     fn next_terminal<'a>(
         &mut self,
         parent: Document<'a>,
