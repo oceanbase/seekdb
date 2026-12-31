@@ -371,15 +371,23 @@ impl Transaction {
         self.cancelled = Some(cancelled);
     }
 
+    /// Long storage work polls this between batches.
+    pub fn check_cancelled(&self) -> Result<()> {
+        match &self.cancelled {
+            Some(cancelled) if cancelled() => Err(Error::Outcome(TxFailure::Cancelled)),
+            _ => Ok(()),
+        }
+    }
+
     /// Poll the connection only while blocked. The callback may access the
     /// network and must run outside the transaction state guard.
     pub fn wait_interruptible(
         &self, timeout: std::time::Duration, wait: impl Fn(std::time::Duration) -> bool,
     ) -> Result<bool> {
-        let Some(cancelled) = &self.cancelled else { return Ok(wait(timeout)); };
+        if self.cancelled.is_none() { return Ok(wait(timeout)); }
         let start = Instant::now();
         while start.elapsed() < timeout {
-            if cancelled() { return Err(Error::Outcome(TxFailure::Cancelled)); }
+            self.check_cancelled()?;
             let remaining = timeout.saturating_sub(start.elapsed());
             if wait(remaining.min(std::time::Duration::from_millis(50))) {
                 return Ok(true);

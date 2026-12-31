@@ -176,6 +176,8 @@ impl<'a> IndexRuns<'a> {
             return Err(Error::InvalidExport);
         }
         if self.bytes + len > limit {
+            // A failed build is discarded with its transaction.
+            self.tx.0.check_cancelled().map_err(Error::transaction)?;
             self.flush(false)?;
         }
         if unique
