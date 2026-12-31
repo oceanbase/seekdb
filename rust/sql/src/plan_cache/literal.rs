@@ -54,9 +54,10 @@ impl PlanCache {
     pub(crate) fn known_literal<'a>(&self, sql: &'a [u8], settings: CompileSettings) -> Option<Literal<'a>> {
         if sql.len() > MAX_SOURCE { return None; }
         self.keys(settings)?.find_map(|key| {
-            let Key::Literal { prefix, suffix, max } = key else { return None };
+            let Key::Literal { prefix, suffix, parameter_oid, max } = key else { return None };
             let digits = sql.strip_prefix(prefix.as_ref())?.strip_suffix(suffix.as_ref())?;
             let value = integer(digits)?;
+            if query::Expr::signed_integer_type(value).oid().0 != *parameter_oid { return None; }
             (value as u64 <= *max).then(|| Literal {
                 prefix: &sql[..prefix.len()], suffix: &sql[sql.len() - suffix.len()..], value,
             })
@@ -107,25 +108,25 @@ impl PlanCache {
 
 impl Literal<'_> {
     fn admission(self, access: &Access<'_>, plan: &ReadPlan) -> Option<(Key, ReadDependency)> {
-        if plan.parameter_type(0) != Some(query::Expr::signed_integer_type(self.value)) || !parameterized_key(plan) {
-            return None;
-        }
+        let ty = query::Expr::signed_integer_type(self.value);
+        if plan.parameter_type(0) != Some(ty) || !parameterized_key(plan) { return None; }
         let table = cacheable(access, plan)?;
         let max = table.codec().max_primary_key()?;
         if self.value as u64 > max { return None; }
-        let key = Key::Literal { prefix: self.prefix.into(), suffix: self.suffix.into(), max };
+        let key = Key::Literal {
+            prefix: self.prefix.into(), suffix: self.suffix.into(), parameter_oid: ty.oid().0, max,
+        };
         Some((key, ReadDependency::new(&table, false)))
     }
 
     fn lookup(self, access: &Access<'_>, plans: &mut super::ReadPlans) -> error::Result<Option<ReadExecution>> {
         let Literal { prefix, suffix, value } = self;
-        let ty = query::Expr::signed_integer_type(value);
+        let oid = query::Expr::signed_integer_type(value).oid().0;
         let plan = plans.lookup(|key| {
-            matches!(key, Key::Literal { prefix: p, suffix: s, max }
-                if p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
+            matches!(key, Key::Literal { prefix: p, suffix: s, parameter_oid, max }
+                if *parameter_oid == oid && p.as_ref() == prefix && s.as_ref() == suffix && value as u64 <= *max)
         }, |dependency, prepared| -> error::Result<_> {
             let Some(plan) = prepared.template() else { return Ok(None) };
-            if plan.executable.parameter_type(0) != Some(ty) { return Ok(None); }
             Ok(dependency.rebind(access)?.then(|| plan.executable.clone()))
         })?;
         let Some(plan) = plan else { return Ok(None) };

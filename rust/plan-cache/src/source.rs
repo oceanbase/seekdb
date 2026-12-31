@@ -26,6 +26,8 @@ pub enum Key {
     Literal {
         prefix: Box<[u8]>,
         suffix: Box<[u8]>,
+        // The same SQL shape can bind a different equality operator for each integer type.
+        parameter_oid: u32,
         max: u64,
     },
 }

@@ -136,3 +136,13 @@ INSERT INTO literal_keys VALUES (1,55),(2,66);
 SELECT t.v FROM literal_keys t WHERE t.k=1;
 SELECT t.v FROM literal_keys t WHERE t.k=2;
 DROP TABLE literal_keys;
+
+-- The same BIGINT key can be compared with both int4 and int8 literals.
+CREATE TABLE literal_keys(k bigint PRIMARY KEY, v int);
+INSERT INTO literal_keys VALUES (2147483647,11),(2147483648,22);
+SELECT v FROM literal_keys WHERE k=2147483647;
+SELECT v FROM literal_keys WHERE k=2147483648;
+UPDATE literal_keys SET v=v+1;
+SELECT v FROM literal_keys WHERE k=2147483647;
+SELECT v FROM literal_keys WHERE k=2147483648;
+DROP TABLE literal_keys;
