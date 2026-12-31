@@ -2,10 +2,11 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+import fcntl
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import termios
 import time
 from threading import Barrier
 from uuid import UUID
@@ -2265,6 +2267,399 @@ def expect_idle_timeout(client, request=b"", responses=b"", code=b"25P04"):
             assert reader.read(1) == b""
 
 
+def wait_for_activity(observer, client, pending, condition):
+    deadline = time.monotonic() + 5
+    query = f"SELECT 1 FROM pg_stat_activity WHERE pid={client.info.backend_pid} AND {condition}"
+    while not observer.execute(query).fetchone():
+        assert not pending.done(), pending.result()
+        assert time.monotonic() < deadline, f"session never reached {condition}"
+        time.sleep(0.005)
+
+
+def terminate(observer, client, timeout=10000):
+    """Return only after the target has rolled back and released its locks."""
+    pid = client.info.backend_pid
+    assert observer.execute(f"SELECT pg_terminate_backend({pid}, {timeout})").fetchone() == (True,)
+    assert observer.execute(f"SELECT count(*) FROM pg_stat_activity WHERE pid={pid}").fetchone() == (0,)
+
+
+def expect_termination(client, sql):
+    diag = expect_error(client, sql, "57P01", "terminating connection due to administrator command")
+    assert diag.severity == "FATAL"
+    assert client.closed
+
+
+def check_terminate_waiting_client(port, password, observer):
+    """Terminate sessions that are waiting for their client between or within commands."""
+    fatal = b"57P01"
+    # The client knows its PID as soon as it is connected.
+    with closing(connect(port, password)) as client:
+        terminate(observer, client)
+        expect_idle_timeout(client, code=fatal)
+
+    with ThreadPoolExecutor(max_workers=2) as pool, ExitStack() as clients:
+        client, waiter = [clients.enter_context(closing(connect(port, password))) for _ in range(2)]
+        client.execute("CREATE TEMP TABLE scratch(id int)")
+        client.execute("SELECT pg_advisory_lock(2953)")
+        client.execute("BEGIN")
+        client.execute("INSERT INTO accounts VALUES (3, 0)")
+        client.execute("UPDATE accounts SET balance=0")
+        client.execute("CREATE TABLE unpublished(id int)")
+        pending = pool.submit(waiter.execute, "UPDATE accounts SET balance=balance+1 WHERE id=1")
+        wait_for_blocker(observer, client, waiter, pending)
+        terminate(observer, client)
+        # Neither lock may outlive the successful return.
+        assert observer.execute("SELECT pg_try_advisory_lock(2953), pg_advisory_unlock(2953)").fetchone() == (True, True)
+        assert observer.execute("SELECT to_regclass('unpublished') IS NULL").fetchone() == (True,)
+        assert observer.execute("SELECT count(*) FROM pg_class WHERE relname='scratch'").fetchone() == (0,)
+        pending.result(timeout=5)
+        expect_idle_timeout(client, code=fatal)
+        assert observer.execute("SELECT id, balance FROM accounts ORDER BY id").fetchall() == [(1, 101), (2, 200)]
+        waiter.execute("UPDATE accounts SET balance=100 WHERE id=1")
+
+    # A failed block has no transaction left, but the session still exists.
+    with closing(connect(port, password)) as client:
+        client.execute("BEGIN")
+        expect_error(client, "SELECT 1/0", "22012")
+        terminate(observer, client)
+        expect_idle_timeout(client, code=fatal)
+
+    # Execute has written its row, while Sync has not committed it.
+    with closing(connect(port, password)) as client, socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+        sock.settimeout(5)
+        with sock.makefile("rb") as reader:
+            sock.sendall(parse_frame(b"", b"INSERT INTO accounts VALUES (3, 0)") + bind_frame(b"")
+                         + execute_frame() + frame(b"H"))
+            done = b"1\0\0\0\4" + b"2\0\0\0\4" + frame(b"C", b"INSERT 0 1\0")
+            assert reader.read(len(done)) == done
+            terminate(observer, client)
+        expect_idle_timeout(client, code=fatal)
+    assert observer.execute("SELECT count(*) FROM accounts").fetchone() == (2,)
+
+    # COPY waits for more input in the middle of a command.
+    for prefix in ("", "BEGIN; "):
+        with closing(connect(port, password)) as client:
+            client.pgconn.exec_(f"{prefix}COPY accounts FROM STDIN".encode())
+            assert client.pgconn.put_copy_data(b"3\t0\n") == 1
+            client.pgconn.flush()
+            terminate(observer, client)
+            expect_idle_timeout(client, code=fatal)
+        assert observer.execute("SELECT count(*) FROM accounts").fetchone() == (2,)
+
+
+def wait_for_full_socket(sock):
+    """Wait until the server cannot send more to a client that is not reading."""
+    deadline = time.monotonic() + 20
+    unread, since = -1, time.monotonic()
+    while time.monotonic() - since < 0.3:
+        assert time.monotonic() < deadline, "the server never stopped sending"
+        count, = struct.unpack("i", fcntl.ioctl(sock, termios.FIONREAD, bytes(4)))
+        if count != unread:
+            unread, since = count, time.monotonic()
+        time.sleep(0.01)
+    assert unread > 0
+
+
+def check_terminate_blocked_output(port, password, observer):
+    """A client that stops reading must not be able to keep its locks."""
+    rows = b"SELECT repeat('x', 1000) FROM generate_series(1, 100000)"
+    # The last request blocks on protocol responses instead of statement output.
+    wide = parse_frame(b"wide", b"SELECT " + b",".join([b"1"] * 1000)) + frame(b"D", b"Swide\0") * 1000 + frame(b"H")
+    for request, first in ((frame(b"Q", rows + b"\0"), b"T"),
+                           (frame(b"Q", b"COPY (" + rows + b") TO STDOUT\0"), b"H"),
+                           (wide, b"1")):
+        with closing(connect(port, password)) as client:
+            client.execute("BEGIN")
+            client.execute("UPDATE accounts SET balance=0 WHERE id=1")
+            with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+                sock.settimeout(10)
+                sock.sendall(request)
+                assert sock.recv(1) == first
+                wait_for_full_socket(sock)
+                start = time.monotonic()
+                terminate(observer, client)
+                assert time.monotonic() - start < 5
+                # Closing with unread requests may reset the connection.
+                with suppress(ConnectionResetError):
+                    while sock.recv(1 << 20):
+                        pass
+            assert observer.execute("UPDATE accounts SET balance=100 WHERE id=1 RETURNING id").fetchone() == (1,)
+
+
+def check_terminate_running_statement(port, password, observer):
+    observer.execute("""
+        CREATE FUNCTION persistent() RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO accounts VALUES (3, 0);
+          -- Catching the interruption would keep the session running.
+          LOOP
+            BEGIN
+              PERFORM pg_sleep(60);
+            EXCEPTION WHEN query_canceled OR admin_shutdown OR others THEN
+              NULL;
+            END;
+          END LOOP;
+        END;
+        $$
+    """)
+    for query in ("SELECT pg_sleep(60)", "SELECT count(*) FROM generate_series(1, 100000000000)",
+                  "SELECT persistent()", "CREATE TABLE unpublished AS SELECT 1 AS id FROM pg_sleep(60)"):
+        with ThreadPoolExecutor(max_workers=1) as pool, closing(connect(port, password)) as client:
+            pending = pool.submit(expect_termination, client, query)
+            # The handler must already protect the sleep inside the function.
+            ready = "wait_event='PgSleep'" if "pg_sleep" in query or "persistent" in query else "state='active'"
+            wait_for_activity(observer, client, pending, ready)
+            terminate(observer, client)
+            pending.result(timeout=5)
+    assert observer.execute("SELECT count(*) FROM accounts").fetchone() == (2,)
+    observer.execute("DROP FUNCTION persistent()")
+
+    # A cancelled statement leaves the session open. A later termination still applies.
+    with ThreadPoolExecutor(max_workers=1) as pool, closing(connect(port, password)) as client:
+        pending = pool.submit(expect_error, client, "SELECT pg_sleep(60)", "57014")
+        wait_for_activity(observer, client, pending, "wait_event='PgSleep'")
+        client.cancel()
+        pending.result(timeout=5)
+        assert client.execute("SELECT 1").fetchone() == (1,)
+        terminate(observer, client)
+        expect_idle_timeout(client, code=b"57P01")
+
+    for query in ("UPDATE accounts SET balance=1 WHERE id=1", "DROP TABLE accounts", "SELECT pg_advisory_lock(2953)"):
+        with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as clients:
+            holder, client = [clients.enter_context(closing(connect(port, password))) for _ in range(2)]
+            holder.execute("BEGIN")
+            holder.execute("SELECT pg_advisory_xact_lock(2953)")
+            holder.execute("SELECT * FROM accounts WHERE id=1 FOR UPDATE")
+            pending = pool.submit(expect_termination, client, query)
+            wait_for_blocker(observer, holder, client, pending)
+            terminate(observer, client)
+            pending.result(timeout=5)
+            # Terminating the waiter leaves the holder's transaction alone.
+            holder.execute("UPDATE accounts SET balance=balance WHERE id=1")
+            holder.execute("COMMIT")
+
+
+def check_terminate_arguments(port, password, observer):
+    warnings = []
+
+    def record(diag):
+        warnings.append((diag.sqlstate, diag.severity, diag.message_primary))
+
+    observer.add_notice_handler(record)
+    with closing(connect(port, password)) as client:
+        pid = client.info.backend_pid
+        for call in ("NULL, 0", f"{pid}, NULL", "NULL"):
+            assert observer.execute(f"SELECT pg_terminate_backend({call})").fetchone() == (None,)
+        # The timeout is checked before the target.
+        for target in (pid, 0):
+            expect_error(observer, f"SELECT pg_terminate_backend({target}, -1)", "22003", '"timeout" must not be negative')
+        assert client.execute("SELECT 1").fetchone() == (1,)
+        assert not warnings, warnings
+        terminate(observer, client)
+        for target in (pid, 0, -1, 2147483647):
+            for call in (f"{target}", f"{target}, 1000"):
+                assert observer.execute(f"SELECT pg_terminate_backend({call})").fetchone() == (False,)
+                message = f"PID {target} is not a PostgreSQL backend process"
+                assert warnings.pop() == ("01000", "WARNING", message) and not warnings
+
+    # The usual way to select sessions, with one call for each row.
+    with ExitStack() as clients:
+        idle = [clients.enter_context(closing(connect(port, password))) for _ in range(3)]
+        pids = [client.info.backend_pid for client in idle]
+        calls = observer.execute("SELECT pid, pg_terminate_backend(pid, 10000) FROM pg_stat_activity "
+                                 "WHERE pid=ANY(%s) AND state='idle' ORDER BY pid", (pids,))
+        assert calls.fetchall() == [(pid, True) for pid in sorted(pids)]
+        for client in idle:
+            expect_idle_timeout(client, code=b"57P01")
+
+    # Without a timeout the function does not wait for the session to exit.
+    with closing(connect(port, password)) as client:
+        pid = client.info.backend_pid
+        assert observer.execute(f"SELECT pg_terminate_backend({pid})").fetchone() == (True,)
+        expect_idle_timeout(client, code=b"57P01")
+
+    # A blocked writer notices the request only when its current wait ends.
+    for _ in range(20):
+        with closing(connect(port, password)) as client:
+            pid = client.info.backend_pid
+            with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
+                sock.settimeout(10)
+                sock.sendall(frame(b"Q", b"SELECT repeat('x', 1000) FROM generate_series(1, 100000)\0"))
+                assert sock.recv(1) == b"T"
+                wait_for_full_socket(sock)
+                exited, = observer.execute(f"SELECT pg_terminate_backend({pid}, 1)").fetchone()
+        if not exited:
+            break
+        assert not warnings, warnings
+    assert warnings == [("01000", "WARNING", f"backend with PID {pid} did not terminate within 1 millisecond")], warnings
+    observer.remove_notice_handler(record)
+
+    # Validating a constraint cannot be interrupted, and hashing keeps it busy.
+    # The caller must still observe its own statement timeout.
+    observer.execute("CREATE TABLE validated(data text)")
+    observer.execute("INSERT INTO validated SELECT repeat('x', 1000000) FROM generate_series(1, 20)")
+    hashing = " AND ".join(["md5(data) <> ''"] * 20)
+    with ThreadPoolExecutor(max_workers=1) as pool, closing(connect(port, password)) as client:
+        pending = pool.submit(client.execute, f"ALTER TABLE validated ADD CHECK ({hashing})")
+        wait_for_activity(observer, client, pending, "state='active'")
+        observer.execute("SET statement_timeout='50ms'")
+        expect_error(observer, f"SELECT pg_terminate_backend({client.info.backend_pid}, 60000)", "57014")
+        observer.execute("RESET statement_timeout")
+        assert not pending.done()
+        pending.result(timeout=60)
+        # The client may have read the error together with the previous result.
+        try:
+            client.execute("SELECT 1")
+        except psycopg.OperationalError:
+            pass
+        else:
+            raise AssertionError("the session outlived its last statement")
+    observer.execute("DROP TABLE validated")
+
+    observer.execute("""
+        CREATE FUNCTION survive() RETURNS bool LANGUAGE plpgsql AS $$
+        BEGIN RETURN pg_terminate_backend(pg_backend_pid());
+        EXCEPTION WHEN admin_shutdown OR others THEN RETURN true; END; $$
+    """)
+    for query in ("SELECT pg_terminate_backend(pg_backend_pid())", "SELECT survive()",
+                  "SELECT pg_terminate_backend(pg_backend_pid(), 1000)"):
+        with closing(connect(port, password)) as client:
+            client.execute("BEGIN")
+            client.execute("UPDATE accounts SET balance=0 WHERE id=1")
+            expect_termination(client, query)
+    observer.execute("DROP FUNCTION survive()")
+    # These sessions end without a wait, so the lock may be released a moment later.
+    observer.execute("UPDATE accounts SET balance=balance WHERE id=1")
+    assert observer.execute("SELECT balance FROM accounts WHERE id=1").fetchone() == (100,)
+
+
+def check_terminate_privileges(port, password, observer):
+    roles = "term_owner", "term_member", "term_signaler", "term_other", "term_admin", "term_dropped"
+    secret = secrets.token_hex(16)
+    for role in roles:
+        observer.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{secret}'")
+    observer.execute("ALTER ROLE term_admin SUPERUSER")
+    observer.execute("GRANT term_owner TO term_member")
+    observer.execute("GRANT pg_signal_backend TO term_signaler")
+
+    def login(role):
+        return closing(psycopg.connect(host="127.0.0.1", port=port, user=role, password=secret, dbname="test",
+                                       sslmode="disable", autocommit=True, connect_timeout=3))
+
+    ordinary = ('Only roles with privileges of the role whose process is being terminated or with privileges of the '
+                '"pg_signal_backend" role may terminate this process.')
+    privileged = ("Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER "
+                  "attribute.")
+    for actor, target, detail in (
+        ("term_owner", "term_owner", None),
+        ("term_member", "term_owner", None),
+        ("term_signaler", "term_owner", None),
+        ("term_admin", "term_owner", None),
+        ("term_other", "term_owner", ordinary),
+        ("term_owner", "term_member", ordinary),
+        ("term_signaler", "term_admin", privileged),
+        ("term_other", "term_admin", privileged),
+    ):
+        with login(actor) as client, login(target) as victim:
+            call = f"SELECT pg_terminate_backend({victim.info.backend_pid}, 10000)"
+            if detail is None:
+                assert client.execute(call).fetchone() == (True,), (actor, target)
+                expect_idle_timeout(victim, code=b"57P01")
+            else:
+                diag = expect_error(client, call, "42501", "permission denied to terminate process")
+                assert diag.message_detail == detail, (actor, target, diag.message_detail)
+                assert victim.execute("SELECT 1").fetchone() == (1,)
+
+    # The role that logged in decides, not the one selected later.
+    with login("term_admin") as victim, login("term_signaler") as client:
+        victim.execute("SET SESSION AUTHORIZATION term_other")
+        expect_error(client, f"SELECT pg_terminate_backend({victim.info.backend_pid})", "42501")
+        client.execute("SELECT 1")
+    # A session can outlive its role.
+    with login("term_dropped") as victim, login("term_signaler") as client, login("term_other") as other:
+        observer.execute("DROP ROLE term_dropped")
+        call = f"SELECT pg_terminate_backend({victim.info.backend_pid}, 10000)"
+        expect_error(other, call, "42501", "permission denied to terminate process")
+        assert client.execute(call).fetchone() == (True,)
+        expect_idle_timeout(victim, code=b"57P01")
+    for role in roles[:-1]:
+        observer.execute(f"DROP ROLE {role}")
+
+
+def check_terminate_races(port, password, observer):
+    """Exits, cancellations and requests from several sessions may coincide."""
+    def disturb(client, action):
+        if action == 0:
+            client.close()
+        elif action == 1:
+            client.cancel()
+        else:
+            try:
+                client.execute("INSERT INTO accounts SELECT 3, 0 FROM pg_sleep(0.01)")
+            except psycopg.OperationalError:
+                pass
+            else:
+                client.execute("DELETE FROM accounts WHERE id=3")
+
+    def request(peer, pid):
+        return peer.execute(f"SELECT pg_terminate_backend({pid}, 10000)").fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=3) as pool, ExitStack() as clients:
+        peers = [clients.enter_context(closing(connect(port, password))) for _ in range(2)]
+        for i in range(60):
+            with closing(connect(port, password)) as client:
+                pid = client.info.backend_pid
+                noise = pool.submit(disturb, client, i % 3)
+                results = [pool.submit(request, peer, pid) for peer in peers]
+                assert {result.result(timeout=15) for result in results} <= {True, False}
+                with suppress(psycopg.OperationalError):
+                    noise.result(timeout=5)
+                assert observer.execute(f"SELECT count(*) FROM pg_stat_activity WHERE pid={pid}").fetchone() == (0,)
+            assert observer.execute("DELETE FROM accounts WHERE id=3").rowcount in (0, 1)
+
+        # Two sessions that terminate each other must not wait for one another.
+        for _ in range(10):
+            pair = [clients.enter_context(closing(connect(port, password))) for _ in range(2)]
+            barrier = Barrier(2)
+
+            def duel(i):
+                barrier.wait(timeout=5)
+                try:
+                    return request(pair[i], pair[1 - i].info.backend_pid)
+                except psycopg.OperationalError:
+                    return None
+
+            start = time.monotonic()
+            list(pool.map(duel, range(2)))
+            assert time.monotonic() - start < 9
+            assert any(client.closed for client in pair)
+
+
+def run_backend_termination(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "termination", password, work / "termination.log", stop=signal.SIGTERM) as port:
+        check_backend_termination(port, password)
+
+
+def check_backend_termination(port, password):
+    with closing(connect(port, password)) as observer, closing(connect(port, password)) as bystander:
+        observer.execute("CREATE TABLE accounts(id int PRIMARY KEY, balance int)")
+        observer.execute("INSERT INTO accounts VALUES (1, 100), (2, 200)")
+        observer.execute("CREATE TABLE audit(id int)")
+        bystander.execute("BEGIN")
+        bystander.execute("INSERT INTO audit VALUES (1)")
+        check_terminate_waiting_client(port, password, observer)
+        check_terminate_blocked_output(port, password, observer)
+        check_terminate_running_statement(port, password, observer)
+        check_terminate_arguments(port, password, observer)
+        check_terminate_privileges(port, password, observer)
+        check_terminate_races(port, password, observer)
+        # An unrelated transaction stays open throughout.
+        bystander.execute("COMMIT")
+        assert observer.execute("SELECT id FROM audit").fetchall() == [(1,)]
+        assert observer.execute("SELECT id, balance FROM accounts ORDER BY id").fetchall() == [(1, 100), (2, 200)]
+
+
 def check_extended_commit(port, password, observer):
     # Two Executes share a transaction even with transaction_timeout disabled.
     request = (parse_frame(b"", b"INSERT INTO locked_rows VALUES (3,30)")
@@ -2640,6 +3035,7 @@ def main():
         run_prepared_rewrite(binary, Path(directory))
         run_catalog_contention(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
+        run_backend_termination(binary, Path(directory))
         run_prepared_path(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))

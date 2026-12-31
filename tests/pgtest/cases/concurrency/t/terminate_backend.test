@@ -1,0 +1,79 @@
+--disable_query_log
+CREATE TABLE term_rows(id int PRIMARY KEY, v int);
+INSERT INTO term_rows VALUES (1, 10), (2, 20);
+SELECT pg_terminate_backend(NULL) IS NULL AS no_pid, pg_terminate_backend(pg_backend_pid(), NULL) IS NULL AS no_timeout;
+--error 22003
+SELECT pg_terminate_backend(pg_backend_pid(), -1);
+SELECT pg_terminate_backend(0) AS missing;
+SELECT pg_terminate_backend(0, 100) AS missing;
+
+--connect holder
+--let $holder = `SELECT pg_backend_pid()`
+SELECT pg_advisory_lock(2953) IS NOT NULL AS locked;
+CREATE TEMP TABLE term_scratch(id int);
+BEGIN;
+UPDATE term_rows SET v = 0;
+INSERT INTO term_rows VALUES (3, 30);
+--connect bystander
+BEGIN;
+SELECT count(*) AS seen FROM term_rows;
+--connect waiter
+SET statement_timeout = '30s';
+--send
+UPDATE term_rows SET v = v + 1 WHERE id = 1;
+
+--switch default
+--let $polls = 300
+--let $waiting = 0
+while ($waiting == 0) {
+  --let $waiting = `SELECT count(*) FROM pg_stat_activity WHERE $holder = ANY(pg_blocking_pids(pid))`
+  if ($waiting == 0) {
+    --dec $polls
+    if ($polls == 0) {
+      --die the update never waited for the holder
+    }
+    --sleep 0.005
+  }
+}
+--eval SELECT pg_terminate_backend($holder, 30000) AS idle_in_transaction
+--eval SELECT count(*) AS sessions FROM pg_stat_activity WHERE pid = $holder
+SELECT pg_try_advisory_lock(2953) AS lock_released, pg_advisory_unlock(2953) AS unlocked;
+SELECT count(*) AS temporary_tables FROM pg_class WHERE relname = 'term_scratch';
+--switch waiter
+--reap
+SELECT id, v FROM term_rows ORDER BY id;
+--let $waiter = `SELECT pg_backend_pid()`
+--error 57P01
+--send
+SELECT pg_sleep(60);
+
+--switch default
+--eval SELECT pg_terminate_backend($waiter, 30000) AS running
+--replace_regex /PID [0-9]+/PID N/
+--eval SELECT pg_terminate_backend($waiter, 30000) AS already_gone
+--switch waiter
+--reap
+
+--connect victim
+BEGIN;
+DELETE FROM term_rows;
+--delimiter //
+--error 57P01
+DO $$
+BEGIN
+  PERFORM pg_terminate_backend(pg_backend_pid());
+EXCEPTION WHEN admin_shutdown OR query_canceled OR others THEN
+  RAISE NOTICE 'survived';
+END$$//
+--delimiter ;
+
+--switch bystander
+COMMIT;
+UPDATE term_rows SET v = v + 1 WHERE id = 2;
+SELECT id, v FROM term_rows ORDER BY id;
+--disconnect bystander
+--disconnect waiter
+--disconnect victim
+--disconnect holder
+--switch default
+DROP TABLE term_rows;
