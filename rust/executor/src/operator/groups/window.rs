@@ -564,6 +564,9 @@ impl WindowStream {
                             let source = Source::Columns(output, input_layout, position);
                             changes.clear();
                             rows.advance(source, &mut changes, partition, &bound_keys, peers, bound_peers, outputs, pass)?;
+                            if ranks {
+                                stats.observe(rows.retained.bytes().saturating_add(rows.memory.bytes()) as u64, false);
+                            }
                             if !filter.keep::<GroupError>(source, &changes, &bound_keys, partition, conditions)? {
                                 return Ok(false);
                             }
