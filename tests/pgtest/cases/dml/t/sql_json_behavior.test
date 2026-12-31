@@ -110,3 +110,21 @@ drop domain json_bits;
 --error 42846
 select json_value('1234', '$' returning bit(3) default 1 on error);
 select json_value('1234', '$' returning bit(3) default 1::bit(3) on error) as bits;
+-- SQL/JSON scalar responses can feed VALUES and respect statement rollback.
+create table json_response_tx(id integer primary key, v int);
+begin;
+insert into json_response_tx values (1, json_value('{}', '$.k' returning int default 4 on empty));
+savepoint keep_first;
+--error 22012
+insert into json_response_tx values (2, json_value('1', '$' returning int default 1/0 on error));
+--error 25P02
+select count(*) from json_response_tx;
+rollback to keep_first;
+insert into json_response_tx values (3, json_value('"a"', '$' returning int default 7 on error));
+commit;
+select id, v from json_response_tx order by id;
+drop table json_response_tx;
+create table json_response_pair(found boolean, obj jsonb);
+insert into json_response_pair values (json_exists('{"x":1}', '$.x'), json_query('{"x":[1,2]}', '$.x' returning jsonb));
+select found, obj from json_response_pair;
+drop table json_response_pair;
