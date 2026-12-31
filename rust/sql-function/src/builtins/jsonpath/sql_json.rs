@@ -531,10 +531,13 @@ impl JsonPathRows {
                 .next(vars, ctx)?
                 .map(|(_, node)| {
                     // Escaping SQL values must not pin the entire input document.
-                    Ok(vec![ScalarValue::from_json_storage(
-                        Oid::JSONB,
-                        node.to_bytes(),
-                    )?])
+                    // Scalars already carry their canonical bytes. Short
+                    // values fit inline without a Vec or a shared owner.
+                    let value = match node.scalar().map_err(invalid)? {
+                        Some(raw) => output(raw)?,
+                        None => ScalarValue::from_json_storage(Oid::JSONB, node.to_bytes())?,
+                    };
+                    Ok(vec![value])
                 })
                 .transpose(),
             PathRows::Buffered(rows) => rows.next().transpose(),

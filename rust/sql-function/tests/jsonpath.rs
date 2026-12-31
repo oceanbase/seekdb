@@ -82,7 +82,7 @@ impl ExecutionControl for Limited {
     }
 }
 
-fn query_arguments() -> [ScalarValue; 4] {
+fn query_arguments(path: &str) -> [ScalarValue; 4] {
     let document = format!(
         r#"{{"items":[{}]}}"#,
         "0,1,2,".repeat(4096).trim_end_matches(',')
@@ -95,7 +95,7 @@ fn query_arguments() -> [ScalarValue; 4] {
         .unwrap(),
         ScalarValue::from_json_storage(
             Oid::JSONPATH,
-            json::postgres::jsonpath::parse("$.items[*]?(@ > $min)").unwrap(),
+            json::postgres::jsonpath::parse(path).unwrap(),
         )
         .unwrap(),
         ScalarValue::from_json_storage(
@@ -115,7 +115,13 @@ fn filtered_path_resumes_with_a_budget_smaller_than_the_result_set() {
             control: &limit,
             ..ctx
         };
-        let mut rows = JsonPathRows::open(&query_arguments(), false, ctx, &mut |_| false).unwrap();
+        let mut rows = JsonPathRows::open(
+            &query_arguments("$.items[*]?(@ > $min)"),
+            false,
+            ctx,
+            &mut |_| false,
+        )
+        .unwrap();
         for _ in 0..4096 {
             for expected in [b"1", b"2"] {
                 let row = rows.next_row(ctx).unwrap().unwrap();
@@ -134,19 +140,21 @@ fn silent_path_propagates_cancellation_between_pulls() {
             control: &limit,
             ..ctx
         };
-        let mut rows = JsonPathRows::open(&query_arguments(), true, ctx, &mut |_| false).unwrap();
-        assert_eq!(
-            rows.next_row(ctx).unwrap().unwrap()[0]
-                .as_bytes()
-                .unwrap()
-                .unwrap(),
-            b"1"
-        );
-        limit.0.set(true);
-        assert!(matches!(
-            rows.next_row(ctx),
-            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
-        ));
+        for (path, tz) in [
+            ("$.items[*]?(@ > $min)", true),
+            ("$.items[1 to last]", false),
+        ] {
+            limit.0.set(false);
+            let mut rows =
+                JsonPathRows::open(&query_arguments(path), tz, ctx, &mut |_| false).unwrap();
+            let first = rows.next_row(ctx).unwrap().unwrap();
+            assert_eq!(first[0].as_bytes().unwrap().unwrap(), b"1");
+            limit.0.set(true);
+            assert!(matches!(
+                rows.next_row(ctx),
+                Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+            ));
+        }
     });
 }
 
@@ -203,12 +211,7 @@ fn ranges_resume_in_source_order_including_overlaps_and_duplicates() {
             control: &limit,
             ..ctx
         };
-        let mut args = query_arguments();
-        args[1] = ScalarValue::from_json_storage(
-            Oid::JSONPATH,
-            json::postgres::jsonpath::parse("$.items[last, 1 to 0, 0 to last, 0, 0 to 1]").unwrap(),
-        )
-        .unwrap();
+        let args = query_arguments("$.items[last, 1 to 0, 0 to last, 0, 0 to 1]");
         let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
         for expected in [2]
             .into_iter()

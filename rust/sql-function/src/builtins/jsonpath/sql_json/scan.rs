@@ -36,6 +36,7 @@ struct Branch {
     steps: StepPosition,
     unwrap: bool,
     singleton: bool,
+    terminal: bool,
 }
 
 impl Branch {
@@ -59,12 +60,16 @@ impl Branch {
             self.indices = exec.selection(start, end, len, Scope::default())?;
             self.remaining = ranges.position(code).map_err(invalid)?;
         }
+        self.take_child(parent).map(Some)
+    }
+
+    fn take_child<'a>(&mut self, parent: Document<'a>) -> Result<Document<'a>> {
         let index = self.indices.next().ok_or(Error::InvalidProgram)?;
         // A lax subscript treats a non-array as a one-element array.
         if self.singleton {
-            Ok(Some(parent))
+            Ok(parent)
         } else {
-            Ok(Some(parent.child(index).map_err(invalid)?))
+            parent.child(index).map_err(invalid)
         }
     }
 }
@@ -208,17 +213,27 @@ impl Scan {
             .path
             .packed_json(Oid::JSONPATH)
             .ok_or(Error::InvalidProgram)?;
+        let budget = ctx
+            .control
+            .memory_budget_bytes()
+            .checked_sub(code.len())
+            .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        let retained = self.branches.capacity() * size_of::<Branch>();
+        // An active terminal range already has validated bounds and no
+        // predicate left to run. Still check cancellation and the current
+        // statement budget on every pull.
+        if let Some(branch) = self.branches.last_mut() {
+            if branch.terminal && !branch.indices.is_empty() && retained <= budget {
+                let parent = branch.container.resume(data).map_err(invalid)?;
+                return Ok(Some((&self.doc, branch.take_child(parent)?)));
+            }
+        }
         let path = Program::read(code).map_err(invalid)?;
         let variables = vars
             .object
             .as_ref()
             .map(|v| v.json_storage(Oid::JSONB))
             .transpose()?;
-        let budget = ctx
-            .control
-            .memory_budget_bytes()
-            .checked_sub(code.len())
-            .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
         let root = document_root(data, self.position)?;
         let exec = Execution::open(
             ctx,
@@ -229,7 +244,7 @@ impl Scan {
             self.tz,
             budget,
         )?;
-        let mut held = exec.reserve(self.branches.capacity() * size_of::<Branch>())?;
+        let mut held = exec.reserve(retained)?;
         let mut current = if self.started {
             None
         } else {
@@ -283,6 +298,7 @@ impl Scan {
                     },
                     remaining: ranges,
                     singleton: ranges.is_some() && node.kind() != "array",
+                    terminal: next_steps.split_first().map_err(invalid)?.is_none(),
                     steps: next_steps.position(code).map_err(invalid)?,
                     unwrap: !implicit,
                 };
