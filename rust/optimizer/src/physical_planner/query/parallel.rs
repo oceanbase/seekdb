@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Choose worker-local DISTINCT and aggregate paths over a shared snapshot.
+use physical_plan::OperatorKind;
 mod collections;
 pub(super) use collections::rewrite as collections;
 use super::{AccessStrategy, ParallelScan, PlanCatalog, ProjectionSpec};
@@ -25,7 +26,7 @@ pub(super) fn ordered_scan<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     catalog: &C,
 ) -> Result<(), C::Error> {
-    let Node::Sort { input, input_layout, keys, presorted: 0, window_order: false } = root
+    let Node { kind: OperatorKind::Sort { input, input_layout, keys, presorted: 0, window_order: false }, .. } = root
         else { return Ok(()) };
     if keys.is_empty() || catalog.locks_rows() || !catalog.sort_enabled()
         || keys.iter().any(|key| key.descending || key.nulls_first
@@ -37,13 +38,13 @@ pub(super) fn ordered_scan<C: PlanCatalog>(
     let Some((table, _)) = input.forwarded_scan() else { return Ok(()) };
     let Some(scan) = catalog.parallel_scan(table, false, false, 1)? else { return Ok(()) };
     let keys = keys.clone();
-    *root = Node::Gather {
+    *root = Node::draft(OperatorKind::Gather {
         mode: physical_plan::GatherMode::Ranges,
-        input: Box::new(std::mem::replace(root, Node::OneRow)),
+        input: Box::new(std::mem::replace(root, Node::draft(OperatorKind::OneRow))),
         splits: scan.splits,
         leader_end: None,
         keys,
-    };
+    });
     Ok(())
 }
 
@@ -114,47 +115,47 @@ impl Gather {
     pub(super) fn apply<T, I>(self, root: &mut Node<T, I>) {
         let splits = self.scan.splits;
         let node = match root {
-            Node::Limit { input, .. } if matches!(**input, Node::Distinct { .. }) => &mut **input,
+            Node { kind: OperatorKind::Limit { input, .. }, .. } if matches!(**input, Node { kind: OperatorKind::Distinct { .. }, .. }) => &mut **input,
             node => node,
         };
         match node {
-            Node::Limit { input, count: 1, offset: 0 } => {
-                let local = Node::Limit {
-                    input: std::mem::replace(input, Box::new(Node::OneRow)), count: 1, offset: 0,
-                };
-                **input = Node::Gather { mode: physical_plan::GatherMode::Ranges, input: Box::new(local), leader_end: None, splits, keys: Vec::new() };
+            Node { kind: OperatorKind::Limit { input, count: 1, offset: 0 }, .. } => {
+                let local = Node::draft(OperatorKind::Limit {
+                    input: std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow))), count: 1, offset: 0,
+                });
+                **input = Node::draft(OperatorKind::Gather { mode: physical_plan::GatherMode::Ranges, input: Box::new(local), leader_end: None, splits, keys: Vec::new() });
             }
-            Node::Distinct { input, input_layout, keys } => {
+            Node { kind: OperatorKind::Distinct { input, input_layout, keys }, .. } => {
                 if keys.len() != input_layout.len() || keys.iter().any(|key| key.descending || key.nulls_first)
                     || !input_layout.columns().iter().all(|c| c.sql_type.is_signed_integer())
                 {
                     return;
                 }
                 let merge = if self.index_order.is_empty() {
-                    let Node::Sort { keys: order, .. } = &**input else { return };
+                    let Node { kind: OperatorKind::Sort { keys: order, .. }, .. } = &**input else { return };
                     order.clone()
                 } else {
                     if self.index_order.len() != keys.len() { return; }
                     self.index_order.iter().map(|&i| keys[i]).collect()
                 };
                 if self.hash {
-                    let Node::Sort { input: source, .. } = &mut **input else { return };
+                    let Node { kind: OperatorKind::Sort { input: source, .. }, .. } = &mut **input else { return };
                     let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(physical_expr::InputSlot(i))).collect();
-                    let group = Node::Aggregate {
+                    let group = Node::draft(OperatorKind::Aggregate {
                         hashed: false,
-                        input: std::mem::replace(source, Box::new(Node::OneRow)),
+                        input: std::mem::replace(source, Box::new(Node::draft(OperatorKind::OneRow))),
                         input_layout: input_layout.clone(), keys: keys.clone(),
                         sets: vec![GroupingSet { key_count: keys.len(), order: keys.clone() }], expressions,
-                    };
+                    });
                     **source = group;
                 }
-                let mut local = std::mem::replace(input, Box::new(Node::OneRow));
+                let mut local = std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
                 if !self.hash {
-                    local = Box::new(Node::Distinct {
+                    local = Box::new(Node::draft(OperatorKind::Distinct {
                         input: local, input_layout: input_layout.clone(), keys: keys.clone(),
-                    });
+                    }));
                 }
-                **input = Node::Gather { mode: physical_plan::GatherMode::Ranges, input: local, leader_end: None, splits, keys: merge };
+                **input = Node::draft(OperatorKind::Gather { mode: physical_plan::GatherMode::Ranges, input: local, leader_end: None, splits, keys: merge });
             }
             _ => (),
         }

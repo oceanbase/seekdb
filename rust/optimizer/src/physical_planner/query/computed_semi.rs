@@ -15,6 +15,7 @@
 //! Pull an independent IN out of WHERE when its subject itself needs
 //! scalar probes. Project the subject once per outer row, so rescanning
 //! the inner table never repeats its evaluation.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{Projection, ProjectionItem, ScalarProbe, SubqueryTest};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
@@ -67,30 +68,30 @@ pub(super) struct Join<T> {
 }
 impl<T> Join<T> {
     pub(super) fn apply<I>(self, root: Node<T, I>, probes: Vec<ScalarProbe<T, I>>) -> Node<T, I> {
-        let input = Node::ScalarApply {
+        let input = Node::draft(OperatorKind::ScalarApply {
             outer: Box::new(root),
             probes,
-        };
-        let outer = Node::Projection {
+        });
+        let outer = Node::draft(OperatorKind::Projection {
             input: Box::new(input),
             expressions: self.projection,
-        };
+        });
         Node::subquery_filter(Box::new(outer), Inner::Table(self.table), Vec::new(), self.test)
     }
 }
 
 fn direct_column<T, I>(node: &Node<T, I>, width: usize) -> Option<(&T, usize)> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
     let [ProjectionItem::Forward(slot)] = items.as_slice() else {
         return None;
     };
-    let Node::BindOuter { input } = &**input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = &**input else {
         return None;
     };
     let table = super::shape::full_scan(input)?;
@@ -178,13 +179,13 @@ pub(super) fn prepare<C: PlanCatalog>(
             };
             // CASE WHEN takes the same arm for FALSE and UNKNOWN. A
             // compact unique index may therefore omit its NULL entries.
-            let Node::Projection { input, .. } = &mut probe.input else {
+            let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut probe.input else {
                 continue;
             };
-            let Node::BindOuter { input } = input.as_mut() else {
+            let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_mut() else {
                 continue;
             };
-            let Node::Scan { access, .. } = input.as_mut() else {
+            let Node { kind: OperatorKind::Scan { access, .. }, .. } = input.as_mut() else {
                 continue;
             };
             *access = ScanAccess::Secondary {
@@ -224,13 +225,13 @@ pub(super) fn prepare<C: PlanCatalog>(
         pair: None,
         membership,
     };
-    let Node::Projection { input, .. } = plans.pop().ok_or(Unsupported)?.input else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = plans.pop().ok_or(Unsupported)?.input else {
         return Err(Unsupported.into());
     };
-    let Node::BindOuter { input } = *input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = *input else {
         return Err(Unsupported.into());
     };
-    let Node::Scan { table, .. } = *input else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = *input else {
         return Err(Unsupported.into());
     };
     Ok(Some(Join {
@@ -249,19 +250,19 @@ pub(super) fn nested<T, I>(
     use physical_plan::{InnerReuse, JoinCondition, JoinOutput, ProbeKind};
     let [ScalarProbe { input, kind: ProbeKind::Exists(_), scope: physical_plan::ProbeScope::Row }] = &mut plans[..]
         else { return None };
-    let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = input
+    let Node { kind: OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }, .. } = input
         else { return None };
-    if !matches!(items.as_slice(), [ProjectionItem::Constant(_)]) { return None; }
-    let Node::Filter { input, predicates } = input.as_mut() else { return None };
+    if !matches!(items.as_slice(), [ProjectionItem::Constant(..)]) { return None; }
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else { return None };
     let [test] = predicates.as_slice() else { return None };
     let Kind::Truth(test) = test.kind() else { return None };
     let Kind::ArrayAccess { membership: true, array, .. } = test.kind() else { return None };
     array.input_slot()?;
-    let Node::ScalarApply { outer, probes } = input.as_mut() else { return None };
-    if !matches!(probes.as_slice(), [ScalarProbe { kind: ProbeKind::Array(_), .. }]) { return None; }
-    let Node::BindOuter { input } = outer.as_mut() else { return None };
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = input.as_mut() else { return None };
+    if !matches!(probes.as_slice(), [ScalarProbe { kind: ProbeKind::Array { .. }, .. }]) { return None; }
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = outer.as_mut() else { return None };
     super::shape::full_scan(input)?;
-    let Node::Scan { table, .. } = std::mem::replace(input.as_mut(), Node::OneRow) else { unreachable!() };
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow)) else { unreachable!() };
     Some((table, JoinCondition {
         reuse: InnerReuse::Materialize, on_probes: std::mem::take(probes),
         lateral: false, parent_width: 0, predicates: std::mem::take(predicates),

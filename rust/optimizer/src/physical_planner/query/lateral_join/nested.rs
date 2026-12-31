@@ -16,6 +16,7 @@
 //! In B LEFT (C LEFT D) ON B.k = D.k the strict test cannot match a
 //! null-extended D. A plain D scan may therefore use an inner hash join.
 //! Keep a joined D intact when building on the smaller C scan instead.
+use physical_plan::OperatorKind;
 use super::*;
 
 fn left<T, I>(condition: &JoinCondition<T, I>) -> bool {
@@ -42,52 +43,52 @@ fn hash<T, I>(
 }
 
 pub(super) fn reduce<T, I>(root: &mut Node<T, I>) -> Option<()> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer, condition, ..
-    } = root
+    }, .. } = root
     else {
         return None;
     };
     if !left(condition) {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(side),
         condition: top,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return None;
     };
     if !left(top) {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: b,
         inner: Inner::Query(pair),
         condition: middle,
         method: upper,
-    } = &mut side.root
+    }, .. } = &mut side.root
     else {
         return None;
     };
-    if !left(middle) || !matches!(**b, Node::Projection { .. }) {
+    if !left(middle) || !matches!(**b, Node { kind: OperatorKind::Projection { .. }, .. }) {
         return None;
     }
     let b_width = side.output.len().checked_sub(pair.output.len())?;
     let key = equality(middle, b_width)?;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: c,
         inner: Inner::Query(d),
         condition: lower,
         method: bottom,
-    } = &mut pair.root
+    }, .. } = &mut pair.root
     else {
         return None;
     };
     if !left(lower)
-        || !matches!(**c, Node::Scan { .. })
+        || !matches!(**c, Node { kind: OperatorKind::Scan { .. }, .. })
         || !matches!(bottom, JoinMethod::NestedLoop { probe: None })
     {
         return None;
@@ -97,10 +98,10 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>) -> Option<()> {
     if key.1 .0 < c_width || key.1 .0 >= pair.output.len() {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &mut d.root
+    }, .. } = &mut d.root
     else {
         return None;
     };
@@ -108,16 +109,16 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>) -> Option<()> {
         return None;
     }
     let combined = match input.as_mut() {
-        Node::Scan { .. } => false,
-        Node::Join {
+        Node { kind: OperatorKind::Scan { .. }, .. } => false,
+        Node { kind: OperatorKind::Join {
             condition,
             method: JoinMethod::NestedLoop { probe: None },
             ..
-        } if !condition.lateral && condition.predicates.is_empty() => {
+        }, .. } if !condition.lateral && condition.predicates.is_empty() => {
             condition.reuse = InnerReuse::Materialize;
             true
         }
-        Node::Filter { input, .. } if matches!(**input, Node::Join { .. }) => true,
+        Node { kind: OperatorKind::Filter { input, .. }, .. } if matches!(**input, Node { kind: OperatorKind::Join { .. }, .. }) => true,
         _ => return None,
     };
     if !combined {
@@ -143,12 +144,12 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
     let [driver, base, optional, dependent, _] = slots else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(tail),
         condition: last,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -161,17 +162,17 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
     {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: scan,
         inner: Inner::Query(side),
         condition: top,
         method: upper,
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return None;
     };
     if !left(top)
-        || !matches!(**scan, Node::Scan { .. })
+        || !matches!(**scan, Node { kind: OperatorKind::Scan { .. }, .. })
         || !matches!(
             upper,
             JoinMethod::Hash { .. } | JoinMethod::NestedLoop { probe: None }
@@ -188,12 +189,12 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
     }
     let key = equality(top, first)?;
     let index = key.1 .0.checked_sub(a + b)?;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: pair,
         inner: Inner::Query(projection),
         condition: cross,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &mut side.root
+    }, .. } = &mut side.root
     else {
         return None;
     };
@@ -204,38 +205,38 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
     {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &projection.root
+    }, .. } = &projection.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(),Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+    if !matches!(input.as_ref(),Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::Scan{..}, .. }))
         || !matches!(items.get(index),Some(Item::Forward(i)) if i.0>=a+b)
     {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: base,
         inner: Inner::Query(derived),
         condition: lower,
         method: bottom,
-    } = pair.as_mut()
+    }, .. } = pair.as_mut()
     else {
         return None;
     };
     if !left(lower)
-        || !matches!(**base, Node::Scan { .. })
+        || !matches!(**base, Node { kind: OperatorKind::Scan { .. }, .. })
         || !matches!(bottom, JoinMethod::NestedLoop { probe: None })
     {
         return None;
     }
     let local = equality(lower, a)?;
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &mut derived.root
+    }, .. } = &mut derived.root
     else {
         return None;
     };
@@ -243,31 +244,31 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
         return None;
     }
     let product = match input.as_mut() {
-        Node::Scan { .. } => false,
+        Node { kind: OperatorKind::Scan { .. }, .. } => false,
         // Range planning may already have moved the comparison into the join.
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             condition: c,
             method: JoinMethod::NestedLoop { probe: None },
             inner: Inner::Table(_),
             ..
-        } if !c.lateral
+        }, .. } if !c.lateral
             && c.reuse == InnerReuse::Materialize
             && c.on_probes.is_empty()
             && c.output == JoinOutput::Matches
             && c.parent_width == 0
             && c.left_nulls.is_none()
             && matches!(c.predicates.as_slice(), [test]
-                if physical_plan::integer_slot_comparison(test).is_some()) =>
+                if test.integer_slot_comparison().is_some()) =>
         {
             true
         }
-        Node::Filter { input, predicates } => {
-            let Node::Join {
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => {
+            let Node { kind: OperatorKind::Join {
                 condition: c,
                 method: JoinMethod::NestedLoop { probe: None },
                 inner: Inner::Table(_),
                 ..
-            } = input.as_mut()
+            }, .. } = input.as_mut()
             else {
                 return None;
             };
@@ -291,8 +292,8 @@ pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Opt
         }
         _ => return None,
     };
-    if let Node::Filter { input: join, .. } = input.as_mut() {
-        **input = std::mem::replace(join.as_mut(), Node::OneRow);
+    if let Node { kind: OperatorKind::Filter { input: join, .. }, .. } = input.as_mut() {
+        **input = std::mem::replace(join.as_mut(), Node::draft(OperatorKind::OneRow));
     }
     hash(bottom, lower, local, (a, b), product);
     hash(upper, top, key, (first, a + b + d), true);
@@ -307,7 +308,7 @@ fn lift_scan<T, I>(
     last: &mut JoinCondition<T, I>,
     width: usize,
 ) -> Option<()> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -315,21 +316,21 @@ fn lift_scan<T, I>(
                 memo_slots: 0,
                 ..
             },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: bound,
         predicates,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
-    let Node::BindOuter { input: scan } = bound.as_mut() else {
+    let Node { kind: OperatorKind::BindOuter { input: scan }, .. } = bound.as_mut() else {
         return None;
     };
-    if !matches!(**scan, Node::Scan { .. }) {
+    if !matches!(**scan, Node { kind: OperatorKind::Scan { .. }, .. }) {
         return None;
     }
     let local = items
@@ -354,7 +355,7 @@ fn lift_scan<T, I>(
         }
     })?;
     *items = local.into_iter().map(Item::Forward).collect();
-    **input = std::mem::replace(scan.as_mut(), Node::OneRow);
+    **input = std::mem::replace(scan.as_mut(), Node::draft(OperatorKind::OneRow));
     last.predicates = physical_expr::ExpressionGroup::predicates(vec![test]);
     last.lateral = false;
     last.reuse = InnerReuse::Materialize;

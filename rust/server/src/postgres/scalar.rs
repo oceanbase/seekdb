@@ -386,16 +386,26 @@ impl Scalar {
         self.write(&value, format, cx, out)
     }
 
-    pub fn write(
+    fn write(
         &self,
         value: &ScalarValue,
         format: FieldFormat,
         cx: &Output<'_>,
         out: &mut BytesMut,
     ) -> error::Result<()> {
+        let view = value.view(&self.ty).map_err(|_| sql_error::invalid_row())?;
+        self.write_view(view, format, cx, out)
+    }
+
+    pub fn write_view(
+        &self,
+        value: ScalarValueView<'_>,
+        format: FieldFormat,
+        cx: &Output<'_>,
+        out: &mut BytesMut,
+    ) -> error::Result<()> {
         self.check_output(format)?;
         let oid = self.ty.oid();
-        let value = value.view(&self.ty).map_err(|_| sql_error::invalid_row())?;
         let mut encoder = Writer {
             pg: &self.pg,
             format,
@@ -410,7 +420,7 @@ impl Scalar {
                     (FieldFormat::Binary, _, _) => String::new(),
                     (_, Oid::REGCONFIG, _) => sql_types::postgres::SearchConfig::label(id),
                     (_, Oid::REGPROC, Some(column)) => {
-                        column.procedure_label(Oid(id))?.into_owned()
+                        column.procedure_label(Oid(id), cx.names)?
                     }
                     _ => cx.names.label(oid, id)?,
                 };

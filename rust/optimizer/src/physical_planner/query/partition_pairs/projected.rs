@@ -14,6 +14,7 @@
 
 //! Partition an outer join of projected scans. Reproduce each input
 //! projection below null extension, and the WHERE tests above it.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{Projection, ProjectionItem};
 use physical_expr::PhysicalExpr;
@@ -116,13 +117,13 @@ struct Scan<'a, T> {
 impl<'a, T> Scan<'a, T> {
     fn read<I>(node: &'a Node<T, I>, slot: usize) -> Option<Self> {
         let (node, above) = match node {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: projection,
-        } = node
+        }, .. } = node
         else {
             return None;
         };
@@ -135,7 +136,7 @@ impl<'a, T> Scan<'a, T> {
             return None;
         }
         let (scan, filters) = match input.as_ref() {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
         let table = shape::full_scan(scan)?;
@@ -149,22 +150,22 @@ impl<'a, T> Scan<'a, T> {
     fn branch<I>(&self, table: T) -> Node<T, I> {
         let mut node = outer_node(Inner::Table(table));
         if !self.filters.is_empty() {
-            node = Node::Filter {
+            node = Node::draft(OperatorKind::Filter {
                 input: Box::new(node),
                 predicates: physical_expr::ExpressionGroup::predicates(self.filters.to_vec()),
-            };
+            });
         }
-        node = Node::Projection {
+        node = Node::draft(OperatorKind::Projection {
             input: Box::new(node),
             expressions: self.projection.clone(),
-        };
+        });
         if self.above.is_empty() {
             node
         } else {
-            Node::Filter {
+            Node::draft(OperatorKind::Filter {
                 input: Box::new(node),
                 predicates: physical_expr::ExpressionGroup::predicates(self.above.to_vec()),
-            }
+            })
         }
     }
 }
@@ -256,13 +257,13 @@ impl Request {
         self.rewrite_join(catalog, root)?;
         // A merge left join preserves the order of its left input only.
         // Use that prefix when a subsequent sort includes nullable columns.
-        let Node::Sort {
+        let Node { kind: OperatorKind::Sort {
             input,
             keys,
             presorted,
             window_order: false,
             ..
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -277,25 +278,25 @@ impl Request {
         {
             return Ok(());
         }
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = input.as_ref()
+        }, .. } = input.as_ref()
         else {
             return Ok(());
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             method: JoinMethod::Merge { keys },
             condition,
             ..
-        } = input.as_ref()
+        }, .. } = input.as_ref()
         else {
             return Ok(());
         };
         if matches!(condition.output, JoinOutput::PreserveLeft { .. })
             && condition.left_nulls.is_none()
-            && matches!(outer.as_ref(), Node::Sort { .. })
+            && matches!(outer.as_ref(), Node { kind: OperatorKind::Sort { .. }, .. })
         {
             if let ([(l, _)], Some(ProjectionItem::Forward(s))) =
                 (keys.as_slice(), items.get(first.slot.0))
@@ -313,22 +314,22 @@ impl Request {
         catalog: &C,
         mut root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
-        while let Node::Projection { input, .. } | Node::Sort { input, .. } = root {
+        while let Node { kind: OperatorKind::Projection { input, .. }, .. } | Node { kind: OperatorKind::Sort { input, .. }, .. } = root {
             root = input;
         }
         if let Some(last) = self.continuation.take() {
             return last.apply(self, catalog, root);
         }
         let (node, post) = match &*root {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             method,
             condition,
-        } = node
+        }, .. } = node
         else {
             return Ok(());
         };
@@ -371,7 +372,7 @@ impl Request {
             return Ok(());
         }
         let hash = |outer, inner_node, build_left| {
-            let join = Node::Join {
+            let join = Node::draft(OperatorKind::Join {
                 outer: Box::new(outer),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: inner_node,
@@ -391,14 +392,14 @@ impl Request {
                     lateral: false,
                     parent_width: 0,
                 },
-            };
+            });
             if post.is_empty() {
                 join
             } else {
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(join),
                     predicates: physical_expr::ExpressionGroup::predicates(post.to_vec()),
-                }
+                })
             }
         };
         // Different child selections cannot be zipped for an outer join.
@@ -411,18 +412,18 @@ impl Request {
             let n = pairs.iter().map(|[(.., n), _]| *n).sum::<f32>();
             let m = other.iter().map(|[_, (.., m)]| *m).sum::<f32>();
             let left_layout = &l.layout;
-            let l = Node::Append {
+            let l = Node::draft(OperatorKind::Append {
                 children: pairs
                     .into_iter()
                     .map(|[(t, _), _]| left.branch(t))
                     .collect(),
-            };
-            let r = Node::Append {
+            });
+            let r = Node::draft(OperatorKind::Append {
                 children: other
                     .into_iter()
                     .map(|[_, (t, _)]| right.branch(t))
                     .collect(),
-            };
+            });
             if merge {
                 let lhs = computed::merge::sort(l, left_layout, a);
                 let rhs = computed::merge::sort(r, inner.output.columns(), b);
@@ -445,7 +446,7 @@ impl Request {
                 .into_iter()
                 .map(|[(lt, n), (rt, m)]| hash(left.branch(lt), right.branch(rt), n < m))
                 .collect();
-            *root = Node::Append { children };
+            *root = Node::draft(OperatorKind::Append { children });
         }
         Ok(())
     }

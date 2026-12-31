@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Use a lossless composite index for equality when no heap values are needed.
+use physical_plan::OperatorKind;
 use super::{access, Input, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
@@ -82,10 +83,10 @@ impl Request {
         slots: &[u64],
         inner: &mut Input<C::Table, C::Index>,
     ) -> Result<Option<(JoinMethod, bool)>, C::Error> {
-        let Node::Scan {
+        let Node { kind: OperatorKind::Scan {
             table: outer,
             access,
-        } = root
+        }, .. } = root
         else {
             return Ok(None);
         };
@@ -142,7 +143,7 @@ impl Request {
         let mut columns = vec![];
         inner.append_columns(&mut columns)?;
         let plan = Box::new(PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output: sql_types::RowLayout::new(columns),
         });
         let Inner::Table(table) = std::mem::replace(&mut inner.source, Inner::Query(plan)) else {
@@ -151,10 +152,10 @@ impl Request {
         let Inner::Query(plan) = &mut inner.source else {
             unreachable!()
         };
-        plan.root = Node::Scan {
+        plan.root = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Secondary { index, key },
-        };
+        });
         Ok(Some((method, lateral)))
     }
 }

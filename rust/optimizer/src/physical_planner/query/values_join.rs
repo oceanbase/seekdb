@@ -14,6 +14,7 @@
 
 //! Use a small independent VALUES relation as the driving side of an
 //! index join. Deduplicate complete membership keys, never base rows.
+use physical_plan::OperatorKind;
 use super::{Input, PlanCatalog, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
@@ -91,14 +92,14 @@ pub(super) fn estimate<C: PlanCatalog>(
 
 fn cardinality<T, I>(root: &Node<T, I>) -> Option<usize> {
     match root {
-        Node::Values { rows } => Some(rows.len()),
-        Node::ValueRows { children } => Some(children.len()),
-        Node::Projection { input, .. } | Node::Sort { input, .. } => cardinality(input),
-        Node::Limit {
+        Node { kind: OperatorKind::Values { rows }, .. } => Some(rows.len()),
+        Node { kind: OperatorKind::ValueRows { children }, .. } => Some(children.len()),
+        Node { kind: OperatorKind::Projection { input, .. }, .. } | Node { kind: OperatorKind::Sort { input, .. }, .. } => cardinality(input),
+        Node { kind: OperatorKind::Limit {
             input,
             count,
             offset,
-        } => Some(
+        }, .. } => Some(
             cardinality(input)?
                 .saturating_sub(*offset as usize)
                 .min(*count as usize),
@@ -113,7 +114,6 @@ fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<Physical
     let Kind::Call {
         function,
         arguments,
-        site,
         volatility,
     } = expr.kind()
     else {
@@ -130,7 +130,6 @@ fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<Physical
     PhysicalExpr::try_new(
         Kind::Call {
             function: function.clone(),
-            site: *site,
             volatility: *volatility,
             arguments: Box::new([
                 PhysicalExpr::input(InputSlot(keys + l), lhs.result_type().clone()),
@@ -209,7 +208,7 @@ impl Estimate {
         else {
             return Ok(None);
         };
-        let already_sorted = matches!(&plan.root,Node::Sort { keys: order,.. } if order.len()==keys
+        let already_sorted = matches!(&plan.root,Node { kind: OperatorKind::Sort { keys: order,.. }, .. } if order.len()==keys
             && order.iter().enumerate().all(|(i,k)| k.slot.0==i && !k.descending && !k.nulls_first));
         let sorted = already_sorted
             || !catalog.hash_aggregation_enabled()
@@ -236,10 +235,10 @@ pub(super) fn array<'a, C: PlanCatalog>(
     probes: &[(usize, crate::ScalarProbe<'_>)],
 ) -> Result<Option<(Path<C::Index>, Arc<PhysicalExpr>, &'a Expr)>, C::Error> {
     use sql_types::{Oid, postgres::routines::SessionFunction};
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = outer else { return Ok(None) };
+    }, .. } = outer else { return Ok(None) };
     let [query::Predicate::Truth(Expr::Call { function: query::Function::ArrayMember, operands, .. })] =
         filters else { return Ok(None) };
     let [array, key @ Expr::Column(ColumnRef::Column(column))] = operands.as_ref()
@@ -296,10 +295,10 @@ impl<I> Path<I> {
         key: &Expr,
     ) -> Result<Node<T, I>, Unsupported> {
         let output = sql_types::RowLayout::new(vec![sql_types::ColumnDesc::new(target.result_type().clone(), true)]);
-        let root = Node::ProjectSet {
-            input: Box::new(Node::ScalarApply { outer: Box::new(Node::OneRow), probes }),
+        let root = Node::draft(OperatorKind::ProjectSet {
+            input: Box::new(Node::draft(OperatorKind::ScalarApply { outer: Box::new(Node::draft(OperatorKind::OneRow)), probes })),
             targets: vec![target],
-        };
+        });
         self.apply(outer, Inner::Query(Box::new(physical_plan::PhysicalPlan { root, output })), spec, key)
     }
 
@@ -310,7 +309,7 @@ impl<I> Path<I> {
         spec: &mut crate::physical_planner::builder::ProjectionSpec<'_>,
         key: &Expr,
     ) -> Result<Node<T, I>, Unsupported> {
-        let Node::Scan { table, .. } = outer else {
+        let Node { kind: OperatorKind::Scan { table, .. }, .. } = outer else {
             return Err(Unsupported);
         };
         let Inner::Query(plan) = inner else {
@@ -329,19 +328,19 @@ impl<I> Path<I> {
         let mut input = plan.root;
         if self.sorted {
             if !self.already_sorted {
-                input = Node::Sort {
+                input = Node::draft(OperatorKind::Sort {
                     input: Box::new(input),
                     keys: keys.clone(),
                     input_layout: layout.clone(),
                     presorted: 0,
                     window_order: false,
-                };
+                });
             }
-            input = Node::Distinct {
+            input = Node::draft(OperatorKind::Distinct {
                 input: Box::new(input),
                 keys,
                 input_layout: layout,
-            };
+            });
             if let [order] = spec.order.as_slice() {
                 let expr = match &order.expression {
                     Expr::OutputRef { index, .. } => {
@@ -359,7 +358,7 @@ impl<I> Path<I> {
                 }
             }
         } else {
-            input = Node::Aggregate {
+            input = Node::draft(OperatorKind::Aggregate {
                 hashed: true,
                 input: Box::new(input),
                 input_layout: layout,
@@ -368,9 +367,9 @@ impl<I> Path<I> {
                 expressions: (0..width)
                     .map(|i| AggregateExpr::GroupKey(InputSlot(i)))
                     .collect(),
-            };
+            });
         }
-        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer: Box::new(input),
             inner: IndexProbe {
                 table,
@@ -387,8 +386,8 @@ impl<I> Path<I> {
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
-        });
-        Ok(Node::Projection {
+        }));
+        Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(
                 (width..width + self.width)
@@ -396,7 +395,7 @@ impl<I> Path<I> {
                     .collect(),
                 0,
             ),
-        })
+        }))
     }
 }
 
@@ -498,19 +497,19 @@ impl Direct {
         let [base, values] = slots else {
             return Ok(root);
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(input),
             condition,
             ..
-        } = &root
+        }, .. } = &root
         else {
             return Ok(root);
         };
         let Some(table) = super::shape::full_scan(outer) else {
             return Ok(root);
         };
-        let Node::Values { rows } = &input.root else {
+        let Node { kind: OperatorKind::Values { rows }, .. } = &input.root else {
             return Ok(root);
         };
         if values.len() != 1
@@ -529,19 +528,19 @@ impl Direct {
         if index.positions != [0] {
             return Ok(root);
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(input),
             condition,
             ..
-        } = root
+        }, .. } = root
         else {
             return Err(Unsupported.into());
         };
-        let Node::Scan { table, .. } = *outer else {
+        let Node { kind: OperatorKind::Scan { table, .. }, .. } = *outer else {
             return Err(Unsupported.into());
         };
-        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer: Box::new(input.root),
             inner: IndexProbe {
                 table,
@@ -550,17 +549,17 @@ impl Direct {
             outer_slot: InputSlot(0),
             suffix: None,
             condition,
-        });
+        }));
         // Restore the original FROM order before the existing predicate
         // checks the indexed matches and the SELECT list reads either side.
         let items = (1..=base.len())
             .chain([0])
             .map(|i| ProjectionItem::Forward(InputSlot(i)))
             .collect();
-        Ok(Node::Projection {
+        Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(items, 0),
-        })
+        }))
     }
 }
 
@@ -574,14 +573,14 @@ pub(super) fn filter_probe<T, I>(
 ) -> Result<(), crate::physical_planner::PlanBuildError> {
     use physical_plan::JoinMethod;
     let [left, right] = slots else { return Ok(()) };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         method: JoinMethod::Hash {
             outer: build_keys, ..
         },
         condition,
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
@@ -619,35 +618,35 @@ pub(super) fn filter_probe<T, I>(
     v.relation.0 = 0;
     let predicate = super::PhysicalExprBuilder::join(vec![slots[side].as_slice()]).predicate(&local)?;
     if side == 0 {
-        let scan = std::mem::replace(outer.as_mut(), Node::OneRow);
-        **outer = Node::Filter {
+        let scan = std::mem::replace(outer.as_mut(), Node::draft(OperatorKind::OneRow));
+        **outer = Node::draft(OperatorKind::Filter {
             input: Box::new(scan),
             predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
-        };
+        });
         filters.clear();
         return Ok(());
     }
     let Some(equality) = rebind(&condition.predicates[0], left.len(), right.len()) else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         method: JoinMethod::Hash { outer: keys, inner },
         mut condition,
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Scan { table: build, .. } = *outer else {
+    let Node { kind: OperatorKind::Scan { table: build, .. }, .. } = *outer else {
         unreachable!()
     };
     condition.predicates = physical_expr::ExpressionGroup::predicates(vec![equality]);
-    let probe = Node::Filter {
+    let probe = Node::draft(OperatorKind::Filter {
         input: Box::new(super::outer_node(Inner::Table(table))),
         predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
-    };
-    let join = Node::Join {
+    });
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(probe),
         inner: Inner::Table(build),
         method: JoinMethod::Hash {
@@ -655,15 +654,15 @@ pub(super) fn filter_probe<T, I>(
             inner: keys[0],
         },
         condition,
-    };
+    });
     let items = (right.len()..right.len() + left.len())
         .chain(0..right.len())
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    *root = Node::Projection {
+    *root = Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     filters.clear();
     Ok(())
 }
@@ -720,10 +719,10 @@ pub(super) fn cover_array<C: PlanCatalog>(
     if !v.column_type.sql_type.is_signed_integer() {
         return Ok(());
     }
-    let Node::BindOuter { input } = root else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = root else {
         return Ok(());
     };
-    let Node::Scan { table, access } = input.as_mut() else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = input.as_mut() else {
         return Ok(());
     };
     if !matches!(
@@ -811,18 +810,18 @@ pub(super) fn preserve_constant<T, I>(
 ) -> Node<T, I> {
     use physical_plan::{JoinMethod, PhysicalPlan};
     fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr>> {
-        let Node::Join { outer, inner: Inner::Query(rhs), condition, .. } = node else {
+        let Node { kind: OperatorKind::Join { outer, inner: Inner::Query(rhs), condition, .. }, .. } = node else {
             return None;
         };
-        if !matches!(outer.as_ref(), Node::FunctionScan { .. }) || condition.left_nulls != Some(width)
+        if !matches!(outer.as_ref(), Node { kind: OperatorKind::FunctionScan { .. }, .. }) || condition.left_nulls != Some(width)
             || !matches!(condition.output, JoinOutput::Matches) || !condition.on_probes.is_empty()
             || condition.lateral || condition.parent_width != 0 {
             return None;
         }
-        let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = &rhs.root
+        let Node { kind: OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }, .. } = &rhs.root
             else { return None };
-        let [ProjectionItem::Constant(value)] = items.as_slice() else { return None };
-        if !matches!(**input, Node::OneRow) { return None; }
+        let [ProjectionItem::Constant(value, _)] = items.as_slice() else { return None };
+        if !matches!(**input, Node { kind: OperatorKind::OneRow, .. }) { return None; }
         let [test] = condition.predicates.as_slice() else { return None };
         match test.kind() {
             Kind::NativeCompare(query::Comparison::Eq, ..) => (),
@@ -843,23 +842,23 @@ pub(super) fn preserve_constant<T, I>(
     }
     let width = columns.len();
     let Some(test) = restriction(&root, width) else { return root };
-    let Node::Join { outer, inner: Inner::Query(rhs), mut condition, .. } = root else { unreachable!() };
+    let Node { kind: OperatorKind::Join { outer, inner: Inner::Query(rhs), mut condition, .. }, .. } = root else { unreachable!() };
     condition.left_nulls = None;
     condition.output = JoinOutput::PreserveLeft { null_width: width };
     condition.reuse = InnerReuse::Scan;
     condition.predicates = Default::default();
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(rhs.root),
         inner: Inner::Query(Box::new(PhysicalPlan {
-            root: Node::Filter { input: outer, predicates: physical_expr::ExpressionGroup::predicates(vec![test])},
+            root: Node::draft(OperatorKind::Filter { input: outer, predicates: physical_expr::ExpressionGroup::predicates(vec![test])}),
             output: sql_types::RowLayout::new(columns),
         })),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    };
+    });
     let items = (1..=width).chain([0]).map(|i| ProjectionItem::Forward(InputSlot(i))).collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }

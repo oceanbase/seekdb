@@ -30,7 +30,7 @@ mod scalar_value_view;
 
 pub use decimal::{Decimal, DecimalError};
 pub use row::{Row, RowAccess};
-pub use scalar_value::ScalarValue;
+pub use scalar_value::{ColumnBytes, ScalarValue};
 pub use scalar_value_view::{ByteStorage, NullOrder, ScalarValueView, Truth};
 
 /// PostgreSQL equality merges both signed zeros and all NaN payloads.

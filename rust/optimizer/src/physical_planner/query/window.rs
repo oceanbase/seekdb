@@ -14,6 +14,7 @@
 
 //! Convert a monotone output bound to an execution condition. A bound
 //! reached within a partition says nothing about the next partition.
+use physical_plan::OperatorKind;
 use super::{Input, LogicalPlan, ProjectionSpec};
 use physical_plan::{Inner, Operator as Node, Projection, WindowCondition};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, Predicate};
@@ -160,11 +161,11 @@ pub(super) fn push_conditions<T, I>(
         return;
     };
     let mut node = &mut plan.root;
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(_),
         ..
-    } = node
+    }, .. } = node
     {
         node = input;
     }
@@ -174,24 +175,24 @@ pub(super) fn push_conditions<T, I>(
         };
         let slot = condition.slot;
         let (own, input, conditions) = match node {
-            Node::WindowRows {
+            Node { kind: OperatorKind::WindowRows {
                 outputs,
                 frame,
                 input,
                 conditions,
                 ..
-            } => (
+            }, .. } => (
                 outputs.iter().any(|(out, _)| *out == slot)
                     || frame.as_ref().is_some_and(|f| f.outputs.contains(&slot)),
                 input,
                 conditions,
             ),
-            Node::WindowAggregates {
+            Node { kind: OperatorKind::WindowAggregates {
                 outputs,
                 input,
                 conditions,
                 ..
-            } => (outputs.contains(&slot), input, conditions),
+            }, .. } => (outputs.contains(&slot), input, conditions),
             _ => return true,
         };
         if own {
@@ -202,19 +203,19 @@ pub(super) fn push_conditions<T, I>(
             let mut child = &mut **input;
             loop {
                 match child {
-                    Node::Sort {
+                    Node { kind: OperatorKind::Sort {
                         input,
                         window_order: true,
                         ..
-                    }
-                    | Node::WindowAggregates { input, .. } => child = input,
-                    Node::WindowRows {
+                    }, .. }
+                    | Node { kind: OperatorKind::WindowAggregates { input, .. }, .. } => child = input,
+                    Node { kind: OperatorKind::WindowRows {
                         outputs,
                         frame,
                         input,
                         conditions: lower,
                         ..
-                    } => {
+                    }, .. } => {
                         if outputs.iter().any(|(out, _)| *out == slot)
                             || frame.as_ref().is_some_and(|f| f.outputs.contains(&slot))
                         {

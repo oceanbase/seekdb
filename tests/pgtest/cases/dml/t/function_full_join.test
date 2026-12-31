@@ -13,3 +13,13 @@ select x.k, y.k from unnest(array[1,2]) as x(k) right join (values(9)) as y(k) u
 EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, VERBOSE, COSTS OFF) select 9 from (unnest(array[3,(select sum(m) from members)]) as x(k) right join (values(3)) as y(k) using(k) full join payloads z on true) j, length(j::text) n;
 EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF) select * from unnest(array[3,(select sum(m) from members)]) with ordinality as x(k,pos);
 rollback;
+begin;
+set local enable_mergejoin=off;
+set local enable_hashjoin=off;
+declare right_values no scroll cursor for
+ select x.k as l, y.k as r from unnest(array[1,2]) as x(k)
+ right join (values(1),(1),(9)) as y(k) using(k);
+fetch next from right_values;
+fetch all from right_values;
+close right_values;
+rollback;

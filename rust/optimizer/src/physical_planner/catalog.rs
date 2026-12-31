@@ -580,6 +580,7 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<PlanBuildError>;
 
+    fn array_subquery_type(&self, element: &sql_types::SqlType) -> Result<sql_types::SqlType, Self::Error>;
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {
         Ok(sql_types::Oid::INVALID)

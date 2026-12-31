@@ -14,6 +14,7 @@
 
 //! Cost independent, bounded integer series under ordered DISTINCT. Local
 //! filters run at their own scans and the smaller product can be reused.
+use physical_plan::OperatorKind;
 use super::{input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
@@ -86,14 +87,14 @@ pub(super) fn expand_sorted<T, I>(
     width: usize,
     series: Box<PhysicalPlan<T, I>>,
 ) -> Operator<T, I> {
-    if let Operator::Distinct { input, input_layout, keys } = outer {
-        return Operator::Distinct {
+    if let Operator { kind: OperatorKind::Distinct { input, input_layout, keys }, .. } = outer {
+        return Operator::draft(OperatorKind::Distinct {
             input: Box::new(expand_sorted(*input, width, series)),
             input_layout,
             keys,
-        };
+        });
     }
-    let join = Operator::Join {
+    let join = Operator::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(series),
         method: JoinMethod::NestedLoop { probe: None },
@@ -106,11 +107,11 @@ pub(super) fn expand_sorted<T, I>(
             lateral: false,
             parent_width: 0,
         },
-    };
-    Operator::Projection {
+    });
+    Operator::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::Prefix(width),
-    }
+    })
 }
 
 pub(super) fn local_filter(p: &Predicate) -> Option<usize> {
@@ -203,14 +204,14 @@ pub(super) fn build<C: PlanCatalog>(
             return Err(Unsupported.into());
         };
         let PhysicalPlan { mut root, output } = *plan;
-        let Operator::FunctionScan { .. } = &root else {
+        let Operator { kind: OperatorKind::FunctionScan { .. }, .. } = &root else {
             return Err(Unsupported.into());
         };
         if !predicates.is_empty() {
-            root = Operator::Filter {
+            root = Operator::draft(OperatorKind::Filter {
                 input: Box::new(root),
                 predicates: physical_expr::ExpressionGroup::predicates(predicates),
-            };
+            });
         }
         inputs.push((rows, pos, PhysicalPlan { root, output }));
     }
@@ -248,7 +249,7 @@ pub(super) fn build<C: PlanCatalog>(
                 .cloned()
                 .collect(),
         );
-        let root = Operator::Join {
+        let root = Operator::draft(OperatorKind::Join {
             outer: Box::new(outer.root),
             inner: Inner::Query(Box::new(inner)),
             method: JoinMethod::NestedLoop { probe: None },
@@ -265,7 +266,7 @@ pub(super) fn build<C: PlanCatalog>(
                 lateral: false,
                 parent_width: 0,
             },
-        };
+        });
         plan = PhysicalPlan { root, output };
     }
     // Restore the original range slots for expressions above the join.
@@ -275,10 +276,10 @@ pub(super) fn build<C: PlanCatalog>(
     }
     let expressions = Projection::from_items(items.into_iter().map(ProjectionItem::Forward).collect(), 0);
     Ok((
-        Operator::Projection {
+        Operator::draft(OperatorKind::Projection {
             input: Box::new(plan.root),
             expressions,
-        },
+        }),
         width,
     ))
 }
@@ -303,21 +304,21 @@ pub(super) fn smaller_left<C: PlanCatalog>(
 /// the first pair of a longer join. Restore SQL slots before testing ON.
 pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Operator<T,I> {
     use physical_plan::{Operator as Node, ScanAccess, PrimaryScan, PrimaryKeySelection};
-    let Node::Join {outer, inner:Inner::Table(right), method:JoinMethod::NestedLoop{probe:None}, mut condition} = root
+    let Node { kind: OperatorKind::Join {outer, inner:Inner::Table(right), method:JoinMethod::NestedLoop{probe:None}, mut condition}, .. } = root
         else {return root};
-    let Node::Scan{table:left,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))} = *outer else {
-        return Node::Join{outer,inner:Inner::Table(right),method:JoinMethod::NestedLoop{probe:None},condition};
+    let Node { kind: OperatorKind::Scan{table:left,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))}, .. } = *outer else {
+        return Node::draft(OperatorKind::Join{outer,inner:Inner::Table(right),method:JoinMethod::NestedLoop{probe:None},condition});
     };
     let predicates = std::mem::take(&mut condition.predicates);
     condition.reuse=InnerReuse::Materialize;
-    let join=Node::Join{
+    let join=Node::draft(OperatorKind::Join{
         outer:Box::new(super::outer_node(Inner::Table(right))),inner:Inner::Table(left),
         method:JoinMethod::NestedLoop{probe:None},condition,
-    };
+    });
     let items = (rhs..rhs+lhs).chain(0..rhs)
         .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot))).collect();
-    let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
-    if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
+    let projection=Node::draft(OperatorKind::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)});
+    if predicates.is_empty() {projection} else {Node::draft(OperatorKind::Filter{input:Box::new(projection), predicates})}
 }
 
 pub(super) fn prefer_left_buffer<C: PlanCatalog>(
@@ -422,7 +423,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         let mut bindings = PhysicalExprBuilder::join(vec![&[], &right.slots]);
         let predicates = spec.filter.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
         parameters.extend(bindings.parameter_types());
-        outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+        outer = Operator::draft(OperatorKind::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(predicates)});
     }
     let outer_width = right.slots.len();
     let width = outer_width + left.slots.len();
@@ -445,7 +446,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         });
     }
     parameters.extend(bindings.parameter_types());
-    let join = Operator::Join {
+    let join = Operator::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
@@ -464,15 +465,15 @@ pub(super) fn build_reversed<C: PlanCatalog>(
             lateral: false,
             parent_width: 0,
         },
-    };
+    });
     let items = (outer_width..width)
         .chain(0..outer_width)
         .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot)))
         .collect();
-    let root = Operator::Projection {
+    let root = Operator::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     Ok((
         root,
         local.into_iter().chain(prefix).collect(),
@@ -498,12 +499,12 @@ pub(super) fn single_pass<C: PlanCatalog>(
 /// Buffer a repeatedly scanned, independent side of a Cartesian product.
 /// The executor can fall back to rescanning if the buffer would exceed its budget.
 pub(super) fn reuse_cross_input<T,I>(mut node: &mut Operator<T,I>) {
-    while let Operator::Projection {input,..} = node {
+    while let Operator { kind: OperatorKind::Projection {input,..}, .. } = node {
         node = input;
     }
-    if let Operator::Join {
+    if let Operator { kind: OperatorKind::Join {
         inner: Inner::Table(_), method: JoinMethod::NestedLoop { probe: None }, condition, ..
-    } = node {
+    }, .. } = node {
         if !condition.lateral && condition.predicates.is_empty() && condition.on_probes.is_empty()
             && condition.output == JoinOutput::Matches && condition.left_nulls.is_none()
             && matches!(condition.reuse, InnerReuse::Scan) {
@@ -531,12 +532,12 @@ pub(super) fn gate_right<T, I>(
     filters: &mut Vec<Predicate>,
 ) -> Operator<T, I> {
     use physical_plan::Operator as Node;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         method: JoinMethod::NestedLoop { probe: None },
         mut condition,
-    } = root
+    }, .. } = root
     else {
         return root;
     };
@@ -545,7 +546,7 @@ pub(super) fn gate_right<T, I>(
     condition.left_nulls = None;
     condition.output = JoinOutput::PreserveLeft { null_width: width };
     condition.predicates = Default::default();
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(super::outer_node(Inner::Table(table))),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: *outer,
@@ -553,20 +554,20 @@ pub(super) fn gate_right<T, I>(
         })),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     filters.clear();
-    let input = Node::Filter {
+    let input = Node::draft(OperatorKind::Filter {
         input: Box::new(join),
         predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
-    };
+    });
     let items = (right_width..right_width + width)
         .chain(0..right_width)
         .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(input),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 /// A join predicate consisting of a comparison of parent slots and
@@ -575,12 +576,12 @@ pub(super) fn gate_right<T, I>(
 /// EvalContext::outer, so convert those offsets explicitly.
 pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
-    let Operator::Join {
+    let Operator { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &mut node
+    }, .. } = &mut node
     else {
         return node;
     };
@@ -595,7 +596,7 @@ pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
     if matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
         if gated(inner)
             || matches!((&**outer, &*inner),
-            (Operator::Join{inner:first,..},Inner::Table(_)) if gated(first))
+            (Operator { kind: OperatorKind::Join{inner:first,..}, .. },Inner::Table(_)) if gated(first))
         {
             condition.reuse = InnerReuse::Materialize;
         }
@@ -627,28 +628,28 @@ pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
     }
     condition.predicates = Default::default();
     condition.reuse = InnerReuse::Materialize;
-    Operator::Filter {
+    Operator::draft(OperatorKind::Filter {
         input: Box::new(node),
         predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
-    }
+    })
 }
 
 fn gated<T, I>(source: &Inner<T, I>) -> bool {
     matches!(source,Inner::Query(q)
-        if matches!(&q.root,Operator::Filter{input,predicates}
-            if matches!(**input,Operator::Join{..}) && predicates.len()==1
+        if matches!(&q.root,Operator { kind: OperatorKind::Filter{input,predicates}, .. }
+            if matches!(**input,Operator { kind: OperatorKind::Join{..}, .. }) && predicates.len()==1
                 && physical_expr::startup_test(&predicates[0])))
 }
 
 // EXISTS can stop on the first preserved tuple. Avoid building the
 // entire last hash table before seeing whether the parent gate opens.
 pub(super) fn first_match<T, I>(root: &mut Operator<T, I>) {
-    let Operator::Join {
+    let Operator { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition,
         method,
-    } = root
+    }, .. } = root
     else {
         return;
     };
@@ -658,7 +659,7 @@ pub(super) fn first_match<T, I>(root: &mut Operator<T, I>) {
         && condition.left_nulls.is_none()
         && !condition.lateral
         && matches!(condition.output, JoinOutput::PreserveLeft { .. })
-        && matches!(&**outer,Operator::Join{inner,..} if gated(inner))
+        && matches!(&**outer,Operator { kind: OperatorKind::Join{inner,..}, .. } if gated(inner))
     {
         *method = JoinMethod::NestedLoop { probe: None };
         condition.reuse = InnerReuse::Materialize;
@@ -682,11 +683,11 @@ pub(super) fn filter_buffer<T, I>(
     else {
         return predicates;
     };
-    let input = std::mem::replace(&mut plan.root, Operator::OneRow);
-    plan.root = Operator::Filter {
+    let input = std::mem::replace(&mut plan.root, Operator::draft(OperatorKind::OneRow));
+    plan.root = Operator::draft(OperatorKind::Filter {
         input: Box::new(input),
         predicates: physical_expr::ExpressionGroup::predicates(local),
-    };
+    });
     vec![]
 }
 
@@ -706,10 +707,10 @@ pub(super) fn filtered_scan<C: PlanCatalog>(
         .map(|p| bindings.predicate(p))
         .collect::<Result<_, _>>()?;
     params.extend(bindings.parameter_types());
-    let root = Operator::Filter {
+    let root = Operator::draft(OperatorKind::Filter {
         input: Box::new(super::outer_node(input.source)),
         predicates: physical_expr::ExpressionGroup::predicates(predicates),
-    };
+    });
     let source = Inner::Query(Box::new(PhysicalPlan {
         root,
         output: RowLayout::new(columns),
@@ -723,14 +724,14 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
     let Inner::Query(plan) = inner else {
         return None;
     };
-    let Operator::Projection {
+    let Operator { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, memo_slots, .. },
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(),Operator::BindOuter{input} if matches!(input.as_ref(),Operator::OneRow))
+    if !matches!(input.as_ref(),Operator { kind: OperatorKind::BindOuter{input}, .. } if matches!(input.as_ref(),Operator { kind: OperatorKind::OneRow, .. }))
     {
         return None;
     }

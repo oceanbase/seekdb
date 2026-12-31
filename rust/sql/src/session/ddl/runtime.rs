@@ -106,7 +106,9 @@ impl Execution for Runtime<'_, '_> {
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
         let program = plan_builder::build_default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;
         if literal {
-            program.evaluate(&[])?;
+            physical_expr::with_standalone_context(|eval| {
+                physical_expr::ColumnEvaluation::values(&[], &[], eval).value(&program)
+            })?;
         }
         Ok(())
     }

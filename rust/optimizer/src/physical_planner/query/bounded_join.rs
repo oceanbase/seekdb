@@ -14,6 +14,7 @@
 
 //! Choose between one sequential pass, a buffered loop and a hash
 //! build for pairs of small analyzed inputs.
+use physical_plan::OperatorKind;
 use super::{access, lateral_join, outer_node, LogicalPlan, PlanCatalog};
 use physical_plan::{
     Inner, InnerReuse, JoinMethod, Operator as Node, Projection, ProjectionItem,
@@ -225,12 +226,12 @@ pub(super) fn drive_right<T, I>(
     left_width: usize,
     right_width: usize,
 ) -> Node<T, I> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         method: JoinMethod::NestedLoop { probe: None },
         mut condition,
-    } = root
+    }, .. } = root
     else {
         return root;
     };
@@ -247,30 +248,30 @@ pub(super) fn drive_right<T, I>(
         .map(|p| lateral_join::remap(p, &map))
         .collect();
     let (Some(predicates), Some(_)) = (predicates, super::shape::full_scan(&outer)) else {
-        return Node::Join {
+        return Node::draft(OperatorKind::Join {
             outer,
             inner,
             method: JoinMethod::NestedLoop { probe: None },
             condition,
-        };
+        });
     };
-    let Node::Scan { table, .. } = *outer else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = *outer else {
         unreachable!()
     };
     condition.reuse = InnerReuse::Scan;
     condition.predicates = physical_expr::ExpressionGroup::predicates(predicates);
-    let input = Node::Join {
+    let input = Node::draft(OperatorKind::Join {
         outer: Box::new(outer_node(inner)),
         inner: Inner::Table(table),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     let items = (right_width..right_width + left_width)
         .chain(0..right_width)
         .map(|s| ProjectionItem::Forward(physical_expr::InputSlot(s)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(input),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }

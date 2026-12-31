@@ -14,6 +14,7 @@
 
 //! Bound function names and output columns follow their lowered expression
 //! when products reorder scans. No positional map lives in the cached plan.
+use physical_plan::OperatorKind;
 use super::{
     expressions, Access, Description, Input, Label, Node, Operator, Origins, Slots, Source,
 };
@@ -87,7 +88,7 @@ impl<'a> Description<'a> {
             Arguments::Direct { adjacent, outer } => (adjacent, outer, vec![]),
             Arguments::Projected(input) => (Some(&input.slots), Some(&input.slots), vec![input.id]),
         };
-        let Node::FunctionScan { functions, .. } = node else {
+        let Node { kind: OperatorKind::FunctionScan { functions, .. }, .. } = node else {
             return None;
         };
         let function = &functions.first()?.expression;

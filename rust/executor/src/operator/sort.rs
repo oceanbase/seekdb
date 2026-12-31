@@ -16,93 +16,50 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use physical_plan::{BoundSortKey, SortKey};
+use column_batch::DataChunk;
 use physical_expr::Error;
+use physical_plan::{BoundSortKey, SortKey};
 use sql_types::{Oid, RowLayout};
 use values::{NullOrder, ScalarValue};
 
+use crate::operator::memory::{MemoryBudget, Reservation};
+use crate::operator::query::columnar::Columns;
+use crate::operator::query::{ColumnPull, PullResult};
 use crate::operator::spill::{SortRow, Spill, SpillBudget};
-use crate::operator::{
-    query::Pull,
-    memory::{MemoryBudget, Reservation},
-    MemoryLimit,
-};
+use crate::operator::MemoryLimit;
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-/// Merge two ordered inputs with one lookahead row from each child.
-/// The final source key in a set operation breaks ties in favor of
-/// the right input, so counts are complete before we emit a left row.
-pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
-    left: &mut Pull<'_, E>,
-    right: &mut Pull<'_, E>,
-    keys: &[BoundSortKey<'_>],
-    memory: &MemoryBudget,
-    check: Check<'_, E>,
-    run: &mut crate::operator::query::Run<'_, E>,
-) -> Result<(), E> {
-    let mut lookahead: [Option<Vec<ScalarValue>>; 2] = [None, None];
-    let mut done = [false; 2];
-    let mut reservations = [memory.reserve(), memory.reserve()];
-    run(&mut |max| {
-        let mut rows = Vec::new();
-        while rows.len() < max.get() {
-            check()?;
-            for side in 0..2 {
-                if lookahead[side].is_none() && !done[side] {
-                    let next = if side == 0 { left(NonZeroUsize::MIN)? } else { right(NonZeroUsize::MIN)? };
-                    if let Some(mut row) = next {
-                        if row.len() != 1 { return Err(Error::InvalidRow.into()); }
-                        reservations[side].resize(crate::operator::memory::row_bytes(&row[0]))?;
-                        lookahead[side] = row.pop();
-                    } else {
-                        done[side] = true;
-                    }
-                }
-            }
-            let side = match &lookahead {
-                [None, None] => break,
-                [Some(_), None] => 0,
-                [None, Some(_)] => 1,
-                [Some(a), Some(b)] => usize::from(compare_rows(a, b, keys)?.is_gt()),
-            };
-            rows.push(lookahead[side].take().ok_or(Error::InvalidRow)?);
-            reservations[side].resize(0)?;
-        }
-        Ok((!rows.is_empty()).then_some(rows))
-    })
-}
+mod merge;
+pub(super) use merge::{Merge, MergeInput, SortEntry};
 
 /// All streams must use the operator family that sorted their inputs.
-pub(super) fn compare_rows(
-    left: &[ScalarValue],
-    right: &[ScalarValue],
-    keys: &[BoundSortKey<'_>],
+fn compare_values(
+    a: &ScalarValue,
+    b: &ScalarValue,
+    bound: &BoundSortKey<'_>,
 ) -> Result<Ordering, Error> {
-    for bound in keys {
-        let BoundSortKey { key, declaration, .. } = *bound;
-        let slot = key.slot.0;
-        let a = left.get(slot).ok_or(Error::InvalidRow)?;
-        let b = right.get(slot).ok_or(Error::InvalidRow)?;
-        if let Some(order) = bound.simple_order(a, b)? {
-            if order.is_eq() { continue; }
-            return Ok(if key.descending { order.reverse() } else { order });
-        }
-        if declaration.oid() == Oid::RECORD_ARRAY {
-            if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
-                let order = physical_expr::record::array_order((a, x), (b, y))?;
-                if order.is_eq() {
-                    continue;
-                }
-                return Ok(if key.descending { order.reverse() } else { order });
-            }
-        }
-        let order = compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)?;
-        if !order.is_eq() {
-            return Ok(order);
+    let BoundSortKey {
+        key, declaration, ..
+    } = *bound;
+    if let Some(order) = bound.simple_order(a, b)? {
+        return Ok(if key.descending {
+            order.reverse()
+        } else {
+            order
+        });
+    }
+    if declaration.oid() == Oid::RECORD_ARRAY {
+        if let (Some(x), Some(y)) = (a.record_array_types(), b.record_array_types()) {
+            let order = physical_expr::record::array_order((a, x), (b, y))?;
+            return Ok(if key.descending {
+                order.reverse()
+            } else {
+                order
+            });
         }
     }
-    Ok(Ordering::Equal)
+    compare_key(a.view(declaration)?, b.view(declaration)?, key, declaration)
 }
 
 fn compare_key(
@@ -131,7 +88,18 @@ fn compare_key(
 
 pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
     if let (Some(a), Some(b)) = (left.key_columns(), right.key_columns()) {
-        return compare_rows(a, b, keys);
+        for bound in keys {
+            let slot = bound.key.slot.0;
+            let order = compare_values(
+                a.get(slot).ok_or(Error::InvalidRow)?,
+                b.get(slot).ok_or(Error::InvalidRow)?,
+                bound,
+            )?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+        }
+        return Ok(Ordering::Equal);
     }
     for &BoundSortKey { key, declaration, .. } in keys {
         let slot = key.slot.0;
@@ -205,27 +173,33 @@ mod peer_sort;
 mod runs;
 use runs::SortRuns;
 
-pub(super) struct Sort<'a, E> {
-    pub(super) window_order: bool,
-    pub(super) bound: Option<usize>,
+/// A sort may be paused between any two output rows. Keep the merge
+/// position and spill file with the operator, never with a reader borrow.
+pub(super) struct Sort {
     pub(super) stats: crate::operator::SortStats,
+    window_order: bool,
+    bound: Option<usize>,
+    input_rows: NonZeroUsize,
     loaded: bool,
     prefix: usize,
     pending: Option<SortRow>,
+    sorted: IntoIter<SortRow>,
+    memory: Reservation,
+    spill: Option<Spill>,
+    runs: Option<SortRuns>,
+}
+
+pub(super) struct SortContext<'a, E> {
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
     run_layout: bool,
     check: Check<'a, E>,
-    sorted: IntoIter<SortRow>,
-    memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
-    spill: Option<Spill>,
-    runs: Option<SortRuns>,
 }
 
-impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
-    pub(super) fn new(
+impl<'a, E> SortContext<'a, E> {
+    pub(super) fn bind(
         keys: &[SortKey],
         layout: &'a RowLayout,
         check: Check<'a, E>,
@@ -241,46 +215,68 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 column.sql_type.is_signed_integer() || is_text(&column.sql_type)
             }));
         Ok(Self {
-            loaded: false,
-            prefix: 0,
-            window_order: false,
-            bound: None,
-            stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
-            pending: None,
             keys,
             layout,
             signed,
             run_layout,
             check,
-            sorted: Vec::new().into_iter(),
-            memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
-            spill: None,
-            runs: None,
         })
     }
+}
 
-    pub(super) fn with_prefix(mut self, prefix: usize) -> Result<Self, Error> {
-        if prefix > self.keys.len() { return Err(Error::InvalidRow); }
-        self.prefix = prefix;
-        Ok(self)
+impl Sort {
+    pub(super) fn new(
+        memory: &MemoryBudget,
+        prefix: usize,
+        window_order: bool,
+        bound: Option<usize>,
+        ordered_input: bool,
+    ) -> Self {
+        // A blocking sort consumes all input even for FETCH 1. Prefix
+        // sorts and ordered pipelines keep the exact stopping boundary.
+        let input_rows = if prefix > 0 || ordered_input {
+            NonZeroUsize::MIN
+        } else {
+            NonZeroUsize::new(column_batch::MAX_ROWS).unwrap()
+        };
+        let mut sort = Self {
+            loaded: false,
+            prefix,
+            window_order,
+            input_rows,
+            bound: None,
+            stats: crate::operator::SortStats { bounded: false, bytes: 0, spilled: false },
+            pending: None,
+            sorted: Vec::new().into_iter(),
+            memory: memory.reserve(),
+            spill: None,
+            runs: None,
+        };
+        sort.set_bound(bound);
+        sort
     }
 
-    fn flush_run(&mut self, rows: &mut Vec<SortRow>) -> Result<(), E> {
+    pub(super) fn set_bound(&mut self, bound: Option<usize>) {
+        debug_assert!(!self.loaded);
+        self.bound = bound.filter(|&n| n > 0 && !self.window_order);
+    }
+
+    fn flush_run<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>) -> Result<(), E> {
         self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
         self.stats.spilled = true;
-        sort(rows, &self.keys, self.check)?;
+        sort(rows, &context.keys, context.check)?;
         if self.runs.is_none() {
-            self.runs = Some(SortRuns::new(self.spill_budget.ok_or(MemoryLimit)?, self.layout.len())?);
+            self.runs = Some(SortRuns::new(context.spill_budget.ok_or(MemoryLimit)?)?);
         }
-        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(std::mem::take(rows), self.check)?;
+        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(std::mem::take(rows), context.check)?;
         self.memory.resize(0)?;
         Ok(())
     }
 
-    fn can_merge_runs(&self) -> bool {
-        self.run_layout && !self.layout.is_empty() && !self.window_order
-            && self.spill_budget.is_some() && self.spill.is_none()
+    fn can_merge_runs<E>(&self, context: &SortContext<'_, E>) -> bool {
+        context.run_layout && !context.layout.is_empty() && !self.window_order
+            && context.spill_budget.is_some() && self.spill.is_none()
     }
 
     fn extra_slots(len: usize, capacity: usize) -> usize {
@@ -291,38 +287,38 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         }
     }
 
-    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow, heap: bool) -> Result<(), E> {
+    fn retain<E: From<Error> + From<MemoryLimit>>(&mut self, context: &SortContext<'_, E>, rows: &mut Vec<SortRow>, mut row: SortRow, heap: bool) -> Result<(), E> {
         let capacity = rows.capacity();
         let extra = Self::extra_slots(rows.len(), rows.capacity());
         let target = capacity.saturating_add(extra);
         let added_slots = extra.saturating_mul(size_of::<SortRow>());
         if let Some(spill) = &mut self.spill {
-            row.spill(spill, &self.keys)?;
+            row.spill(spill, &context.keys)?;
         }
         let additional = added_slots.saturating_add(row.retained_bytes());
         // Runs never cross a prefix boundary. Window peer permutations
         // and top-N heaps have separate ordering rules.
-        let can_merge = !heap && self.can_merge_runs();
+        let can_merge = !heap && self.can_merge_runs(context);
         let can_flush = can_merge && !rows.is_empty();
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && if can_merge { can_flush } else { row.can_spill(&self.keys) };
+            && if can_merge { can_flush } else { row.can_spill(&context.keys) };
         if start_spill || self.memory.grow(additional).is_err() {
             if can_flush {
-                self.flush_run(rows)?;
-                return self.retain(rows, row, false);
+                self.flush_run(context, rows)?;
+                return self.retain(context, rows, row, false);
             }
-            let budget = self
+            let budget = context
                 .spill_budget
                 .filter(|_| self.spill.is_none() && self.runs.is_none())
                 .ok_or(MemoryLimit)?;
-            if !row.can_spill(&self.keys) && !rows.iter().any(|row| row.can_spill(&self.keys)) {
+            if !row.can_spill(&context.keys) && !rows.iter().any(|row| row.can_spill(&context.keys)) {
                 return Err(MemoryLimit.into());
             }
             let mut file = Spill::create(budget)?;
             for buffered in rows.iter_mut() {
-                (self.check)()?;
+                (context.check)()?;
                 let before = buffered.retained_bytes();
-                buffered.spill(&mut file, &self.keys)?;
+                buffered.spill(&mut file, &context.keys)?;
                 let after = buffered.retained_bytes();
                 if after < before {
                     self.memory.release(before - after);
@@ -330,7 +326,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.memory.grow(after - before)?;
                 }
             }
-            row.spill(&mut file, &self.keys)?;
+            row.spill(&mut file, &context.keys)?;
             self.memory
                 .grow(added_slots.saturating_add(row.retained_bytes()))?;
             self.spill = Some(file);
@@ -345,167 +341,279 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(())
     }
 
-    // Keep a max heap of the best N rows. Input ordinals break ties in
-    // exactly the same way as the unbounded sort across batch boundaries.
-    fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize, heap: &mut bool) -> Result<(), E> {
-        let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
-            (self.check)()?;
-            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
-        };
-        if !*heap {
-            // Once N rows fit, switch to the heap before growing either
-            // the vector or its payloads would force an external merge.
-            let additional = Self::extra_slots(rows.len(), rows.capacity()).saturating_mul(size_of::<SortRow>())
+    fn discard_worst(&mut self, rows: &mut Vec<SortRow>) {
+        let discarded = rows.swap_remove(0);
+        self.memory.release(discarded.retained_bytes());
+    }
+
+    fn start_top_n<E: From<Error>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        rows: &mut Vec<SortRow>,
+        bound: usize,
+    ) -> Result<(), E> {
+        for root in (0..rows.len() / 2).rev() {
+            Self::sift_best(context, rows, root)?;
+        }
+        while rows.len() > bound {
+            self.discard_worst(rows);
+            Self::sift_best(context, rows, 0)?;
+        }
+        self.stats.bounded = true;
+        Ok(())
+    }
+
+    fn retain_candidate<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        rows: &mut Vec<SortRow>,
+        row: SortRow,
+        heap: &mut bool,
+    ) -> Result<(), E> {
+        // Between N and 2N candidates, only memory pressure warrants a heap.
+        // Use the exact retained charge after releasing an exhausted batch.
+        if let Some(bound) = self
+            .bound
+            .filter(|&bound| !*heap && self.runs.is_none() && rows.len() >= bound)
+        {
+            let additional = Self::extra_slots(rows.len(), rows.capacity())
+                .saturating_mul(size_of::<SortRow>())
                 .saturating_add(row.retained_bytes());
-            if rows.len() < n || (rows.len() < n.saturating_mul(2)
-                && !self.memory.exceeds_sort_target(additional)
-                && additional <= self.memory.remaining_bytes()) {
-                return self.retain(rows, row, false);
-            }
-            *heap = true;
-            self.stats.bounded = true;
-            for root in (0..rows.len()/2).rev() {
-                sift(rows,root,&mut greater)?;
-            }
-            while rows.len() > n {
-                let discarded = rows.swap_remove(0);
-                self.memory.release(discarded.retained_bytes());
-                sift(rows,0,&mut greater)?;
+            if self.memory.exceeds_sort_target(additional)
+                || additional > self.memory.remaining_bytes()
+            {
+                self.start_top_n(context, rows, bound)?;
+                *heap = true;
+                if !compare(&row, &rows[0], &context.keys)?.is_lt() {
+                    return Ok(());
+                }
+                self.discard_worst(rows);
             }
         }
-        if !greater(&rows[0], &row)? {return Ok(());}
-        self.memory.release(rows[0].retained_bytes());
-        rows.swap_remove(0);
-        self.retain(rows, row, true)?;
-        rows.swap(0,n-1);
-        sift(rows,0,&mut |a,b| -> Result<bool,E> {
-            (self.check)()?;
-            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+        self.retain(context, rows, row, *heap)?;
+        if *heap {
+            let last = rows.len() - 1;
+            rows.swap(0, last);
+            Self::sift_best(context, rows, 0)?;
+        }
+        Ok(())
+    }
+
+    fn sift_best<E: From<Error>>(
+        context: &SortContext<'_, E>,
+        rows: &mut [SortRow],
+        root: usize,
+    ) -> Result<(), E> {
+        sift(rows, root, &mut |a, b| {
+            (context.check)()?;
+            Ok(compare(a, b, &context.keys)?
+                .then_with(|| a.ordinal.cmp(&b.ordinal))
+                .is_gt())
         })
     }
 
-    pub(super) fn next_batch(
+    fn load_group<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        input: &mut Pull<'_, E>,
-        max_rows: NonZeroUsize,
-    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
-        if !self.loaded {
-            self.loaded = true;
-            let mut rows = Vec::new();
-            if let Some(first) = self.pending.take() {
-                self.memory.release(first.retained_bytes());
-                self.retain(&mut rows, first, false)?;
+        context: &SortContext<'_, E>,
+        input: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
+    ) -> Result<Vec<SortRow>, E> {
+        if self.prefix > context.keys.len() || child_layout.len() != context.layout.len() {
+            return Err(Error::InvalidRow.into());
+        }
+        let mut rows = Vec::new();
+        if let Some(first) = self.pending.take() {
+            self.memory.release(first.retained_bytes());
+            self.retain(context, &mut rows, first, false)?;
+        }
+        // Batch small window groups as in PG incremental sort. Sort
+        // on all keys when a batch spans multiple prefixes because
+        // sorting each prefix separately would change peer permutations.
+        // Non-window scans stay demand driven for an enclosing LIMIT.
+        let minimum = if self.window_order { 32 } else { 1 };
+        // Statistics span the operator. Each prefix group owns a fresh heap.
+        let mut heap = false;
+        let mut ordinal = rows.len();
+        let mut batch = DataChunk::default();
+        while input(self.input_rows, &mut batch)? == PullResult::Data {
+            let count = batch.logical_len();
+            if !(1..=self.input_rows.get()).contains(&count) {
+                return Err(Error::InvalidRow.into());
             }
-            // Batch small window groups as in PG incremental sort. Sort
-            // on all keys when a batch spans multiple prefixes: sorting
-            // each prefix separately would also change peer permutations.
-            // Non-window scans stay demand driven for an enclosing LIMIT.
-            let minimum = if self.window_order { 32 } else { 1 };
-            let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
-            // The instrumentation covers the whole sort, but each prefix
-            // starts a new collection and builds its own heap.
-            let mut heap = false;
-            let mut ordinal = rows.len();
-            'group: while let Some(batch) = input(demand)? {
-                if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
-                for row in batch {
-                    (self.check)()?;
-                    if row.len() != self.layout.len() {
-                        return Err(Error::InvalidRow.into());
+            let mut materializer = None;
+            let mut last = None;
+            let mut next_group = false;
+            for (index, position) in batch.rows().iter(batch.physical_len()).enumerate() {
+                (context.check)()?;
+                let current = ordinal;
+                ordinal += 1;
+                let candidate = SortEntry::Input(&batch, child_layout, position);
+                // The lookahead belongs to the next group. It must neither
+                // trigger the 2N threshold nor be discarded as a losing key.
+                next_group = self.prefix > 0
+                    && rows.len() >= minimum
+                    && !SortEntry::Stored(&rows[minimum - 1])
+                        .compare(candidate, &context.keys[..self.prefix])?
+                        .is_eq();
+                if let Some(bound) = self.bound.filter(|&bound| {
+                    !next_group && !heap && self.runs.is_none() && rows.len() >= bound.saturating_mul(2)
+                }) {
+                    self.start_top_n(context, &mut rows, bound)?;
+                    heap = true;
+                }
+                if heap && !next_group {
+                    let worst = SortEntry::Stored(&rows[0]);
+                    if !candidate.compare(worst, &context.keys)?.is_lt() {
+                        continue;
                     }
-                    let mut next = SortRow::new(row, ordinal, self.signed)?;
-                    ordinal += 1;
-                    if self.prefix > 0 && rows.len() >= minimum
-                        && compare(&rows[minimum - 1], &next, &self.keys[..self.prefix])? != Ordering::Equal
-                    {
-                        next.ordinal = 0;
-                        // Finish this group's runs before reserving its lookahead.
-                        if self.runs.is_some() || self.memory.grow(next.retained_bytes()).is_err() {
-                            if !self.can_merge_runs() { return Err(MemoryLimit.into()); }
-                            self.flush_run(&mut rows)?;
-                            self.memory.grow(next.retained_bytes())?;
-                        }
-                        self.pending = Some(next);
-                        break 'group;
+                    self.discard_worst(&mut rows);
+                }
+                let row = if context.signed {
+                    SortRow::read_signed(&batch, child_layout, position, current)?
+                } else {
+                    // Prepare repeated projection aliases once, only if this
+                    // batch contributes a payload to the sort.
+                    if materializer.is_none() {
+                        materializer = Some(batch.materializer(child_layout).map_err(Error::from)?);
                     }
-                    // A large LIMIT + OFFSET may exceed memory before we have
-                    // N candidates. Finish that group by merging all its runs.
-                    if let Some(n) = self.bound.filter(|_| self.runs.is_none()) {
-                        self.retain_best(&mut rows, next, n, &mut heap)?;
-                    } else {
-                        self.retain(&mut rows, next, false)?;
-                    }
+                    let reader = materializer.as_ref().ok_or(Error::InvalidProgram)?;
+                    SortRow::new(reader.retain(position).map_err(Error::from)?, current)
+                };
+                if index + 1 == count {
+                    last = Some(row);
+                } else {
+                    self.retain_candidate(context, &mut rows, row, &mut heap)?;
                 }
             }
+            // Release the source before charging its last retained row.
+            // Prefix sorts pull exactly one row and always take this path.
+            drop(materializer);
+            batch.clear();
+            let Some(mut next) = last else { continue };
+            if next_group {
+                // Prefix sorts request exactly one row, so this is
+                // the only unread row when the next group begins.
+                next.ordinal = 0;
+                if self.runs.is_some() || self.memory.grow(next.retained_bytes()).is_err() {
+                    if !self.can_merge_runs(context) {
+                        return Err(MemoryLimit.into());
+                    }
+                    self.flush_run(context, &mut rows)?;
+                    self.memory.grow(next.retained_bytes())?;
+                }
+                self.pending = Some(next);
+                return Ok(rows);
+            }
+            self.retain_candidate(context, &mut rows, next, &mut heap)?;
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        context: &SortContext<'_, E>,
+        input: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
+        max_rows: NonZeroUsize,
+        output: &mut Columns<'_>,
+    ) -> Result<(), E> {
+        if !self.loaded {
+            let mut rows = self.load_group(context, input, child_layout)?;
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
             if self.runs.is_some() {
-                if !rows.is_empty() { self.flush_run(&mut rows)?; }
+                if !rows.is_empty() {
+                    self.flush_run(context, &mut rows)?;
+                }
                 let available = self.stats.bytes.saturating_sub(self.memory.bytes());
                 self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
-                    available, &mut self.memory, &self.keys, self.check,
+                    available,
+                    &mut self.memory,
+                    context,
                 )?;
                 self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
-            } else if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            } else if self.window_order
+                || context
+                    .keys
+                    .iter()
+                    .any(|k| k.declaration.record_fields().is_some())
+            {
                 // Equal records may have different images. DISTINCT observes
                 // which peer represents the group, just as a window can.
-                peer_sort::sort(&mut rows, &self.keys, self.check)?;
+                peer_sort::sort(&mut rows, &context.keys, context.check)?;
             } else {
-                sort(&mut rows, &self.keys[self.prefix..], self.check)?;
+                sort(&mut rows, &context.keys[self.prefix..], context.check)?;
             }
             self.sorted = rows.into_iter();
+            self.loaded = true;
         }
-        (self.check)()?;
+        (context.check)()?;
         if let Some(runs) = &mut self.runs {
-            let mut out = Vec::new();
-            let mut remaining = self.memory.remaining_bytes().saturating_add(self.memory.bytes()) / 2;
-            while out.len() < max_rows.get() {
-                (self.check)()?;
-                // Do not decode a whole batch of arbitrarily large text keys.
-                if !self.signed {
-                    let bytes = runs.head_bytes();
-                    if !out.is_empty() && bytes > remaining { break; }
-                    remaining = remaining.saturating_sub(bytes);
+            while output.len() < max_rows.get() {
+                (context.check)()?;
+                if !output.is_empty() && runs.head_bytes() > self.memory.remaining_bytes() {
+                    break;
                 }
-                let Some(row) = runs.next(&self.keys)? else { break };
-                out.push(row.into_values(None, self.layout)?);
+                let Some(row) = runs.next(&context.keys, context.layout)? else {
+                    break;
+                };
+                let released = runs.consumed(row.retained_bytes());
+                if !Self::write(&row, output, &mut self.memory, released)? {
+                    break;
+                }
             }
             if runs.is_empty() {
                 self.runs = None;
-                self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+                self.memory
+                    .resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
                 self.loaded = self.pending.is_none();
             }
-            return Ok((!out.is_empty()).then_some(out));
+            return Ok(());
         }
-        let mut count = self.sorted.len().min(max_rows.get());
-        if count == 0 {
-            return Ok(None);
-        }
-        // Keep the first row that would cross the byte target encoded
-        // until the next pull. Always make progress on a large first row.
-        // The budget is already divided among parallel participants.
-        if self.spill.is_some() {
-            let mut remaining = self.memory.remaining_bytes().saturating_add(self.memory.bytes()) / 2;
-            for (index, row) in self.sorted.as_slice()[..count].iter().enumerate() {
-                let Some(left) = remaining.checked_sub(row.restored_bytes()) else {
-                    count = index.max(1);
-                    break;
-                };
-                remaining = left;
+        let count = self.sorted.len().min(max_rows.get());
+        output.limit_group(count);
+        for _ in 0..count {
+            (context.check)()?;
+            if !output.is_empty()
+                && self.sorted.as_slice()[0].restored_bytes() > self.memory.remaining_bytes()
+            {
+                break;
             }
-        }
-        let mut out = Vec::with_capacity(count);
-        for row in self.sorted.by_ref().take(count) {
-            (self.check)()?;
-            self.memory.release(row.retained_bytes());
-            out.push(row.into_values(self.spill.as_mut(), self.layout)?);
+            let mut row = self.sorted.next().ok_or(Error::InvalidRow)?;
+            // Reserve before reading a payload. Its descriptor remains
+            // charged until the completed row has been handed to the writer.
+            let released = row.restored_bytes();
+            self.memory.grow(released - row.retained_bytes())?;
+            row.restore_payloads(self.spill.as_mut(), context.layout)?;
+            if !Self::write(&row, output, &mut self.memory, released)? {
+                break;
+            }
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
-            self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+            self.memory
+                .resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
             self.loaded = self.pending.is_none();
             self.spill = None;
         }
-        Ok(Some(out))
+        Ok(())
+    }
+
+    fn write(
+        row: &SortRow,
+        output: &mut Columns<'_>,
+        memory: &mut Reservation,
+        released: usize,
+    ) -> Result<bool, Error> {
+        if let Some(values) = row.signed_values() {
+            let more = output.append_fields(values.len(), |slot, writer| {
+                let value = values[slot].map_or(ScalarValue::NULL, ScalarValue::bigint);
+                Ok(writer.append(&value)?)
+            })?;
+            memory.release(released);
+            Ok(more)
+        } else {
+            output.transfer(row.values()?, memory, released)
+        }
     }
 }

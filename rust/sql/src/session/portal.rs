@@ -14,9 +14,12 @@
 
 use crate::SelectColumn;
 use executor::{ExecContext, MemoryLimit};
+use super::OutputRow;
+use column_batch::DataChunk;
+use std::num::NonZeroUsize;
 use sql_error::{Diagnostic, SqlState};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use values::ScalarValue;
 
 type Row = Vec<ScalarValue>;
@@ -40,9 +43,8 @@ pub(super) struct Rows {
     locator: Option<catalog::RelationVersion>,
     columns: Vec<SelectColumn>,
     query: Option<Box<query::Query>>,
-    cache: VecDeque<Row>,
+    cache: super::batches::Batches,
     scroll: bool,
-    seen: i64,
     position: i64,
     complete: bool,
     failed: bool,
@@ -89,10 +91,12 @@ impl Portals {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                 format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());
         }
-        rows.current().and_then(|row| row.get(rows.columns.len())).cloned().ok_or_else(|| {
+        if rows.failed { return Err(busy(name)); }
+        let row = rows.current()?.filter(|row| row.len() > rows.columns.len()).ok_or_else(|| {
             Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-                format!(r#"cursor "{name}" is not positioned on a row"#)).into()
-        })
+                format!(r#"cursor "{name}" is not positioned on a row"#))
+        })?;
+        row.value(rows.columns.len())
     }
 
     pub(super) fn available(&self, name: &str) -> error::Result<()> {
@@ -122,6 +126,7 @@ impl Portals {
         name: &str,
         source: &[u8],
         columns: &[SelectColumn],
+        cache: super::batches::Batches,
         locator: Option<catalog::RelationVersion>,
         scroll: bool,
         pinned: bool,
@@ -148,9 +153,8 @@ impl Portals {
             locator,
             columns: columns[..columns.len() - usize::from(locator.is_some())].to_vec(),
             query: None,
-            cache: VecDeque::new(),
+            cache,
             scroll,
-            seen: 0,
             position: 0,
             complete: false,
             failed: false,
@@ -204,6 +208,14 @@ impl Portals {
             .take_if(|rows| !rows.failed)
             .ok_or_else(|| busy(name))?;
         let result = run(&mut rows);
+        if rows.failed {
+            // Even a cached motion can fail before taking the query.
+            // Keep the failed portal name, but release all its readers.
+            rows.query = None;
+            rows.cache.discard_before(rows.cache.len());
+        } else {
+            rows.suspend();
+        }
         let mut entries = self.entries.borrow_mut();
         let entry = entries
             .get_mut(name)
@@ -271,54 +283,85 @@ fn row_bytes(row: &Row) -> usize {
     )
 }
 
+type Pull<'a> = dyn FnMut(NonZeroUsize, &mut DataChunk) -> error::Result<bool> + 'a;
+type Receive<'a> = dyn FnMut(&[SelectColumn], OutputRow<'_>) -> error::Result<()> + 'a;
+
 impl Rows {
-    fn skip_prefix(&mut self, through: i64, portals: &Portals) {
-        while !self.cache.is_empty() && self.seen - (self.cache.len() as i64) < through {
-            let bytes = row_bytes(&self.cache.pop_front().unwrap());
-            portals.used.set(portals.used.get() - bytes);
-            self.bytes -= bytes;
-        }
-        if self.cache.capacity() > 4 && self.cache.len() < self.cache.capacity() / 4 {
-            self.cache.shrink_to_fit();
-        }
+    fn seen(&self) -> i64 {
+        self.cache.len() as i64
     }
 
     fn fill(
         &mut self,
-        portals: &Portals,
         control: ExecContext<'_>,
         target: Option<i64>,
-        mut pull: impl FnMut() -> error::Result<Option<Row>>,
+        pull: &mut Pull<'_>,
     ) -> error::Result<()> {
-        while !self.complete && target.is_none_or(|limit| self.seen < limit) {
+        while !self.complete && target.is_none_or(|limit| self.seen() < limit) {
             control.check()?;
-            let Some(row) = pull()? else {
+            let remaining = target.map_or(i64::MAX, |limit| limit - self.seen());
+            let request = remaining.min(column_batch::MAX_ROWS as i64) as usize;
+            let demand = NonZeroUsize::new(request).ok_or_else(sql_error::invalid_row)?;
+            if !self.scroll {
+                self.cache.discard_before(self.cache.len());
+            }
+            let mut chunk = DataChunk::default();
+            if !pull(demand, &mut chunk)? {
                 self.complete = true;
                 break;
-            };
-            if !self.scroll && target.is_some() {
-                self.skip_prefix(self.seen, portals);
             }
-            let bytes = row_bytes(&row);
-            portals.charge(bytes, control)?;
-            self.bytes += bytes;
-            self.cache.push_back(row);
-            self.seen += 1;
+            self.cache.append(chunk)?;
         }
         Ok(())
     }
 
-    fn advance(
+    // One public command borrows the executor and validates its guest
+    // bindings once. Advancing the position never reruns a cached row.
+    fn operate(
         &mut self,
-        portals: &Portals,
         control: ExecContext<'_>,
         motion: Motion,
         is_move: bool,
-        mut pull: impl FnMut() -> error::Result<Option<Row>>,
+        receive: Option<&mut Receive<'_>>,
+        pull: &mut Pull<'_>,
+    ) -> error::Result<u64> {
+        let Some(receive) = receive else {
+            return self.advance(control, motion, is_move, pull);
+        };
+        let (step, count) = match motion {
+            Motion::Traverse(n) if n != 0 => (Motion::Traverse(n.signum()), n.unsigned_abs()),
+            _ => (motion, 1),
+        };
+        let mut fetched = 0;
+        while fetched < count {
+            control.check()?;
+            let remaining = (count - fetched).min(column_batch::MAX_ROWS as u64) as usize;
+            let moved = self.advance(control, step, false, &mut |request, output| {
+                let request = if matches!(step, Motion::Traverse(1)) {
+                    NonZeroUsize::new(remaining).unwrap()
+                } else {
+                    request
+                };
+                pull(request, output)
+            })?;
+            if moved == 0 { break; }
+            let row = self.current()?.ok_or_else(sql_error::invalid_row)?;
+            receive(&self.columns, row.prefix(self.columns.len())?)?;
+            fetched += 1;
+        }
+        Ok(fetched)
+    }
+
+    fn advance(
+        &mut self,
+        control: ExecContext<'_>,
+        motion: Motion,
+        is_move: bool,
+        pull: &mut Pull<'_>,
     ) -> error::Result<u64> {
         self.failed = true;
         let old = self.position;
-        let on_row = old > 0 && old <= self.seen;
+        let on_row = old > 0 && old <= self.seen();
         let backwards = match motion {
             Motion::Traverse(n) | Motion::Relative(n) => n < 0 || (n == 0 && !is_move && on_row),
             Motion::Absolute(n) => n < 0 || (n <= old && old > 0),
@@ -334,31 +377,34 @@ impl Rows {
         let target = match motion {
             Motion::Traverse(n) | Motion::Relative(n) => old.saturating_add(n),
             Motion::Absolute(n) if n < 0 => {
-                self.fill(portals, control, None, &mut pull)?;
-                self.seen + 1 + n
+                self.fill(control, None, pull)?;
+                self.seen() + 1 + n
             }
             Motion::Absolute(n) => n,
         };
-        self.fill(portals, control, Some(target), pull)?;
-        self.position = target.clamp(0, self.seen + 1);
+        self.fill(control, Some(target), pull)?;
+        self.position = target.clamp(0, self.seen() + 1);
         if !self.scroll {
-            self.skip_prefix(self.position - 1, portals);
+            self.cache.discard_before((self.position - 1).max(0) as usize);
         }
         let moved = match motion {
-            Motion::Traverse(n) if n > 0 => self.position.min(self.seen) - old.min(self.seen),
+            Motion::Traverse(n) if n > 0 => self.position.min(self.seen()) - old.min(self.seen()),
             Motion::Traverse(n) if n < 0 => old.max(1) - self.position.max(1),
-            _ => i64::from(self.position > 0 && self.position <= self.seen),
+            _ => i64::from(self.position > 0 && self.position <= self.seen()),
         };
         self.failed = false;
         Ok(moved as u64)
     }
 
-    fn current(&self) -> Option<&Row> {
-        let offset = self.position - (self.seen - self.cache.len() as i64) - 1;
-        self.cache.get(offset as usize)
+    fn current(&self) -> error::Result<Option<OutputRow<'_>>> {
+        if self.position <= 0 || self.position > self.seen() {
+            return Ok(None);
+        }
+        self.cache.at((self.position - 1) as usize).map(Some)
     }
 
-    pub(super) fn row(&self) -> (&[SelectColumn], Option<Row>) {
-        (&self.columns, self.current().map(|row| row[..self.columns.len()].to_vec()))
+    pub(super) fn row(&self) -> error::Result<(&[SelectColumn], Option<Row>)> {
+        let row = self.current()?.map(|row| row.prefix(self.columns.len())?.retain()).transpose()?;
+        Ok((&self.columns, row))
     }
 }

@@ -14,6 +14,7 @@
 
 //! A write cursor reads full OLD images in storage order. Its lookup
 //! key is chosen by StatementRows::visit, independently of SELECT paths.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::session::write::WritePlan;
 use physical_plan::write::{WriteOperation, WriteValue};
@@ -717,16 +718,16 @@ impl Origins {
     ) -> Option<()> {
         let mut input = plan.root().scalar_application()?.outer;
         let mut bindings = Vec::new();
-        while let Node::Join {
+        while let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(id),
             ..
-        } = input
+        }, .. } = input
         {
             bindings.push(*id);
             input = outer;
         }
-        let Node::Scan { table, .. } = input else {
+        let Node { kind: OperatorKind::Scan { table, .. }, .. } = input else {
             return None;
         };
         bindings.push(*table);

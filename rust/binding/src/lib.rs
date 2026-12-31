@@ -229,7 +229,7 @@ pub struct StatementContext<'a> {
 enum QueryUse {
     Select,
     Derived,
-    SetBranch,
+    SetBranch { values: bool },
     Scalar,
     Set,
     Exists,
@@ -276,22 +276,27 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
 pub fn bind_write_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
-    mut context: BindingContext<'sql>,
+    context: BindingContext<'sql>,
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
-    context.set_catalog_mode(catalog.builtins().is_some());
-    context.defer_predicate_rewrite = true;
-    let Some(bound) = bind_query(node, source, context, catalog)
-        .map_err(namespace::finish_lookup)?
-    else {
-        return Ok(None);
-    };
+    let Some(bound) = bind_select_source(node, source, context, catalog)? else { return Ok(None) };
     if !context.view_definition && node.with_clause().is_recursive()
         && matches!(bound.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
     {
         return Ok(None);
     }
     Ok(Some(bound))
+}
+
+fn bind_select_source<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql parser::Node,
+    source: &'sql [u8],
+    mut context: BindingContext<'sql>,
+    catalog: &C,
+) -> error::Result<Option<Query<'sql>>> {
+    context.set_catalog_mode(catalog.builtins().is_some());
+    context.defer_predicate_rewrite = true;
+    bind_query(node, source, context, catalog).map_err(namespace::finish_lookup)
 }
 
 /// Bind a read for native planning and defer predicate normalization to the optimizer.
@@ -301,9 +306,38 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'sql>,
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
-    let Some(mut bound) = bind_write_source(node, source, context, catalog)? else {
+    let bound = bind_write_source(node, source, context, catalog)?;
+    finish_read(node, bound, catalog)
+}
+
+/// A retained cursor may consume a single recursive work table directly.
+/// A statement that shares the table still binds its separate consumers.
+pub fn bind_recursive_cursor<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql parser::Node,
+    source: &'sql [u8],
+    context: BindingContext<'sql>,
+    catalog: &C,
+) -> error::Result<Option<Query<'sql>>> {
+    let Some(bound) = bind_select_source(node, source, context, catalog)? else {
         return Ok(None);
     };
+    // The work-table operator evaluates one scalar step per input. Keep
+    // expansion and traversal in the statement executor.
+    let [definition] = bound.common_tables.as_slice() else { return Ok(None) };
+    let Some(set) = definition.query.set.as_deref() else { return Ok(None) };
+    let SetInput::Recursive(terms, None) = &set.input else { return Ok(None) };
+    if terms[1].projection.iter().any(|column| column.expression.contains_set_returning_call()) {
+        return Ok(None);
+    }
+    finish_read(node, Some(bound), catalog)
+}
+
+fn finish_read<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql parser::Node,
+    bound: Option<Query<'sql>>,
+    catalog: &C,
+) -> error::Result<Option<Query<'sql>>> {
+    let Some(mut bound) = bound else { return Ok(None) };
     for column in &mut bound.projection {
         if let Expr::Parameter(BoundParameter::Prepare { index, sql_type }) = &mut column.expression {
             if sql_type.is_none() {
@@ -389,7 +423,7 @@ fn bind_query_block<'sql>(
         original_sql, depth, deferred_child_checks, deferred_fulltext_checks: deferred_child_checks,
         state: &state, parent, ctes, view,
     };
-    if context.catalog_types && (usage == QueryUse::SetBranch || query.set_query().is_some()) {
+    if context.catalog_types && (matches!(usage, QueryUse::SetBranch { .. }) || query.set_query().is_some()) {
         lock::check_set(query)?;
     }
     if let Some(set) = query.set_query() {
@@ -511,6 +545,10 @@ fn bind_query_block<'sql>(
         return Ok(None);
     };
     let namespace = Namespace { named_windows: &windows, ..namespace };
+    // A VALUES row must remain singular even when lowered to a UNION ALL
+    // branch. The top-level write source has its own placement rules.
+    let values_row = matches!(usage, QueryUse::SetBranch { values: true })
+        || (query.values_list() && depth > 0);
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
@@ -672,6 +710,10 @@ fn bind_query_block<'sql>(
                 continue;
             }
         };
+        if values_row {
+            srf::Placement::Clause("VALUES")
+                .check(&expression, Some(item.expression().span().start))?;
+        }
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)

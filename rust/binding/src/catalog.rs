@@ -107,6 +107,15 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         Ok(self.element_oid(oid)?.is_some())
     }
 
+    fn array_subquery_type(&self, input: &SqlType) -> error::Result<SqlType> {
+        let oid = input.oid();
+        if oid.is_builtin() && oid.category() == "S" && oid.array_type().is_none() {
+            Ok(Oid::TEXT_ARRAY.sql_type())
+        } else {
+            self.array_constructor_type(input)
+        }
+    }
+
     /// ARRAY constructors add a dimension when the input already is an array.
     fn array_constructor_type(&self, input: &SqlType) -> error::Result<SqlType> {
         if self.is_array(input.oid())? {

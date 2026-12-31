@@ -17,7 +17,6 @@
 use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
 use std::collections::{BTreeMap, HashMap};
-use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -92,8 +91,8 @@ struct Counters {
     nodes: Mutex<HashMap<usize, NodeSamples>>,
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
-    scan_inputs: Mutex<HashMap<usize, Vec<ProbeStats>>>,
-    recursive: Mutex<HashMap<usize, RecursiveStats>>,
+    scan_inputs: ScanInputs,
+    recursive: std::sync::Mutex<std::collections::HashMap<usize, RecursiveStats>>,
     // Only executions with implicit merge inputs allocate entries here.
     merge: Mutex<HashMap<usize, [MergeInputStats; 2]>>,
 }
@@ -116,8 +115,21 @@ pub struct MergeInputStats {
     pub sorts: u64,
 }
 
+/// Per-operator delivery totals. Unlike rows these retain the distinction
+/// between a sparse physical input and its selected logical output.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct BatchStats {
+    pub pulls: u64,
+    pub requested: u64,
+    pub delivered: u64,
+    pub physical_rows: u64,
+    pub logical_rows: u64,
+    pub copied_bytes: u64,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct NodeStats {
+    pub batches: BatchStats,
     timed_loops: u64,
     startup: Duration,
     total: Duration,
@@ -179,6 +191,8 @@ pub struct SortStats {
     pub spilled: bool,
 }
 
+type ScanInputs = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>>;
+
 /// One store is reused across peer groups, partitions and rescans. A
 /// smaller disk-backed group still changes the reported storage medium.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -196,15 +210,25 @@ impl WindowStats {
 
 /// Identifies an explicit scan or the implicit table input of an operator.
 /// Each cursor accumulates locally until it closes, including early stops.
-#[derive(Clone, Copy)]
-pub struct ScanOwner<'a> {
-    metrics: &'a PlanMetrics,
+#[derive(Clone)]
+pub struct ScanOwner {
+    inputs: ScanInputs,
     key: usize,
 }
 
-impl ScanOwner<'_> {
-    pub fn record(self, sample: Vec<ProbeStats>) {
-        self.metrics.record_inputs(self.key, sample);
+impl ScanOwner {
+    pub fn record(&self, sample: Vec<ProbeStats>) {
+        use std::collections::hash_map::Entry;
+        let mut map = self.inputs.lock().unwrap();
+        match map.entry(self.key) {
+            Entry::Vacant(v) => { v.insert(sample); }
+            Entry::Occupied(mut v) => {
+                for (sum, part) in v.get_mut().iter_mut().zip(sample) {
+                    sum.rows += part.rows;
+                    sum.loops += part.loops;
+                }
+            }
+        }
     }
 }
 
@@ -229,6 +253,18 @@ pub(crate) struct Invocation<'a, T, I> {
 impl<'a, T, I> Invocation<'a, T, I> {
     pub fn new(metrics: &'a PlanMetrics, node: &'a physical_plan::Operator<T, I>) -> Self {
         Self { metrics, node, rows: 0, end: None, startup: None, total: Duration::ZERO }
+    }
+
+    /// A scoped invocation may open children before handing its pull
+    /// function to the consumer. End setup timing at that handoff.
+    pub fn start_open(&self) -> Option<Instant> {
+        self.metrics.timing.then(Instant::now)
+    }
+
+    pub fn finish_open(&mut self, start: Option<Instant>) {
+        if let Some(start) = start {
+            self.total += start.elapsed();
+        }
     }
 
     // Only time the producer. Work performed by the consumer between
@@ -299,10 +335,38 @@ impl PlanMetrics {
         }
     }
 
+    pub(crate) fn record_batch<T, I>(&self, node: &physical_plan::Operator<T, I>,
+        requested: std::num::NonZeroUsize, batch: Option<&column_batch::DataChunk>) {
+        self.update(node, |stats| {
+            let totals = &mut stats.batches;
+            totals.pulls += 1;
+            totals.requested += requested.get() as u64;
+            if let Some(batch) = batch {
+                totals.delivered += 1;
+                totals.physical_rows += batch.physical_len() as u64;
+                totals.logical_rows += batch.logical_len() as u64;
+            }
+        });
+    }
+
+    pub(crate) fn record_copy<T, I>(&self, node: &physical_plan::Operator<T, I>, bytes: usize) {
+        if bytes > 0 {
+            self.update(node, |stats| stats.batches.copied_bytes += bytes as u64);
+        }
+    }
+
     pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
+        self.record_build_part(node, rows, stored, true);
+    }
+
+    // A short-circuiting probe can extend the same hash build over several
+    // pulls. Count the build once, including when the first read sees EOF.
+    pub(crate) fn record_build_part<T, I>(
+        &self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>, start: bool,
+    ) {
         self.update(node, |stats| {
             let build = stats.build.get_or_insert_default();
-            build.attempts += 1;
+            build.attempts += u64::from(start);
             build.build_rows += rows;
             if let Some(count) = stored {
                 build.stored_rows += count as u64;
@@ -394,22 +458,8 @@ impl PlanMetrics {
         let Some(samples) = nodes.get(&std::ptr::from_ref(node).addr()) else { return Vec::new() };
         samples.workers.iter().map(|(&number, &stats)| (number, stats)).collect()
     }
-    pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner<'_> {
-        ScanOwner { metrics: self, key: std::ptr::from_ref(node).addr() }
-    }
-
-    fn record_inputs(&self, key: usize, sample: Vec<ProbeStats>) {
-        use std::collections::hash_map::Entry;
-        let mut map = self.counters.scan_inputs.lock().unwrap();
-        match map.entry(key) {
-            Entry::Vacant(v) => { v.insert(sample); }
-            Entry::Occupied(mut v) => {
-                for (sum, part) in v.get_mut().iter_mut().zip(sample) {
-                    sum.rows += part.rows;
-                    sum.loops += part.loops;
-                }
-            }
-        }
+    pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner {
+        ScanOwner { inputs: self.counters.scan_inputs.clone(), key: std::ptr::from_ref(node).addr() }
     }
 
     pub fn scan_input<T, I>(&self, node: &physical_plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
@@ -603,7 +653,8 @@ pub trait ScanReader: ReadTypes {
     /// Lock exactly the requested FOR UPDATE rows, or acquire none and
     /// return false to use the ordinary per-row wait path.
     fn try_lock_group(
-        &self, _table: &Self::Table, _rows: &[Vec<ScalarValue>], _slots: std::ops::Range<usize>,
+        &self, _table: &Self::Table, _rows: &column_batch::DataChunk,
+        _layout: &RowLayout, _slots: std::ops::Range<usize>,
     ) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -627,70 +678,41 @@ pub trait ScanReader: ReadTypes {
     /// Readers that concatenate storage cursors can report rows and loops
     /// for each input of an instrumented scan.
     fn measured_scan<'a>(
-        &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner<'a>,
+        &'a self, table: &'a Self::Storage, bounds: ScanBounds, _owner: ScanOwner,
     ) -> Result<Self::Cursor<'a>, Self::Error> {
         self.scan(table, bounds)
     }
 }
 
-/// Lookup returns candidate primary keys. SQL fetches base rows from the
-/// same snapshot and rechecks the index predicate or join conditions.
+/// Bind the index to its base table on the statement snapshot. The
+/// resumable reader owns the index and bitmap scan iterators.
 pub trait IndexReader: ScanReader {
     type Index;
     type Probe;
-    type Locator: AsRef<[u8]>;
     fn invalid_row() -> Self::Error;
 
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
-    /// Clustered indexes already yield base rows. Open that cursor once
-    /// instead of scanning locators and fetching each row again.
-    fn clustered_scan<'a>(
-        &'a self, _base: &'a Self::Storage, _probe: &Self::Probe, _key: &physical_plan::IndexSearch,
-    ) -> Result<Option<Self::Cursor<'a>>, Self::Error> {
-        Ok(None)
-    }
-
     fn index_endpoint(&self, _base: &Self::Storage, _probe: &Self::Probe, _bounds: &physical_plan::IndexEndpoint)
         -> Result<Option<i64>, Self::Error> {
         Err(Self::invalid_row())
     }
-
-    fn tuple_rows<'a>(
-        &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
-        _bitmap_rows: Option<&mut Option<u64>>,
-        _inputs: Option<&mut [ProbeStats]>,
-        _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
-    ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
-        Err(Self::invalid_row())
-    }
-
-    fn lookup<'a>(
-        &self, base: &'a Self::Storage, probe: &Self::Probe, key: &physical_plan::IndexSearch,
-    ) -> Result<impl Iterator<Item = Result<Self::Locator, Self::Error>> + use<'a, Self>, Self::Error>;
 }
 
 pub trait AnnReader: ReadTypes {
-    fn ann<'a>(
-        &'a self, table: &'a Self::Table, search: &'a AnnSearch,
-    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = Self::Error> + 'a), Self::Error>;
+    fn ann(
+        &self, table: &Self::Table, search: &AnnSearch,
+    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = Self::Error> + Send + 'static), Self::Error>;
 }
 
 pub trait FulltextReader: ReadTypes {
     /// The executor evaluates MATCH against the analyzed posting streams
     /// from this source. The optimizer removes only a fully represented
     /// natural-language MATCH predicate when choosing this access path.
-    fn fulltext<'a>(
-        &'a self, table: &'a Self::Table, search: &'a FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;
-}
-
-/// A worker opens, uses and drops its own cursor on the captured snapshot.
-pub trait PartitionReader: Sync {
-    type Error;
-    fn ordered(&self, range: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
-    fn open(&self, keys: RangeInclusive<i64>) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;
+    fn fulltext(
+        &self, table: &Self::Table, search: &FulltextSearch,
+    ) -> Result<impl FulltextSource<Error = Self::Error> + Send + 'static, Self::Error>;
 }
 
 pub trait PartitionedReader: IndexReader {
@@ -700,10 +722,6 @@ pub trait PartitionedReader: IndexReader {
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
         None::<fn() -> Self>
     }
-    fn snapshot<'a>(
-        &'a self, table: &'a Self::Storage,
-        index: Option<(&'a Self::Probe, &'a physical_plan::IndexSearch)>,
-    ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.

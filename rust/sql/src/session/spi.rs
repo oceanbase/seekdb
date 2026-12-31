@@ -52,11 +52,15 @@ impl<'a> Spi<'a> {
         &self,
         consume: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        self.calls().evaluate(consume)
+    }
+
+    pub(super) fn calls(&self) -> Calls<'_> {
         let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
         if let Some(checks) = &self.checks {
             calls = calls.with_checks(checks);
         }
-        calls.evaluate(consume)
+        calls
     }
 
     pub fn query(
@@ -207,7 +211,7 @@ pub(super) fn assignment(
     let program = plan_builder::build_row_assignment(&assigned, &[], target.sql_type())?;
     let functions = Calls::new(session, access);
     let result = functions.evaluate(|ctx| {
-        Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)
+        Ok(physical_expr::ColumnEvaluation::values(&[], std::slice::from_ref(value), ctx).value(&program)?)
     })?;
     if functions.changes().is_some() {
         return Err(sql_error::unsupported());
@@ -215,7 +219,7 @@ pub(super) fn assignment(
     Ok(result)
 }
 
-use super::output_batch_size;
+use super::OUTPUT_BATCH_ROWS;
 use std::num::NonZeroUsize;
 
 pub(super) use sql_spi::{add_context, locate_body, Demand};
@@ -239,17 +243,18 @@ pub(in crate::session) fn read(
     let limit = match demand {
         Demand::First => NonZeroUsize::MIN,
         Demand::CheckMany => NonZeroUsize::new(2).unwrap(),
-        Demand::All | Demand::Discard => output_batch_size(plan, access)?,
+        Demand::All | Demand::Discard => OUTPUT_BATCH_ROWS,
     };
     spi.query(plan, parameters, |mut batches| {
         let mut request = limit;
-        while let Some(batch) = batches.next_batch(request)? {
-            rows.processed += batch.len() as u64;
+        let mut chunk = column_batch::DataChunk::default();
+        while batches.next(request, &mut chunk)? {
+            rows.processed += chunk.logical_len() as u64;
             if matches!(demand, Demand::Discard) {
                 continue;
             }
             if rows.first.is_none() {
-                rows.first = batch.into_iter().next();
+                rows.first = super::owned_rows(&chunk, batches.layout()).next().transpose()?;
             }
             if matches!(demand, Demand::All) {
                 continue;

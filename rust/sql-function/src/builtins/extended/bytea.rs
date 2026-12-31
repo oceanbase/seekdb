@@ -34,10 +34,6 @@ fn invalid(message: impl Into<String>) -> Error {
     )))
 }
 
-fn bytes(value: &ScalarValue) -> Result<&[u8], Error> {
-    value.as_bytes()?.ok_or(Error::TypeMismatch)
-}
-
 fn checked_index(value: &ScalarValue, count: usize) -> Result<usize, Error> {
     let index = value.as_i64()?.ok_or(Error::TypeMismatch)?;
     usize::try_from(index)
@@ -51,15 +47,14 @@ fn checked_index(value: &ScalarValue, count: usize) -> Result<usize, Error> {
         })
 }
 
-pub(crate) fn get_byte(value: &ScalarValue, index: &ScalarValue) -> Result<ScalarValue, Error> {
-    let data = bytes(value)?;
+pub(crate) fn get_byte(data: &[u8], index: &ScalarValue) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(i64::from(
         data[checked_index(index, data.len())?],
     )))
 }
 
 pub(crate) fn set_byte(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let data = bytes(call.value(0)?)?;
+    let data = call.bytes(0)?;
     let index = checked_index(call.value(1)?, data.len())?;
     let mut result = data.to_vec();
     result[index] = call.int4(2)? as u8;
@@ -68,7 +63,7 @@ pub(crate) fn set_byte(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 
 // bytea numbers bits from the low end of each byte, unlike bit strings.
 pub(crate) fn bytea_bit(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let data = bytes(call.value(0)?)?;
+    let data = call.bytes(0)?;
     let index = checked_index(call.value(1)?, data.len() * 8)?;
     let mask = 1 << (index % 8);
     let byte = data[index / 8];
@@ -86,7 +81,7 @@ pub(crate) fn bytea_bit(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 }
 
 pub(crate) fn bytea_bit_count(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let bits = bytes(call.value(0)?)?
+    let bits = call.bytes(0)?
         .iter()
         .map(|b| i64::from(b.count_ones()))
         .sum();
@@ -94,7 +89,7 @@ pub(crate) fn bytea_bit_count(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
 }
 
 pub(crate) fn bytea_substr(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let data = bytes(call.value(0)?)?;
+    let data = call.bytes(0)?;
     let start = i64::from(call.int4(1)?) - 1;
     let end = if call.arguments().len() == 3 {
         let len = call.int4(2)?;
@@ -110,8 +105,8 @@ pub(crate) fn bytea_substr(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 }
 
 pub(crate) fn bytea_overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let data = bytes(call.value(0)?)?;
-    let replacement = bytes(call.value(1)?)?;
+    let data = call.bytes(0)?;
+    let replacement = call.bytes(1)?;
     let pos = call.int4(2)?;
     if pos < 1 {
         return Err(Error::NegativeSubstringLength);
@@ -133,12 +128,12 @@ pub(crate) fn bytea_overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, Erro
 
 pub(crate) fn crc32(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(i64::from(compression::zlib::crc32(
-        bytes(call.value(0)?)?,
+        call.bytes(0)?,
     ))))
 }
 
 pub(crate) fn crc32c(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let state = checksum::crc32c(u64::from(u32::MAX), bytes(call.value(0)?)?);
+    let state = checksum::crc32c(u64::from(u32::MAX), call.bytes(0)?);
     Ok(ScalarValue::bigint(i64::from(!(state as u32))))
 }
 

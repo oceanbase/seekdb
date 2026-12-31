@@ -15,6 +15,7 @@
 //! Regroup a restricted nullable input before a parameterized scan.
 //! (X LEFT C ON c=k) LEFT D ON c=d can materialize (C LEFT D)
 //! independently of X. Strict equality rejects a null-extended C.
+use physical_plan::OperatorKind;
 use super::super::lateral_join::remap;
 use super::*;
 use physical_expr::PhysicalExprKind as Kind;
@@ -90,32 +91,32 @@ fn test<T, I>(c: &JoinCondition<T, I>) -> Option<&Test> {
 }
 
 fn filter<T, I>(input: Node<T, I>, predicate: Test) -> Node<T, I> {
-    Node::Filter {
+    Node::draft(OperatorKind::Filter {
         input: Box::new(input),
         predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
-    }
+    })
 }
 
 fn replace<T, I>(input: &mut Node<T, I>) -> Node<T, I> {
-    std::mem::replace(input, Node::OneRow)
+    std::mem::replace(input, Node::draft(OperatorKind::OneRow))
 }
 
 fn regroup<T, I>(node: &mut Node<T, I>, layout: &[ColumnDesc]) -> Option<()> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(_),
         condition: last,
         method: JoinMethod::NestedLoop { probe: None },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Table(_),
         condition: first,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
@@ -137,25 +138,25 @@ fn regroup<T, I>(node: &mut Node<T, I>, layout: &[ColumnDesc]) -> Option<()> {
     let left = remap(local, &|i| i.checked_sub(start))?;
     let right = remap(local, &|_| Some(key - end))?;
     let join = remap(link, &|i| i.checked_sub(start))?;
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: right_input,
         ..
-    } = replace(node)
+    }, .. } = replace(node)
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: left_input,
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
     let mut branch = condition(vec![join]);
     branch.output = JoinOutput::PreserveLeft { null_width: d };
-    let subtree = Node::Join {
+    let subtree = Node::draft(OperatorKind::Join {
         outer: Box::new(filter(outer_node(left_input), left)),
         inner: plan(
             filter(outer_node(right_input), right),
@@ -163,16 +164,16 @@ fn regroup<T, I>(node: &mut Node<T, I>, layout: &[ColumnDesc]) -> Option<()> {
         ),
         method: JoinMethod::NestedLoop { probe: None },
         condition: branch,
-    };
+    });
     let mut preserved = condition(vec![]);
     preserved.output = JoinOutput::PreserveLeft { null_width: c + d };
     preserved.reuse = InnerReuse::Materialize;
-    *node = Node::Join {
+    *node = Node::draft(OperatorKind::Join {
         outer,
         inner: plan(subtree, layout[start..].to_vec()),
         condition: preserved,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     Some(())
 }
 
@@ -186,21 +187,21 @@ pub(in super::super) fn apply<T, I>(
     if layout.is_empty() {
         return None;
     }
-    while let Node::Projection { input, .. } = root {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = root {
         root = input
     }
-    let Node::Filter { input, predicates } = root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = root else {
         return None;
     };
     let [comparison] = predicates.as_slice() else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(probe),
         condition: parameters,
         method: JoinMethod::NestedLoop { probe: None },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -210,25 +211,25 @@ pub(in super::super) fn apply<T, I>(
         || parameters.left_nulls.is_some()
         || !parameters.on_probes.is_empty()
         || !matches!(parameters.reuse, InnerReuse::MemoizeBinary { .. })
-        || !matches!(probe.root, Node::Limit { .. })
+        || !matches!(probe.root, Node { kind: OperatorKind::Limit { .. }, .. })
     {
         return None;
     }
     let width = layout.len().checked_sub(probe.output.len())?;
     regroup(outer, &layout[..width])?;
-    let Node::Join { outer: driver, .. } = outer.as_mut() else {
+    let Node { kind: OperatorKind::Join { outer: driver, .. }, .. } = outer.as_mut() else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: first,
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = driver.as_mut()
+    }, .. } = driver.as_mut()
     else {
         return None;
     };
-    if !matches!(c.output, JoinOutput::Matches) || !matches!(**first, Node::Scan { .. }) {
+    if !matches!(c.output, JoinOutput::Matches) || !matches!(**first, Node { kind: OperatorKind::Scan { .. }, .. }) {
         return None;
     }
     let local = test(c)?;

@@ -14,6 +14,7 @@
 
 //! Drive a product membership test from distinct pairs. Only the lookup
 //! side loses duplicates. Both product inputs must retain every match.
+use physical_plan::OperatorKind;
 use super::{access, Input, LogicalPlan, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
@@ -163,19 +164,19 @@ pub(super) fn choose<C: PlanCatalog>(
     test: &SubqueryTest,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Path<C::Table, C::Index>>, C::Error> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(r),
         condition,
         ..
-    } = outer
+    }, .. } = outer
     else {
         return Ok(None);
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table: l,
         access: ScanAccess::Table(_),
-    } = &**outer
+    }, .. } = &**outer
     else {
         return Ok(None);
     };
@@ -277,11 +278,11 @@ pub(super) fn choose<C: PlanCatalog>(
                 }
             }
         }
-        Inner::Query(p) if p.output.len() == 2 && matches!(&p.root, Node::Projection { .. }) => {
-            let Node::Projection {
+        Inner::Query(p) if p.output.len() == 2 && matches!(&p.root, Node { kind: OperatorKind::Projection { .. }, .. }) => {
+            let Node { kind: OperatorKind::Projection {
                 expressions: Projection::Expressions { items, .. },
                 ..
-            } = &p.root
+            }, .. } = &p.root
             else {
                 return Ok(None);
             };
@@ -334,7 +335,7 @@ fn key(slot: InputSlot) -> SortKey {
     }
 }
 fn project<T, I>(input: Node<T, I>, slots: impl IntoIterator<Item = usize>) -> Node<T, I> {
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(input),
         expressions: Projection::from_items(
             slots
@@ -343,7 +344,7 @@ fn project<T, I>(input: Node<T, I>, slots: impl IntoIterator<Item = usize>) -> N
                 .collect(),
             0,
         ),
-    }
+    })
 }
 fn condition<T, I>(reuse: InnerReuse, lateral: bool) -> JoinCondition<T, I> {
     JoinCondition {
@@ -363,7 +364,7 @@ fn query<T, I>(root: Node<T, I>, columns: Vec<ColumnDesc>) -> Inner<T, I> {
     }))
 }
 fn index<T, I>(table: T, index: I) -> Node<T, I> {
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary {
             index,
@@ -374,10 +375,10 @@ fn index<T, I>(table: T, index: I) -> Node<T, I> {
                 bitmap: false,
             }),
         },
-    }
+    })
 }
 fn grouped<T, I>(input: Node<T, I>, columns: &[ColumnDesc]) -> Node<T, I> {
-    Node::Aggregate {
+    Node::draft(OperatorKind::Aggregate {
         input: Box::new(input),
         input_layout: Arc::new(RowLayout::new(columns.to_vec())),
         hashed: true,
@@ -387,16 +388,16 @@ fn grouped<T, I>(input: Node<T, I>, columns: &[ColumnDesc]) -> Node<T, I> {
             AggregateExpr::GroupKey(InputSlot(0)),
             AggregateExpr::GroupKey(InputSlot(1)),
         ],
-    }
+    })
 }
 fn sort<T, I>(input: Node<T, I>, columns: &[ColumnDesc], keys: Vec<SortKey>) -> Node<T, I> {
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(input),
         input_layout: Arc::new(RowLayout::new(columns.to_vec())),
         keys,
         presorted: 0,
         window_order: false,
-    }
+    })
 }
 fn parallel<T, I>(
     input: Node<T, I>,
@@ -405,14 +406,14 @@ fn parallel<T, I>(
     keys: Vec<SortKey>,
 ) -> Node<T, I> {
     let sorted = sort(input, columns, keys.clone());
-    Node::Gather {
+    Node::draft(OperatorKind::Gather {
         mode: physical_plan::GatherMode::Ranges,
         input: Box::new(sorted),
         keys,
         // The leader merges sorted worker streams. Workers cover both unbounded tails.
         leader_end: None,
         splits: scan.splits,
-    }
+    })
 }
 
 impl<T, I> Path<T, I> {
@@ -425,15 +426,15 @@ impl<T, I> Path<T, I> {
         spec: &mut ProjectionSpec<'_>,
         test: &crate::SubqueryTest,
     ) -> Result<Node<T, I>, Unsupported> {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(r),
             ..
-        } = outer
+        }, .. } = outer
         else {
             return Err(Unsupported);
         };
-        let Node::Scan { table: l, access } = *outer else {
+        let Node { kind: OperatorKind::Scan { table: l, access }, .. } = *outer else {
             return Err(Unsupported);
         };
         let [x, y, a, b] = self.keys;
@@ -497,7 +498,7 @@ impl<T, I> Path<T, I> {
                     keys.clone(),
                 );
                 let left = parallel(
-                    project(Node::Scan { table: l, access }, 0..nl),
+                    project(Node::draft(OperatorKind::Scan { table: l, access }), 0..nl),
                     left,
                     &columns,
                     vec![key(x)],
@@ -506,10 +507,10 @@ impl<T, I> Path<T, I> {
             }
             Strategy::Computed { left, inputs } => {
                 let mut input = super::outer_node(inner);
-                let Node::Projection {
+                let Node { kind: OperatorKind::Projection {
                     expressions: Projection::Expressions { items, .. },
                     ..
-                } = &mut input
+                }, .. } = &mut input
                 else {
                     return Err(Unsupported);
                 };
@@ -520,7 +521,7 @@ impl<T, I> Path<T, I> {
                 );
                 let mut layout = pair_columns.to_vec();
                 layout.extend(inputs.into_iter().map(|(_, ty)| ty));
-                let pairs = Node::Aggregate {
+                let pairs = Node::draft(OperatorKind::Aggregate {
                     input: Box::new(input),
                     hashed: true,
                     input_layout: Arc::new(RowLayout::new(layout.clone())),
@@ -532,8 +533,8 @@ impl<T, I> Path<T, I> {
                         AggregateExpr::Dependent(InputSlot(2)),
                         AggregateExpr::Dependent(InputSlot(3)),
                     ],
-                };
-                let hash = Node::Join {
+                });
+                let hash = Node::draft(OperatorKind::Join {
                     outer: Box::new(super::outer_node(Inner::Table(r))),
                     inner: query(pairs, layout.clone()),
                     method: JoinMethod::HashPairs {
@@ -542,7 +543,7 @@ impl<T, I> Path<T, I> {
                         widths: (nr, 4),
                     },
                     condition: condition(InnerReuse::Scan, false),
-                };
+                });
                 let mut output = right_columns;
                 output.extend([layout[2].clone(), pair_columns[0].clone()]);
                 let sorted = sort(
@@ -550,23 +551,23 @@ impl<T, I> Path<T, I> {
                     &output,
                     vec![key(InputSlot(nr + 1))],
                 );
-                let join = Node::Join {
+                let join = Node::draft(OperatorKind::Join {
                     outer: Box::new(index(l, left)),
                     inner: query(sorted, output),
                     method: JoinMethod::Merge {
                         keys: vec![(x, InputSlot(nr + 1))],
                     },
                     condition: condition(InnerReuse::Scan, false),
-                };
+                });
                 return Ok(project(join, 0..nl + nr));
             }
         };
-        let distinct = Node::Distinct {
+        let distinct = Node::draft(OperatorKind::Distinct {
             input: Box::new(pairs),
             keys,
             input_layout: Arc::new(RowLayout::new(pair_columns.to_vec())),
-        };
-        let merged = Node::Join {
+        });
+        let merged = Node::draft(OperatorKind::Join {
             outer: Box::new(distinct),
             inner: query(left, columns),
             method: JoinMethod::Merge {
@@ -580,7 +581,7 @@ impl<T, I> Path<T, I> {
                 },
                 false,
             ),
-        };
+        });
         let slot = InputSlot(1);
         let bound = if bitmap {
             IndexSearch::OuterBitmap(slot)
@@ -591,13 +592,13 @@ impl<T, I> Path<T, I> {
                 covered: true,
             }
         };
-        let probe = Node::Scan {
+        let probe = Node::draft(OperatorKind::Scan {
             table: r,
             access: ScanAccess::Secondary {
                 index: right,
                 key: bound,
             },
-        };
+        });
         let reuse = if self.memoize {
             InnerReuse::Memoize {
                 slot,
@@ -606,12 +607,12 @@ impl<T, I> Path<T, I> {
         } else {
             InnerReuse::Scan
         };
-        let join = Node::Join {
+        let join = Node::draft(OperatorKind::Join {
             outer: Box::new(merged),
             inner: query(probe, right_columns),
             condition: condition(reuse, true),
             method: JoinMethod::NestedLoop { probe: None },
-        };
+        });
         Ok(project(join, 2..2 + nl + nr))
     }
 }
@@ -642,7 +643,7 @@ fn partitioned<T, I>(
         let sorted = pages + rows * (0.01 + 0.005 * rows.log2());
         let keys = vec![key(InputSlot(0))];
         let input = if ordered <= sorted {
-            let scan = Node::Scan {
+            let scan = Node::draft(OperatorKind::Scan {
                 table: leaf.keys,
                 access: ScanAccess::Secondary {
                     index: leaf.key_index,
@@ -656,7 +657,7 @@ fn partitioned<T, I>(
                         comparison: sql_types::postgres::Comparison::Eq,
                     }),
                 },
-            };
+            });
             project(scan, [a.0])
         } else {
             sort(
@@ -665,12 +666,12 @@ fn partitioned<T, I>(
                 keys.clone(),
             )
         };
-        let unique = Node::Distinct {
+        let unique = Node::draft(OperatorKind::Distinct {
             input: Box::new(input),
             keys,
             input_layout: key_layout.clone(),
-        };
-        joins.push(Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        });
+        joins.push(Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer: Box::new(unique),
             inner: IndexProbe {
                 table: leaf.left,
@@ -679,8 +680,8 @@ fn partitioned<T, I>(
             outer_slot: InputSlot(0),
             suffix: None,
             condition: condition(InnerReuse::Scan, false),
-        }));
-        scans.push(Node::Scan {
+        })));
+        scans.push(Node::draft(OperatorKind::Scan {
             table: leaf.right,
             access: ScanAccess::Secondary {
                 index: leaf.right_index,
@@ -691,7 +692,7 @@ fn partitioned<T, I>(
                     comparison: sql_types::postgres::Comparison::Eq,
                 }),
             },
-        });
+        }));
     }
     // Balance merge streams to avoid linear nesting with many leaves.
     let merge_key = InputSlot(1 + x.0);
@@ -700,22 +701,22 @@ fn partitioned<T, I>(
         joins = vec![];
         while let Some(first) = runs.next() {
             joins.push(match runs.next() {
-                Some(second) => Node::MergeAppend {
+                Some(second) => Node::draft(OperatorKind::MergeAppend {
                     children: Box::new([first, second]),
                     input_layout: layout.clone(),
                     keys: vec![key(merge_key)],
-                },
+                }),
                 None => first,
             })
         }
     }
-    let root = Node::Join {
+    let root = Node::draft(OperatorKind::Join {
         outer: Box::new(joins.pop().ok_or(Unsupported)?),
-        inner: query(Node::Append { children: scans }, right),
+        inner: query(Node::draft(OperatorKind::Append { children: scans }), right),
         method: JoinMethod::Merge {
             keys: vec![(merge_key, y)],
         },
         condition: condition(InnerReuse::Materialize, false),
-    };
+    });
     Ok(project(root, 1..=width))
 }

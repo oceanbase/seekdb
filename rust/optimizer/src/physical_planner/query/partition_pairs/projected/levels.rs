@@ -14,6 +14,7 @@
 
 //! Descend through partition levels only as far as the equality keys
 //! permit. Each input of a local hash join can itself be an append.
+use physical_plan::OperatorKind;
 use super::*;
 use query::{ColumnIdentity, Var};
 use sql_types::Oid;
@@ -244,12 +245,12 @@ impl Request {
         let mut scans = None;
         let mut filters = [vec![], vec![]];
         let (tables, tests, columns) = if let Some(inputs) = &self.projected {
-            let Node::Join {
+            let Node { kind: OperatorKind::Join {
                 outer,
                 inner: Inner::Query(inner),
                 condition,
                 ..
-            } = root
+            }, .. } = root
             else {
                 return Ok(false);
             };
@@ -277,7 +278,7 @@ impl Request {
             let Some((mut outer, right)) = computed::chain::split(root) else {
                 return Ok(false);
             };
-            while let Node::Filter { input, .. } = outer {
+            while let Node { kind: OperatorKind::Filter { input, .. }, .. } = outer {
                 outer = input;
             }
             let Some(left) = shape::full_scan(outer) else {
@@ -367,7 +368,7 @@ impl Request {
             let node = if children.len() == 1 {
                 children.pop().unwrap()
             } else {
-                Node::Append { children }
+                Node::draft(OperatorKind::Append { children })
             };
             Ok((node, count))
         };
@@ -399,7 +400,7 @@ impl Request {
                 _ => false,
             };
             let join = if small && catalog.join_methods().nested_loop && self.projected.is_none() {
-                Node::Join {
+                Node::draft(OperatorKind::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: inner,
@@ -423,7 +424,7 @@ impl Request {
                         on_probes: vec![],
                         reuse: InnerReuse::Scan,
                     },
-                }
+                })
             } else {
                 computed::chain::keyed_hash(
                     outer,
@@ -445,16 +446,16 @@ impl Request {
             children.push(if post.is_empty() {
                 join
             } else {
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(join),
                     predicates: physical_expr::ExpressionGroup::predicates(post.clone()),
-                }
+                })
             });
         }
         *root = if children.len() == 1 {
             children.pop().unwrap()
         } else {
-            Node::Append { children }
+            Node::draft(OperatorKind::Append { children })
         };
         spec.filter.clear();
         if self.kind == JoinKind::Inner {

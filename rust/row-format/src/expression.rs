@@ -14,31 +14,49 @@
 
 use values::ScalarValue;
 
-/// Borrowed for one evaluation. A cached expression never owns session state.
-pub type RowCall<'a> = dyn Fn(sql_types::postgres::routines::SessionFunction, &[ScalarValue])
-    -> error::Result<ScalarValue> + 'a;
+/// The SQL compiler and its caller share a compiled program. Storage keeps
+/// it opaque and never retains the executing statement or its allocations.
+pub trait CheckContext {
+    fn evaluate(
+        &self,
+        program: &dyn std::any::Any,
+        row: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        relation: Option<(sql_types::Oid, &str)>,
+    ) -> error::Result<ScalarValue>;
+
+    fn array_input(&self, base: sql_types::Oid, modifier: i32, value: ScalarValue)
+        -> error::Result<ScalarValue>;
+}
 
 /// An executable scalar bound to the column slots of one physical layout.
 pub struct RowExpression {
     owner: Option<std::sync::Arc<str>>,
     evaluate:
-        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
+        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&dyn CheckContext>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
+    independent: bool,
 }
 
 impl RowExpression {
     pub fn new(
         heap_bytes: usize,
-        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&RowCall<'_>>, Option<&str>) -> error::Result<ScalarValue>
+        independent: bool,
+        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<(sql_types::Oid, &str)>, Option<&dyn CheckContext>, Option<&str>) -> error::Result<ScalarValue>
             + Send
             + Sync
             + 'static,
     ) -> Self {
         Self {
             owner: None,
+            independent,
             heap_bytes: heap_bytes + size_of_val(&evaluate),
             evaluate: Box::new(evaluate),
         }
+    }
+
+    pub fn independent(&self) -> bool {
+        self.independent
     }
 
     pub fn with_owner(mut self, owner: Option<&str>) -> Self {
@@ -68,17 +86,17 @@ impl RowExpression {
         notice: Option<&dyn Fn(String)>,
         relation: Option<(sql_types::Oid, &str)>,
     ) -> error::Result<ScalarValue> {
-        self.evaluate_with_calls(values, notice, relation, None)
+        self.evaluate_check(values, notice, relation, None)
     }
 
-    pub fn evaluate_with_calls(
+    pub fn evaluate_check(
         &self,
         values: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
         relation: Option<(sql_types::Oid, &str)>,
-        calls: Option<&RowCall<'_>>,
+        context: Option<&dyn CheckContext>,
     ) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice, relation, calls, self.owner.as_deref())
+        (self.evaluate)(values, notice, relation, context, self.owner.as_deref())
     }
 
     pub fn heap_bytes(&self) -> usize {

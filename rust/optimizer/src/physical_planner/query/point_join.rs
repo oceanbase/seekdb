@@ -15,6 +15,7 @@
 //! Propagate a fixed integer along left joins of unique keys. A point
 //! bound is only a necessary condition on a nullable input. If its
 //! predecessor can be null-extended, keep the join equality as well.
+use physical_plan::OperatorKind;
 use super::{
     access, input, outer_node, shape, ColumnOrigin, LogicalPlan, PlanCatalog, ProjectionSpec, Unsupported,
 };
@@ -342,7 +343,7 @@ impl Chain {
                 .covering_index(&table, &[id], &[id])?
                 .filter(|p| !p.fetch_heap && p.positions == [0])
             {
-                Node::Scan {
+                Node::draft(OperatorKind::Scan {
                     table,
                     access: ScanAccess::Secondary {
                         index: index.storage,
@@ -356,15 +357,15 @@ impl Chain {
                             }),
                         }),
                     },
-                }
+                })
             } else {
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(outer_node(Inner::Table(table))),
                     predicates: physical_expr::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::constant(bound, Oid::INT4.sql_type()),
                     )?]),
-                }
+                })
             };
             let current = InputSlot(width + key.0);
             chain = Some(if let Some(outer) = chain {
@@ -380,7 +381,7 @@ impl Chain {
                         PhysicalExpr::input(current, Oid::INT4.sql_type()),
                     )?]
                 };
-                Node::Join {
+                Node::draft(OperatorKind::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root,
@@ -402,7 +403,7 @@ impl Chain {
                         left_nulls: None,
                         parent_width: 0,
                     },
-                }
+                })
             } else {
                 first = key;
                 root
@@ -413,7 +414,7 @@ impl Chain {
         if let Some((outer, key)) = prefix {
             let rhs = InputSlot(slots[0].len() + first.0);
             let width = columns.len();
-            root = Node::Join {
+            root = Node::draft(OperatorKind::Join {
                 outer: Box::new(outer),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root,
@@ -435,7 +436,7 @@ impl Chain {
                     left_nulls: None,
                     parent_width: 0,
                 },
-            };
+            });
         }
         if reverse {
             use physical_plan::{Projection, ProjectionItem};
@@ -444,10 +445,10 @@ impl Chain {
                 .chain(0..split)
                 .map(|i| ProjectionItem::Forward(InputSlot(i)))
                 .collect();
-            root = Node::Projection {
+            root = Node::draft(OperatorKind::Projection {
                 input: Box::new(root),
                 expressions: Projection::from_items(items, 0),
-            };
+            });
             slots.reverse();
             origins.reverse();
         }
@@ -612,10 +613,10 @@ pub(super) fn seek<C: PlanCatalog>(
     filter: &[Predicate],
     range: bool,
 ) -> Result<(), C::Error> {
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: path,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
@@ -668,10 +669,10 @@ pub(super) fn probe<C: PlanCatalog>(
     let Inner::Query(plan) = &mut inner.source else {
         unreachable!()
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         access: ScanAccess::Secondary { key, .. },
         ..
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         unreachable!()
     };
@@ -792,7 +793,7 @@ pub(super) fn cover_driver<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     key: u64,
 ) -> Result<bool, C::Error> {
-    let Node::Scan { table, access } = root else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = root else {
         return Ok(false);
     };
     let Some(index) = catalog
@@ -941,12 +942,12 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
     column: u64,
     value: i64,
 ) -> Result<(), C::Error> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(plan),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
         ..
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
@@ -957,18 +958,18 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         condition: child,
         ..
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return Ok(());
     };
     if !matches!(child.output, JoinOutput::PreserveLeft { .. }) || child.left_nulls.is_some() {
         return Ok(());
     }
-    let Node::Scan { table, access } = &mut **outer else {
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = &mut **outer else {
         return Ok(());
     };
     if !matches!(
@@ -1090,10 +1091,10 @@ pub(super) fn seek_covered<C: PlanCatalog>(
     node: &mut Node<C::Table, C::Index>,
     filter: &[Predicate],
 ) -> Result<(), C::Error> {
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: path,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };

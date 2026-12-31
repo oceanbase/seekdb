@@ -14,6 +14,7 @@
 
 //! A rejected constant input still has a row type. Its NULL fields can
 //! escape through a whole-row reference even though it yields no tuples.
+use physical_plan::OperatorKind;
 use super::*;
 use sql_types::ColumnDesc;
 
@@ -34,37 +35,37 @@ fn pure(e: &PhysicalExpr) -> bool {
 // Rebind both projections that prepend BindOuter. Reject any reference
 // to the intervening relation, including inside the row constructor.
 fn shorten<T, I>(root: &mut Node<T, I>, start: usize, end: usize) -> Option<()> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    if !items.iter().all(|v| matches!(v, Item::Constant(_))) {
+    if !items.iter().all(|v| matches!(v, Item::Constant(..))) {
         return None;
     }
-    let Node::Filter { input, predicates } = input.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::BindOuter { input } = input.as_mut() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
-    let Node::BindOuter { input } = input.as_mut() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         condition: c,
         ..
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -80,17 +81,17 @@ fn shorten<T, I>(root: &mut Node<T, I>, start: usize, end: usize) -> Option<()> 
     {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: base, .. },
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
-    if !matches!(input.as_ref(),Node::BindOuter{input} if matches!(**input,Node::OneRow))
+    if !matches!(input.as_ref(),Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. }))
         || !base
             .iter()
-            .all(|i| matches!(i,Item::Forward(s) if s.0<start) || matches!(i, Item::Constant(_)))
+            .all(|i| matches!(i,Item::Forward(s) if s.0<start) || matches!(i, Item::Constant(..)))
     {
         return None;
     }
@@ -133,30 +134,30 @@ pub(in super::super) fn reuse<T, I>(
     if columns.len() != end + c.len() {
         return None;
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys,
         presorted: 0,
         window_order: false,
         ..
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
     let tree = input.as_mut();
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(probe),
         method: JoinMethod::NestedLoop { probe: None },
         condition: optional,
-    } = tree
+    }, .. } = tree
     else {
         return None;
     };
@@ -169,12 +170,12 @@ pub(in super::super) fn reuse<T, I>(
     {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Table(_),
         method: JoinMethod::NestedLoop { probe: None },
         condition: cross,
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
@@ -187,7 +188,7 @@ pub(in super::super) fn reuse<T, I>(
     {
         return None;
     }
-    let Node::Filter { predicates, .. } = driver.as_ref() else {
+    let Node { kind: OperatorKind::Filter { predicates, .. }, .. } = driver.as_ref() else {
         return None;
     };
     let [test] = predicates.as_slice() else {
@@ -210,39 +211,39 @@ pub(in super::super) fn reuse<T, I>(
     optional.lateral = false;
     optional.reuse = InnerReuse::Materialize;
     optional.predicates = Default::default();
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method,
-    } = std::mem::replace(tree, Node::OneRow)
+    }, .. } = std::mem::replace(tree, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         condition: mut cross,
         method: join,
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
     cross.lateral = true;
     cross.reuse = InnerReuse::Scan;
-    let scan = Node::Scan {
+    let scan = Node::draft(OperatorKind::Scan {
         table,
         access: physical_plan::ScanAccess::Table(physical_plan::PrimaryScan::Serial(
             physical_plan::PrimaryKeySelection::Full,
         )),
-    };
-    let branch = Node::Join {
+    });
+    let branch = Node::draft(OperatorKind::Join {
         outer: Box::new(scan),
         inner,
         condition,
         method,
-    };
-    *tree = Node::Join {
+    });
+    *tree = Node::draft(OperatorKind::Join {
         outer,
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: branch,
@@ -250,12 +251,12 @@ pub(in super::super) fn reuse<T, I>(
         })),
         condition: cross,
         method: join,
-    };
+    });
     Some(())
 }
 
 pub(in super::super) fn constant<T, I>(n: &Node<T, I>) -> bool {
-    matches!(n,Node::Projection{input,expressions:Projection::Expressions{items,..}} if matches!(**input,Node::OneRow) && items.iter().all(|i|matches!(i,Item::Constant(_))))
+    matches!(n,Node { kind: OperatorKind::Projection{input,expressions:Projection::Expressions{items,..}}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. }) && items.iter().all(|i|matches!(i,Item::Constant(..))))
 }
 
 /// Pull a restriction over an identity projection of a constant row
@@ -267,12 +268,12 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
         product::operands(p)
             .is_some_and(|(_, x, y)| x.input_slot().is_some() && y.input_slot().is_some())
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(right),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -286,12 +287,12 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
     {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(second),
         condition: cross,
         ..
-    } = outer.as_ref()
+    }, .. } = outer.as_ref()
     else {
         return None;
     };
@@ -302,7 +303,7 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
     {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -310,7 +311,7 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
                 memo_slots: 0,
                 ..
             },
-    } = &mut right.root
+    }, .. } = &mut right.root
     else {
         return None;
     };
@@ -322,34 +323,34 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
     {
         return None;
     }
-    let Node::Filter { input, predicates } = input.as_mut() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input.as_mut() else {
         return None;
     };
     if !predicates.iter().all(direct) {
         return None;
     }
-    let Node::BindOuter { input } = input.as_mut() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_mut() else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: base,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
     if items.len() != c.len()
-        || !items.iter().all(|i| matches!(i, Item::Constant(_)))
-        || !matches!(base.as_ref(),Node::BindOuter{input} if matches!(**input,Node::OneRow))
+        || !items.iter().all(|i| matches!(i, Item::Constant(..)))
+        || !matches!(base.as_ref(),Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. }))
     {
         return None;
     }
-    **base = Node::OneRow;
+    **base = Node::draft(OperatorKind::OneRow);
     predicates.append_predicates(&mut condition.predicates);
     condition.predicates = std::mem::take(predicates);
     condition.lateral = false;
     condition.reuse = InnerReuse::Scan;
-    right.root = std::mem::replace(input.as_mut(), Node::OneRow);
+    right.root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
     Some(())
 }
 
@@ -360,45 +361,45 @@ pub(in super::super) fn filter_driver<T, I>(
     slots: &[Vec<u64>],
 ) -> Option<()> {
     let [left, _] = slots else { return None };
-    let Node::Projection { input: root, .. } = root else {
+    let Node { kind: OperatorKind::Projection { input: root, .. }, .. } = root else {
         return None;
     };
-    let Node::Filter { input, predicates } = &mut **root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = &mut **root else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(q),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return None;
     };
     if c.parent_width!=0 || !c.on_probes.is_empty() || c.output!=JoinOutput::Matches || c.left_nulls.is_some()
-        || !qualify::unconditional(c) || !matches!(**outer,Node::Scan{..})
+        || !qualify::unconditional(c) || !matches!(**outer,Node { kind: OperatorKind::Scan{..}, .. })
         || !predicates.iter().all(|p|matches!(p.kind(),Kind::IsNotNull(x) if x.input_slot().is_some_and(|i|i.0<left.len()))) {return None}
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: source,
         expressions: Projection::Expressions { items, .. },
-    } = &q.root
+    }, .. } = &q.root
     else {
         return None;
     };
     let scan = match &**source {
-        Node::BindOuter { input } => input.as_ref(),
+        Node { kind: OperatorKind::BindOuter { input }, .. } => input.as_ref(),
         n => n,
     };
-    if !matches!(scan, Node::OneRow | Node::Scan { .. })
+    if !matches!(scan, Node { kind: OperatorKind::OneRow, .. } | Node { kind: OperatorKind::Scan { .. }, .. })
         || !items.iter().all(|i| matches!(i, Item::Forward(_)))
     {
         return None;
     }
-    let driver = std::mem::replace(outer, Box::new(Node::OneRow));
-    **outer = Node::Filter {
+    let driver = std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow)));
+    **outer = Node::draft(OperatorKind::Filter {
         input: driver,
         predicates: std::mem::take(predicates),
-    };
-    **root = std::mem::replace(&mut **input, Node::OneRow);
+    });
+    **root = std::mem::replace(&mut **input, Node::draft(OperatorKind::OneRow));
     Some(())
 }

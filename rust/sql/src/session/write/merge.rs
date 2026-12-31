@@ -153,17 +153,22 @@ impl Session {
             let observation = plan.target.terms.as_ref().and_then(|t| t.source.as_ref());
             let mut execute = |context: ExecContext<'_>| functions.evaluate(|eval| {
                 source.execute(parameters, access, context, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                        if let Some(observation) = observation { observation.admit(batch.len()); }
-                        for row in batch {
+                    let mut chunk = column_batch::DataChunk::default();
+                    let workspace = physical_expr::ExpressionWorkspace::default();
+                    while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                        if let Some(observation) = observation { observation.admit(chunk.logical_len()); }
+                        let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
+                        for position in chunk.rows().iter(chunk.physical_len()) {
                             control.check()?;
                             let (action, fields) = if let Some(join) = shared {
-                                let Some(projected) = join.project(&row, parameters, eval)? else {
+                                let Some(projected) = join.project(
+                                    &chunk, batches.layout(), &input, position, &workspace, parameters, eval,
+                                )? else {
                                     continue;
                                 };
                                 projected
                             } else {
-                                (branch, row)
+                                (branch, input.retain(position).map_err(physical_expr::Error::from)?)
                             };
                             control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
                             control.account_bytes(&mut retained, std::mem::size_of_val(&action))?;
@@ -241,7 +246,11 @@ impl Session {
             writer.prepare_references(self.instance.catalog()?, table)?;
             let checks = Default::default();
             let functions = crate::session::functions::Calls::new(self, access).with_checks(&checks);
-            let candidates = functions.evaluate(|eval| pair.candidates(access, control, input.parameters, eval))?;
+            // Keep the selected action values charged while the actions
+            // and their row triggers run. Join scratch can be released first.
+            let (candidates, _held) = functions.evaluate(|eval| {
+                pair.candidates(access, control, input.parameters, eval)
+            })?;
             pending.append(checks.into_inner());
             for run in candidates.chunk_by(|a, b| a.action == b.action) {
                 let action = &mut actions[run[0].action];

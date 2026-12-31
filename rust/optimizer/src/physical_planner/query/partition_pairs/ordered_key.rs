@@ -15,6 +15,7 @@
 //! If a strict filter equates an output expression to the join key,
 //! ordered leaf joins also deliver the expression in order. A restricted
 //! cross-product input can then be replayed without disturbing that order.
+use physical_plan::OperatorKind;
 use super::super::{lateral_join::remap, ordered_union};
 use super::*;
 use physical_plan::{
@@ -125,7 +126,7 @@ fn path<T, I>(table: T, index: I, value: Option<ScalarValue>) -> Node<T, I> {
     } else {
         HeapFetch::Ordered
     };
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary {
             index,
@@ -136,7 +137,7 @@ fn path<T, I>(table: T, index: I, value: Option<ScalarValue>) -> Node<T, I> {
                 bitmap: false,
             }),
         },
-    }
+    })
 }
 
 fn condition<T, I>() -> JoinCondition<T, I> {
@@ -162,13 +163,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if columns.len() != w + r.len() {
         return Ok(());
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys,
         input_layout,
         presorted: 0,
         window_order: false,
-    } = &*root
+    }, .. } = &*root
     else {
         return Ok(());
     };
@@ -188,7 +189,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let [Item::Compute { expr, result_type }] = targets else {
         return Ok(());
     };
-    let Node::Filter { input, predicates } = input else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = input else {
         return Ok(());
     };
     let [test] = predicates.as_slice() else {
@@ -207,12 +208,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let (Some(test), Some(expr)) = (remap(test, &shift), remap(expr, &shift)) else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(q),
         method: JoinMethod::NestedLoop { probe: None },
         condition: on,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -235,7 +236,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Filter { input, predicates } = outer.as_ref() else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = outer.as_ref() else {
         return Ok(());
     };
     let Some(driver) = shape::full_scan(input) else {
@@ -253,7 +254,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Ok(Some(number)) = value.as_i64() else {
         return Ok(());
     };
-    let Node::Projection { input, expressions } = &q.root else {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = &q.root else {
         return Ok(());
     };
     let Some(items) = shape::unmemoized_items(expressions) else {
@@ -262,18 +263,18 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some(Item::Forward(join_key)) = items.get(key) else {
         return Ok(());
     };
-    let Node::Append { children } = input.as_ref() else {
+    let Node { kind: OperatorKind::Append { children }, .. } = input.as_ref() else {
         return Ok(());
     };
     let mut tables = [vec![], vec![]];
     let mut shape = None;
     for child in children {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             method: JoinMethod::HashPairs { keys, widths, .. },
             condition: c,
-        } = child
+        }, .. } = child
         else {
             return Ok(());
         };
@@ -344,7 +345,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         // Compare scanning the left index with a binary search for
         // each right row, in units of four key comparisons per tuple.
         let join = if m * n.max(2.).log2() < 4. * n {
-            let joined = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            let joined = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(right),
                 inner: IndexProbe {
                     table: left,
@@ -353,8 +354,8 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 outer_slot: other,
                 suffix: None,
                 condition: condition(),
-            });
-            Node::Projection {
+            }));
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(joined),
                 expressions: Projection::from_items(
                     (y..y + x)
@@ -363,9 +364,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                         .collect(),
                     0,
                 ),
-            }
+            })
         } else {
-            Node::Join {
+            Node::draft(OperatorKind::Join {
                 outer: Box::new(path(left, li.storage, None)),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: right,
@@ -375,17 +376,17 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                     keys: vec![(*join_key, other)],
                 },
                 condition: condition(),
-            }
+            })
         };
-        let local = Node::Projection {
+        let local = Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: expressions.clone(),
-        };
-        let filtered = Node::Filter {
+        });
+        let filtered = Node::draft(OperatorKind::Filter {
             input: Box::new(local),
             predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
-        };
-        streams.push(Node::Projection {
+        });
+        streams.push(Node::draft(OperatorKind::Projection {
             input: Box::new(filtered),
             expressions: Projection::from_items(
                 vec![Item::Compute {
@@ -394,12 +395,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 }],
                 0,
             ),
-        });
+        }));
     }
     let merged = ordered_union::merge(streams, *order, input_layout);
     let mut cross = condition();
     cross.reuse = InnerReuse::Materialize;
-    let product = Node::Join {
+    let product = Node::draft(OperatorKind::Join {
         outer: Box::new(merged),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: driver,
@@ -407,10 +408,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         })),
         method: JoinMethod::NestedLoop { probe: None },
         condition: cross,
-    };
-    *root = Node::Projection {
+    });
+    *root = Node::draft(OperatorKind::Projection {
         input: Box::new(product),
         expressions: Projection::Prefix(1),
-    };
+    });
     Ok(())
 }

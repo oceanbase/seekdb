@@ -15,3 +15,16 @@ select d.k,exists(select 1 from lk i where i.k=d.k) as matched from dr d order b
 explain (analyze,format json) select d.k,exists(select 1 from lk i where i.k=d.k) from dr d;
 explain (analyze,buffers off,costs off,timing off,summary off) select d.k,exists(select 1 from lk i where i.k=d.k) from dr d where d.k is null;
 rollback;
+
+-- With no inner rows the probe key is unused. A NULL-only key set
+-- still has a row, so the second outer key must be evaluated.
+BEGIN;
+CREATE TEMP TABLE probe_outer(k int);
+INSERT INTO probe_outer VALUES (1), (2);
+CREATE TEMP TABLE probe_inner(k int, v int);
+SELECT d.k, (SELECT i.v FROM probe_inner i WHERE i.k=10/(2-d.k)) AS v
+FROM probe_outer d ORDER BY d.k;
+INSERT INTO probe_inner VALUES (NULL,17);
+--error 22012
+SELECT d.k, (SELECT i.v FROM probe_inner i WHERE i.k=10/(2-d.k)) AS v FROM probe_outer d;
+ROLLBACK;

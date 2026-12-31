@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Prune the input of an empty ProjectSet after binding table handles.
+use physical_plan::OperatorKind;
 use super::PlanCatalog;
 use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use physical_plan::{Inner, JoinMethod, JoinOutput, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess};
@@ -55,10 +56,10 @@ fn plain_scans<C: PlanCatalog>(
     input: &Operator<C::Table, C::Index>,
 ) -> Result<bool, C::Error> {
     match input {
-        Operator::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) } => {
+        Operator { kind: OperatorKind::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) }, .. } => {
             catalog.can_prefilter_scan(table)
         }
-        Operator::Join { outer, inner: Inner::Table(table), method: JoinMethod::NestedLoop { probe: None }, condition } => {
+        Operator { kind: OperatorKind::Join { outer, inner: Inner::Table(table), method: JoinMethod::NestedLoop { probe: None }, condition }, .. } => {
             Ok(matches!(condition.output, JoinOutput::Matches)
                 && condition.left_nulls.is_none()
                 && !condition.lateral
@@ -81,9 +82,9 @@ pub(super) fn apply<C: PlanCatalog>(
 ) -> Result<(), C::Error> {
     loop {
         match root {
-            Operator::Projection { input, .. } | Operator::Sort { input, .. }
-            | Operator::Distinct { input, .. } | Operator::Limit { input, .. } => root = input,
-            Operator::ProjectSet { input, targets } => {
+            Operator { kind: OperatorKind::Projection { input, .. }, .. } | Operator { kind: OperatorKind::Sort { input, .. }, .. }
+            | Operator { kind: OperatorKind::Distinct { input, .. }, .. } | Operator { kind: OperatorKind::Limit { input, .. }, .. } => root = input,
+            Operator { kind: OperatorKind::ProjectSet { input, targets }, .. } => {
                 // Every sibling set must be empty. Even the final unsuccessful
                 // expansion evaluates scalar siblings, including volatile calls.
                 if targets.iter().all(|target| match target.kind() {
@@ -92,8 +93,8 @@ pub(super) fn apply<C: PlanCatalog>(
                     _ => empty_unnest(target),
                 }) && plain_scans(catalog, input)? {
                     // Keep bound outputs and validate tables without opening scans.
-                    let source = std::mem::replace(input.as_mut(), Operator::OneRow);
-                    **input = Operator::Limit { input: Box::new(source), count: 0, offset: 0 };
+                    let source = std::mem::replace(input.as_mut(), Operator::draft(OperatorKind::OneRow));
+                    **input = Operator::draft(OperatorKind::Limit { input: Box::new(source), count: 0, offset: 0 });
                     return Ok(());
                 }
                 root = input;

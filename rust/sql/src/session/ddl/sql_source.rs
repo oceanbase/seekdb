@@ -54,7 +54,7 @@ impl Session {
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
-            common: &[],
+            common: &[], load_common: None,
             transition_tables: &[],
             owner: Some(tx),
             reads: None,
@@ -156,7 +156,7 @@ impl Session {
             &def.args,
             outputs,
             def.volatility,
-            Some((args, pending)),
+            Some((args, pending, false)),
         )?;
         let Some(row) = rows.into_iter().next() else {
             return Ok(ScalarValue::NULL);
@@ -273,7 +273,7 @@ impl Session {
                     &def.args,
                     outputs,
                     def.volatility,
-                    Some((args, pending)),
+                    Some((args, pending, def.returns_set)),
                 )?;
                 if !def.returns_set {
                     returned.truncate(1);

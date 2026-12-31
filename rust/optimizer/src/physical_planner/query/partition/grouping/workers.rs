@@ -15,6 +15,7 @@
 //! Cost two ways of parallelizing partitioned groups. Complete groups
 //! can move between workers as whole branches. Partial states can also
 //! split individual heaps and meet in an ordered final aggregate.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::physical_planner::PartitionParallelism;
 use physical_plan::{GatherMode, ProjectionItem};
@@ -189,14 +190,14 @@ impl Path<'_> {
                     };
                     let ordered = sort(partial, &phase.layout, &phase.keys);
                     let input = gather(ordered, workers, owners, &phase.keys);
-                    plans.push(local.filter(Node::Aggregate {
+                    plans.push(local.filter(Node::draft(OperatorKind::Aggregate {
                         input: Box::new(input),
                         keys: phase.keys.clone(),
                         hashed: false,
                         sets: vec![],
                         input_layout: phase.layout.clone(),
                         expressions: phase.combine.clone(),
-                    }));
+                    })));
                 }
                 append(plans)
             }
@@ -218,7 +219,7 @@ fn append<T, I>(mut children: Vec<Node<T, I>>) -> Node<T, I> {
     if children.len() == 1 {
         children.pop().unwrap()
     } else {
-        Node::Append { children }
+        Node::draft(OperatorKind::Append { children })
     }
 }
 
@@ -238,10 +239,10 @@ fn split_scan<T, I>(table: T, rows: f32, workers: usize) -> Node<T, I> {
             low..=high
         })
         .collect();
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)),
-    }
+    })
 }
 fn gather<T, I>(
     input: Node<T, I>,
@@ -249,54 +250,54 @@ fn gather<T, I>(
     owners: Vec<Option<usize>>,
     keys: &[SortKey],
 ) -> Node<T, I> {
-    Node::Gather {
+    Node::draft(OperatorKind::Gather {
         input: Box::new(input),
         mode: GatherMode::Partitions { workers, owners },
         keys: keys.to_vec(),
         splits: vec![],
         leader_end: None,
-    }
+    })
 }
 
 // Independent hash groups may sort their final rows before gathering.
 // A sorted aggregate already sorted its (usually much larger) input.
 pub(super) fn merge_order<T, I>(node: &mut Node<T, I>) {
-    let Node::Sort { input, keys, .. } = node else {
+    let Node { kind: OperatorKind::Sort { input, keys, .. }, .. } = node else {
         return;
     };
     let order = keys.clone();
     let mut branch = input.as_mut();
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(_),
-    } = branch
+    }, .. } = branch
     {
         branch = input
     }
-    let Node::Gather {
+    let Node { kind: OperatorKind::Gather {
         input,
         mode: GatherMode::Partitions { workers, owners },
         ..
-    } = branch
+    }, .. } = branch
     else {
         return;
     };
-    let Node::Append { children } = input.as_ref() else {
+    let Node { kind: OperatorKind::Append { children }, .. } = input.as_ref() else {
         return;
     };
     if !children.iter().all(|n| {
-        let n = if let Node::Filter { input, .. } = n {
+        let n = if let Node { kind: OperatorKind::Filter { input, .. }, .. } = n {
             input.as_ref()
         } else {
             n
         };
-        matches!(n, Node::Aggregate { hashed: true, .. })
+        matches!(n, Node { kind: OperatorKind::Aggregate { hashed: true, .. }, .. })
     }) {
         return;
     }
     let count = *workers;
     let owners = std::mem::take(owners);
-    *branch = *std::mem::replace(input, Box::new(Node::OneRow));
-    let sort = std::mem::replace(node, Node::OneRow);
+    *branch = *std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
+    let sort = std::mem::replace(node, Node::draft(OperatorKind::OneRow));
     *node = gather(sort, count, owners, &order)
 }

@@ -850,8 +850,11 @@ impl TabletScan {
         if self.overlay_done || self.overlay.peek().is_some() {
             return Ok(());
         }
+        // A restarting SQL cursor may need only the next key. Project
+        // no more overlay values than this scan can still return.
+        let page_rows = PAGE_ROWS.min(self.limit - self.returned);
         let mut range = ScanRange {
-            limit: PAGE_ROWS,
+            limit: page_rows,
             lower: self.lower.as_ref().map(Vec::as_slice),
             upper: self.upper.as_ref().map(Vec::as_slice),
             reverse: self.reverse,
@@ -868,7 +871,7 @@ impl TabletScan {
             .pin.overlay
             .project_point_changes(range, self.include_values)
             .map_err(Error::transaction)?;
-        self.overlay_done = page.len() < PAGE_ROWS;
+        self.overlay_done = page.len() < page_rows;
         self.resume = page.last().map(|(key, _)| key.clone());
         self.overlay = page.into_iter().peekable();
         Ok(())

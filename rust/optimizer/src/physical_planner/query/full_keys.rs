@@ -14,6 +14,7 @@
 
 //! Evaluate an immutable expression key once per outer join input row.
 //! Keep the WHERE filter above null extension, even when it repeats a key.
+use physical_plan::OperatorKind;
 use physical_plan::{
     Inner, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem as Item,
 };
@@ -52,10 +53,10 @@ fn keys(test: &PhysicalExpr, left: usize, right: usize) -> Option<[Arc<PhysicalE
 }
 
 fn projection<T, I>(node: &mut Node<T, I>, items: Vec<Item>) {
-    *node = Node::Projection {
-        input: Box::new(std::mem::replace(node, Node::OneRow)),
+    *node = Node::draft(OperatorKind::Projection {
+        input: Box::new(std::mem::replace(node, Node::draft(OperatorKind::OneRow))),
         expressions: Projection::from_items(items, 0),
-    };
+    });
 }
 
 fn append<T, I>(node: &mut Node<T, I>, width: usize, expr: Arc<PhysicalExpr>) -> InputSlot {
@@ -132,18 +133,18 @@ pub(super) fn count_candidate<C: super::PlanCatalog>(
 pub(super) fn compact_count<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
     use physical_plan::{InnerReuse, PhysicalPlan};
     let [lhs, rhs] = slots else { return };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method,
-    } = root
+    }, .. } = root
     else {
         return;
     };
     if !matches!(method, JoinMethod::NestedLoop { probe: None })
         || !matches!(inner, Inner::Table(_))
-        || !matches!(**outer, Node::Scan { .. })
+        || !matches!(**outer, Node { kind: OperatorKind::Scan { .. }, .. })
         || condition.lateral
         || !condition.on_probes.is_empty()
         || condition.left_nulls != Some(lhs.len())
@@ -165,7 +166,7 @@ pub(super) fn compact_count<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
     let source = std::mem::replace(
         inner,
         Inner::Query(Box::new(PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output,
         })),
     );
@@ -194,12 +195,12 @@ pub(super) fn compact_count<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
 }
 
 pub(super) fn hash<T, I>(root: &mut Node<T, I>, left: usize, right: usize) {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         condition,
         method,
-    } = root
+    }, .. } = root
     else {
         return;
     };
@@ -254,12 +255,12 @@ pub(super) fn merge_right<T, I>(
     ids: &[u64],
     columns: &[catalog_types::Column],
 ) {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Table(_),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = root
+    }, .. } = root
     else {
         return;
     };
@@ -298,12 +299,12 @@ pub(super) fn merge_right<T, I>(
         return;
     };
     layout.push(ColumnDesc::new(y.result_type().clone(), true));
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         mut condition,
         ..
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
@@ -315,7 +316,7 @@ pub(super) fn merge_right<T, I>(
     condition.output = JoinOutput::PreserveLeft {
         null_width: right + 1,
     };
-    *root = Node::Join {
+    *root = Node::draft(OperatorKind::Join {
         outer,
         inner: Inner::Query(Box::new(physical_plan::PhysicalPlan {
             root: input,
@@ -325,7 +326,7 @@ pub(super) fn merge_right<T, I>(
         method: JoinMethod::Merge {
             keys: vec![(probe, key)],
         },
-    };
+    });
     projection(
         root,
         (0..left + right)
@@ -336,47 +337,47 @@ pub(super) fn merge_right<T, I>(
 
 // A projection over OneRow has no ordering to reuse for a merge.
 pub(super) fn singleton<T, I>(mut node: &Node<T, I>) -> bool {
-    while let Node::Projection { input, .. } = node {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = node {
         node = input;
     }
-    matches!(node, Node::OneRow)
+    matches!(node, Node { kind: OperatorKind::OneRow, .. })
 }
 
 pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&values::ScalarValue> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
-    let [Item::Constant(value)] = items.as_slice() else {
+    let [Item::Constant(value, _)] = items.as_slice() else {
         return None;
     };
-    matches!(**input, Node::OneRow).then_some(value)
+    matches!(**input, Node { kind: OperatorKind::OneRow, .. }).then_some(value)
 }
 
 // Fold only the preserved singleton. The other constant is a field of
 // the full join result, so its NULL extension must precede this filter.
 pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(group),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = root
+    }, .. } = root
     else {
         return;
     };
     let Some(value) = literal(outer) else { return };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(rhs),
         method: JoinMethod::HashPairs {
             widths: (left, 1), ..
         },
         condition: full,
         ..
-    } = &group.root
+    }, .. } = &group.root
     else {
         return;
     };
@@ -415,21 +416,21 @@ pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
 /// restrict that scan before the group generates any matching rows.
 pub(super) fn restrict_preserved<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
     let [left, middle, _] = slots else { return };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(group),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = root
+    }, .. } = root
     else {
         return;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         condition: nested,
         method: JoinMethod::NestedLoop { probe: None },
         inner: Inner::Table(_),
-    } = &mut group.root
+    }, .. } = &mut group.root
     else {
         return;
     };
@@ -437,7 +438,7 @@ pub(super) fn restrict_preserved<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
         Kind::Truth(field) => field.input_slot(),
         _ => None,
     };
-    if !matches!(**outer, Node::Scan { .. })
+    if !matches!(**outer, Node { kind: OperatorKind::Scan { .. }, .. })
         || ![&*condition, &*nested].iter().all(|c| {
             matches!(c.output, JoinOutput::PreserveLeft { .. })
                 && c.on_probes.is_empty()

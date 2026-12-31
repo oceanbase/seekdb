@@ -15,6 +15,7 @@
 //! NOT IN is a two-valued anti join only if every component is known
 //! non-null. Use validated read metadata, not the write-side restriction
 //! (NOT VALID permits pre-existing nulls).
+use physical_plan::OperatorKind;
 use super::{access, Input, InputSlot, JoinMethods};
 use catalog_types::Column;
 use physical_plan::{Inner, JoinMethod};
@@ -194,7 +195,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
         let physical_plan::SubqueryTest::Quantified { comparison, .. } = test else {
             return Err(Unsupported.into());
         };
-        Node::Join {
+        Node::draft(OperatorKind::Join {
             outer,
             inner: rhs.source,
             method,
@@ -207,7 +208,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },
-        }
+        })
     } else {
         Node::subquery_filter(outer, rhs.source, Vec::new(), test)
     };
@@ -241,14 +242,14 @@ fn grouped_key<C: super::PlanCatalog>(
     root: &mut physical_plan::Operator<C::Table, C::Index>,
 ) -> Result<bool, C::Error> {
     use physical_plan::{AggregateExpr, Operator as Node, Projection, ProjectionItem};
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         hashed,
         input,
         input_layout,
         keys,
         sets,
         expressions,
-    } = root
+    }, .. } = root
     else {
         return Ok(false);
     };
@@ -266,20 +267,20 @@ fn grouped_key<C: super::PlanCatalog>(
     {
         return Ok(false);
     }
-    let Node::Sort { input: source, .. } = &mut **input else {
+    let Node { kind: OperatorKind::Sort { input: source, .. }, .. } = &mut **input else {
         return Ok(false);
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: scan,
         expressions: Projection::Expressions { items, .. },
-    } = &**source
+    }, .. } = &**source
     else {
         return Ok(false);
     };
     let Some(ProjectionItem::Forward(slot)) = items.get(output.0) else {
         return Ok(false);
     };
-    let Node::Scan { table, .. } = &**scan else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = &**scan else {
         return Ok(false);
     };
     if !catalog.hash_aggregation_enabled() {
@@ -287,7 +288,7 @@ fn grouped_key<C: super::PlanCatalog>(
     }
     let required = catalog.required_input(table, slot.0)?;
     *hashed = true;
-    *input = std::mem::replace(source, Box::new(Node::OneRow));
+    *input = std::mem::replace(source, Box::new(Node::draft(OperatorKind::OneRow)));
     Ok(required)
 }
 
@@ -318,7 +319,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
     if !catalog.join_methods().hash
         || access::key_comparison(*operator) != Some(Comparison::Ne)
         || columns.is_empty()
-        || !matches!(outer, Node::Scan { .. })
+        || !matches!(outer, Node { kind: OperatorKind::Scan { .. }, .. })
     {
         return Ok(None);
     }
@@ -338,9 +339,9 @@ pub(super) fn projected<C: super::PlanCatalog>(
         }
         Inner::Query(plan) if plan.output.len() == 1 => {
             let required = match &mut plan.root {
-                Node::Projection {
+                Node { kind: OperatorKind::Projection {
                     expressions: Projection::Expressions { items, .. }, input,
-                } => match items.as_slice() {
+                }, .. } => match items.as_slice() {
                     [ProjectionItem::Compute { expr, .. }] => coalesced(expr),
                     [ProjectionItem::Forward(slot)] if merge => {
                         let proof = super::joined_membership::required(catalog, input, *slot)?;
@@ -375,10 +376,10 @@ pub(super) fn projected<C: super::PlanCatalog>(
             expr,
             result_type: lty.clone(),
         });
-        *outer = Node::Projection {
-            input: Box::new(std::mem::replace(outer, Node::OneRow)),
+        *outer = Node::draft(OperatorKind::Projection {
+            input: Box::new(std::mem::replace(outer, Node::draft(OperatorKind::OneRow))),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         width += 1;
         InputSlot(width - 1)
     } else {

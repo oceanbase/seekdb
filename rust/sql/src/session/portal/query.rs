@@ -31,6 +31,7 @@ pub(in crate::session) struct QueryPlan<'a> {
 }
 
 pub(super) struct Query {
+    guests: crate::session::functions::GuestInstances,
     execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
@@ -102,12 +103,16 @@ impl Portals {
         let bindings = access.bindings.into_inner();
         let bytes =
             size_of::<Query>() + super::row_bytes(&parameters) + bindings.capacity() * size_of::<Binding>();
-        let id = self.open(name, source, plan.columns(), locator, scroll, pinned, control)?;
+        let cache = crate::session::batches::Batches::new(
+            plan.root().output.as_ref().clone(), access.memory.for_execution(control),
+        );
+        let id = self.open(name, source, plan.columns(), cache, locator, scroll, pinned, control)?;
         // A failed OPEN must not reserve a name or leak the entry's charge.
         let result = self.with_rows(name, id, |rows| {
             self.charge(bytes, control)?;
             rows.bytes += bytes;
             rows.query = Some(Box::new(Query {
+                guests: Default::default(),
                 execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
                 bindings,
                 snapshot: access.snapshot,
@@ -123,6 +128,12 @@ impl Portals {
 }
 
 impl Rows {
+    pub(super) fn suspend(&self) {
+        if let Some(query) = &self.query {
+            query.execution.suspend();
+        }
+    }
+
     pub(in crate::session) fn resume(
         &mut self,
         session: &Session,
@@ -132,24 +143,39 @@ impl Rows {
         motion: Motion,
         is_move: bool,
     ) -> error::Result<u64> {
+        self.command(session, owner, pending, run, motion, is_move, None)
+    }
+
+    pub(super) fn command(
+        &mut self,
+        session: &Session,
+        owner: Option<&engine::Transaction>,
+        pending: Option<&mut DeferredChecks>,
+        run: Run<'_>,
+        motion: Motion,
+        is_move: bool,
+        receive: Option<&mut super::Receive<'_>>,
+    ) -> error::Result<u64> {
         let control = run.control;
-        let portals = &session.portals;
-        let Some(mut query) = self.query.take() else {
-            return self.advance(
-                portals,
-                control,
-                motion,
-                is_move,
-                || Err(sql_error::invalid_row()),
-            );
+        let cached = match motion {
+            Motion::Absolute(n) if n < 0 => self.complete,
+            Motion::Absolute(n) => n <= self.seen(),
+            Motion::Relative(n) | Motion::Traverse(n) => self.position.saturating_add(n) <= self.seen(),
         };
+        if self.complete || cached {
+            return self.operate(control, motion, is_move, receive, &mut |_, _| Err(sql_error::invalid_row()));
+        }
+        // Taking the execution is destructive on error, even if validation
+        // fails before the first pull or a later emit fails.
+        self.failed = true;
+        let mut query = self.query.take().ok_or_else(sql_error::invalid_row)?;
         let current = run.settings.borrow().clone();
         let settings = current.as_deref().unwrap_or(&session.settings);
         let access = Access {
             memory: &session.memory,
             statement: None, prepared: Some(&session.statements),
             cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
-            common: &[], transition_tables: &[],
+            common: &[], load_common: None, transition_tables: &[],
             transaction_micros: Some(session.transaction_timestamp),
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),
@@ -162,11 +188,18 @@ impl Rows {
         };
         query.casts.validate_live(&access)?;
         let spi = Spi::new(session, &access, run, pending.is_some());
-        let n = spi.evaluate(|eval| {
-            self.advance(portals, control, motion, is_move, || {
-                query.execution.next(&access, control, eval)
+        query.execution.begin_motion(receive.is_some());
+        let result = spi.calls().resume(&mut query.guests, |eval| {
+            self.operate(control, motion, is_move, receive, &mut |demand, batch| {
+                if !query.execution.next(&access, control, eval, demand, batch)? {
+                    return Ok(false);
+                }
+                query.execution.prepare_retention(control, batch)?;
+                Ok(true)
             })
-        })?;
+        });
+        self.failed = result.is_err();
+        let n = result?;
         spi.publish(pending);
         if !self.complete {
             query.bindings = access.bindings.into_inner();

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Prove complete parameter sets before reusing lateral scan results.
+use physical_plan::OperatorKind;
 use super::*;
 use query::{ColumnRef, Expr};
 
@@ -213,12 +214,12 @@ impl ProjectedLookup {
     ) -> Option<usize> {
         use physical_plan::{InnerReuse, JoinMethod, JoinOutput};
         let [driver, result] = slots else { return None };
-        let Operator::Join {
+        let Operator { kind: OperatorKind::Join {
             inner: Inner::Query(plan),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
             ..
-        } = node else { return None };
+        }, .. } = node else { return None };
         if !condition.lateral || !condition.on_probes.is_empty() || condition.parent_width != 0
             || condition.left_nulls.is_some() || condition.reuse != InnerReuse::Scan
             || condition.output != (JoinOutput::PreserveLeft { null_width: result.len() })
@@ -313,11 +314,11 @@ pub(super) fn forwarded<T, I>(
     use physical_plan::{
         Inner, InnerReuse, Operator as Node, Projection, ProjectionItem,
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: source,
         condition,
         ..
-    } = outer
+    }, .. } = outer
     else {
         return None;
     };
@@ -333,10 +334,10 @@ pub(super) fn forwarded<T, I>(
     if !output.sql_type.is_signed_integer() {
         return None;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return None;
     };
@@ -358,7 +359,7 @@ pub(super) fn forwarded<T, I>(
         }
         _ => return None,
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return None;
     };
     super::shape::full_scan(input)?;
@@ -372,13 +373,13 @@ pub(super) fn constant_append<T, I>(input: &physical_plan::Inner<T, I>) -> bool 
     let Inner::Query(plan) = input else {
         return false;
     };
-    let Node::Append { children } = &plan.root else {
+    let Node { kind: OperatorKind::Append { children }, .. } = &plan.root else {
         return false;
     };
     children.iter().all(|arm| {
-        let Node::Projection { input, expressions:Projection::Expressions{items,..} } = arm else { return false; };
-        matches!(**input,Node::OneRow) && items.iter().all(|item|match item {
-            ProjectionItem::Constant(_) => true,
+        let Node { kind: OperatorKind::Projection { input, expressions:Projection::Expressions{items,..} }, .. } = arm else { return false; };
+        matches!(**input,Node { kind: OperatorKind::OneRow, .. }) && items.iter().all(|item|match item {
+            ProjectionItem::Constant(..) => true,
             ProjectionItem::Compute{expr,..} => matches!(expr.kind(), Kind::Convert{input} if matches!(input.kind(),Kind::Constant(_))),
             _ => false,
         })
@@ -395,9 +396,9 @@ pub(super) fn limited<T, I>(
     let physical_plan::Inner::Query(plan) = inner else {
         return None;
     };
-    let Operator::Limit {
+    let Operator { kind: OperatorKind::Limit {
         input, count: 1, ..
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return None;
     };
@@ -412,14 +413,14 @@ fn scan_key<T, I>(
     use physical_plan::{
         InnerReuse, Operator as Node, Projection, ProjectionItem,
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return None;
     };
     if super::shape::full_scan(input).is_none() || items.len() != columns.len()
@@ -430,7 +431,7 @@ fn scan_key<T, I>(
     for (item, column) in items.iter().zip(columns) {
         let slot = match item {
             ProjectionItem::Forward(slot) => slot,
-            ProjectionItem::Constant(_) => continue,
+            ProjectionItem::Constant(..) => continue,
             ProjectionItem::Compute { .. } => return None,
         };
         if slot.0 >= width || keys.contains(&Some(*slot)) {
@@ -460,10 +461,10 @@ pub(super) fn reject_missing<T, I>(
         Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem,
     };
     use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
-    while let Node::Projection { input, .. } = root {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = root {
         root = input
     }
-    let Node::Filter { input, predicates } = root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = root else {
         return None;
     };
     let [test] = predicates.as_slice() else {
@@ -485,12 +486,12 @@ pub(super) fn reject_missing<T, I>(
         {
             return None;
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             inner: Inner::Query(plan),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
             ..
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         else {
             return None;
         };
@@ -510,10 +511,10 @@ pub(super) fn reject_missing<T, I>(
         {
             return None;
         }
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input: bound,
             expressions: Projection::Expressions { items, .. },
-        } = &mut plan.root
+        }, .. } = &mut plan.root
         else {
             return None;
         };
@@ -521,7 +522,7 @@ pub(super) fn reject_missing<T, I>(
             return None;
         };
         if source.0 >= width
-            || !matches!(&**bound,Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+            || !matches!(&**bound,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::Scan{..}, .. }))
         {
             return None;
         }
@@ -529,7 +530,7 @@ pub(super) fn reject_missing<T, I>(
         super::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
         condition.predicates = Default::default();
-        *root = std::mem::replace(input.as_mut(), Node::OneRow);
+        *root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
         return Some(());
     }
     let slot = field.input_slot()?.0;
@@ -537,12 +538,12 @@ pub(super) fn reject_missing<T, I>(
     let mut width = slots.iter().map(Vec::len).sum::<usize>();
     for fields in slots.iter().rev() {
         width -= fields.len();
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner,
             condition,
             method,
-        } = current
+        }, .. } = current
         else {
             return None;
         };
@@ -573,14 +574,14 @@ pub(super) fn reject_missing<T, I>(
             return None;
         };
         let key = scan_key(&plan.root, plan.output.columns(), width)?;
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input: bound,
             expressions: Projection::Expressions { items, .. },
-        } = &mut plan.root
+        }, .. } = &mut plan.root
         else {
             return None;
         };
-        let ProjectionItem::Constant(value) = items.get(slot - width)? else {
+        let ProjectionItem::Constant(value, _) = items.get(slot - width)? else {
             return None;
         };
         let marker = PhysicalExpr::constant(value.clone(), field.result_type().clone());
@@ -589,7 +590,7 @@ pub(super) fn reject_missing<T, I>(
         super::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
         condition.reuse = if enabled { key } else { InnerReuse::Scan };
-        *root = std::mem::replace(input.as_mut(), Node::OneRow);
+        *root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
         return Some(());
     }
     None
@@ -674,21 +675,21 @@ pub(super) fn series_key<C: PlanCatalog>(
 /// clause or a predicate. Nothing else may be evaluated by the probe.
 pub(super) fn scalar_field<T, I>(node: &Operator<T, I>) -> Option<InputSlot> {
     use physical_plan::{Operator as Node, ProbeKind, Projection, ProjectionItem as Item};
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
     if !matches!(items.as_slice(), [Item::Forward(_)]) {
         return None;
     }
-    let Node::ScalarApply { outer, probes } = &**input else {
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = &**input else {
         return None;
     };
     if super::shape::full_scan(outer).is_none()
-        && !matches!(&**outer,Node::BindOuter{input} if matches!(**input,Node::OneRow))
+        && !matches!(&**outer,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. }))
     {
         return None;
     }
@@ -697,15 +698,15 @@ pub(super) fn scalar_field<T, I>(node: &Operator<T, I>) -> Option<InputSlot> {
     };
     // fixed_for_scan marks a grandparent parameter independent only
     // for this invocation of the enclosing LATERAL input.
-    if (probe.fixed_for_scan() && !matches!(**outer, Node::BindOuter { .. }))
+    if (probe.fixed_for_scan() && !matches!(**outer, Node { kind: OperatorKind::BindOuter { .. }, .. }))
         || !matches!(probe.kind, ProbeKind::Scalar(_))
     {
         return None;
     }
-    let Node::Projection { input, expressions } = &probe.input else {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = &probe.input else {
         return None;
     };
-    if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+    if !matches!(&**input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. })) {
         return None;
     }
     match expressions {
@@ -735,18 +736,18 @@ pub(super) fn forwarded_group<T, I>(
     if projected.len() != 1 || lateral.len() != 1 {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         condition: first, ..
-    } = &**outer
+    }, .. } = &**outer
     else {
         return None;
     };
@@ -764,28 +765,28 @@ pub(super) fn forwarded_group<T, I>(
     let accepts = |n: &Node<T, I>| {
         if let Some(slot) = scalar_field(n) {
             return slot == key
-                && matches!(n,Node::Projection{
+                && matches!(n,Node { kind: OperatorKind::Projection{
                 input,expressions:Projection::Expressions{items,..}
-            } if matches!(items.as_slice(),[Item::Forward(out)] if out.0==key.0+1)
-                && matches!(&**input, Node::ScalarApply{outer,..} if matches!(**outer,Node::BindOuter{..})));
+            }, .. } if matches!(items.as_slice(),[Item::Forward(out)] if out.0==key.0+1)
+                && matches!(&**input, Node { kind: OperatorKind::ScalarApply{outer,..}, .. } if matches!(**outer,Node { kind: OperatorKind::BindOuter{..}, .. })));
         }
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = n
+        }, .. } = n
         else {
             return false;
         };
         if !matches!(items.as_slice(),[Item::Forward(slot)] if *slot==key) {
             return false;
         }
-        let Node::BindOuter { input } = &**input else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = &**input else {
             return false;
         };
         if super::shape::full_scan(input).is_some() {
             return true;
         }
-        matches!(&**input,Node::Join{outer,inner:Inner::Table(_),condition:c,method:JoinMethod::NestedLoop{probe:None}}
+        matches!(&**input,Node { kind: OperatorKind::Join{outer,inner:Inner::Table(_),condition:c,method:JoinMethod::NestedLoop{probe:None}}, .. }
         if super::shape::full_scan(outer).is_some() && !c.lateral && c.on_probes.is_empty()
         && c.output == JoinOutput::Matches && c.left_nulls.is_none()
         && c.predicates.iter().all(|p| {
@@ -795,13 +796,13 @@ pub(super) fn forwarded_group<T, I>(
         }))
     };
     let safe = match &plan.root {
-        Node::Append { children } => !children.is_empty() && children.iter().all(accepts),
+        Node { kind: OperatorKind::Append { children }, .. } => !children.is_empty() && children.iter().all(accepts),
         n => accepts(n),
     };
     if safe {
-        if let Node::Projection { input, .. } = &mut plan.root {
-            if let Node::BindOuter { input } = &mut **input {
-                if let Node::Join { condition, .. } = &mut **input {
+        if let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut plan.root {
+            if let Node { kind: OperatorKind::BindOuter { input }, .. } = &mut **input {
+                if let Node { kind: OperatorKind::Join { condition, .. }, .. } = &mut **input {
                     condition.predicates = Default::default();
                     condition.reuse = InnerReuse::Materialize;
                 }
@@ -924,12 +925,12 @@ pub(super) fn cache_pair<C: PlanCatalog>(
     use physical_plan::{
         InnerReuse, JoinMethod, JoinOutput, PhysicalPlan, Projection, ProjectionItem,
     };
-    let Operator::Join {
+    let Operator { kind: OperatorKind::Join {
         outer,
         inner,
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
@@ -968,27 +969,27 @@ pub(super) fn cache_pair<C: PlanCatalog>(
     let source = std::mem::replace(
         inner,
         Inner::Query(Box::new(PhysicalPlan {
-            root: Operator::OneRow,
+            root: Operator::draft(OperatorKind::OneRow),
             output: sql_types::RowLayout::new(output),
         })),
     );
     let Inner::Query(plan) = inner else {
         unreachable!()
     };
-    let bound = Operator::BindOuter {
+    let bound = Operator::draft(OperatorKind::BindOuter {
         input: Box::new(super::outer_node(source)),
-    };
-    let filter = Operator::Filter {
+    });
+    let filter = Operator::draft(OperatorKind::Filter {
         input: Box::new(bound),
         predicates: std::mem::take(&mut condition.predicates),
-    };
+    });
     let items = (driver.len()..driver.len() + scan.len())
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    plan.root = Operator::Projection {
+    plan.root = Operator::draft(OperatorKind::Projection {
         input: Box::new(filter),
         expressions: Projection::from_items(items, 0),
-    };
+    });
     condition.lateral = true;
     condition.reuse = InnerReuse::MemoizeBinary {
         first,

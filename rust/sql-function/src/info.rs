@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FunctionCall, FunctionError};
+use crate::{FunctionContext, FunctionError, FunctionInput};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
-use values::ScalarValue;
+use column_batch::ColumnWriter;
 
 /// A bound and catalog-validated call site. Argument types are the actual
 /// declarations at this site, including expanded variadics and type modifiers.
@@ -31,15 +31,19 @@ pub struct CallDescription {
     pub null_behavior: NullBehavior,
 }
 
-pub(crate) type ScalarFunction =
-    for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
+pub(crate) type BatchFunction = fn(
+    &FunctionInfo,
+    &FunctionContext<'_>,
+    FunctionInput<'_>,
+    &mut ColumnWriter<'_>,
+) -> Result<(), FunctionError>;
 
 /// The implementation address is process-local and has no SQL identity.
 /// Only the catalog-derived description participates in equality and hashing.
 #[derive(Clone)]
 pub struct FunctionInfo {
     pub(crate) description: CallDescription,
-    pub(crate) entry: ScalarFunction,
+    pub(crate) entry: BatchFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) stored_input: bool,
     pub(crate) pattern: OnceLock<Arc<crate::builtins::regexp::Pattern>>,
@@ -66,6 +70,9 @@ impl Hash for FunctionInfo {
 }
 
 impl FunctionInfo {
+    /// The bound declarations include the resolved element type for ANY/ALL.
+    pub fn argument_types(&self) -> &[SqlType] { &self.description.argument_types }
+
     pub fn oid(&self) -> Oid { self.description.function_oid }
 
     /// The resolved call collation can differ from the declared collation

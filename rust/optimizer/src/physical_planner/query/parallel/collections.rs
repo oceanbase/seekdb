@@ -14,6 +14,7 @@
 
 //! Split aggregates across disjoint ranges. Keep SQL evaluation
 //! that needs a session, including anonymous row construction, on the leader.
+use physical_plan::OperatorKind;
 use super::{AggregateExpr as Agg, Node, PlanCatalog, PrimaryKeySelection};
 use physical_plan::{IndexSearch, PrimaryScan, Projection, ProjectionItem, ScanAccess};
 use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
@@ -67,18 +68,18 @@ fn safe_filter(expr: &PhysicalExpr) -> bool {
 }
 
 fn aggregate_scan<T, I>(node: &Node<T, I>) -> Option<(&T, &ScanAccess<I>)> {
-    let Node::Projection { input, expressions } = node else { return None };
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = node else { return None };
     if let Projection::Expressions { items, .. } = expressions {
         if items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if !safe(expr))) {
             return None;
         }
     }
     let scan = match &**input {
-        Node::Filter { input, predicates }
+        Node { kind: OperatorKind::Filter { input, predicates }, .. }
             if predicates.iter().all(|expr| safe_filter(expr)) => &**input,
         child => child,
     };
-    let Node::Scan { table, access } = scan else { return None };
+    let Node { kind: OperatorKind::Scan { table, access }, .. } = scan else { return None };
     Some((table, access))
 }
 
@@ -95,27 +96,27 @@ fn rewrite_input<C: PlanCatalog>(
     bounded: bool,
 ) -> Result<(), C::Error> {
     match node {
-        Node::Limit { input, .. } => rewrite_input(input, catalog, true)?,
-        Node::Projection { input, .. } => rewrite_input(input, catalog, bounded)?,
-        Node::ProjectSet { input, .. }
-        | Node::Sort { input, .. }
-        | Node::Aggregate { input, .. }
-        | Node::Filter { input, .. } => rewrite(input, catalog)?,
+        Node { kind: OperatorKind::Limit { input, .. }, .. } => rewrite_input(input, catalog, true)?,
+        Node { kind: OperatorKind::Projection { input, .. }, .. } => rewrite_input(input, catalog, bounded)?,
+        Node { kind: OperatorKind::ProjectSet { input, .. }, .. }
+        | Node { kind: OperatorKind::Sort { input, .. }, .. }
+        | Node { kind: OperatorKind::Aggregate { input, .. }, .. }
+        | Node { kind: OperatorKind::Filter { input, .. }, .. } => rewrite(input, catalog)?,
         _ => return Ok(()),
     }
     // A sorted group emits rows in key order. A prefix projection can
     // forward that order unchanged through an expanded view.
-    if let Node::Sort {
+    if let Node { kind: OperatorKind::Sort {
         input,
         keys,
         presorted,
         window_order: false,
         ..
-    } = node
+    }, .. } = node
     {
         let prefix = grouped_prefix(input, keys);
         if prefix == keys.len() {
-            *node = *std::mem::replace(input, Box::new(Node::OneRow));
+            *node = *std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
         } else if bounded && catalog.incremental_sort_enabled() {
             // Check after parallel planning. A hash finalization would
             // have destroyed the order of the worker-local aggregates.
@@ -123,14 +124,14 @@ fn rewrite_input<C: PlanCatalog>(
         }
         return Ok(());
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         hashed,
         input_layout,
         keys,
         sets,
         expressions,
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
@@ -140,7 +141,7 @@ fn rewrite_input<C: PlanCatalog>(
     if merge {
         // Range Gather Merge currently compares ascending signed integers
         // with the default operator and NULLs last. Keep each local sort.
-        let Node::Sort { keys: order, presorted: 0, .. } = &**input else { return Ok(()) };
+        let Node { kind: OperatorKind::Sort { keys: order, presorted: 0, .. }, .. } = &**input else { return Ok(()) };
         if order.len() != keys.len() || order.iter().zip(keys.iter()).any(|(sort, key)| {
             sort.slot != key.slot || sort.descending || key.descending || sort.nulls_first
                 || key.nulls_first || sort.comparison != key.comparison
@@ -162,26 +163,26 @@ fn rewrite_input<C: PlanCatalog>(
     }) {
         // Anonymous records have no transferable descriptor. Gather the
         // projected base columns and construct each record in the parent.
-        if let Node::Projection { input: source, .. } = &mut **input {
+        if let Node { kind: OperatorKind::Projection { input: source, .. }, .. } = &mut **input {
             if let Some((table, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)))) = aggregate_scan(source) {
                 if let Some(scan) = catalog.parallel_scan(table, false, false, 1)? {
-                    let child = std::mem::replace(source, Box::new(Node::OneRow));
-                    **source = Node::Gather {
+                    let child = std::mem::replace(source, Box::new(Node::draft(OperatorKind::OneRow)));
+                    **source = Node::draft(OperatorKind::Gather {
                         mode: physical_plan::GatherMode::Ranges,
                         input: child,
                         splits: scan.splits,
                         leader_end: None,
                         keys: vec![],
-                    };
+                    });
                 }
             }
         }
         return Ok(());
     }
     let source = match &**input {
-        Node::Sort {
+        Node { kind: OperatorKind::Sort {
             input, keys: order, ..
-        } if order.len() == keys.len() => &**input,
+        }, .. } if order.len() == keys.len() => &**input,
         source => source,
     };
     let mut range = None;
@@ -197,7 +198,7 @@ fn rewrite_input<C: PlanCatalog>(
         }
         (table, None)
     } else if let Some((probe, _, build, _)) = source.unary_input().and_then(Node::counted_scans) {
-        if !matches!(source, Node::Projection { expressions: Projection::Prefix(0), .. })
+        if !matches!(source, Node { kind: OperatorKind::Projection { expressions: Projection::Prefix(0), .. }, .. })
             || !keys.is_empty() || !expressions.iter().all(|e| matches!(e, Agg::Call(c) if c.is_row_count()))
             || !catalog.join_methods().hash {
             return Ok(());
@@ -218,10 +219,10 @@ fn rewrite_input<C: PlanCatalog>(
             }
         }
         (probe, Some(scan))
-    } else if let Node::Projection {
+    } else if let Node { kind: OperatorKind::Projection {
         input, expressions: Projection::Expressions { items, .. },
-    } = source {
-        let Node::Append { children } = &**input else { return Ok(()) };
+    }, .. } = source {
+        let Node { kind: OperatorKind::Append { children }, .. } = &**input else { return Ok(()) };
         if !keys.is_empty() || !expressions.iter().all(|e| matches!(e, Agg::Call(_)))
             || items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if !safe(expr))) {
             return Ok(());
@@ -354,22 +355,22 @@ fn rewrite_input<C: PlanCatalog>(
         }
     };
     let index = match source {
-        Node::Projection { input, expressions: Projection::Expressions { items, .. } }
-            if !is_append && range.is_none() && matches!(&**input, Node::Scan { .. })
+        Node { kind: OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }, .. }
+            if !is_append && range.is_none() && matches!(&**input, Node { kind: OperatorKind::Scan { .. }, .. })
                 && keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
                 [ProjectionItem::Forward(slot)] => catalog.parallel_aggregate_index(table, slot.0, &mut scan)?,
                 _ => None,
             },
         _ => None,
     };
-    let mut source = std::mem::replace(input, Box::new(Node::OneRow));
+    let mut source = std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
     if !merge {
-        if let Node::Sort { input, .. } = *source {
+        if let Node { kind: OperatorKind::Sort { input, .. }, .. } = *source {
             source = input;
         }
     }
-    if let (Some(index), Node::Projection { input, .. }) = (index, &mut *source) {
-        if let Node::Scan { access, .. } = &mut **input {
+    if let (Some(index), Node { kind: OperatorKind::Projection { input, .. }, .. }) = (index, &mut *source) {
+        if let Node { kind: OperatorKind::Scan { access, .. }, .. } = &mut **input {
             *access = ScanAccess::Secondary { index, key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
                 heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
             }) };
@@ -378,9 +379,9 @@ fn rewrite_input<C: PlanCatalog>(
     let mode = if private_hash {
         // The inner table is scanned in full by each participant. Only
         // the probe ranges are assigned to workers by this Gather.
-        let Node::Projection { input, .. } = &mut *source else { unreachable!() };
-        let Node::Join { outer, .. } = &mut **input else { unreachable!() };
-        let Node::Scan { access, .. } = &mut **outer else { unreachable!() };
+        let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut *source else { unreachable!() };
+        let Node { kind: OperatorKind::Join { outer, .. }, .. } = &mut **input else { unreachable!() };
+        let Node { kind: OperatorKind::Scan { access, .. }, .. } = &mut **outer else { unreachable!() };
         let mut start = i64::MIN;
         let mut ranges = Vec::new();
         for end in scan.splits.drain(..) {
@@ -396,44 +397,44 @@ fn rewrite_input<C: PlanCatalog>(
         physical_plan::GatherMode::Ranges
     };
     *hashed = !keys.is_empty() && !merge;
-    let local = Node::Aggregate {
+    let local = Node::draft(OperatorKind::Aggregate {
         input: source,
         input_layout: input_layout.clone(),
         hashed: *hashed,
         keys: std::mem::replace(keys, final_keys),
         sets: vec![],
         expressions: partial,
-    };
-    **input = Node::Gather {
+    });
+    **input = Node::draft(OperatorKind::Gather {
         mode,
         input: Box::new(local),
         splits: scan.splits,
         leader_end: if merge { None } else { scan.leader_end },
         keys: if merge { keys.clone() } else { vec![] },
-    };
+    });
     *expressions = combine;
     *input_layout = RowLayout::new(columns).into();
     Ok(())
 }
 
 fn grouped_prefix<T, I>(mut node: &Node<T, I>, order: &[physical_plan::SortKey]) -> usize {
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(width),
-    } = node
+    }, .. } = node
     {
         if order.iter().any(|key| key.slot.0 >= *width) {
             return 0;
         }
         node = input;
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         keys,
         sets,
         expressions,
         hashed: false,
         ..
-    } = node
+    }, .. } = node
     else {
         return 0;
     };

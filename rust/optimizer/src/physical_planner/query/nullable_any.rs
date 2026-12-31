@@ -16,6 +16,7 @@
 //! when at least one component is a plain Var from the nullable input.
 //! If both the test and the correlation depend only on that input, evaluate
 //! the subplan there and use an inner join for the surviving tuples.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalPlan};
 use crate::SubqueryTest;
@@ -136,7 +137,7 @@ impl Required {
         let (predicates, test) = lower.subquery(&sub.slots, predicates, test)?;
         params.extend(lower.parameter_types());
         let filtered = Operator::subquery_filter(Box::new(outer_node(b.source)), sub.source, predicates, test);
-        let root = Operator::Join {
+        let root = Operator::draft(OperatorKind::Join {
             outer: Box::new(outer_node(a.source)),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered,
@@ -156,7 +157,7 @@ impl Required {
                 left_nulls: None,
                 parent_width: 0,
             },
-        };
+        });
         let mut plan =
             builder::project_query(spec, PhysicalExprBuilder::join(vec![&a.slots, &b.slots]), root, limit)?;
         plan.parameter_types.extend(params);

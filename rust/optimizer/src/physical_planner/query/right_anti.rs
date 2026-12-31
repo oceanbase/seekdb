@@ -14,6 +14,7 @@
 
 //! Plan a merge right anti join for a filtered set of candidates against
 //! an indexed integer equality. The exclusion side needs only its key.
+use physical_plan::OperatorKind;
 use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
@@ -50,7 +51,7 @@ pub(super) fn choose<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let (Node::Scan { table, .. }, Inner::Table(excluded)) = (outer, &inner.source) else {
+    let (Node { kind: OperatorKind::Scan { table, .. }, .. }, Inner::Table(excluded)) = (outer, &inner.source) else {
         return Ok(None);
     };
     let [Predicate::Compare {
@@ -152,7 +153,7 @@ impl<I> Path<I> {
         bindings: &mut PhysicalExprBuilder<'_>,
         filters: &mut Vec<Predicate>,
     ) -> Result<Node<T, I>, super::PlanBuildError> {
-        let (Node::Scan { table, .. }, Inner::Table(probe)) = (source, exclude) else {
+        let (Node { kind: OperatorKind::Scan { table, .. }, .. }, Inner::Table(probe)) = (source, exclude) else {
             return Err(super::PlanBuildError::Unsupported);
         };
         let layout = RowLayout::new(
@@ -167,7 +168,7 @@ impl<I> Path<I> {
                 })
                 .collect::<Result<_, _>>()?,
         );
-        let candidates = Node::Scan {
+        let candidates = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Secondary {
                 index: self.bitmap,
@@ -178,15 +179,15 @@ impl<I> Path<I> {
                     bitmap: true,
                 }),
             },
-        };
-        let input = Node::Filter {
+        });
+        let input = Node::draft(OperatorKind::Filter {
             input: Box::new(candidates),
             predicates: physical_expr::ExpressionGroup::predicates(filters
                 .drain(..)
                 .map(|p| bindings.predicate(&p))
                 .collect::<Result<_, _>>()?),
-        };
-        let root = Node::Sort {
+        });
+        let root = Node::draft(OperatorKind::Sort {
             input: Box::new(input),
             input_layout: layout.clone().into(),
             keys: vec![SortKey {
@@ -197,8 +198,8 @@ impl<I> Path<I> {
             }],
             presorted: 0,
             window_order: true,
-        };
-        let outer = Node::Scan {
+        });
+        let outer = Node::draft(OperatorKind::Scan {
             table: probe,
             access: ScanAccess::Secondary {
                 index: self.index,
@@ -209,8 +210,8 @@ impl<I> Path<I> {
                     bitmap: false,
                 }),
             },
-        };
-        Ok(Node::Join {
+        });
+        Ok(Node::draft(OperatorKind::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root,
@@ -229,6 +230,6 @@ impl<I> Path<I> {
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },
-        })
+        }))
     }
 }

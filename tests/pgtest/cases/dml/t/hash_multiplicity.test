@@ -15,3 +15,13 @@ INSERT INTO hm_build SELECT 1,n FROM generate_series(1,4096) n;
 SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y%2=0;
 SELECT count(*) FROM hm_probe p, hm_build h WHERE p.a=h.b AND h.y<0;
 ROLLBACK;
+
+-- The materialized side owns both fields. A byte-limited join should
+-- leave its second field in place until the next output request.
+BEGIN;
+SET LOCAL max_parallel_workers_per_gather=0;
+CREATE TABLE charge_trial AS SELECT octet_length(r.v) AS n
+  FROM (VALUES (1)) l(k)
+  LEFT JOIN (VALUES (repeat('a',300000)), (repeat('b',25165824))) r(v) ON true;
+SELECT n FROM charge_trial ORDER BY n;
+ROLLBACK;

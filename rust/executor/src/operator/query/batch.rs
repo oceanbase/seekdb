@@ -15,188 +15,231 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{product, ExecContext, Pull, ReadInterruption, Row};
+use super::{columnar, ExecContext, ReadInterruption};
+use column_batch::{DataChunk, VectorCache};
+use physical_expr::Error;
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
 
-pub struct RowBatch {
-    rows: Vec<Row>,
-    required_rows: NonZeroUsize,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::operator) enum PullResult {
+    Data,
+    End,
 }
 
-impl RowBatch {
-    pub fn new(required_rows: NonZeroUsize) -> Self {
+pub(in crate::operator) type ColumnPull<'a, E> =
+    dyn FnMut(NonZeroUsize, &mut DataChunk) -> Result<PullResult, E> + 'a;
+
+pub(in crate::operator) type ColumnRun<'a, E> =
+    dyn FnMut(&mut ColumnPull<'_, E>) -> Result<(), E> + 'a;
+
+#[derive(Clone, Copy)]
+pub(super) struct Order {
+    pub(super) operators: bool,
+    consumer: bool,
+    callback: bool,
+    pub(super) labels: bool,
+    stream_first: bool,
+}
+
+fn symbolic(oid: sql_types::Oid) -> bool {
+    oid.array_element().unwrap_or(oid).is_reg_type()
+}
+
+// A NULL needs no catalog lookup. Preserve the original batch boundary
+// until a row actually depends on the current namespace.
+fn needs_display(layout: &RowLayout, row: &DataChunk) -> Result<bool, Error> {
+    let Some(index) = row.rows().iter(row.physical_len()).next() else {
+        return Ok(false);
+    };
+    for (column, value) in layout.columns().iter().zip(row.columns()) {
+        if symbolic(column.sql_type.base_type().oid()) && !value.is_null(index)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl Order {
+    pub(super) fn bind<T, I>(root: &physical_plan::Operator<T, I>) -> Self {
+        let operators = crate::operator::order::needs_row_order(root);
+        let consumer = operators || crate::operator::order::ordered_consumer(root);
+        // Text encoding resolves symbolic OIDs against the current session.
+        // Deliver the row before later effects can change its search path.
+        let labels = consumer
+            && root
+                .output
+                .columns()
+                .iter()
+                .any(|column| symbolic(column.sql_type.base_type().oid()));
+        let callback = consumer || crate::operator::order::ordered_callback(root);
         Self {
-            rows: Vec::new(),
-            required_rows,
+            operators: operators || labels,
+            consumer,
+            callback,
+            labels,
+            stream_first: crate::operator::order::stream_first(root),
         }
     }
-
-    pub fn required_rows(&self) -> NonZeroUsize {
-        self.required_rows
-    }
-    pub fn set_required_rows(&mut self, demand: NonZeroUsize) {
-        self.required_rows = demand;
-    }
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
-    }
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-    pub fn take_rows(&mut self) -> Vec<Row> {
-        std::mem::take(&mut self.rows)
-    }
-    pub fn drain(&mut self) -> std::vec::Drain<'_, Row> {
-        self.rows.drain(..)
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.rows.clear();
-    }
-
-    fn append(&mut self, mut rows: Vec<Row>) {
-        debug_assert!(self.len() + rows.len() <= self.required_rows.get());
-        if self.rows.capacity() < rows.len() && self.is_empty() {
-            self.rows = rows;
-        } else {
-            self.rows.append(&mut rows);
-        }
-    }
-}
-
-enum Source<'a, E> {
-    Rows(&'a mut Pull<'a, E>),
-    Product {
-        pull: &'a mut product::Stream<'a, E>,
-        first_pass: Option<usize>,
-    },
 }
 
 pub struct QueryBatches<'a, E> {
-    ordered: bool,
+    order: Order,
     layout: &'a RowLayout,
-    root: Option<Source<'a, E>>,
+    root: Option<&'a mut ColumnPull<'a, E>>,
+    cache: &'a VectorCache,
+    pending: Option<Box<DataChunk>>,
     control: ExecContext<'a>,
 }
 
-impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
+impl<'a, E: From<ReadInterruption> + From<physical_expr::Error>> QueryBatches<'a, E> {
     pub(super) fn new(
         layout: &'a RowLayout,
-        root: &'a mut Pull<'a, E>,
+        root: &'a mut ColumnPull<'a, E>,
         control: ExecContext<'a>,
-        ordered: bool,
+        order: Order,
+        cache: &'a VectorCache,
     ) -> Self {
         Self {
             layout,
-            root: Some(Source::Rows(root)),
+            root: Some(root),
+            cache,
+            pending: None,
             control,
-            ordered,
+            order,
         }
     }
 
-    pub(super) fn product(
-        layout: &'a RowLayout,
-        root: &'a mut product::Stream<'a, E>,
-        control: ExecContext<'a>,
-        ordered: bool,
-        first_pass: Option<usize>,
-    ) -> Self {
-        Self {
-            layout,
-            root: Some(Source::Product { pull: root, first_pass }),
-            control,
-            ordered,
-        }
+    /// A consumer that performs effects between rows must finish the current
+    /// row before advancing an ordered source.
+    pub fn requires_row_order(&self) -> bool {
+        self.order.consumer
     }
 
-    /// Consume the remaining rows without retaining their values. Sources
-    /// with expressions still evaluate every row through the normal path.
-    pub fn drain(mut self, max_rows: NonZeroUsize) -> Result<(), E>
-    where
-        E: From<physical_expr::Error>,
-    {
-        if let Some(Source::Product { pull, .. }) = &mut self.root {
-            product::drain(pull)?;
+    pub fn requires_ordered_callback(&self) -> bool {
+        self.order.callback
+    }
+
+    /// Initial demand for a live result stream. Subsequent pulls use its normal limit.
+    pub fn initial_demand(&self, limit: NonZeroUsize) -> NonZeroUsize {
+        if self.order.stream_first {
+            NonZeroUsize::MIN
         } else {
-            while self.next_batch(max_rows)?.is_some() {}
+            limit
         }
-        Ok(())
     }
 
     pub fn layout(&self) -> &RowLayout {
         self.layout
     }
 
-    /// The first pass validates the saved rows on demand. Later pulls may
-    /// batch those rows without advancing the outer input more than once.
-    pub fn can_batch_replay(&self) -> bool {
-        !self.ordered && matches!(self.root, Some(Source::Product { first_pass: Some(0), .. }))
-    }
-
     /// A closed stream always yields an empty batch, even after cancellation.
     /// No partially produced rows escape on failure.
-    pub fn read_into(&mut self, output: &mut RowBatch) -> Result<(), E> {
+    pub fn next(&mut self, max: NonZeroUsize, output: &mut DataChunk) -> Result<bool, E> {
         output.clear();
         let Some(root) = &mut self.root else {
-            return Ok(());
+            return Ok(false);
         };
-        let request = if self.ordered {
-            NonZeroUsize::MIN
-        } else {
-            output.required_rows()
-        };
-        // Where diagnostics depend on row order, evaluate one row through all
-        // stages before starting the next. Keep the consumer's batch size.
         let result = (|| {
             self.control.check()?;
-            loop {
-                let rows = match root {
-                    Source::Rows(pull) => pull(request)?,
-                    Source::Product { pull, first_pass } => {
-                        let mut rows = Vec::new();
-                        let size = pull(request, Some(&mut rows))?;
-                        if let Some(remaining) = first_pass {
-                            *remaining = remaining.saturating_sub(rows.len());
-                        }
-                        size.map(|_| rows)
-                    }
+            let produced = if self.order.operators
+                && !self.order.labels
+                && (max.get() > 1 || self.pending.is_some())
+            {
+                collect_ordered(
+                    self.layout,
+                    self.cache,
+                    self.control.memory_budget_bytes(),
+                    max,
+                    false,
+                    &mut self.pending,
+                    output,
+                    |chunk| root(NonZeroUsize::MIN, chunk),
+                )?
+            } else {
+                let request = if self.order.operators {
+                    NonZeroUsize::MIN
+                } else {
+                    max
                 };
-                self.control.check()?;
-                let Some(rows) = rows.filter(|rows| !rows.is_empty()) else {
-                    return Ok(true);
-                };
-                output.append(rows);
-                if !self.ordered || output.len() == output.required_rows().get() {
-                    return Ok(false);
-                }
-            }
+                root(request, output)? == PullResult::Data
+            };
+            self.control.check()?;
+            Ok(produced)
         })();
-        match result {
-            Ok(false) => Ok(()),
-            Ok(true) => {
-                self.close();
-                Ok(())
-            }
-            Err(error) => {
-                output.clear();
-                self.close();
-                Err(error)
-            }
+        if !matches!(result, Ok(true)) {
+            output.clear();
+            self.close();
         }
+        result
     }
 
     pub fn close(&mut self) {
         self.root = None;
+        self.pending = None;
+    }
+}
+
+/// Preserve effect order while returning a bounded chunk to the consumer.
+/// A wide row that would overfill the prefix is delivered exactly once.
+pub(super) fn collect_ordered<E: From<Error>>(
+    layout: &RowLayout,
+    cache: &VectorCache,
+    bytes_limit: usize,
+    max: NonZeroUsize,
+    labels: bool,
+    pending: &mut Option<Box<DataChunk>>,
+    output: &mut DataChunk,
+    mut pull: impl FnMut(&mut DataChunk) -> Result<PullResult, E>,
+) -> Result<bool, E> {
+    if let Some(row) = pending.take() {
+        *output = *row;
+        return Ok(true);
+    }
+    let mut chunk = DataChunk::default();
+    if pull(&mut chunk)? == PullResult::End {
+        return Ok(false);
+    }
+    // A retained row can already be a complete byte-limited
+    // batch. Forward it without creating another payload.
+    let target = columnar::SCAN_BYTES.min(bytes_limit / 4).max(1);
+    let bytes = chunk.buffer_bytes();
+    let capacity = max
+        .get()
+        .min(column_batch::MAX_ROWS)
+        .min((target / bytes.max(1)).max(1));
+    // This delivery always has one selected row. A contiguous Arrow
+    // slice normalizes its coordinates without copying any payload.
+    let dense = |chunk: DataChunk| -> Result<DataChunk, E> {
+        if matches!(chunk.rows(), column_batch::RowSet::All) {
+            return Ok(chunk);
+        }
+        let (slice, copied) = chunk.compact(layout, cache).map_err(Error::from)?;
+        debug_assert_eq!(copied, 0);
+        Ok(slice)
+    };
+    if capacity == 1 || labels && needs_display(layout, &chunk)? {
+        *output = dense(chunk)?;
+        return Ok(true);
+    }
+    let mut columns = column_batch::RowCollector::new(layout, cache, capacity);
+    for offset in 0..capacity {
+        if offset != 0 && pull(&mut chunk)? == PullResult::End {
+            break;
+        }
+        if offset != 0 && columns.append_bytes(&chunk) >= target {
+            *pending = Some(Box::new(dense(chunk)?));
+            break;
+        }
+        let display = labels && offset != 0 && needs_display(layout, &chunk)?;
+        let (next, bytes) = columns.append(&chunk).map_err(Error::from)?;
+        chunk.clear();
+        columns = next;
+        if display || bytes >= target {
+            break;
+        }
     }
 
-    /// Transfer the entire batch to a consumer that needs to keep it.
-    pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, E> {
-        let mut output = RowBatch::new(max_rows);
-        self.read_into(&mut output)?;
-        Ok((!output.is_empty()).then(|| output.take_rows()))
-    }
+    columns.finish(output).map_err(Error::from)?;
+    Ok(true)
 }

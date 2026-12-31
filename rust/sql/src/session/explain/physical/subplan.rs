@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Lazy probe slots and their attachment to the invocation that owns them.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{ProbeKind, ScalarApplication, ScalarOutput, ScalarProbe};
 
@@ -64,7 +65,7 @@ impl Name {
             ProbeKind::Scalar(_) | ProbeKind::IntegerLookup { .. } => "expr",
             ProbeKind::Row(_) => "rowcompare",
             ProbeKind::Exists(_) | ProbeKind::IntegerExists { .. } => "exists",
-            ProbeKind::Array(_) => "array",
+            ProbeKind::Array { .. } => "array",
             ProbeKind::StartupFilter => "startup",
             ProbeKind::RowTest { any, .. } => {
                 if any {
@@ -140,7 +141,7 @@ fn visit<'a>(todo: &mut Vec<Task<'a>>, probe: &'a Probe) {
             output: Some(layout),
             ..
         } => Some(OutputTypes::Layout(layout)),
-        ProbeKind::Array(ty) => Some(OutputTypes::Element(ty.oid())),
+        ProbeKind::Array { element: ty, .. } => Some(OutputTypes::Element(ty.oid())),
         ProbeKind::Row(types) => Some(OutputTypes::Row(types)),
         _ => None,
     };
@@ -181,7 +182,7 @@ pub(super) fn qualify(
             ProbeKind::RowTest {
                 comparison, any, ..
             } => name.comparison(access, comparison, *any, row, child.slots.len(), None)?,
-            ProbeKind::Scalar(_) | ProbeKind::Array(_) | ProbeKind::Exists(_) => name.slot(),
+            ProbeKind::Scalar(_) | ProbeKind::Array { .. } | ProbeKind::Exists(_) => name.slot(),
             // These strategies are specific to ScalarApply.
             ProbeKind::IntegerExists { .. }
             | ProbeKind::IntegerLookup { .. }
@@ -253,7 +254,7 @@ impl<'a> Application<'a> {
         }
         if let Some(slots) = images {
             todo.push(Task::BoundOuter(slots));
-        } else if matches!(outer, Node::OneRow) {
+        } else if matches!(outer, Node { kind: OperatorKind::OneRow, .. }) {
             todo.push(Task::BoundOuter(Vec::new()));
         } else {
             todo.push(Task::EnterOuter(0));
@@ -278,7 +279,7 @@ impl<'a> Application<'a> {
         // The row image supplies a scope, not an additional scan.
         let (mut driver, mut slots) = if let Some(images) = self.images {
             (vec![], images)
-        } else if matches!(self.plan.outer, Node::OneRow) {
+        } else if matches!(self.plan.outer, Node { kind: OperatorKind::OneRow, .. }) {
             (vec![], Vec::new())
         } else {
             let input = inputs.pop()?;
@@ -328,7 +329,7 @@ impl<'a> Application<'a> {
                             "Hash Inner"
                         }
                         ExistsStrategy::HashOuter => {
-                            if driver.is_empty() && matches!(self.plan.outer, Node::Images { .. }) {
+                            if driver.is_empty() && matches!(self.plan.outer, Node { kind: OperatorKind::Images { .. }, .. }) {
                                 driver.push(desc.step(
                                     Operator::Result,
                                     Source::Node(self.plan.outer),
@@ -354,7 +355,7 @@ impl<'a> Application<'a> {
                 ProbeKind::Scalar(_)
                 | ProbeKind::Row(_)
                 | ProbeKind::Exists(_)
-                | ProbeKind::Array(_) => {}
+                | ProbeKind::Array { .. } => {}
                 ProbeKind::RowTest {
                     comparison,
                     any,
@@ -397,7 +398,7 @@ impl<'a> Application<'a> {
                             Label::ProbeRow(format!("({})", name.title()), types.len())
                         }
                         ProbeKind::RowTest { .. } => comparisons.remove(&name.number)?,
-                        ProbeKind::Scalar(_) if matches!(self.plan.outer, Node::Images { .. }) => {
+                        ProbeKind::Scalar(_) if matches!(self.plan.outer, Node { kind: OperatorKind::Images { .. }, .. }) => {
                             Label::Plain(format!("({})", name.title()))
                         }
                         _ => name.slot(),
@@ -478,13 +479,13 @@ impl<'a> Description<'a> {
         outer: Option<&Slots>,
     ) -> Option<Input> {
         use physical_plan::SubqueryTest;
-        let Node::SubqueryFilter {
+        let Node { kind: OperatorKind::SubqueryFilter {
             inner,
             predicates,
             test,
             materialize,
             ..
-        } = node
+        }, .. } = node
         else {
             return None;
         };

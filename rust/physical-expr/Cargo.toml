@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+column-batch = { workspace = true }
 json = { workspace = true }
 thiserror = { workspace = true }
 charset = { workspace = true }

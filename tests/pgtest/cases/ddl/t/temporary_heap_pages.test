@@ -10,4 +10,7 @@ fetch next from h;
 close h;
 update test_heap set cnt=2 where a=2;
 select _rowid from test_heap where a=2;
+delete from test_heap where a=1;
+select _rowid,a from test_heap where _rowid>=2 and _rowid<=3 order by _rowid;
+select _rowid,a from test_heap where _rowid=2;
 rollback;

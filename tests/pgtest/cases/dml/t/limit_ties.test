@@ -6,6 +6,10 @@ select k,s from key_groups order by k,s fetch first 2 rows with ties;
 select k,s from key_groups order by k,s offset 1 row fetch next row with ties;
 select k,s from key_groups order by k nulls first,s fetch first row with ties;
 select count(*) as hidden_keys from (select id from key_groups order by k,s fetch first 2 rows with ties) g;
+select id from (
+  select id,s,k from key_groups where id <> 4
+  order by k nulls first,s desc offset 2 rows fetch next row with ties
+) page order by id;
 select k from key_groups order by k fetch next 0 rows with ties;
 select k from key_groups order by k fetch first (null+1) rows with ties;
 select k from key_groups order by k fetch first 2 rows only offset 1;

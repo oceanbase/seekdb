@@ -15,6 +15,7 @@
 //! Stream a many-row outer-join tree into a right semi join. Store only
 //! the preserved candidates and emit each of their rows at most once.
 //! Each input keeps the columns read by its join keys or the final filter.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
@@ -222,12 +223,12 @@ impl Request {
                 c.nullable = true;
                 c
             }));
-            let root = Node::Join {
+            let root = Node::draft(OperatorKind::Join {
                 outer: Box::new(left.plan.root),
                 inner: Inner::Query(Box::new(right.plan)),
                 condition: guard,
                 method,
-            };
+            });
             return Ok(Branch {
                 plan: PhysicalPlan {
                     root,
@@ -265,16 +266,16 @@ impl Request {
             .filter(|p| !p.fetch_heap && p.positions == [0]);
         let ordered = path.as_ref().map(|_| fields[0]);
         let source = match path {
-            Some(index) => Node::Scan {
+            Some(index) => Node::draft(OperatorKind::Scan {
                 table,
                 access: merge_group::scan(index),
-            },
+            }),
             None => outer_node(Inner::Table(table)),
         };
-        let root = Node::Projection {
+        let root = Node::draft(OperatorKind::Projection {
             input: Box::new(source),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         Ok(Branch {
             plan: PhysicalPlan {
                 root,
@@ -332,13 +333,13 @@ pub(super) fn build<C: PlanCatalog>(
             .position(|&id| id == key)
             .ok_or(Unsupported)?;
     let ty = branch.output.column(slot).ok_or(Unsupported)?.clone();
-    let root = Node::Projection {
-        input: Box::new(Node::Filter {
+    let root = Node::draft(OperatorKind::Projection {
+        input: Box::new(Node::draft(OperatorKind::Filter {
             input: Box::new(branch.root),
             predicates: physical_expr::ExpressionGroup::predicates(predicates),
-        }),
+        })),
         expressions: Projection::from_items(vec![ProjectionItem::Forward(InputSlot(slot))], 0),
-    };
+    });
     Ok(Input {
         source: Inner::Query(Box::new(PhysicalPlan {
             root,
@@ -360,7 +361,7 @@ pub(super) fn semi<T, I>(
         return Err(Unsupported);
     };
     let width = columns.len();
-    Ok(Node::Join {
+    Ok(Node::draft(OperatorKind::Join {
         outer: Box::new(plan.root),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: candidate,
@@ -371,5 +372,5 @@ pub(super) fn semi<T, I>(
             widths: (1, width),
         },
         condition: condition(JoinOutput::Semi),
-    })
+    }))
 }

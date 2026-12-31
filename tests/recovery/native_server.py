@@ -349,7 +349,30 @@ def run_streamed_lobs(binary, work):
                     assert error.sqlstate == "22003", error
                 else:
                     raise AssertionError("arithmetic error did not terminate the result stream")
+                rows = stream.stream("SELECT 10/(2-i), current_schema() FROM generate_series(1,2) g(i)")
+                assert next(rows)[0] == 10
+                try:
+                    next(rows)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "22012", error
+                else:
+                    raise AssertionError("division by zero did not terminate the result stream")
                 assert list(stream.stream("SELECT 1")) == [(1,)]
+
+            # A single FETCH exceeds the statement budget if emitted
+            # chunks are pinned for the entire motion.
+            client.execute("BEGIN")
+            client.execute("""
+                DECLARE wide NO SCROLL CURSOR FOR
+                SELECT i, repeat('x', 1048576+i) FROM generate_series(1,81) g(i)
+            """)
+            with client.cursor() as cursor:
+                count = 0
+                for count, (number, value) in enumerate(cursor.stream("FETCH 80 FROM wide"), 1):
+                    assert (number, len(value)) == (count, 1048576+count)
+                assert count == 80
+                assert cursor.execute("FETCH ALL FROM wide").fetchone() == (81, "x" * (1048576+81))
+            client.execute("ROLLBACK")
 
             with closing(connect(port, password)) as abandoned:
                 abandoned.execute("BEGIN")
@@ -1295,10 +1318,243 @@ def check_portal_lifetime(sock, reader):
     expect([(b"C", b"ROLLBACK\0"), idle], rollback)
     expect([*one, idle], count_bind, run, sync)
 
-    # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
-    # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
+    # Bounded Execute resumes the bound statement with its original
+    # parameters and result formats, including across an explicit Sync.
     suspended = (b"s", b"")
     closed = (b"3", b"")
+    limited = parse_frame(b"limited", b"SELECT i+$1::int FROM generate_series(1,3) g(i)", [23])
+    page = bind_frame(b"limited", b"page", [b"10"], outputs=[1])
+    binary_rows = [(b"D", wire_values([struct.pack("!i", i)])) for i in (11, 12, 13)]
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([parsed, bound, *binary_rows[:2], suspended, active],
+           limited, page, execute_frame(b"page", 2), sync)
+    expect([binary_rows[2], (b"C", b"SELECT 1\0"), active], execute_frame(b"page"), sync)
+    expect([closed, active], frame(b"C", b"Ppage\0"), sync)
+    expect([bound, binary_rows[0], suspended, active], page, execute_frame(b"page", 1), sync)
+    expect([*binary_rows[1:], suspended, (b"C", b"SELECT 0\0"), active],
+           execute_frame(b"page", 2), execute_frame(b"page", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+    expect([missing, idle], execute_frame(b"page", 2), sync)
+
+    # Unnamed portals also resume within an implicit transaction. Sync
+    # drops the remaining execution, even if the client stopped early.
+    expect([bound, binary_rows[0], suspended, *binary_rows[1:], (b"C", b"SELECT 2\0"), idle],
+           bind_frame(b"limited", values=[b"10"], outputs=[1]),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([bound, binary_rows[0], suspended, idle], page, execute_frame(b"page", 1), sync)
+    expect([missing, idle], execute_frame(b"page", 1), sync)
+
+    # The second row cannot be evaluated during the first Execute.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    later_error = parse_frame(b"later", b"SELECT 7/(2-i) FROM generate_series(1,2) g(i)")
+    expect([parsed, bound, row[0], suspended, active],
+           later_error, bind_frame(b"later", b"paused"), execute_frame(b"paused", 1), sync)
+    expect([closed, active], frame(b"C", b"Ppaused\0"), sync)
+    expect([bound, row[0], suspended, active],
+           bind_frame(b"later", b"paused"), execute_frame(b"paused", 1), sync)
+    expect([(b"E", b"22012"), failed], execute_frame(b"paused", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A materialized input may be drained. Execute(1) must still stop the outer SELECT.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    delayed = parse_frame(b"materialized", b"WITH t AS MATERIALIZED "
+                          b"(SELECT i FROM generate_series(1,2) g(i)) SELECT $1::int/(2-i) FROM t")
+    expect([parsed, bound, row[0], suspended, active],
+           delayed, bind_frame(b"materialized", b"cte_read", [b"7"]), execute_frame(b"cte_read", 1), sync)
+    expect([(b"E", b"22012"), failed], execute_frame(b"cte_read", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # SQL EXECUTE and a recursive input must respect the same outer demand.
+    expect([(b"C", b"PREPARE\0"), idle], frame(b"Q", b"PREPARE limited_read AS "
+           b"SELECT 7/(2-i) FROM generate_series(1,2) g(i)\0"))
+    for sql in (b"EXECUTE limited_read", b"WITH RECURSIVE steps(n) AS MATERIALIZED "
+                b"(SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<2) SELECT 7/(2-n) FROM steps"):
+        expect([(b"C", b"BEGIN\0"), active], begin)
+        expect([parsed, bound, row[0], suspended, active],
+               parse_frame(b"", sql), bind_frame(b"", b"outer"), execute_frame(b"outer", 1), sync)
+        expect([(b"E", b"22012"), failed], execute_frame(b"outer", 1), sync)
+        expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # The bound EXECUTE and the prepared statement it names have separate usage.
+    expect([parsed, bound, (b"D", wire_values([b"1"])), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"", b"SELECT generic_plans FROM pg_prepared_statements WHERE name='limited_read'"),
+           bind_frame(b""), execute_frame(), sync)
+
+    expect([(b"C", b"PREPARE\0"), idle], frame(b"Q", b"PREPARE limited_cte AS "
+           b"WITH t AS MATERIALIZED (SELECT 7 AS n) SELECT n FROM t\0"))
+    expect([parsed, bound, row[0], suspended, (b"C", b"SELECT 0\0"), idle],
+           parse_frame(b"", b"EXECUTE limited_cte"), bind_frame(b""), execute_frame(max_rows=1), execute_frame(), sync)
+    expect([parsed, bound, (b"D", wire_values([b"1"])), (b"C", b"SELECT 1\0"), idle],
+           parse_frame(b"", b"SELECT generic_plans FROM pg_prepared_statements WHERE name='limited_cte'"),
+           bind_frame(b""), execute_frame(), sync)
+
+    # A portal bound before a savepoint can outlive its execution snapshot.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), (b"C", b"INSERT 0 2\0"), active],
+           frame(b"Q", b"BEGIN; CREATE TABLE counted(i int); INSERT INTO counted VALUES (7),(8)\0"))
+    expect([parsed, bound, active], parse_frame(b"", b"SELECT i FROM counted"), bind_frame(b"", b"older"), sync)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT before_run\0"))
+    expect([row[0], suspended, active], execute_frame(b"older", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), active], frame(b"Q", b"ROLLBACK TO before_run\0"))
+    expect([(b"E", b"55000"), failed], execute_frame(b"older", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # One read attempt owns the settings of its inputs and outer projection.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"SET\0"), active],
+           frame(b"Q", b"BEGIN; SET LOCAL search_path=public\0"))
+    setting = parse_frame(b"read_setting", b"WITH t AS MATERIALIZED "
+                          b"(SELECT set_config('search_path','pg_catalog',true) AS p) "
+                          b"SELECT p,current_setting('search_path') FROM t")
+    expect([parsed, bound, (b"D", wire_values([b"pg_catalog", b"pg_catalog"])), suspended, active],
+           setting, bind_frame(b"read_setting", b"read_path"), execute_frame(b"read_path", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # Non-result commands do not gain a new bounded execution mode.
+    expect([parsed, bound, (b"E", b"0A000"), idle],
+           parse_frame(b"no_result", b"CREATE TEMP TABLE never_created(k int)"),
+           bind_frame(b"no_result"), execute_frame(max_rows=1), sync)
+    expect([(b"E", b"42P01"), idle], frame(b"Q", b"SELECT * FROM never_created\0"))
+
+    # A failed portal predating a savepoint cannot replay the failed write.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE SEQUENCE\0"), (b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"BEGIN; CREATE SEQUENCE replay; CREATE TEMP TABLE replayed(id bigint CHECK(id>1))\0"))
+    once = parse_frame(b"once", b"INSERT INTO replayed VALUES(nextval('replay')) RETURNING id")
+    expect([parsed, bound, active], once, bind_frame(b"once", b"one_attempt"), sync)
+    expect([(b"C", b"SAVEPOINT\0"), active], frame(b"Q", b"SAVEPOINT sp\0"))
+    expect([(b"E", b"23514"), failed], execute_frame(b"one_attempt", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), active], frame(b"Q", b"ROLLBACK TO sp\0"))
+    expect([(b"E", b"55000"), failed], execute_frame(b"one_attempt", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A suspension can split delivery of RETURNING, never the write itself.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"CREATE TEMP TABLE returned_once(id int PRIMARY KEY)\0"))
+    insert = parse_frame(b"write_page", b"INSERT INTO returned_once VALUES (7),(8) RETURNING id")
+    expect([parsed, bound, row[0], suspended, active],
+           insert, bind_frame(b"write_page", b"changed"), execute_frame(b"changed", 1), sync)
+    expect([(b"D", wire_values([b"8"])), (b"C", b"INSERT 0 2\0"), active],
+           execute_frame(b"changed"), sync)
+    cte = parse_frame(b"cte_page", b"WITH saved AS (INSERT INTO returned_once VALUES (11),(22) "
+                      b"RETURNING id) SELECT id FROM saved ORDER BY id")
+    expect([parsed, bound, (b"D", wire_values([b"11"])), suspended, active],
+           cte, bind_frame(b"cte_page", b"saved"), execute_frame(b"saved", 1), sync)
+    expect([(b"D", wire_values([b"22"])), (b"C", b"SELECT 1\0"), active], execute_frame(b"saved"), sync)
+    expect([(b"C", b"SELECT 0\0"), active], execute_frame(b"saved", 2), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A zero-column SELECT still has a row count and a resumable position.
+    empty = parse_frame(b"zero_cols", b"SELECT FROM generate_series(1,2)")
+    empty_row = (b"D", wire_values([]))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"SELECT 1\0"), idle],
+           empty, bind_frame(b"zero_cols"), execute_frame(max_rows=1), execute_frame(), sync)
+
+    # A bounded FETCH binds its own wire portal. Keep its snapshot labels
+    # after suspending, and count rows even with an empty target list.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), (b"C", b"CREATE DOMAIN\0"),
+            (b"C", b"DECLARE CURSOR\0"), active], frame(b"Q",
+           b"BEGIN; CREATE TEMP TABLE portal_item(i int); CREATE DOMAIN item_ref AS regclass; "
+           b"DECLARE names_cursor NO SCROLL CURSOR FOR SELECT 'portal_item'::regclass::item_ref, "
+           b"'int4pl'::regproc FROM generate_series(1,2)\0"))
+    item = (b"D", wire_values([b"portal_item", b"int4pl"]))
+    expect([parsed, bound, item, suspended, active], parse_frame(b"", b"FETCH 2 FROM names_cursor"),
+           bind_frame(b"", b"names_page"), execute_frame(b"names_page", 1), sync)
+    expect([item, (b"C", b"FETCH 2\0"), active], execute_frame(b"names_page"), sync)
+    expect([(b"C", b"CREATE DOMAIN\0"), active],
+           frame(b"Q", b"CREATE DOMAIN item_refs AS regclass[]\0"))
+    saved = (b"D", wire_values([b"portal_item", b"{portal_item}"]))
+    write_names = parse_frame(b"", b"INSERT INTO portal_item VALUES (1),(2) RETURNING "
+                              b"'portal_item'::regclass::item_ref, ARRAY['portal_item'::regclass]::item_refs")
+    expect([parsed, bound, saved, suspended, active], write_names,
+           bind_frame(b"", b"write_names"), execute_frame(b"write_names", 1), sync)
+    expect([saved, (b"C", b"INSERT 0 2\0"), active], execute_frame(b"write_names"), sync)
+    expect([(b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"DECLARE blanks CURSOR FOR SELECT FROM generate_series(1,2)\0"))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"FETCH 2\0"), active],
+           parse_frame(b"", b"FETCH 2 FROM blanks"), bind_frame(b""),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([(b"C", b"PREPARE\0"), active],
+           frame(b"Q", b"PREPARE empty_select AS SELECT FROM generate_series(1,2)\0"))
+    expect([parsed, bound, empty_row, suspended, empty_row, (b"C", b"SELECT 1\0"), active],
+           parse_frame(b"", b"EXECUTE empty_select"), bind_frame(b""),
+           execute_frame(max_rows=1), execute_frame(), sync)
+    expect([parsed, bound, active], parse_frame(b"", b"FETCH 1 FROM names_cursor"),
+           bind_frame(b"", b"changed_cursor"), sync)
+    expect([(b"C", b"CLOSE CURSOR\0"), (b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"CLOSE names_cursor; DECLARE names_cursor CURSOR FOR SELECT 7, 8\0"))
+    expect([(b"E", b"0A000"), failed], execute_frame(b"changed_cursor", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # Each paused result owns a 13 MiB value. A fifth cannot fit in the
+    # shared 64 MiB allowance. Closing a portal must return its capacity.
+    expect([(b"C", b"BEGIN\0"), (b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"BEGIN; CREATE TEMP TABLE mem_portal(id int)\0"))
+    payload = parse_frame(b"payload", b"INSERT INTO mem_portal VALUES (0),(1) "
+                          b"RETURNING repeat('x',id*13*1024*1024)")
+    expect([parsed, active], payload, sync)
+    held = [bound, (b"D", wire_values([b""])), suspended, active]
+    for name in (b"p1", b"p2", b"p3", b"p4"):
+        expect(held, bind_frame(b"payload", name), execute_frame(name, 1), sync)
+    expect([closed, active], frame(b"C", b"Pp1\0"), sync)
+    expect(held, bind_frame(b"payload", b"p5"), execute_frame(b"p5", 1), sync)
+    expect([bound, (b"E", b"53200"), failed],
+           bind_frame(b"payload", b"p6"), execute_frame(b"p6", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # A direct Execute starts a new timeout window after the client was idle.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE TABLE\0"), (b"C", b"INSERT 0 1\0"), (b"C", b"SET\0"),
+            (b"C", b"DECLARE CURSOR\0"), active],
+           frame(b"Q", b"CREATE TEMP TABLE idle_lock(id int PRIMARY KEY); INSERT INTO idle_lock VALUES (7); "
+                 b"SET LOCAL statement_timeout='350ms'; "
+                 b"DECLARE idle_cur NO SCROLL CURSOR FOR SELECT id FROM idle_lock FOR UPDATE\0"))
+    time.sleep(0.5)
+    expect([row[0], suspended, active], execute_frame(b"idle_cur", 1), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # Formatting a symbolic object name must not depend on page size.
+    expect([(b"C", b"BEGIN\0"), active], begin)
+    expect([(b"C", b"CREATE SCHEMA\0"), (b"C", b"CREATE TABLE\0"), active],
+           frame(b"Q", b"CREATE SCHEMA wire_path; CREATE TABLE wire_path.item2(i int)\0"))
+    labels = parse_frame(b"labels", b"SELECT CASE WHEN i=3 THEN set_config('search_path','wire_path',true) "
+                         b"ELSE 'start' END, to_regclass('wire_path.item'||i::text) FROM generate_series(2,3) g(i)")
+    expect([parsed, active], labels, sync)
+    first_label = (b"D", wire_values([b"start", b"wire_path.item2"]))
+    last_label = (b"D", wire_values([b"wire_path", None]))
+    for size, page_rows in (
+        (0, [first_label, last_label, (b"C", b"SELECT 2\0")]),
+        (1, [first_label, suspended]),
+        (2, [first_label, last_label, suspended]),
+    ):
+        expect([(b"C", b"SET\0"), active], frame(b"Q", b"SET LOCAL search_path=public\0"))
+        portal = b"names" + str(size).encode()
+        expect([bound, *page_rows, active], bind_frame(b"labels", portal), execute_frame(portal, size), sync)
+        if size == 1:
+            expect([last_label, (b"C", b"SELECT 1\0"), active], execute_frame(portal), sync)
+
+    # Resolve array elements before the next row changes search_path.
+    expect([(b"C", b"SET\0"), (b"C", b"CREATE FUNCTION\0"), active], frame(b"Q",
+           b"SET LOCAL search_path=public; CREATE FUNCTION wire_path.f() RETURNS int LANGUAGE SQL AS 'SELECT 1'\0"))
+    routines = parse_frame(b"", b"SELECT CASE WHEN i=3 THEN set_config('search_path','wire_path',true) "
+                           b"ELSE 'start' END, CASE WHEN i=2 THEN ARRAY['wire_path.f()'::regprocedure] END "
+                           b"FROM generate_series(1,3) g(i)")
+    expect([parsed, bound, (b"D", wire_values([b"start", None])),
+            (b"D", wire_values([b"start", b"{wire_path.f()}"])), last_label, (b"C", b"SELECT 3\0"), active],
+           routines, bind_frame(b""), execute_frame(), sync)
+
+    # A bounded FETCH buffers its result. The same OID can have different
+    # display names before and after a setting change within that FETCH.
+    expect([(b"C", b"SET\0"), (b"C", b"DECLARE CURSOR\0"), active], frame(b"Q",
+           b"SET LOCAL search_path=public; DECLARE path_cursor NO SCROLL CURSOR FOR "
+           b"SELECT CASE WHEN i=2 THEN set_config('search_path','wire_path',true) ELSE 'start' END, "
+           b"to_regclass('wire_path.item2') FROM generate_series(1,2) g(i)\0"))
+    expect([parsed, bound, first_label, suspended, active], parse_frame(b"", b"FETCH 2 FROM path_cursor"),
+           bind_frame(b"", b"path_page"), execute_frame(b"path_page", 1), sync)
+    expect([(b"D", wire_values([b"wire_path", b"item2"])), (b"C", b"FETCH 2\0"), active],
+           execute_frame(b"path_page"), sync)
+    expect([(b"C", b"ROLLBACK\0"), idle], rollback)
+
+    # SQL DECLARE cursors and PL/pgSQL refcursors share the wire Portal namespace
+    # for Bind duplicate checks, Describe('P'), suspended Execute(max_rows), and Close('P').
     expect([(b"C", b"BEGIN\0"), active], begin)
     expect([(b"C", b"DECLARE CURSOR\0"), active],
            frame(b"Q", b"DECLARE sql_cur CURSOR FOR SELECT generate_series(1, 3) AS n\0"))
@@ -1397,6 +1653,15 @@ def check_mixed_formats(sock, reader):
             for i, (_, data) in enumerate(result[2:5], 1):
                 assert data == wire_values([str(i).encode(), expected, None, b"z" * 40960]), (input_fmt, output_fmt, i)
             assert result[-2:] == [(b"C", b"SELECT 3\0"), ready]
+
+    # The third row fails on its last field. Preserve the first two frames,
+    # including raw catalog "char" bytes, and discard the unfinished frame.
+    query = (b'SELECT i, (i-4)::"char", CASE WHEN i=3 THEN ROW(i) END '
+             b'FROM generate_series(1,3) g(i)')
+    result = exchange(sock, reader, parse_frame(b"", query), bind_frame(b"", outputs=[0, 1, 1]),
+                      execute_frame(), sync)
+    assert result == [(b"1", b""), (b"2", b""), (b"D", wire_values([b"1", b"\xfd", None])),
+                      (b"D", wire_values([b"2", b"\xfe", None])), (b"E", b"0A000"), ready], result
 
 
 def check_clock_parameters(pg):
@@ -1844,6 +2109,16 @@ def check_describe_declared_cursor_portal(client):
     ]
     # Describe must not materialize away or advance cursor rows.
     assert client.execute("FETCH 1 FROM cur_text").fetchall() == [(1, "abc")]
+
+    # The visible projection and the hidden heap key must use the same
+    # selected position, even when the last batch starts with a rejected row.
+    client.execute("CREATE TEMP TABLE filtered_rows(i int, v text)")
+    client.execute("INSERT INTO filtered_rows SELECT i, 'row ' || i::text FROM generate_series(1,65) g(i)")
+    client.execute("DECLARE filtered NO SCROLL CURSOR FOR SELECT v FROM filtered_rows WHERE i % 3 = 0")
+    selected = client.execute("FETCH 12 FROM filtered", binary=True).fetchall()
+    assert len(selected) == 12 and all(len(row) == 1 for row in selected)
+    changed, = client.execute("UPDATE filtered_rows SET v='seen' WHERE CURRENT OF filtered RETURNING i").fetchone()
+    assert changed % 3 == 0 and selected[-1] == (f"row {changed}",)
 
     client.execute("DECLARE cur_bin BINARY CURSOR FOR SELECT 1::int4 AS id, 'abc'::text AS label")
     res = client.pgconn.describe_portal(b"cur_bin")
@@ -2372,8 +2647,118 @@ def run_row_lock_waits(binary, work):
             pool = resources.enter_context(ThreadPoolExecutor(max_workers=1))
             holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
             holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
+            # DECLARE binds the relation. Only fetched rows are locked.
+            first = "SELECT id FROM locked_rows WHERE id=1 FOR UPDATE NOWAIT"
+            second = "SELECT id FROM locked_rows WHERE id=2 FOR UPDATE NOWAIT"
+            holder.execute("CREATE VIEW locked_view AS SELECT id FROM locked_rows WHERE id=1 FOR UPDATE")
+            holder.execute("BEGIN")
+            holder.execute("DECLARE view_cur NO SCROLL CURSOR FOR SELECT * FROM locked_view")
+            assert waiter.execute(first).fetchone() == (1,)
+            assert holder.execute("FETCH 1 FROM view_cur").fetchall() == [(1,)]
+            expect_error(waiter, first, "55P03")
+            holder.execute("ROLLBACK")
+            # A locking view can be hidden inside either part of a read-only CTE.
+            for query in ("WITH t AS MATERIALIZED (SELECT * FROM locked_view) SELECT * FROM t",
+                          "WITH t AS MATERIALIZED (SELECT 1 AS k) SELECT id FROM locked_view WHERE id=(SELECT k FROM t)"):
+                holder.execute("BEGIN")
+                holder.execute("DECLARE marked NO SCROLL CURSOR FOR " + query)
+                assert waiter.execute(first).fetchone() == (1,)
+                assert holder.execute("FETCH 1 FROM marked").fetchall() == [(1,)]
+                expect_error(waiter, first, "55P03")
+                holder.execute("ROLLBACK")
+            with closing(connect(port, password)) as wire, socket.socket(fileno=os.dup(wire.pgconn.socket)) as sock:
+                sock.settimeout(10)
+                with sock.makefile("rb") as reader:
+                    exchange(sock, reader, frame(b"Q", b"BEGIN\0"))
+                    got = exchange(sock, reader, parse_frame(b"v", b"SELECT * FROM locked_view"),
+                                   bind_frame(b"v", b"vp"), execute_frame(b"vp", 1), frame(b"S"))
+                    assert got == [(b"1", b""), (b"2", b""), (b"D", wire_values([b"1"])),
+                                   (b"s", b""), (b"Z", b"T")], got
+                    expect_error(waiter, first, "55P03")
+                    exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
+            holder.execute("DROP VIEW locked_view")
+            holder.execute("BEGIN")
+            holder.execute("DECLARE locked NO SCROLL CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE")
+            assert waiter.execute(first).fetchone() == (1,)
+            assert waiter.execute(second).fetchone() == (2,)
+            assert holder.execute("FETCH 1 FROM locked").fetchone() == (1,)
+            expect_error(waiter, first, "55P03")
+            assert waiter.execute(second).fetchone() == (2,)
+            holder.execute("MOVE 1 FROM locked")
+            expect_error(waiter, second, "55P03")
+            holder.execute("CLOSE locked")
+            expect_error(waiter, second, "55P03")
+            holder.execute("ROLLBACK")
+            assert waiter.execute(second).fetchone() == (2,)
+
+            holder.execute("BEGIN")
+            holder.execute(first)
+            waiter.execute("BEGIN")
+            waiter.execute("DECLARE skipping CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE SKIP LOCKED")
+            assert waiter.execute("FETCH 1 FROM skipping").fetchall() == [(2,)]
+            waiter.execute("ROLLBACK")
+            waiter.execute("BEGIN")
+            waiter.execute("DECLARE impatient CURSOR FOR SELECT id FROM locked_rows ORDER BY id FOR UPDATE NOWAIT")
+            expect_error(waiter, "FETCH 1 FROM impatient", "55P03")
+            waiter.execute("ROLLBACK")
+            holder.execute("ROLLBACK")
             check_transaction_timeout(port, password)
             waiter.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            # READ COMMITTED: waiting must never deliver a superseded cursor image.
+            holder.execute("CREATE TABLE cursor_wait(id int PRIMARY KEY, v int)")
+            holder.execute("INSERT INTO cursor_wait VALUES (1,10)")
+            # ROLLBACK TO preserves the position, but releases the FETCH lock.
+            # A new row occupying the same key must never become this cursor's target.
+            for rollback in ("unchanged", "explicit", "exception"):
+                waiter.execute("BEGIN")
+                waiter.execute("DECLARE c NO SCROLL CURSOR FOR SELECT id FROM cursor_wait FOR UPDATE")
+                if rollback == "exception":
+                    waiter.execute("""DO $$ DECLARE p refcursor := 'c'; n int; BEGIN
+                        BEGIN FETCH p INTO n; RAISE EXCEPTION 'undo';
+                        EXCEPTION WHEN OTHERS THEN NULL; END;
+                    END $$""")
+                else:
+                    waiter.execute("SAVEPOINT before_fetch")
+                    assert waiter.execute("FETCH 1 FROM c").fetchone() == (1,)
+                    waiter.execute("ROLLBACK TO before_fetch")
+                if rollback != "unchanged":
+                    holder.execute("DELETE FROM cursor_wait; INSERT INTO cursor_wait VALUES (1,99)")
+                    expect_error(waiter, "DELETE FROM cursor_wait WHERE CURRENT OF c", "40001")
+                else:
+                    assert waiter.execute("UPDATE cursor_wait SET v=11 WHERE CURRENT OF c RETURNING v").fetchone() == (11,)
+                waiter.execute("ROLLBACK")
+            assert holder.execute("SELECT v FROM cursor_wait").fetchone() == (99,)
+            waiter.execute("BEGIN")
+            waiter.execute("SET LOCAL lock_timeout='500ms'")
+            waiter.execute("DECLARE c CURSOR FOR SELECT id FROM cursor_wait FOR NO KEY UPDATE")
+            assert waiter.execute("FETCH 1 FROM c").fetchone() == (1,)
+            waiter.execute("SAVEPOINT after_fetch; ROLLBACK TO after_fetch")
+            holder.execute("BEGIN")
+            holder.execute("SELECT * FROM cursor_wait FOR KEY SHARE")
+            assert waiter.execute("UPDATE cursor_wait SET v=11 WHERE CURRENT OF c RETURNING v").fetchone() == (11,)
+            holder.execute("ROLLBACK")
+            waiter.execute("ROLLBACK")
+            holder.execute("UPDATE cursor_wait SET v=10")
+            for change, finish in (("UPDATE cursor_wait SET v=20", "ROLLBACK"),
+                                   ("UPDATE cursor_wait SET v=20", "COMMIT"),
+                                   ("DELETE FROM cursor_wait", "COMMIT")):
+                holder.execute("BEGIN")
+                holder.execute(change)
+                waiter.execute("BEGIN")
+                waiter.execute("DECLARE c NO SCROLL CURSOR FOR SELECT id,v FROM cursor_wait WHERE v=10 FOR UPDATE")
+                if finish == "COMMIT":
+                    pending = pool.submit(expect_error, waiter, "FETCH 1 FROM c", "40001")
+                else:
+                    pending = pool.submit(waiter.execute, "FETCH 1 FROM c")
+                wait_for_blocker(connections[2], connections[0], connections[1], pending)
+                holder.execute(finish)
+                result = pending.result(timeout=5)
+                if finish == "ROLLBACK":
+                    assert result.fetchall() == [(1, 10)]
+                waiter.execute("ROLLBACK")
+                if finish == "COMMIT" and change.startswith("UPDATE"):
+                    holder.execute("UPDATE cursor_wait SET v=10")
+
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
             waiter.execute("BEGIN")
@@ -2464,6 +2849,16 @@ def check_serializable_commits(port, password):
                     client.execute("UPDATE counters SET n=n+1 WHERE k=%s", (k,))
                 assert sum(pool.map(commit, (a, b))) == 1
         assert a.execute("SELECT sum(n) FROM counters").fetchone() == (8,)
+
+        # Repeated point hits on separate keys cannot acquire overlapping ranges.
+        for k, client in enumerate((a, b), 1):
+            client.execute("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            for _ in range(513):
+                assert client.execute("SELECT k FROM counters WHERE k=%s", (k,)).fetchone() == (k,)
+            client.execute("UPDATE counters SET n=n+1 WHERE k=%s", (k,))
+        b.execute("COMMIT")
+        a.execute("COMMIT")
+        assert a.execute("SELECT sum(n) FROM counters").fetchone() == (10,)
 
 
 def check_index_backfill_writes(port, password):

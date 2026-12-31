@@ -355,7 +355,7 @@ fn render(
         ) {
             if let Some(label) = context
                 .services
-                .session_value(SessionFunction::ObjectName(source), &[value.into_owned()])
+                .session_value(SessionFunction::ObjectName(source), &[value.into_owned()], context)
             {
                 return postgres_text(&label?, Oid::TEXT);
             }
@@ -500,8 +500,8 @@ pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     }
     // bpchar and varchar take an isExplicit argument. An implicit
     // coercion may discard only trailing spaces, never other characters.
-    if let ([_, _, explicit], Some(limit)) = (call.arguments(), result.max_chars()) {
-        if explicit.as_i64()? == Some(0)
+    if let (3, Some(limit)) = (call.arguments().len(), result.max_chars()) {
+        if call.value(2)?.as_i64()? == Some(0)
             && call
                 .text(0)?
                 .chars()
@@ -542,14 +542,12 @@ pub fn convert_value(
     let source = source_type.base_type().oid();
     let target = result.oid();
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
-        return context.services.relation_reference(&value);
+        return context.relation_reference(&value);
     }
     if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGDATABASE
         | Oid::REGCOLLATION | Oid::REGDICTIONARY | Oid::REGOPER | Oid::REGOPERATOR) && value.as_bytes().is_ok()
     {
-        return context
-            .services
-            .call(SessionFunction::ObjectId(target), &[value]);
+        return context.call_service(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
         return Ok(text(render(Some(context), value.view(source_type)?, source)?));
@@ -559,7 +557,7 @@ pub fn convert_value(
             .map_err(|_| FunctionError::InvalidText)?;
         let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
         for item in array.elements.iter_mut().flatten() {
-            let id = context.services.call(SessionFunction::ObjectId(Oid::REGTYPE), &[text(std::mem::take(item))])?;
+            let id = context.call_service(SessionFunction::ObjectId(Oid::REGTYPE), &[text(std::mem::take(item))])?;
             *item = id.as_i64()?.ok_or(FunctionError::InvalidText)?.to_string();
         }
         return Ok(text(array.to_string()));
@@ -585,7 +583,7 @@ pub fn convert_value(
             );
         }
         if source == Oid::REGCLASS {
-            let label = context.services.relation_reference(&value)?;
+            let label = context.relation_reference(&value)?;
             return convert_representation(
                 Some(context),
                 label,

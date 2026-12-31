@@ -14,6 +14,7 @@
 
 //! Orchestrate each block. Keep eligibility and cost decisions in the owning modules.
 
+use physical_plan::OperatorKind;
 mod block;
 pub use block::Block;
 
@@ -111,23 +112,23 @@ pub fn finish_statement<C: PlanCatalog>(
     if let Some(predicates) = reject {
         let [gate] = predicates.as_slice() else { return Err(crate::Unsupported.into()) };
         catalog.observe_empty_join(gate, &plan.root, None);
-        plan.root = Operator::Filter {
-            input: Box::new(Operator::OneRow),
+        plan.root = Operator::draft(OperatorKind::Filter {
+            input: Box::new(Operator::draft(OperatorKind::OneRow)),
             predicates,
-        };
+        });
     }
     if catalog.index_scans_enabled() && catalog.join_methods().nested_loop {
         catalog_paths::restrict(catalog, &mut plan.root)?;
     }
     if worker_allowed && catalog.debug_worker(&plan.root) {
-        let child = std::mem::replace(&mut plan.root, Operator::OneRow);
-        plan.root = Operator::Gather {
+        let child = std::mem::replace(&mut plan.root, Operator::draft(OperatorKind::OneRow));
+        plan.root = Operator::draft(OperatorKind::Gather {
             input: Box::new(child),
             mode: GatherMode::SingleCopy,
             splits: vec![],
             leader_end: None,
             keys: vec![],
-        };
+        });
     }
     Ok(())
 }

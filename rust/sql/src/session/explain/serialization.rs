@@ -15,7 +15,7 @@
 //! Encode only tuples destined for the client. Leave CTAS, intermediate
 //! inputs and DML without RETURNING at zero, without re-running the plan.
 use super::{Access, BufferReads, QueryRows, Summary};
-use crate::session::{functions, RowSerializer, Session};
+use crate::session::{functions, OutputRow, RowSerializer, Session};
 use parser::query::{PgExplainOptions, PgSerialize};
 use std::time::{Duration, Instant};
 
@@ -45,20 +45,20 @@ impl Receiver {
         })
     }
 
-    pub(super) fn batch(
+    pub(super) fn batch<'row>(
         &mut self,
         session: &Session,
         access: &Access<'_>,
         calls: &functions::Calls<'_>,
         columns: &[crate::SelectColumn],
-        rows: &[Vec<values::ScalarValue>],
+        rows: impl ExactSizeIterator<Item = OutputRow<'row>> + Clone,
     ) -> error::Result<()> {
-        if rows.is_empty() {
+        if rows.len() == 0 {
             return Ok(());
         }
         let start = self.timing.then(Instant::now);
         let before = self.buffers.then(BufferReads::snapshot);
-        let columns = calls.output_columns(columns, rows)?;
+        let columns = calls.output_columns(columns, rows.clone())?;
         let encoder = match &mut self.encoder {
             Some(encoder) => encoder,
             None => self
@@ -96,7 +96,7 @@ impl Summary {
                 access,
                 &functions::Calls::new(session, access),
                 columns,
-                rows,
+                rows.iter().map(|row| OutputRow::materialized(row)),
             )?;
             summary.serialization = receiver.metrics;
         }

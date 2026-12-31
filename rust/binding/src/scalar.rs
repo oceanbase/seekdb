@@ -769,11 +769,7 @@ impl<'sql> OperandInput<'sql> {
                 let Expr::Subquery { kind, return_type, .. } = &mut expr else { return Err(sql_error::unsupported()) };
                 let ty = return_type.as_ref().ok_or_else(sql_error::unsupported)?;
                 let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
-                let array = if ty.oid().is_builtin() && ty.oid().category() == "S" && ty.oid().array_type().is_none() {
-                    sql_types::Oid::TEXT_ARRAY.sql_type()
-                } else {
-                    catalog.array_constructor_type(ty)?
-                };
+                let array = catalog.array_subquery_type(ty)?;
                 *kind = query::SubqueryKind::Array;
                 *return_type = Some(array);
                 return Ok(Some(expr));

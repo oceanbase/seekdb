@@ -465,6 +465,20 @@ impl Rows {
         false
     }
 
+    // Lock validation needs the commit record even when the row image
+    // has moved to storage. Include published tombstones and skip undo.
+    pub(crate) fn committed_after(&self, tablet: TabletId, key: &[u8], after: u64) -> bool {
+        let Some(table) = self.tablets.get(&tablet) else { return false };
+        let rows = table.read_key(key);
+        for chain in rows.lookup(key) {
+            if chain.lock().unwrap().iter().rev().find_map(committed_at)
+                .is_some_and(|version| version > after) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn frozen_count(&self, tablet: TabletId) -> usize {
         self.tablets.get(&tablet).map_or(0, Tablet::frozen_count)
     }

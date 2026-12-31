@@ -3,3 +3,70 @@ with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where b.x > 1;
 with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x > 1;
 with v(x,y) as (values(3,'a'),(1,'b'),(2,'c')) select a.y,b.y,a.x+b.x from v a,v b where b.x+1>2;
 with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x=1 and b.x>1;
+SELECT a.id, count(b.id) AS hits, sum(b.id) AS total, max(b.label) AS label
+FROM (VALUES(1),(2),(3),(4)) a(id)
+LEFT JOIN (SELECT i AS id, i%3+1 AS k, 'v'||i AS label FROM generate_series(1,401) i WHERE i%5=1 OFFSET 0) b
+ON a.id=b.k GROUP BY a.id ORDER BY a.id;
+
+-- The four aliases must retain just one payload across rescans.
+CREATE TABLE retained_inputs (id int PRIMARY KEY, v text);
+INSERT INTO retained_inputs SELECT i,repeat('x',131072) FROM generate_series(1,160) i;
+SELECT x.id, count(p.id) AS matches, max(length(p.a) + length(p.b)+length(p.c)+length(p.d)) AS width
+FROM (VALUES(1),(2),(3)) AS x(id)
+LEFT JOIN (SELECT id, v a, v b, v c, v d FROM retained_inputs WHERE id%5<>0 OFFSET 0) p ON x.id=p.id
+GROUP BY x.id ORDER BY x.id;
+-- A single wide match must forward its four aliases, even with a
+-- second, unmatched row. Four copies plus the input would exceed 64 MiB.
+INSERT INTO retained_inputs VALUES (161,repeat('x',13631488));
+SELECT x.id,count(p.id) AS matches,max(length(p.a)+length(p.b)+length(p.c)+length(p.d)) AS width
+FROM (VALUES(161),(162)) AS x(id)
+LEFT JOIN (SELECT id,v a,v b,v c,v d FROM retained_inputs WHERE id=161 OFFSET 0) p ON x.id=p.id
+GROUP BY x.id ORDER BY x.id;
+DROP TABLE retained_inputs;
+
+-- Skip empty bindings, then resume inside the inner batch and across bindings.
+BEGIN;
+CREATE TEMP TABLE pl (k int, label text);
+CREATE TEMP TABLE pr (id int, k int);
+INSERT INTO pl VALUES (NULL, 'null'), (0,'empty'), (2,'two'), (3,'three');
+INSERT INTO pr SELECT i, CASE WHEN i%5=0 THEN NULL ELSE i%4 END FROM generate_series(1,132) i;
+ANALYZE pl;
+ANALYZE pr;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT count(*) FROM pl, pr WHERE pl.k > pr.k;
+SELECT pl.label, count(*), sum(pr.id) FROM pl, pr WHERE pl.k > pr.k GROUP BY pl.label ORDER BY 1;
+DECLARE batch_cur NO SCROLL CURSOR FOR SELECT pl.label,pr.id,pr.id FROM pl,pr WHERE pl.k > pr.k;
+FETCH 2 FROM batch_cur;
+MOVE 22 FROM batch_cur;
+FETCH 4 FROM batch_cur;
+MOVE 23 FROM batch_cur;
+FETCH 5 FROM batch_cur;
+MOVE 74 FROM batch_cur;
+FETCH 6 FROM batch_cur;
+CLOSE batch_cur;
+
+-- Keep one small binding before the wide rows. The cursor retains 55 MiB
+-- of text. A second charge for the last 11 MiB exceeds the 64 MiB limit.
+CREATE TEMP TABLE wide_input (id int, v text);
+INSERT INTO wide_input VALUES (1,'a');
+INSERT INTO wide_input SELECT i,repeat('x',11534336) FROM generate_series(2,6) i;
+INSERT INTO wide_input VALUES (7,'z');
+CREATE TEMP TABLE wide_keys(k int);
+INSERT INTO wide_keys SELECT i*10 FROM generate_series(0,9) i;
+ANALYZE wide_input;
+ANALYZE wide_keys;
+DECLARE wide_cur SCROLL CURSOR FOR SELECT id,v,k FROM wide_input,wide_keys WHERE id>k;
+MOVE ALL FROM wide_cur;
+FETCH FIRST FROM wide_cur;
+FETCH ABSOLUTE 7 FROM wide_cur;
+CLOSE wide_cur;
+
+-- The first predicate selects a sparse set. A second comparison must
+-- preserve its positions, skip NULLs and compare signed widths exactly.
+CREATE TEMP TABLE signed_pairs (id int, a smallint, b bigint, c int);
+INSERT INTO signed_pairs VALUES
+  (1,-1,0,0),(2,NULL,0,1),(3,-32768,-1,1),(4,1,NULL,1),(5,32767,9223372036854775807,1);
+SELECT id FROM signed_pairs WHERE c=1 AND a<b ORDER BY id;
+SELECT count(*) FROM signed_pairs WHERE c=1 AND a<b AND a>c;
+SELECT count(*) FROM signed_pairs WHERE c=0 AND a>b;
+ROLLBACK;

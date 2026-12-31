@@ -14,20 +14,16 @@
 
 //! Apply proven monotone bounds to a sorted window stream. Once the bound
 //! fails, stop pulling an unpartitioned stream, or resume at a changed key.
-use super::{
-    group_keys, row_bytes, same_group, Error, MemoryBudget, MemoryLimit, Pull, RowLayout, Run,
-    SortKey,
-};
+use super::{row_bytes, window::Changes, Error, MemoryBudget, MemoryLimit, SortKey, Source};
 use physical_plan::{WindowCondition, WindowConditions};
 
 pub(super) fn accepts(
-    row: &[values::ScalarValue],
+    source: Source<'_>,
+    changes: &Changes,
     conditions: &[WindowCondition],
 ) -> Result<bool, Error> {
     for condition in conditions {
-        let Some(value) = row
-            .get(condition.slot.0)
-            .ok_or(Error::MissingInput)?
+        let Some(value) = changes.read(source, condition.slot)?
             .as_i64()
             .map_err(Error::from)?
         else {
@@ -45,61 +41,92 @@ pub(super) fn accepts(
     Ok(true)
 }
 
-pub(crate) fn apply<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    partition: &[SortKey],
-    layout: &RowLayout,
-    conditions: &WindowConditions,
-    budget: &MemoryBudget,
-    report: Option<impl FnOnce(u64)>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    if conditions.pass_through || (conditions.stop.is_empty() && conditions.recheck.is_empty()) {
-        return run(child);
-    }
-    let keys = SortKey::bind_all(partition, layout)?;
-    let mut stopped = None::<Vec<values::ScalarValue>>;
-    let mut memory = budget.reserve();
-    let mut removed = 0;
-    run(&mut |max| loop {
-        if stopped.is_some() && keys.is_empty() {
-            return Ok(None);
-        }
-        let Some(rows) = child(max)? else {
-            return Ok(None);
+pub(super) struct Conditions {
+    stopped: Option<Vec<values::ScalarValue>>,
+    remaining: Option<usize>,
+    memory: crate::Reservation,
+    pub(super) removed: u64,
+}
+
+impl Conditions {
+    pub(super) fn new(
+        keys: &[SortKey],
+        conditions: &WindowConditions,
+        outputs: &[(super::InputSlot, physical_plan::WindowValue)],
+        budget: &MemoryBudget,
+    ) -> Self {
+        // ROW_NUMBER has a known first failing row for either spelling of a
+        // monotone bound. Include that row in the last pull and retain wide
+        // batches before it. Other monotone functions can stop on any row.
+        let remaining = if keys.is_empty() && !conditions.pass_through {
+            conditions
+                .stop
+                .iter()
+                .map(|condition| {
+                    if outputs.iter().any(|(slot, value)| {
+                        *slot == condition.slot
+                            && matches!(value, physical_plan::WindowValue::RowNumber)
+                    }) {
+                        let inclusive = condition.operator.test(std::cmp::Ordering::Equal);
+                        condition.bound.saturating_add(i64::from(inclusive)).max(1) as usize
+                    } else {
+                        1
+                    }
+                })
+                .min()
+        } else {
+            None
         };
-        let mut keep = Vec::with_capacity(rows.len());
-        for row in rows {
-            if let Some(key) = &stopped {
-                if same_group(key, &row, &keys)? {
-                    continue;
-                }
-                stopped = None;
-                memory.resize(0)?;
-            }
-            if accepts(&row, &conditions.stop)? {
-                if accepts(&row, &conditions.recheck)? {
-                    keep.push(row);
-                } else if report.is_some() {
-                    // A stop bound ends processing for a partition. Only a
-                    // failed recheck discards an otherwise eligible result.
-                    removed += 1;
-                }
-            } else {
-                let key = group_keys(&row, partition)?;
-                memory.resize(row_bytes(&key))?;
-                stopped = Some(key);
-                if keys.is_empty() {
-                    break;
-                }
-            }
+
+        Self {
+            stopped: None,
+            remaining,
+            memory: budget.reserve(),
+            removed: 0,
         }
-        if !keep.is_empty() {
-            return Ok(Some(keep));
-        }
-    })?;
-    if let Some(report) = report.filter(|_| !conditions.recheck.is_empty()) {
-        report(removed);
     }
-    Ok(())
+
+    pub(super) fn finished(&self, partition: &[SortKey]) -> bool {
+        self.stopped.is_some() && partition.is_empty()
+    }
+
+    pub(super) fn keep<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        source: Source<'_>,
+        changes: &Changes,
+        keys: &[physical_plan::BoundSortKey<'_>],
+        partition: &[SortKey],
+        conditions: &WindowConditions,
+    ) -> Result<bool, E> {
+        if conditions.pass_through {
+            return Ok(true);
+        }
+        if let Some(left) = &mut self.remaining {
+            *left = left.saturating_sub(1).max(1);
+        }
+        if let Some(key) = &self.stopped {
+            if source.same_group(key, keys)? {
+                return Ok(false);
+            }
+            self.stopped = None;
+            self.memory.resize(0)?;
+        }
+        if !accepts(source, changes, &conditions.stop)? {
+            let key = source.retain_keys(partition)?;
+            self.memory.resize(row_bytes(&key))?;
+            self.stopped = Some(key);
+            return Ok(false);
+        }
+        if !accepts(source, changes, &conditions.recheck)? {
+            self.removed += 1;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn demand(&self, max: std::num::NonZeroUsize) -> std::num::NonZeroUsize {
+        self.remaining
+            .and_then(std::num::NonZeroUsize::new)
+            .map_or(max, |n| n.min(max))
+    }
 }

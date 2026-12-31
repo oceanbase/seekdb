@@ -14,6 +14,7 @@
 
 //! Select a join path when the join equality covers only part of a
 //! derived GROUP BY or DISTINCT key. Each distinct tuple must survive.
+use physical_plan::OperatorKind;
 use super::{merge_group, LogicalPlan, PlanCatalog};
 use physical_plan::{
     AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
@@ -50,26 +51,26 @@ pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
 // A constant projection over independent empty grouping sets emits one
 // row per set, even on an empty relation. The internal count is unused.
 pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: expr @ Projection::Expressions { items, .. },
-    } = &plan.root
+    }, .. } = &plan.root
     else {
         return false;
     };
     if !items
         .iter()
-        .all(|i| matches!(i, ProjectionItem::Constant(_)))
+        .all(|i| matches!(i, ProjectionItem::Constant(..)))
     {
         return false;
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input,
         sets,
         expressions,
         keys,
         ..
-    } = &**input
+    }, .. } = &**input
     else {
         return false;
     };
@@ -80,10 +81,10 @@ pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
     {
         return false;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(0),
-    } = &**input
+    }, .. } = &**input
     else {
         return false;
     };
@@ -91,14 +92,14 @@ pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
     // producer. Ordinary reads cannot affect the one result per set.
     fn read_only<T, I>(node: &Node<T, I>) -> bool {
         match node {
-            Node::Scan { .. } | Node::OneRow => true,
-            Node::Filter { input, .. } | Node::Projection { input, .. } => read_only(input),
-            Node::Join {
+            Node { kind: OperatorKind::Scan { .. }, .. } | Node { kind: OperatorKind::OneRow, .. } => true,
+            Node { kind: OperatorKind::Filter { input, .. }, .. } | Node { kind: OperatorKind::Projection { input, .. }, .. } => read_only(input),
+            Node { kind: OperatorKind::Join {
                 outer,
                 inner,
                 condition,
                 ..
-            } if condition.on_probes.is_empty() && !condition.lateral => {
+            }, .. } if condition.on_probes.is_empty() && !condition.lateral => {
                 read_only(outer)
                     && match inner {
                         Inner::Table(_) => true,
@@ -112,19 +113,19 @@ pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
         return false;
     }
     if sets.len() == 1 {
-        plan.root = Node::Projection {
-            input: Box::new(Node::OneRow),
+        plan.root = Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::OneRow)),
             expressions: expr.clone(),
-        };
+        });
         return true;
     }
     let children = (0..sets.len())
-        .map(|_| Node::Projection {
-            input: Box::new(Node::OneRow),
+        .map(|_| Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::OneRow)),
             expressions: expr.clone(),
-        })
+        }))
         .collect();
-    plan.root = Node::Append { children };
+    plan.root = Node::draft(OperatorKind::Append { children });
     true
 }
 
@@ -153,8 +154,8 @@ pub(super) fn choose<C: PlanCatalog>(
         return Ok(hash());
     }
     match &mut plan.root {
-        Node::Aggregate { sets, .. } if !sets.is_empty() => Ok(hash()),
-        Node::Distinct { keys, .. }
+        Node { kind: OperatorKind::Aggregate { sets, .. }, .. } if !sets.is_empty() => Ok(hash()),
+        Node { kind: OperatorKind::Distinct { keys, .. }, .. }
             if methods.merge
                 && catalog.sort_enabled()
                 && keys
@@ -163,14 +164,14 @@ pub(super) fn choose<C: PlanCatalog>(
         {
             Ok(merge())
         }
-        Node::Aggregate {
+        Node { kind: OperatorKind::Aggregate {
             hashed,
             keys,
             input,
             expressions,
             sets,
             ..
-        } if methods.merge
+        }, .. } if methods.merge
             && catalog.sort_enabled()
             && catalog.index_scans_enabled()
             && sets.is_empty()
@@ -187,13 +188,13 @@ pub(super) fn choose<C: PlanCatalog>(
             let Some(&id) = columns.get(key.0) else {
                 return Ok(None);
             };
-            let Node::Projection { input, .. } = &mut **input else {
+            let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut **input else {
                 return Ok(None);
             };
             if super::shape::full_scan(input).is_none() {
                 return Ok(None);
             }
-            let Node::Scan { table, access } = &mut **input else {
+            let Node { kind: OperatorKind::Scan { table, access }, .. } = &mut **input else {
                 return Ok(None);
             };
             // The index supplies both the streaming group order and

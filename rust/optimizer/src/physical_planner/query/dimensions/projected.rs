@@ -15,6 +15,7 @@
 //! Pull a restricted product through a null-rejecting equality. The
 //! projected tuple (including any constant fields) must be reconstructed
 //! before the next LATERAL input can observe it.
+use physical_plan::OperatorKind;
 use super::*;
 use query::ColumnIdentity;
 
@@ -241,10 +242,10 @@ impl Path {
         d.append_columns(&mut layout)?;
         let restricted = |source, slots: &[u64], test: &Predicate| -> Result<_, C::Error> {
             let predicate = PhysicalExprBuilder::join(vec![slots]).predicate(test)?;
-            Ok(Node::Filter {
+            Ok(Node::draft(OperatorKind::Filter {
                 input: Box::new(outer_node(source)),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
-            })
+            }))
         };
         let left = restricted(b.source, &b.slots, &self.propagated)?;
         let right = restricted(d.source, &d.slots, &self.filter)?;
@@ -253,7 +254,7 @@ impl Path {
         let field = |slots: &[u64], id| slots.iter().position(|&v| v == id).ok_or(Unsupported);
         let start_a = b.slots.len() + d.slots.len();
         let start_c = start_a + a.slots.len();
-        let root = Node::Join {
+        let root = Node::draft(OperatorKind::Join {
             outer: Box::new(probe),
             inner: c.source,
             condition: condition(vec![PhysicalExprBuilder::join(vec![
@@ -264,7 +265,7 @@ impl Path {
                 outer: vec![InputSlot(start_a + field(&a.slots, self.probe)?)],
                 inner: InputSlot(field(&c.slots, self.build)?),
             },
-        };
+        });
         let forward = |i| ProjectionItem::Forward(InputSlot(i));
         let mut items = (start_a..start_c)
             .chain(0..b.slots.len())
@@ -273,7 +274,10 @@ impl Path {
         for t in &columns {
             items.push(match &t.expression {
                 Expr::SignedInteger { value, .. } => {
-                    ProjectionItem::Constant(values::ScalarValue::bigint(*value))
+                    ProjectionItem::Constant(
+                        values::ScalarValue::bigint(*value),
+                        crate::physical_planner::builder::output_column(&t.expression)?,
+                    )
                 }
                 Expr::Column(ColumnRef::Column(v)) => {
                     let id = v.catalog_id().ok_or(Unsupported)?.0;
@@ -286,21 +290,21 @@ impl Path {
                 _ => return Err(Unsupported.into()),
             })
         }
-        let prefix = Node::Projection {
+        let prefix = Node::draft(OperatorKind::Projection {
             input: Box::new(root),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         let mut slots = vec![a.slots, b.slots, (1..=columns.len() as u64).collect()];
         let last = input(*last, &[], &slots, &[], catalog, parameters)?;
         slots.push(last.slots);
         let mut bind = condition(vec![]);
         bind.lateral = true;
-        let joined = Node::Join {
+        let joined = Node::draft(OperatorKind::Join {
             outer: Box::new(prefix),
             inner: last.source,
             condition: bind,
             method: JoinMethod::NestedLoop { probe: None },
-        };
+        });
         let origin = ColumnOrigin {
             alias,
             schema,

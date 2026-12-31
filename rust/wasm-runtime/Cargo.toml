@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+wasmparser = { version = "=0.264.0", default-features = false, features = ["std"] }
+wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift"] }
 
 sha2 = { workspace = true }

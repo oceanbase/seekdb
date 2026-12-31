@@ -14,6 +14,7 @@
 
 //! Partial grouping above aligned FULL USING joins. NULL extension
 //! makes the grouping expressions distinct from either input's keys.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{
     AggregateExpr, Projection, ProjectionItem, SortKey,
@@ -25,13 +26,13 @@ pub(in super::super) mod reduced;
 pub(in super::super) mod local;
 
 fn sorted<T, I>(table: T, layout: &Arc<RowLayout>, keys: Vec<SortKey>) -> Node<T, I> {
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(outer_node(Inner::Table(table))),
         input_layout: layout.clone(),
         keys,
         presorted: 0,
         window_order: false,
-    }
+    })
 }
 
 pub(in super::super) fn apply<C: PlanCatalog>(
@@ -44,14 +45,14 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if columns.len() != l.len() + r.len() {
         return Ok(());
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         hashed: false,
         input,
         input_layout,
         keys,
         sets,
         expressions,
-    } = &*root
+    }, .. } = &*root
     else {
         return Ok(());
     };
@@ -68,12 +69,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys: sort,
         presorted: 0,
         ..
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -84,10 +85,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: projection,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -95,15 +96,15 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let (input, filters) = match input.as_ref() {
-        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
         n => (n, &[][..]),
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         method: JoinMethod::Merge { keys: pairs },
         condition,
-    } = input
+    }, .. } = input
     else {
         return Ok(());
     };
@@ -161,7 +162,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 })
                 .collect()
         };
-        let mut node = Node::Join {
+        let mut node = Node::draft(OperatorKind::Join {
             outer: Box::new(sorted(left, &left_layout, order(true))),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: sorted(right, &right_layout, order(false)),
@@ -179,25 +180,25 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 parent_width: 0,
                 predicates: condition.predicates.clone(),
             },
-        };
+        });
         if !filters.is_empty() {
-            node = Node::Filter {
+            node = Node::draft(OperatorKind::Filter {
                 input: Box::new(node),
                 predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
-            }
+            })
         }
-        let projection = Node::Projection {
+        let projection = Node::draft(OperatorKind::Projection {
             input: Box::new(node),
             expressions: projection.clone(),
-        };
-        let sorted = Node::Sort {
+        });
+        let sorted = Node::draft(OperatorKind::Sort {
             input: Box::new(projection),
             input_layout: input_layout.clone(),
             keys: sort.clone(),
             presorted: 0,
             window_order: false,
-        };
-        children.push(Node::Aggregate {
+        });
+        children.push(Node::draft(OperatorKind::Aggregate {
             hashed: false,
             input: Box::new(sorted),
             input_layout: input_layout.clone(),
@@ -207,10 +208,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 .iter()
                 .map(|k| AggregateExpr::GroupKey(k.slot))
                 .collect(),
-        });
+        }));
     }
     let merged = super::super::ordered_union::merge_keys(children, keys, input_layout);
-    let Node::Aggregate { input, .. } = root else {
+    let Node { kind: OperatorKind::Aggregate { input, .. }, .. } = root else {
         unreachable!()
     };
     **input = merged;

@@ -1,4 +1,6 @@
 --disable_query_log
+# An anti join stops reading the heap at the first match. Bitmap counts
+# still include all locators produced before the heap scan starts.
 SET enable_partitionwise_join = on;
 CREATE TEMP TABLE bm_source (k int, b int) PARTITION BY RANGE(k);
 CREATE TEMP TABLE bm_s1 PARTITION OF bm_source FOR VALUES FROM (0) TO (10);

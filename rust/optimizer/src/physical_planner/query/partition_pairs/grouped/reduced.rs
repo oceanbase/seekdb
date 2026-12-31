@@ -14,6 +14,7 @@
 
 //! A strict filter rejecting null-extended rows of a RIGHT join lets us
 //! hash just the surviving input and group by a single equivalent key.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 
@@ -86,14 +87,14 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     if columns.len() != x + r.len() {
         return Ok(());
     }
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         input: sorted,
         keys,
         sets,
         hashed,
         expressions,
         ..
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return Ok(());
     };
@@ -108,12 +109,12 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     let [a, b] = keys.as_slice() else {
         return Ok(());
     };
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input: projection,
         keys: order,
         presorted: 0,
         ..
-    } = sorted.as_mut()
+    }, .. } = sorted.as_mut()
     else {
         return Ok(());
     };
@@ -128,17 +129,17 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = projection.as_mut()
+    }, .. } = projection.as_mut()
     else {
         return Ok(());
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: join,
         predicates,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
@@ -148,12 +149,12 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     if strict_local(test, x) != Some(true) {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         condition: c,
         method: JoinMethod::Merge { keys: pairs },
-    } = join.as_ref()
+    }, .. } = join.as_ref()
     else {
         return Ok(());
     };
@@ -188,11 +189,11 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     }
     let children = leaves
         .into_iter()
-        .map(|[(t, n), (u, m)]| Node::Join {
-            outer: Box::new(Node::Filter {
+        .map(|[(t, n), (u, m)]| Node::draft(OperatorKind::Join {
+            outer: Box::new(Node::draft(OperatorKind::Filter {
                 input: Box::new(outer_node(Inner::Table(t))),
                 predicates: predicates.clone(),
-            }),
+            })),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: outer_node(Inner::Table(u)),
                 output: RowLayout::new(columns[x..].to_vec()),
@@ -211,18 +212,18 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
                 on_probes: vec![],
                 predicates: c.predicates.clone(),
             },
-        })
+        }))
         .collect();
-    **input = Node::Append { children };
+    **input = Node::draft(OperatorKind::Append { children });
     for e in expressions {
         if matches!(e,AggregateExpr::GroupKey(s) if *s==b.slot) {
             *e = AggregateExpr::GroupKey(a.slot)
         }
     }
     keys.truncate(1);
-    **sorted = std::mem::replace(&mut **projection, Node::OneRow);
+    **sorted = std::mem::replace(&mut **projection, Node::draft(OperatorKind::OneRow));
     *hashed = true;
-    let grouped = std::mem::replace(&mut plan.root, Node::OneRow);
+    let grouped = std::mem::replace(&mut plan.root, Node::draft(OperatorKind::OneRow));
     plan.root = computed::merge::sort(grouped, plan.output.columns(), InputSlot(out));
     Ok(())
 }

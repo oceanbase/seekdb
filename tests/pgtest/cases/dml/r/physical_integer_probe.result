@@ -79,3 +79,6 @@ Result (actual rows=1.00 loops=1)
           Probe Cond: (i.k = d.k)
           ->  Hash (never executed)
                 ->  Seq Scan on lk i (never executed)
+k	v
+1	NULL
+2	NULL

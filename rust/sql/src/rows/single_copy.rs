@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Safety gate for shipping a complete read plan to one debug worker.
+use physical_plan::OperatorKind;
 use super::{Access, BindingId, Oid};
 use physical_plan::{
     IndexSearch, Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan,
@@ -33,26 +34,26 @@ pub(super) fn enabled(access: &Access<'_>, node: &Node<BindingId, Oid>) -> bool 
 // New operators must opt in once their dependencies can be transferred.
 fn safe(access: &Access<'_>, node: &Node<BindingId, Oid>) -> bool {
     match node {
-        Node::Limit { input, .. } => safe(access, input),
-        Node::Projection { input, expressions } => {
+        Node { kind: OperatorKind::Limit { input, .. }, .. } => safe(access, input),
+        Node { kind: OperatorKind::Projection { input, expressions }, .. } => {
             let plain = match expressions {
                 Projection::Prefix(_) => true,
                 Projection::Expressions { items, .. } => items
                     .iter()
-                    .all(|p| matches!(p, ProjectionItem::Forward(_) | ProjectionItem::Constant(_))),
+                    .all(|p| matches!(p, ProjectionItem::Forward(_) | ProjectionItem::Constant(..))),
             };
             plain && safe(access, input)
         }
-        Node::Append { children } => {
+        Node { kind: OperatorKind::Append { children }, .. } => {
             !children.is_empty() && children.iter().all(|child| safe(access, child))
         }
-        Node::MergeAppend { children, .. } => children.iter().all(|child| safe(access, child)),
-        Node::Join {
+        Node { kind: OperatorKind::MergeAppend { children, .. }, .. } => children.iter().all(|child| safe(access, child)),
+        Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             method,
             condition,
-        } => {
+        }, .. } => {
             matches!(
                 method,
                 JoinMethod::NestedLoop { probe: None } | JoinMethod::HashPairs { .. }
@@ -61,10 +62,10 @@ fn safe(access: &Access<'_>, node: &Node<BindingId, Oid>) -> bool {
                 && safe(access, outer)
                 && safe(access, &inner.root)
         }
-        Node::Scan {
+        Node { kind: OperatorKind::Scan {
             table,
             access: path,
-        } => {
+        }, .. } => {
             let Ok(binding) = access.binding(table) else {
                 return false;
             };

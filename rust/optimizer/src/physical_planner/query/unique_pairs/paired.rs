@@ -15,6 +15,7 @@
 //! Intersect two independently qualified key sets. Drive the first
 //! membership from distinct witnesses, then probe the second with a
 //! semi join. Do not merge the two EXISTS scopes or their candidate rows.
+use physical_plan::OperatorKind;
 use super::super::lateral_join;
 use super::*;
 use query::{ColumnIdentity, Comparison, JoinKind, Predicate, RelationIndex};
@@ -221,33 +222,33 @@ struct Inputs<'a, T, I> {
 
 fn inputs<T, I>(branch: &mut Inner<T, I>) -> Option<Inputs<'_, T, I>> {
     let Inner::Query(q) = branch else { return None };
-    let Node::Projection { input, .. } = &mut q.root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut q.root else {
         return None;
     };
-    let Node::Filter { input, .. } = &mut **input else {
+    let Node { kind: OperatorKind::Filter { input, .. }, .. } = &mut **input else {
         return None;
     };
-    let Node::ScalarApply { outer, probes } = &mut **input else {
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = &mut **input else {
         return None;
     };
     let [probe] = probes.as_mut_slice() else {
         return None;
     };
-    let Node::Projection { input, .. } = &mut probe.input else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut probe.input else {
         return None;
     };
-    let Node::Filter { input, .. } = &mut **input else {
+    let Node { kind: OperatorKind::Filter { input, .. }, .. } = &mut **input else {
         return None;
     };
-    let Node::BindOuter { input } = &mut **input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = &mut **input else {
         return None;
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: witness,
         inner: product @ Inner::Table(_),
         method: JoinMethod::NestedLoop { probe: None },
         ..
-    } = &mut **input
+    }, .. } = &mut **input
     else {
         return None;
     };
@@ -264,31 +265,31 @@ fn inputs<T, I>(branch: &mut Inner<T, I>) -> Option<Inputs<'_, T, I>> {
 }
 
 fn scan_index<T, I>(node: Node<T, I>, index: I, key: IndexSearch) -> Node<T, I> {
-    let Node::Scan { table, .. } = node else {
+    let Node { kind: OperatorKind::Scan { table, .. }, .. } = node else {
         unreachable!()
     };
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary { index, key },
-    }
+    })
 }
 fn nested<T, I>(
     outer: Node<T, I>,
     inner: Inner<T, I>,
     condition: JoinCondition<T, I>,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner,
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    }
+    })
 }
 fn take<T, I>(node: &mut Node<T, I>) -> Node<T, I> {
-    std::mem::replace(node, Node::OneRow)
+    std::mem::replace(node, Node::draft(OperatorKind::OneRow))
 }
 fn product<T, I>(source: &mut Inner<T, I>) -> Node<T, I> {
-    super::super::outer_node(std::mem::replace(source, query(Node::OneRow, vec![])))
+    super::super::outer_node(std::mem::replace(source, query(Node::draft(OperatorKind::OneRow), vec![])))
 }
 fn lookup<T, I>(source: &mut Node<T, I>, index: I, arm: &Arm, slot: usize) -> Inner<T, I> {
     let scan = scan_index(
@@ -321,21 +322,21 @@ impl Request {
         {
             return Ok(());
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: second,
             condition: last,
             method: JoinMethod::NestedLoop { probe: None },
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer: base,
             inner: first,
             condition: prior,
             method: JoinMethod::NestedLoop { probe: None },
-        } = &mut **outer
+        }, .. } = &mut **outer
         else {
             return Ok(());
         };
@@ -350,10 +351,10 @@ impl Request {
         };
         let [a, b] = self.arms;
         let (
-            Node::Scan { table: ak, .. },
-            Node::Scan { table: aw, .. },
-            Node::Scan { table: bk, .. },
-            Node::Scan { table: bw, .. },
+            Node { kind: OperatorKind::Scan { table: ak, .. }, .. },
+            Node { kind: OperatorKind::Scan { table: aw, .. }, .. },
+            Node { kind: OperatorKind::Scan { table: bk, .. }, .. },
+            Node { kind: OperatorKind::Scan { table: bw, .. }, .. },
         ) = (&*l.key, &*l.witness, &*r.key, &*r.witness)
         else {
             return Ok(());
@@ -411,31 +412,34 @@ impl Request {
             w,
             condition(InnerReuse::Materialize, false),
         );
-        let groups = Node::Aggregate {
+        let groups = Node::draft(OperatorKind::Aggregate {
             input: Box::new(cross),
             input_layout: Arc::new(RowLayout::new(vec![a.key.clone()])),
             hashed: true,
             sets: vec![],
             keys: vec![key(InputSlot(0))],
             expressions: vec![AggregateExpr::GroupKey(InputSlot(0))],
-        };
+        });
         let matched = nested(
             groups,
             lookup(r.key, kb.storage, &b, 0),
             condition(InnerReuse::Scan, true),
         );
         // The second witness can have a different fixed prefix.
-        let matched = Node::Projection {
+        let matched = Node::draft(OperatorKind::Projection {
             input: Box::new(matched),
             expressions: Projection::from_items(
                 vec![
                     ProjectionItem::Forward(InputSlot(0)),
                     ProjectionItem::Forward(InputSlot(1)),
-                    ProjectionItem::Constant(ScalarValue::bigint(b.value)),
+                    ProjectionItem::Constant(
+                        ScalarValue::bigint(b.value),
+                        sql_types::ColumnDesc::new(sql_types::Oid::INT4.sql_type(), false),
+                    ),
                 ],
                 0,
             ),
-        };
+        });
         let pair = scan_index(
             take(r.witness),
             pair.storage,
@@ -446,7 +450,7 @@ impl Request {
         );
         let guard = nested(
             pair,
-            std::mem::replace(r.product, query(Node::OneRow, vec![])),
+            std::mem::replace(r.product, query(Node::draft(OperatorKind::OneRow), vec![])),
             condition(InnerReuse::Scan, false),
         );
         let mut semi = condition(InnerReuse::Scan, true);

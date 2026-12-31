@@ -13,6 +13,52 @@
 // limitations under the License.
 
 use super::{Calls, Oid, ScalarValue, Session};
+use column_batch::{ColumnWriter, Content};
+use sql_function::{ExecutionControl, ExecutionInterruption, FunctionError, FunctionInput};
+use sql_types::{SqlType, postgres::routines::Volatility};
+use std::sync::Arc;
+use wasm_runtime::{
+    BatchExecution, BatchInput, BatchOutput, ColumnType, FixedValue, HostResult, InputValue,
+    OutputBuffer, Runtime,
+};
+
+pub(super) struct BoundExecution {
+    routine: catalog::BlockFunction,
+    execution: Box<BatchExecution<GuestContent>>,
+}
+
+impl BoundExecution {
+    pub(super) fn revalidate(&self, calls: &Calls<'_>) -> error::Result<()> {
+        let bound = &self.routine;
+        // Resolve through the current portal access to repeat the EXECUTE
+        // check, then validate the package without replacing guest state.
+        let current = calls.access.resolver()?.block_function(bound.oid)?;
+        if current.definition != bound.definition
+            || current.source != bound.source
+            || current.role != bound.role
+            || current.definer != bound.definer
+            || current.config != bound.config
+        {
+            return Err(failure("function changed during execution"));
+        }
+        checked_module(&current.definition.body)?;
+        Ok(())
+    }
+}
+
+fn checked_module(body: &query::FunctionBody) -> error::Result<Vec<u8>> {
+    let query::FunctionBody::Wasm {
+        library, digest, ..
+    } = body
+    else {
+        return Err(sql_error::invalid_row());
+    };
+    let bytes = read_module(library)?;
+    if Runtime::digest(&bytes) != *digest {
+        return Err(failure("module changed since registration"));
+    }
+    Ok(bytes)
+}
 
 fn failure(reason: impl std::fmt::Display) -> error::Error {
     sql_error::Diagnostic::error(
@@ -32,75 +78,217 @@ fn read_module(path: &str) -> error::Result<Vec<u8>> {
     crate::extensions::read_package_file(name, &format!("{name}.wasm"), 8 << 20)
 }
 
+fn column(oid: Oid) -> error::Result<ColumnType> {
+    match oid {
+        Oid::FLOAT8 => Ok(ColumnType::Float8),
+        Oid::BOOL => Ok(ColumnType::Bool),
+        Oid::VARCHAR => Ok(ColumnType::Varchar),
+        Oid::TEXT => Ok(ColumnType::Text),
+        Oid::BYTEA => Ok(ColumnType::Bytea),
+        _ => Err(sql_error::unsupported()),
+    }
+}
+
+fn bind(
+    runtime: &Runtime,
+    bytes: &[u8],
+    export: &str,
+    args: &[SqlType],
+    result: Oid,
+    may_split: bool,
+) -> error::Result<BatchExecution<GuestContent>> {
+    let arguments = args
+        .iter()
+        .map(|arg| column(arg.oid()))
+        .collect::<error::Result<Vec<_>>>()?;
+    runtime
+        .bind_batch(bytes, export, &arguments, column(result)?, may_split)
+        .map_err(failure)
+}
+
 impl Session {
     pub(in crate::session) fn bind_wasm(
         &self,
         module: &str,
         export: &str,
-        args: &[sql_types::SqlType],
+        args: &[SqlType],
         result: Oid,
     ) -> error::Result<query::FunctionBody> {
-        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
-            || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
-        {
-            return Err(sql_error::unsupported());
-        }
         let bytes = read_module(module)?;
-        self.instance
-            .wasm
-            .bind(&bytes, export, args.len(), result == Oid::BOOL)
-            .map_err(failure)?;
+        let execution = bind(&self.instance.wasm, &bytes, export, args, result, false)?;
         Ok(query::FunctionBody::Wasm {
+            independent: execution.independent(),
             library: module.to_owned(),
-            digest: wasm_runtime::Runtime::digest(&bytes),
+            digest: Runtime::digest(&bytes),
             result,
         })
     }
 }
 
+struct Inputs<'a> {
+    input: FunctionInput<'a>,
+    control: &'a dyn ExecutionControl,
+}
+
+impl BatchInput for Inputs<'_> {
+    fn rows(&self) -> usize {
+        self.input.row_count()
+    }
+    fn arity(&self) -> usize {
+        self.input.arguments().len()
+    }
+    fn position(&self, row: usize) -> usize {
+        self.input.position(row).expect("validated batch position")
+    }
+    fn check(&self) -> HostResult<()> {
+        Ok(self.control.check()?)
+    }
+
+    fn value(&self, row: usize, argument: usize, kind: ColumnType) -> HostResult<InputValue<'_>> {
+        let vector = self.input.arguments()[argument];
+        let value = match kind {
+            ColumnType::Float8 => {
+                let number = match vector.doubles() {
+                    Some(values) => values[row],
+                    None => vector
+                        .read(row)
+                        .map_err(FunctionError::from)?
+                        .as_float()
+                        .map_err(FunctionError::from)?
+                        .ok_or(FunctionError::InvalidRow)?,
+                };
+                InputValue::Float8(number)
+            }
+            ColumnType::Text | ColumnType::Varchar | ColumnType::Bytea => {
+                let bytes = vector
+                    .bytes(row)
+                    .map_err(FunctionError::from)?
+                    .ok_or(FunctionError::InvalidRow)?;
+                if kind != ColumnType::Bytea {
+                    let collation = vector
+                        .sql_type()
+                        .base_type()
+                        .text_collation()
+                        .ok_or(FunctionError::TypeMismatch)?;
+                    // The only registered SQL character set today uses the ABI
+                    // encoding. Keep this match exhaustive for new character sets.
+                    match collation.charset() {
+                        charset::CharacterSet::Utf8mb4 => {}
+                    }
+                }
+                InputValue::Bytes(bytes)
+            }
+            ColumnType::Bool => return Err(FunctionError::TypeMismatch.into()),
+        };
+        Ok(value)
+    }
+}
+
+struct GuestContent(Content);
+impl OutputBuffer for GuestContent {
+    fn append(&mut self, bytes: &[u8]) -> HostResult<()> {
+        Ok(self.0.append(bytes).map_err(FunctionError::from)?)
+    }
+}
+
+struct Destination<'a, 'column>(&'a mut ColumnWriter<'column>);
+
+impl BatchOutput<GuestContent> for Destination<'_, '_> {
+    fn append(&mut self, value: Option<FixedValue>) -> HostResult<()> {
+        let value = match value {
+            None => ScalarValue::NULL,
+            Some(FixedValue::Float8(value)) => ScalarValue::double(value),
+            Some(FixedValue::Bool(value)) => ScalarValue::boolean(value),
+        };
+        Ok(self.0.append(&value).map_err(FunctionError::from)?)
+    }
+
+    fn begin_bytes(&mut self) -> HostResult<GuestContent> {
+        Ok(GuestContent(
+            self.0.take_content().map_err(FunctionError::from)?,
+        ))
+    }
+
+    fn commit_bytes(
+        &mut self,
+        buffer: GuestContent,
+        lengths: &mut dyn Iterator<Item = Option<usize>>,
+    ) -> HostResult<()> {
+        self.0
+            .commit_content(buffer.0, lengths)
+            .map_err(|error| match error {
+                column_batch::BatchError::Value(values::Error::TypeMismatch) => {
+                    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                        sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
+                        "WASM: invalid byte result",
+                    )))
+                }
+                _ => error.into(),
+            })?;
+        Ok(())
+    }
+}
+
 impl Calls<'_> {
-    pub(super) fn invoke_wasm(&self, oid: Oid, args: &[ScalarValue]) -> error::Result<ScalarValue> {
-        use std::collections::btree_map::Entry;
-        use wasm_runtime::{Output, Runtime};
-        if args.iter().any(ScalarValue::is_null) {
-            return Ok(ScalarValue::NULL);
+    pub(super) fn execute_wasm(
+        &self,
+        oid: Oid,
+        control: &dyn ExecutionControl,
+        input: FunctionInput<'_>,
+        output: &mut ColumnWriter<'_>,
+    ) -> error::Result<()> {
+        if input.row_count() == 0 {
+            return Ok(());
         }
+        use std::collections::btree_map::Entry;
         let mut executions = self.wasm.borrow_mut();
-        let execution = match executions.entry(oid) {
+        let bound = match executions.entry(oid) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let catalog::BlockFunction {
-                    source: export,
-                    definition: def,
-                    ..
-                } = self.access.resolver()?.block_function(oid)?;
+                let routine = self.access.resolver()?.block_function(oid)?;
+                let def = &routine.definition;
                 let query::FunctionBody::Wasm {
-                    library,
-                    digest,
                     result,
+                    independent,
+                    ..
                 } = &def.body
                 else {
                     return Err(sql_error::invalid_row());
                 };
-                let bytes = read_module(library)?;
-                if Runtime::digest(&bytes) != *digest {
-                    return Err(failure("component changed since registration"));
-                }
-                entry.insert(
-                    self.session
-                        .instance
-                        .wasm
-                        .bind(&bytes, &export, def.args.len(), *result == Oid::BOOL)
-                        .map_err(failure)?,
-                )
+                let bytes = checked_module(&def.body)?;
+                let execution = bind(
+                    &self.session.instance.wasm,
+                    &bytes,
+                    &routine.source,
+                    &def.args,
+                    *result,
+                    *independent && def.volatility == Volatility::Immutable,
+                )?;
+                entry.insert(BoundExecution {
+                    routine,
+                    execution: Box::new(execution),
+                })
             }
         };
-        match execution
-            .invoke(args.iter().map(|v| v.as_float().ok().flatten()))
-            .map_err(failure)?
-        {
-            Output::Double(value) => Ok(ScalarValue::double(value)),
-            Output::Boolean(value) => Ok(ScalarValue::boolean(value)),
-        }
+        let source = Inputs { input, control };
+        let probe = self.session.cancellation_probe();
+        let deadline = control.deadline();
+        let interrupt = Arc::new(move || {
+            let now = std::time::Instant::now();
+            if deadline.is_some_and(|limit| now >= limit) || probe(now) {
+                return Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled).into());
+            }
+            Ok(())
+        });
+        bound
+            .execution
+            .invoke(&source, &mut Destination(output), interrupt)
+            .map_err(|error| {
+                if let Some(cause) = error.downcast_ref::<FunctionError>() {
+                    error::Error::from(physical_expr::Error::from(cause.clone()))
+                } else {
+                    failure(format_args!("{error:#}"))
+                }
+            })
     }
 }

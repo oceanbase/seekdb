@@ -57,7 +57,7 @@ enum DomainBase<Members> {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredType<Members> {
+struct StoredType<Members, Fields = Vec<(String, SqlType)>> {
     oid: Oid,
     typmod: i32,
     collation: Oid,
@@ -72,7 +72,7 @@ struct StoredType<Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     composite: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    fields: Option<Vec<(String, SqlType)>>,
+    fields: Option<Fields>,
     #[serde(skip_serializing_if = "Option::is_none")]
     range_subtype: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,7 +95,7 @@ impl SqlType {
         })
     }
 
-    fn stored(&self) -> StoredType<&EnumMembers> {
+    fn stored(&self) -> StoredType<&EnumMembers, &[(String, SqlType)]> {
         StoredType {
             oid: self.oid(),
             typmod: self.typmod(),
@@ -105,7 +105,7 @@ impl SqlType {
             members: self.enum_members(),
             enum_element: self.stored_enum_element(),
             composite: self.is_composite().then_some(true),
-            fields: self.record_fields().map(<[_]>::to_vec),
+            fields: self.record_fields(),
             range_subtype: self.range_subtype().filter(|_| self.builtin().is_none()),
             record_element: self.record_element().map(|element| (element, self.domain_array_storage())),
             domain_base: self.is_domain().then(|| {
@@ -168,7 +168,8 @@ impl StoredType<EnumMembers> {
             return element.array(oid);
         }
         if let Some(fields) = fields {
-            if fields.is_empty() || oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
+            // NULL::record can carry a valid zero-field anonymous descriptor.
+            if oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
                 || width.is_some() || lob_size.is_some() || members.is_some()
                 || opaque.is_some() || composite.is_some() || domain_base.is_some()
                 || range_subtype.is_some() || record_element.is_some()

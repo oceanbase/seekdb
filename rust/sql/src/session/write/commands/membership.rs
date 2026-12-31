@@ -64,7 +64,7 @@ impl membership::Catalog<BindingId> for Catalog<'_, '_, '_> {
     }
 
     fn layout(&self, table: &BindingId) -> Option<RowLayout> {
-        Some(self.scope.resolve(table).ok()?.codec().layout().clone())
+        self.scope.scan_declaration(table, None)
     }
 
     fn covering(&self, producer: bool, table: &BindingId, slot: InputSlot) -> Option<Path> {

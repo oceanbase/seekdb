@@ -28,5 +28,13 @@ CREATE TABLE documents(k int, body text);
 INSERT INTO documents VALUES (1,'one');
 CREATE FUNCTION lookup_body(p int) RETURNS text LANGUAGE SQL STABLE AS 'SELECT body FROM documents WHERE k = p';
 SELECT lookup_body(1) AS hit, lookup_body(2) IS NULL AS missing;
+INSERT INTO documents VALUES (2,'second'), (3,NULL);
+--delimiter //
+CREATE FUNCTION block_body(p int) RETURNS text LANGUAGE SQL AS
+  $$SELECT 1; SELECT body FROM documents WHERE k = p$$//
+--delimiter ;
+SELECT k, lookup_body(k) AS direct, block_body(k) AS block_result
+FROM generate_series(2,4) AS g(k) ORDER BY k;
+DROP FUNCTION block_body(int);
 DROP FUNCTION lookup_body(int);
 DROP TABLE documents;

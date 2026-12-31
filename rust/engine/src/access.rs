@@ -206,6 +206,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn for_paged_scan(&self) -> Self {
+        Self { view: self.view.for_paged_scan(), tablets: self.tablets.clone() }
+    }
+
     pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool, TransactionError> {
         self.view.owns_current_tablet(tablet).map_err(TransactionError::classify)
     }
@@ -249,6 +253,10 @@ impl Snapshot {
 
     pub fn current_write_position(&self) -> Result<WritePosition, TransactionError> {
         self.view.current_write_position().map(WritePosition).map_err(TransactionError::classify)
+    }
+
+    pub fn validate_locked_row(&self, tablet: TabletId, key: &[u8]) -> Result<(), TransactionError> {
+        self.view.validate_locked_row(tablet, key).map_err(TransactionError::classify)
     }
 
     pub fn changed_since(

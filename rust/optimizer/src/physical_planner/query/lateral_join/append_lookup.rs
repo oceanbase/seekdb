@@ -16,6 +16,7 @@
 //! rejects NULL extensions between the equality and its lateral consumer.
 //! A table arm can seek the outer key while literal arms keep their own
 //! equality checks, including duplicates.
+use physical_plan::OperatorKind;
 use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
@@ -106,12 +107,12 @@ pub(in super::super) fn request<C: PlanCatalog>(
 fn pair<T, I>(
     node: &Node<T, I>,
 ) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -132,10 +133,10 @@ struct Lookup<'a, T> {
 }
 
 fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>> {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(2),
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -147,28 +148,28 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     {
         return None;
     }
-    let Node::Limit {
+    let Node { kind: OperatorKind::Limit {
         input,
         count: 1,
         offset: 0,
-    } = &consumer.root
+    }, .. } = &consumer.root
     else {
         return None;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(1),
-    } = &**input
+    }, .. } = &**input
     else {
         return None;
     };
-    if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+    if !matches!(&**input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. })) {
         return None;
     }
     let (filter, [Item::Forward(InputSlot(selected))]) = shape::projection(left)? else {
         return None;
     };
-    let Node::Filter { input, predicates } = filter else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = filter else {
         return None;
     };
     let [test] = predicates.as_slice() else {
@@ -196,7 +197,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
         || !matches!(expressions.first(), Some(Item::Forward(InputSlot(0))))
         || !items
             .iter()
-            .all(|i| matches!(i, Item::Constant(_) | Item::Forward(_)))
+            .all(|i| matches!(i, Item::Constant(..) | Item::Forward(_)))
     {
         return None;
     }
@@ -216,18 +217,18 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
     if a.result_type() != b.result_type() {
         return None;
     }
-    let Node::Limit {
+    let Node { kind: OperatorKind::Limit {
         input,
         count: 1,
         offset: 0,
-    } = &driver.root
+    }, .. } = &driver.root
     else {
         return None;
     };
     if !unit::constant(input) || driver.output.columns().len() != 1 {
         return None;
     }
-    let Node::Append { children } = append else {
+    let Node { kind: OperatorKind::Append { children }, .. } = append else {
         return None;
     };
     let (first, constants) = children.split_first()?;
@@ -235,7 +236,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
         return None;
     }
     let scan = match first {
-        Node::Projection { input, expressions: Projection::Prefix(1) } if slot == 0 => input.as_ref(),
+        Node { kind: OperatorKind::Projection { input, expressions: Projection::Prefix(1) }, .. } if slot == 0 => input.as_ref(),
         _ => {
             let (scan, [Item::Forward(i)]) = shape::projection(first)? else { return None };
             if i.0 != slot { return None; }
@@ -284,57 +285,57 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let Node::Projection { input, .. } = std::mem::replace(root, Node::OneRow) else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow)) else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(mut consumer),
         condition: top,
         method,
-    } = *input
+    }, .. } = *input
     else {
         unreachable!()
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
     let Item::Forward(selected) = items[0] else {
         unreachable!()
     };
-    let Node::Filter { input, .. } = *input else {
+    let Node { kind: OperatorKind::Filter { input, .. }, .. } = *input else {
         unreachable!()
     };
-    let Node::Projection { input, .. } = *input else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = *input else {
         unreachable!()
     };
-    let Node::Join { outer, .. } = *input else {
+    let Node { kind: OperatorKind::Join { outer, .. }, .. } = *input else {
         unreachable!()
     };
-    let Node::Projection { input, .. } = *outer else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = *outer else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         mut outer,
         inner: Inner::Query(driver),
         mut condition,
         ..
-    } = *input
+    }, .. } = *input
     else {
         unreachable!()
     };
-    let Node::Append { children } = outer.as_mut() else {
+    let Node { kind: OperatorKind::Append { children }, .. } = outer.as_mut() else {
         unreachable!()
     };
     let (first, constants) = children.split_first_mut().unwrap();
-    let Node::Projection { input, .. } = first else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = first else {
         unreachable!()
     };
-    let Node::Scan { access, .. } = input.as_mut() else {
+    let Node { kind: OperatorKind::Scan { access, .. }, .. } = input.as_mut() else {
         unreachable!()
     };
     *access = ScanAccess::Secondary {
@@ -346,34 +347,34 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         },
     };
     for branch in constants {
-        let row = Box::new(std::mem::replace(branch, Node::OneRow));
+        let row = Box::new(std::mem::replace(branch, Node::draft(OperatorKind::OneRow)));
         *branch = project(
-            Node::Filter {
-                input: Box::new(Node::BindOuter { input: row }),
+            Node::draft(OperatorKind::Filter {
+                input: Box::new(Node::draft(OperatorKind::BindOuter { input: row })),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![guard.clone()]),
-            },
+            }),
             vec![Item::Forward(InputSlot(1))],
         );
     }
-    let Node::Limit { input, .. } = &mut consumer.root else {
+    let Node { kind: OperatorKind::Limit { input, .. }, .. } = &mut consumer.root else {
         unreachable!()
     };
-    let Node::Projection { expressions, .. } = input.as_mut() else {
+    let Node { kind: OperatorKind::Projection { expressions, .. }, .. } = input.as_mut() else {
         unreachable!()
     };
     *expressions = Projection::from_items(vec![Item::Forward(selected)], 0);
     let width = projected.len();
-    let values = project(Node::BindOuter { input: outer }, projected);
-    let right = Node::Join {
+    let values = project(Node::draft(OperatorKind::BindOuter { input: outer }), projected);
+    let right = Node::draft(OperatorKind::Join {
         outer: Box::new(values),
         inner: Inner::Query(consumer),
         condition: top,
         method,
-    };
+    });
     condition.predicates = Default::default();
     condition.reuse = InnerReuse::Scan;
     condition.lateral = true;
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(driver.root),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: right,
@@ -381,7 +382,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         })),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     *root = project(
         join,
         vec![

@@ -29,7 +29,7 @@ impl Session {
         args: &[SqlType],
         outputs: &[(String, Oid)],
         volatility: Volatility,
-        call: Option<(&[ScalarValue], Option<&mut DeferredChecks>)>,
+        call: Option<(&[ScalarValue], Option<&mut DeferredChecks>, bool)>,
     ) -> error::Result<(Vec<SqlType>, Vec<Vec<ScalarValue>>)> {
         let (parsed, slots) =
             self.routine_statement(source, names, args, access.resolver()?, "")?;
@@ -40,7 +40,8 @@ impl Session {
         let mode = Parameters::Prepared(&types);
         let statement = parsed.classify()?;
         let executing = call.is_some();
-        let (columns, mut rows) = if let Some((args, pending)) = call {
+        let mut tail_validation = Ok(());
+        let (columns, rows) = if let Some((args, pending, returns_set)) = call {
             let values = slots
                 .iter()
                 .map(|&slot| args[slot].clone())
@@ -64,7 +65,18 @@ impl Session {
                     explain: None,
                 } => {
                     let checks = pending.as_ref().map(|_| Default::default());
-                    let rows = nested.query(query, (mode, &values), None, checks.as_ref())?;
+                    let mut check_tail = |columns: &[crate::SelectColumn], chunk: &column_batch::DataChunk,
+                                          layout: &sql_types::RowLayout, first: usize| {
+                        if tail_validation.is_ok() {
+                            tail_validation = self.check_record_tail(
+                                access, outputs, columns, chunk, layout, first,
+                            );
+                        }
+                    };
+                    let rows = nested.collect_query(
+                        query, (mode, &values), None, checks.as_ref(),
+                        if returns_set { None } else { Some(&mut check_tail) },
+                    )?;
                     if let (Some(checks), Some(target)) = (checks, pending) {
                         target.append(checks.into_inner());
                     }
@@ -92,6 +104,60 @@ impl Session {
             };
             (columns, Vec::new())
         };
+        // The statement has drained. Its retained result must be checked
+        // before propagating a conversion error from a discarded row.
+        let result = self.record_result(access, outputs, &columns, rows, executing)?;
+        tail_validation?;
+        Ok(result)
+    }
+
+    // Tail fields are checked only when conversion or record expansion
+    // needs their values. A wide unchanged neighbour stays in its array.
+    fn check_record_tail(
+        &self,
+        access: &Access<'_>,
+        outputs: &[(String, Oid)],
+        columns: &[crate::SelectColumn],
+        chunk: &column_batch::DataChunk,
+        layout: &sql_types::RowLayout,
+        first: usize,
+    ) -> error::Result<()> {
+        if outputs.is_empty() {
+            return Ok(());
+        }
+        if columns.len() != outputs.len() {
+            // A single record may expand to several output fields.
+            let reader = chunk.materializer(layout).map_err(physical_expr::Error::from)?;
+            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
+                let row = reader.retain(position).map_err(physical_expr::Error::from)?;
+                self.record_result(access, outputs, columns, vec![row], true)?;
+            }
+            return Ok(());
+        }
+        for (slot, (column, output)) in columns.iter().zip(outputs).enumerate() {
+            if column.descriptor.sql_type.oid() == output.1 {
+                continue;
+            }
+            // Do not expand repeated projections into several
+            // owned copies of the same wide value.
+            for position in chunk.rows().iter(chunk.physical_len()).skip(first) {
+                let value = chunk.value(layout, position, slot)
+                    .map_err(physical_expr::Error::from)?;
+                self.record_result(access, std::slice::from_ref(output),
+                    std::slice::from_ref(column), vec![vec![value]], true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn record_result(
+        &self,
+        access: &Access<'_>,
+        outputs: &[(String, Oid)],
+        columns: &[crate::SelectColumn],
+        mut rows: Vec<Vec<ScalarValue>>,
+        executing: bool,
+    ) -> error::Result<(Vec<SqlType>, Vec<Vec<ScalarValue>>)> {
         if outputs.is_empty() {
             let types = columns
                 .iter()
@@ -99,7 +165,7 @@ impl Session {
                 .collect();
             return Ok((types, rows));
         }
-        if let [column] = columns.as_slice() {
+        if let [column] = columns {
             if let Some(fields) = column
                 .descriptor
                 .sql_type
@@ -174,7 +240,8 @@ impl Session {
             crate::session::functions::Calls::new(self, access).evaluate(|eval| {
                 for row in &mut rows {
                     for (index, expr) in &assignments {
-                        row[*index] = expr.evaluate_with_values(row, &[], eval)?;
+                        let value = physical_expr::ColumnEvaluation::values(row, &[], eval).value(expr)?;
+                        row[*index] = value;
                     }
                 }
                 Ok(())

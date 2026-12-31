@@ -15,6 +15,7 @@
 //! Parameterize the preserved scan of an inner join below a LEFT JOIN.
 //! Conditions on the completed pair must run inside the right branch:
 //! an empty branch still gives the outer tuple its null extension.
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, ScanAccess,
@@ -95,12 +96,12 @@ impl Request {
         root: &mut Node<C::Table, C::Index>,
         slots: &[Vec<u64>],
     ) -> Result<(), C::Error> {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(plan),
             condition,
             method,
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -111,25 +112,25 @@ impl Request {
         {
             return Ok(());
         }
-        let Node::Filter { input, .. } = outer.as_ref() else {
+        let Node { kind: OperatorKind::Filter { input, .. }, .. } = outer.as_ref() else {
             return Ok(());
         };
         if !matches!(
             **input,
-            Node::Scan {
+            Node { kind: OperatorKind::Scan {
                 access: ScanAccess::Secondary {
                     key: IndexSearch::Point(_),
                     ..
                 },
                 ..
-            }
+            }, .. }
         ) {
             return Ok(());
         }
-        let Node::IndexNestedLoopJoin(join) = &mut plan.root else {
+        let Node { kind: OperatorKind::IndexNestedLoopJoin(join), .. } = &mut plan.root else {
             return Ok(());
         };
-        let Node::Scan { table, access } = join.outer.as_mut() else {
+        let Node { kind: OperatorKind::Scan { table, access }, .. } = join.outer.as_mut() else {
             return Ok(());
         };
         if join.condition.output != JoinOutput::Matches

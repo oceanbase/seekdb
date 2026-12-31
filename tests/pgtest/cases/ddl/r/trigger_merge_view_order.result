@@ -10,3 +10,9 @@ UPDATE	1	18
 INSERT	2	9
 k	n
 1	10
+merge_action	d	n	n
+UPDATE	2	10	117
+DELETE	-1	10	NULL
+kind	n
+UPDATE	17
+DELETE	10

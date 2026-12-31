@@ -14,6 +14,7 @@
 
 //! Associate a physical transition with its bound routine and output slot.
 //! The same inputs describe calls in a group and in a window frame.
+use physical_plan::OperatorKind;
 use super::{expressions, sort_key, Access, AggregateExpr, BindingId, Label, Node, Operator, Slots};
 use optimizer::physical_planner::TargetOrigin;
 use physical_expr::InputSlot;
@@ -41,17 +42,17 @@ enum GroupSource {
 impl EmptyGroup {
     pub fn capture(origins: &super::Origins, layout: &Arc<RowLayout>, input: &Node) -> Option<Self> {
         let input = match input {
-            Node::Sort { input, .. } => input.as_ref(),
+            Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_ref(),
             node => node,
         };
-        let Node::Projection { input, expressions } = input else {
+        let Node { kind: OperatorKind::Projection { input, expressions }, .. } = input else {
             return None;
         };
         let source = match input.as_ref() {
-            Node::Filter { input, .. } => input.as_ref(),
+            Node { kind: OperatorKind::Filter { input, .. }, .. } => input.as_ref(),
             node => node,
         };
-        let source = if let Node::Scan { table, .. } = source {
+        let source = if let Node { kind: OperatorKind::Scan { table, .. }, .. } = source {
             GroupSource::Scan(*table)
         } else {
             let (names, slots) = origins.join_inputs(source)?;

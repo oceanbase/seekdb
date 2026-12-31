@@ -15,6 +15,7 @@
 //! Decorrelate EXISTS across a product using an ordered pair of equalities.
 //! Each candidate pair must contribute once, regardless of the number of
 //! witnesses. Neither input to the product can lose duplicate rows.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{HeapFetch, ScalarProbe};
 use query::{Comparison, Predicate, Var};
@@ -190,10 +191,10 @@ pub(in super::super) fn choose<C: PlanCatalog>(
 }
 
 fn covered<T, I>(table: T, index: I, search: IndexSearch) -> Node<T, I> {
-    Node::Scan {
+    Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary { index, key: search },
-    }
+    })
 }
 
 fn point(slot: usize) -> IndexSearch {
@@ -206,7 +207,7 @@ fn point(slot: usize) -> IndexSearch {
 
 fn scan<T, I>(root: &mut Node<T, I>) -> Option<&mut Node<T, I>> {
     match root {
-        Node::Projection { input, .. } | Node::Filter { input, .. } | Node::BindOuter { input } => {
+        Node { kind: OperatorKind::Projection { input, .. }, .. } | Node { kind: OperatorKind::Filter { input, .. }, .. } | Node { kind: OperatorKind::BindOuter { input }, .. } => {
             scan(input)
         }
         n if super::super::shape::full_scan(n).is_some() => Some(n),
@@ -223,18 +224,18 @@ impl Choice {
         probes: &mut [ScalarProbe<C::Table, C::Index>],
     ) -> Result<Option<[u64; 2]>, C::Error> {
         let [probe] = probes else { return Ok(None) };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(r),
             ..
-        } = root
+        }, .. } = root
         else {
             return Ok(None);
         };
         let (Some(first), Some(pair)) = (scan(outer), scan(&mut probe.input)) else {
             return Ok(None);
         };
-        let (Node::Scan { table: l, .. }, Node::Scan { table: w, .. }) = (&*first, &*pair) else {
+        let (Node { kind: OperatorKind::Scan { table: l, .. }, .. }, Node { kind: OperatorKind::Scan { table: w, .. }, .. }) = (&*first, &*pair) else {
             return Ok(None);
         };
         let [x, y] = self.candidates;
@@ -258,16 +259,16 @@ impl Choice {
         };
         let a = slots[0].iter().position(|v| *v == x).ok_or(Unsupported)?;
         let b = slots[1].iter().position(|v| *v == y).ok_or(Unsupported)?;
-        let Node::Scan { table: l, .. } = std::mem::replace(first, Node::OneRow) else {
+        let Node { kind: OperatorKind::Scan { table: l, .. }, .. } = std::mem::replace(first, Node::draft(OperatorKind::OneRow)) else {
             unreachable!()
         };
-        let Node::Scan { table: w, .. } = std::mem::replace(pair, Node::OneRow) else {
+        let Node { kind: OperatorKind::Scan { table: w, .. }, .. } = std::mem::replace(pair, Node::draft(OperatorKind::OneRow)) else {
             unreachable!()
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             inner: Inner::Table(r),
             ..
-        } = std::mem::replace(root, Node::OneRow)
+        }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
         else {
             unreachable!()
         };
@@ -284,37 +285,37 @@ impl Choice {
         let [lcol, rcol] = self.layout.clone();
         let candidates = if self.unique {
             let rows = project(covered(w, pair_index.storage, point(0)), self.fields);
-            let join = Node::Join {
+            let join = Node::draft(OperatorKind::Join {
                 outer: Box::new(driver),
                 inner: query(rows, self.layout.to_vec()),
                 method: JoinMethod::NestedLoop { probe: None },
                 condition: condition(InnerReuse::Scan, true),
-            };
+            });
             project(join, [0, 2])
         } else {
             let rows = project(index(w, pair_index.storage), self.fields);
-            let distinct = Node::Distinct {
+            let distinct = Node::draft(OperatorKind::Distinct {
                 input: Box::new(rows),
                 keys: vec![key(InputSlot(0)), key(InputSlot(1))],
                 input_layout: Arc::new(RowLayout::new(self.layout.to_vec())),
-            };
-            let join = Node::Join {
+            });
+            let join = Node::draft(OperatorKind::Join {
                 outer: Box::new(distinct),
                 inner: query(driver, vec![lcol]),
                 method: JoinMethod::Merge {
                     keys: vec![(InputSlot(0), InputSlot(0))],
                 },
                 condition: condition(InnerReuse::Scan, false),
-            };
+            });
             project(join, [2, 1])
         };
         let matches = project(covered(r, right.storage, point(1)), [b]);
-        let join = Node::Join {
+        let join = Node::draft(OperatorKind::Join {
             outer: Box::new(candidates),
             inner: query(matches, vec![rcol]),
             method: JoinMethod::NestedLoop { probe: None },
             condition: condition(InnerReuse::Scan, true),
-        };
+        });
         *root = project(join, [0, 2]);
         Ok(Some(self.candidates))
     }

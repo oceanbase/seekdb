@@ -23,3 +23,17 @@ INSERT INTO uf_child VALUES ('00000000-0000-0000-0000-000000000002','{"parent":"
 UPDATE uf_parent p SET ref=c.id FROM uf_child c WHERE c.payload->>'parent'=p.id::text;
 SELECT * FROM uf_parent;
 DROP TABLE uf_parent,uf_child;
+-- Matched assignments survive across input batches until the snapshot scan ends.
+CREATE TEMP TABLE large_dst(id int PRIMARY KEY, v text);
+CREATE TEMP TABLE large_src(id int PRIMARY KEY, v text);
+INSERT INTO large_dst SELECT i,'z' FROM generate_series(1,70) i;
+INSERT INTO large_src SELECT i,repeat(chr(i+48),1048576) FROM generate_series(1,70) i;
+ANALYZE large_dst;
+ANALYZE large_src;
+--error 53200
+UPDATE large_dst SET v=s.v FROM large_src s WHERE large_dst.id=s.id;
+SELECT count(*) AS unchanged FROM large_dst WHERE v='z';
+-- A failed read must release the retained matches before the next statement.
+UPDATE large_dst SET v=s.v FROM large_src s WHERE large_dst.id=s.id AND s.id<=32;
+SELECT count(*) AS changed FROM large_dst WHERE length(v)>1;
+DROP TABLE large_src,large_dst;

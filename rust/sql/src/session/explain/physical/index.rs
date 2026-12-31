@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Index access bounds are independent of the row filter that rechecks them.
+use physical_plan::OperatorKind;
 use super::{expressions, Access, Relation, Slots};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Expr};
 use physical_plan::{HeapFetch, IndexSearch};
@@ -596,7 +597,7 @@ impl<'a> super::Description<'a> {
     ) -> Option<(Index, super::Id)> {
         use super::{Operator, Source};
         use physical_plan::{Operator as PhysicalOperator, ScanAccess};
-        let PhysicalOperator::Scan { access: path, .. } = owner else {
+        let PhysicalOperator { kind: OperatorKind::Scan { access: path, .. }, .. } = owner else {
             return None;
         };
         let mut children = Vec::new();

@@ -81,7 +81,7 @@ impl Reference<'_> {
             self.sources(join.right, nullable || matches!(join.kind, JoinKind::Left | JoinKind::Full), direct)?;
         } else if let Some(derived) = source.as_derived_table() {
             if let Some(sub) = derived.query.as_query() {
-                self.step(sub, direct)?;
+                self.step(sub, nullable, direct)?;
             }
         } else if let Some(table) = source.table_relation() {
             if table.schema.is_none() && self.matches(table.name.as_text()) {
@@ -92,7 +92,7 @@ impl Reference<'_> {
         Ok(())
     }
 
-    fn step<'a>(&self, query: ParsedQuery<'a>, direct: &mut Vec<&'a Node>) -> error::Result<()> {
+    fn step<'a>(&self, query: ParsedQuery<'a>, nullable: bool, direct: &mut Vec<&'a Node>) -> error::Result<()> {
         if let Some(set) = query.set_query() {
             for (i, branch) in set.operands.iter().enumerate() {
                 let sub = branch.as_query().ok_or_else(sql_error::unsupported)?;
@@ -105,15 +105,15 @@ impl Reference<'_> {
                 if let (Some(reason), Some(node)) = (forbidden, self.nodes(sub).first()) {
                     return Err(self.invalid(node, reason));
                 }
-                self.step(sub, direct)?;
+                self.step(sub, nullable, direct)?;
             }
         } else {
             for source in query.sources() {
-                self.sources(source, false, direct)?;
+                self.sources(source, nullable, direct)?;
             }
         }
         for def in query.with_clause().definitions() {
-            if let Some(inner) = def.query.as_query() { self.step(inner, direct)?; }
+            if let Some(inner) = def.query.as_query() { self.step(inner, nullable, direct)?; }
         }
         for reference in self.nodes(query) {
             if !direct.iter().any(|n| std::ptr::eq(*n, reference)) {
@@ -203,7 +203,7 @@ pub fn recursive_terms<'sql>(
         }
     }
     let mut direct = Vec::new();
-    reference.step(term, &mut direct)?;
+    reference.step(term, false, &mut direct)?;
     direct.sort_by_key(|n| n.span().start);
     if let Some(extra) = direct.get(1) {
         return Err(reference.invalid(extra, "appear more than once"));

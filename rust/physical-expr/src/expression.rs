@@ -38,7 +38,7 @@ impl IntegerMembership {
     pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
         let mut index = Self { equality, buckets: Default::default(), null: None };
         for (i, member) in members.iter().enumerate() {
-            match member.evaluate(&[]).ok()?.as_i64().ok()? {
+            match crate::with_standalone_context(|context| crate::ColumnEvaluation::values(&[], &[], context).value(member)).ok()?.as_i64().ok()? {
                 None => index.null = Some(i),
                 Some(word) => {
                     let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
@@ -157,7 +157,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Call {
         function: Arc<FunctionInfo>,
         arguments: Box<[T]>,
-        site: usize,
         volatility: sql_types::postgres::routines::Volatility,
     },
     /// Only for comparisons without a pg_operator (e.g. NULL-safe equality).
@@ -309,8 +308,8 @@ impl<T> PhysicalExprKind<T> {
                 array: map(array)?, key: map(key)?, ty, membership,
             },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
-            Self::Call { function, arguments, site, volatility } => PhysicalExprKind::Call {
-                function, site, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
+            Self::Call { function, arguments, volatility } => PhysicalExprKind::Call {
+                function, volatility, arguments: arguments.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?,
             },
             Self::NativeCompare(operation, collation, left, right) =>
                 PhysicalExprKind::NativeCompare(operation, collation, map(left)?, map(right)?),
@@ -547,6 +546,10 @@ pub struct PhysicalExpr {
     result_type: SqlType,
     projection_slot: Option<usize>,
     target: ResultTarget,
+    // A fixed-width consumer can finish one position at a time without
+    // retaining a column of potentially large intermediate values.
+    pub(super) expanding_operand: bool,
+    pub(super) guest: bool,
     depth: usize,
     size: usize,
 }
@@ -583,7 +586,11 @@ impl PhysicalExpr {
     ) -> Result<Arc<Self>, Error> {
         let mut depth = 1;
         let mut size = 1usize;
+        let mut guest = matches!(&kind, PhysicalExprKind::SessionCall { function: SessionFunction::Wasm { .. }, .. });
+        let mut expanding_operand = false;
         kind.visit_children(|child| {
+            guest |= child.guest;
+            expanding_operand |= child.expanding_operand || child.produces_payload();
             depth = depth.max(child.depth + 1);
             size = size.saturating_add(child.size);
         });
@@ -594,15 +601,45 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, depth, size }))
+        Ok(Arc::new(Self { kind, result_type, projection_slot, target: ResultTarget::Value, expanding_operand, guest, depth, size }))
     }
 
     pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, target: ResultTarget::Value, expanding_operand: false, guest: false, depth: 1, size: 1 })
     }
 
     pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, target: ResultTarget::Value, expanding_operand: false, guest: false, depth: 1, size: 1 })
+    }
+
+    pub fn calls_wasm(&self) -> bool {
+        self.guest
+    }
+
+    pub fn has_expanding_operand(&self) -> bool {
+        self.expanding_operand
+    }
+
+    /// The binder represents an ordinary string literal as VARCHAR. An
+    /// unbounded TEXT cast with the same encoding can keep its allocation.
+    pub(super) fn borrows_text_literal(&self) -> bool {
+        let PhysicalExprKind::Convert { input } = self.kind() else { return false };
+        matches!(input.kind(), PhysicalExprKind::Constant(_))
+            && matches!(input.result_type().builtin(), Some(Oid::TEXT | Oid::VARCHAR))
+            && self.result_type.builtin() == Some(Oid::TEXT)
+            && self.result_type.text_collation() == input.result_type().text_collation()
+    }
+
+    pub fn produces_payload(&self) -> bool {
+        use PhysicalExprKind::*;
+        if matches!(self.kind(), Input(_) | OuterInput(_) | Parameter { .. } | Constant(_))
+            || self.borrows_text_literal()
+        {
+            return false;
+        }
+        let base = self.result_type.base_type();
+        !base.is_integer() && !base.is_floating() && !base.is_named_enum()
+            && !base.is_null() && base.oid() != Oid::BOOL
     }
 
     pub fn result_type(&self) -> &SqlType {
@@ -661,13 +698,42 @@ impl PhysicalExpr {
         self.kind.visit_children(|child| child.visit_input_types(visit));
     }
 
-    /// Position in the per-row projection memo, if shared by several expressions.
     pub fn projection_slot(&self) -> Option<usize> {
         self.projection_slot
     }
 
     pub(crate) fn target(&self) -> ResultTarget {
         self.target
+    }
+
+    /// A strict built-in comparison of two signed integer slots can be
+    /// evaluated before constructing a joined tuple. Keep casts, user
+    /// operators and null-safe equality on the expression evaluator.
+    pub fn integer_slot_comparison(
+        &self,
+    ) -> Option<(Comparison, InputSlot, InputSlot)> {
+        let (comparison, left, right) = self.integer_operands()?;
+        Some((comparison, left.input_slot()?, right.input_slot()?))
+    }
+
+    pub(crate) fn integer_operands(&self) -> Option<(Comparison, &Self, &Self)> {
+        use sql_types::postgres::routines::Volatility;
+        let (comparison, left, right) = match self.kind() {
+            PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
+            PhysicalExprKind::Call { function, arguments, volatility: Volatility::Immutable, .. }
+                if function.is_strict() => {
+                    let [left, right] = arguments.as_ref() else { return None };
+                    (function.comparison()?, left, right)
+                }
+            _ => return None,
+        };
+        let integer = |e: &PhysicalExpr| matches!(e.result_type().builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
+        if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
+            return None;
+        }
+        left.input_slot()?;
+        right.input_slot()?;
+        Some((comparison, left, right))
     }
 
     pub fn input_slot(&self) -> Option<InputSlot> {

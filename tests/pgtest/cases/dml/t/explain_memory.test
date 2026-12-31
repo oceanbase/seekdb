@@ -76,6 +76,8 @@ DELETE FROM measured;
 SET LOCAL enable_hashjoin = off;
 SET LOCAL enable_mergejoin = off;
 CREATE TEMP TABLE mem_ranges(k int) PARTITION BY RANGE(k);
+-- Keep the same outer and inner inputs with pruning off. An inner join
+-- can reverse the inputs and add a separate filter and projection.
 -- 64 pairs of int64 bounds add one full KiB, independent of rounding.
 --delimiter //
 DO $$ BEGIN
@@ -87,7 +89,7 @@ END $$//
 SET LOCAL enable_partition_pruning = off;
 INSERT INTO measured
 SELECT cmd, memory_kb(cmd) FROM (VALUES (
-    'explain (memory, format json) select * from mem_driver d join mem_ranges r on d.delta=r.k'
+    'explain (memory, format json) select * from mem_driver d left join mem_ranges r on d.delta=r.k'
 )) q(cmd);
 SET LOCAL enable_partition_pruning = on;
 SELECT memory_kb(cmd) > used AS partition_bounds FROM measured;

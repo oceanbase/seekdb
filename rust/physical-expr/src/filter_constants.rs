@@ -41,7 +41,7 @@ impl PhysicalExpr {
     /// Keep errors in the original expression so a dead arm stays unevaluated.
     pub fn plan_literal(&self) -> Option<ScalarValue> {
         if constant(self, true) || input_cast(self, true) {
-            self.evaluate(&[]).ok()
+            crate::with_standalone_context(|context| crate::ColumnEvaluation::values(&[], &[], context).value(self)).ok()
         } else {
             None
         }
@@ -103,7 +103,7 @@ fn specialize(
     eval: EvalContext<'_>,
 ) -> Result<Arc<PhysicalExpr>, Error> {
     if input_cast(expr, eval.generic_plan) {
-        let value = expr.evaluate_without_row(params, eval)?;
+        let value = crate::ColumnEvaluation::values(&[], params, eval).value(expr)?;
         return Ok(PhysicalExpr::constant(value, expr.result_type().clone()));
     }
     let stop = match expr.kind() {

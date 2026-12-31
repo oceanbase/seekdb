@@ -15,6 +15,7 @@
 //! (A LEFT B) LEFT unnest(A) can hash B once per array when the second
 //! join requires a non-null B key. Keep the A/B test above the hash join
 //! and below the null extension of the whole branch.
+use physical_plan::OperatorKind;
 use super::*;
 use sql_types::postgres::routines::SessionFunction;
 
@@ -50,30 +51,30 @@ struct Path {
 impl Path {
     fn inspect<T, I>(root: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Self> {
         let [a, b, c] = slots else { return None };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(unnest),
             condition: top,
             ..
-        } = root
+        }, .. } = root
         else {
             return None;
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(rows),
             condition: lower,
             ..
-        } = outer.as_ref()
+        }, .. } = outer.as_ref()
         else {
             return None;
         };
-        let Node::FunctionScan {
+        let Node { kind: OperatorKind::FunctionScan {
             functions,
             ordinality: false,
             input: None,
             ..
-        } = &unnest.root
+        }, .. } = &unnest.root
         else {
             return None;
         };
@@ -81,8 +82,8 @@ impl Path {
             return None;
         };
         let function = &member.expression;
-        if !matches!(**outer, Node::Values { .. })
-            || !matches!(rows.root, Node::Values { .. })
+        if !matches!(**outer, Node { kind: OperatorKind::Values { .. }, .. })
+            || !matches!(rows.root, Node { kind: OperatorKind::Values { .. }, .. })
             || top.lateral
             || lower.lateral
             || !matches!(top.output, JoinOutput::PreserveLeft { .. })
@@ -115,27 +116,27 @@ pub(super) fn reduce<T, I>(
     let Some(path) = Path::inspect(root, slots) else {
         return Ok(false);
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(mut function),
         mut condition,
         ..
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(rows),
         condition: mut top,
         ..
-    } = *outer
+    }, .. } = *outer
     else {
         unreachable!()
     };
     // A bare FunctionScan consumes Input from the adjacent left tuple.
     // It now runs inside the parameterized branch, where A is the parent.
-    let Node::FunctionScan { functions, .. } = &mut function.root else {
+    let Node { kind: OperatorKind::FunctionScan { functions, .. }, .. } = &mut function.root else {
         unreachable!()
     };
     let argument = &mut functions[0].expression;
@@ -147,7 +148,7 @@ pub(super) fn reduce<T, I>(
     condition.reuse = InnerReuse::Scan;
     // The hash join uses the same strict integer equality as the ON test.
     condition.predicates = Default::default();
-    let hash = Node::Join {
+    let hash = Node::draft(OperatorKind::Join {
         outer: Box::new(rows.root),
         inner: Inner::Query(function),
         condition,
@@ -156,18 +157,18 @@ pub(super) fn reduce<T, I>(
             widths: (path.width, 1),
             build_left: true,
         },
-    };
+    });
     top.lateral = true;
     top.output = JoinOutput::PreserveLeft {
         null_width: columns.len(),
     };
     top.reuse = InnerReuse::Scan;
     top.predicates = Default::default();
-    let branch = Node::Filter {
+    let branch = Node::draft(OperatorKind::Filter {
         input: Box::new(hash),
         predicates: physical_expr::ExpressionGroup::predicates(vec![path.filter]),
-    };
-    *root = Node::Join {
+    });
+    *root = Node::draft(OperatorKind::Join {
         outer,
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: branch,
@@ -175,6 +176,6 @@ pub(super) fn reduce<T, I>(
         })),
         condition: top,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     Ok(true)
 }

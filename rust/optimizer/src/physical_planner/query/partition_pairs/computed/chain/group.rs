@@ -14,6 +14,7 @@
 
 //! Grouping above a chain of partition-local inner joins. Equivalent
 //! binary text keys can share one group key and still be projected twice.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::AggregateExpr;
 
@@ -148,14 +149,14 @@ impl Request {
         if self.columns.len() != x + y + z {
             return Ok(());
         }
-        let Node::Aggregate {
+        let Node { kind: OperatorKind::Aggregate {
             keys,
             sets,
             expressions,
             input,
             hashed: false,
             ..
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -166,19 +167,19 @@ impl Request {
         {
             return Ok(());
         }
-        let Node::Sort {
+        let Node { kind: OperatorKind::Sort {
             input,
             keys: order,
             presorted: 0,
             ..
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         else {
             return Ok(());
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         else {
             return Ok(());
         };
@@ -220,7 +221,7 @@ impl Request {
             .into_iter()
             .zip(extra)
             .map(|([(l, n), (m, p)], [_, (t, _)])| {
-                let prefix = Node::Join {
+                let prefix = Node::draft(OperatorKind::Join {
                     outer: Box::new(filtered(l, &[])),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: filtered(m, &[]),
@@ -232,7 +233,7 @@ impl Request {
                         widths: (x, y),
                         build_left: n < p,
                     },
-                };
+                });
                 let join = hash(
                     prefix,
                     keyed(t, z, &expr, &[]),
@@ -242,13 +243,13 @@ impl Request {
                     false,
                     JoinKind::Inner,
                 );
-                Node::Projection {
+                Node::draft(OperatorKind::Projection {
                     input: Box::new(join),
                     expressions: Projection::Prefix(x + y + z),
-                }
+                })
             })
             .collect();
-        **input = Node::Append { children };
+        **input = Node::draft(OperatorKind::Append { children });
         let projected = |s| {
             items
                 .iter()

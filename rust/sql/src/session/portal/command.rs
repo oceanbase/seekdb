@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Motion, Portals, Row, SelectColumn};
-use crate::session::{ObjectNames, Reply, Session};
+use super::{Portals, SelectColumn};
+use crate::session::{ObjectNames, OutputRow, Reply, Session};
 use parser::CursorCommand;
 
 impl Portals {
@@ -26,7 +26,7 @@ impl Session {
     pub(in crate::session) fn run_cursor(
         &mut self,
         command: CursorCommand<'_>,
-        emit: &mut impl FnMut(&[SelectColumn], Vec<Row>, ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[SelectColumn], Option<OutputRow<'_>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         let portals = &self.portals;
         match command {
@@ -58,32 +58,20 @@ impl Session {
                         )?;
                         return Ok(Reply::Command("MOVE", Some(n)));
                     }
-                    let access = self.read_access()?;
-                    let (step, count) = match motion {
-                        Motion::Traverse(n) if n != 0 => {
-                            (Motion::Traverse(n.signum()), n.unsigned_abs())
-                        }
-                        _ => (motion, 1),
-                    };
-                    let mut fetched = 0;
-                    while fetched < count {
-                        control.check()?;
-                        if rows.resume(
-                            self,
-                            self.active.as_ref(),
-                            Some(&mut checks),
-                            run,
-                            step,
-                            false,
-                        )? == 0
-                        {
-                            break;
-                        }
-                        let row = rows.current().ok_or_else(sql_error::invalid_row)?;
-                        emit(&rows.columns, vec![row[..rows.columns.len()].to_vec()], ObjectNames::new(Some(crate::session::Labels::Live(&access))))?;
-                        fetched += 1;
-                    }
-                    emit(&rows.columns, Vec::new(), ObjectNames::new(None))?;
+                    let mut access = self.read_access()?;
+                    access.statement_settings = Some(&settings);
+                    let fetched = rows.command(
+                        self,
+                        self.active.as_ref(),
+                        Some(&mut checks),
+                        run,
+                        motion,
+                        false,
+                        Some(&mut |columns, row| {
+                            emit(columns, Some(row), ObjectNames::new(Some(crate::session::Labels::Live(&access))))
+                        }),
+                    )?;
+                    emit(&rows.columns, None, ObjectNames::new(None))?;
                     Ok(Reply::Command("FETCH", Some(fetched)))
                 })?;
                 self.publish_read(settings.into_inner(), control)?;

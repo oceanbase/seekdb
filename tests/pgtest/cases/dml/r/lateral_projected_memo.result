@@ -9,8 +9,8 @@ Aggregate (actual rows=1.00 loops=1)
               ->  Subquery Scan on t2 (actual rows=0.67 loops=3)
                     Filter: ((t1.a + 1) = t2.a)
                     Rows Removed by Filter: 2
-                    ->  Unique (actual rows=3.00 loops=3)
-                          ->  Sort (actual rows=100.00 loops=3)
+                    ->  Unique (actual rows=2.67 loops=3)
+                          ->  Sort (actual rows=67.33 loops=3)
                                 Sort Key: t2.a
                                 Sort Method: heapsort  Memory: NkB
                                 ->  Seq Scan on tab_anti t2 (actual rows=100.00 loops=3)
@@ -81,3 +81,5 @@ count
 33
 count	mean
 20	0.50000000000000000000
+count
+0

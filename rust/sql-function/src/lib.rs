@@ -15,6 +15,7 @@
 //! Resolve signatures against a catalog snapshot, then prepare OID-selected
 //! implementations for execution. Resolution never builds expressions.
 
+mod batch;
 mod builtins;
 mod call;
 mod context;
@@ -24,22 +25,23 @@ mod manager;
 mod registry;
 
 use call::FunctionCall;
-use info::ScalarFunction;
+use info::BatchFunction;
 use registry::FunctionRegistry;
 
+pub use batch::{execute, FunctionInput, ScalarFunction};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::cast::literal_output;
 pub use builtins::Moments;
 pub use builtins::{record_image_order, record_mismatch};
 pub use context::{
-    with_input_context, with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
+    with_input_context, with_standalone_context, ExecutionControl, ExecutionServices,
     FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
 };
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
 
-/// Value conversions shared with the binder and scalar evaluator.
+/// Value conversions shared with the binder and expression evaluator.
 pub mod conversion {
     pub use crate::builtins::literal::validate_literal;
     pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};

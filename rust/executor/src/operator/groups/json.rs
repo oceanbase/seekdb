@@ -34,7 +34,8 @@ impl Accumulator {
     pub(super) fn push(
         &mut self,
         expr: &AggregateExpr,
-        row: &[ScalarValue],
+        value: &ScalarValue,
+        field: Option<&ScalarValue>,
         layout: &RowLayout,
         eval: EvalContext<'_>,
         memory: &mut Reservation,
@@ -42,11 +43,10 @@ impl Accumulator {
         let AggregateExpr::JsonAgg { kind, key, slot, structured, .. } = expr else {
             return Err(Error::InvalidProgram.into());
         };
-        let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
-        let services = eval.functions.services;
+        let context = eval.functions;
         let skip = kind.strict && value.is_null();
         if let Some(key) = key {
-            let field = row.get(key.0).ok_or(Error::InvalidRow)?;
+            let field = field.ok_or(Error::InvalidRow)?;
             if field.is_null() {
                 let (state, message) = if kind.binary {
                     (SqlState::INVALID_PARAMETER_VALUE, "field name must not be null")
@@ -57,7 +57,7 @@ impl Accumulator {
             }
             if skip && !kind.unique { return Ok(()); }
             let oid = layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type.base_type().oid();
-            let name = services.call(SessionFunction::JsonKey(oid), std::slice::from_ref(field)).map_err(Error::from)?;
+            let name = context.call_service(SessionFunction::JsonKey(oid), std::slice::from_ref(field)).map_err(Error::from)?;
             let bytes = name.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
             let quoted = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
             // A skipped NULL pair still claims its key in WITH UNIQUE KEYS.
@@ -89,7 +89,7 @@ impl Accumulator {
             }
         }
         let ty = layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type.base_type().oid();
-        let rendered = services.call(SessionFunction::ToJson(Some(ty)), std::slice::from_ref(value))
+        let rendered = context.call_service(SessionFunction::ToJson(Some(ty)), std::slice::from_ref(value))
             .map_err(Error::from)?;
         let bytes = rendered.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
         let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;

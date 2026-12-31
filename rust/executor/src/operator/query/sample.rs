@@ -16,7 +16,7 @@
 //! decision across a block, BERNOULLI samples individual rows. Enumerate
 //! visible keys in storage order so allocation gaps do not affect sampling.
 use super::*;
-use physical_expr::PhysicalExpr;
+use physical_expr::{ColumnEvaluation, PhysicalExpr};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::hash_bytes_extended;
 use std::hash::{BuildHasher, RandomState};
@@ -40,19 +40,17 @@ impl Sample {
         params: &[ScalarValue],
         eval: EvalContext<'_>,
     ) -> Result<Self, Error> {
-        let number = |expr: &PhysicalExpr| -> Result<Option<f64>, Error> {
-            Ok(expr
-                .evaluate_with_values(eval.outer.unwrap_or_default(), params, eval)?
-                .as_float()?)
-        };
-        let percent = number(percent)?.ok_or_else(|| {
+        let outer = eval.outer.unwrap_or_default();
+        let read = |slot: physical_expr::InputSlot, _: &sql_types::SqlType| outer.value(slot.0);
+        let evaluation = ColumnEvaluation::borrowed(&read, params, eval);
+        let percent = evaluation.value(percent)?.as_float()?.ok_or_else(|| {
             invalid(
                 SqlState::INVALID_TABLESAMPLE_ARGUMENT,
                 "TABLESAMPLE parameter cannot be null",
             )
         })?;
         let seed = if let Some(expr) = seed {
-            let value = number(expr)?.ok_or_else(|| {
+            let value = evaluation.value(expr)?.as_float()?.ok_or_else(|| {
                 invalid(
                     SqlState::INVALID_TABLESAMPLE_REPEAT,
                     "TABLESAMPLE REPEATABLE parameter cannot be null",

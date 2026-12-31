@@ -116,7 +116,7 @@ fn korean(bytes: &[u8]) -> Result<String, Error> {
 
 pub(crate) fn convert_from(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let src = encoding(call, "source")?;
-    let bytes = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let bytes = call.bytes(0)?;
     call.text_result(&decode_bytes(src, bytes)?)
 }
 

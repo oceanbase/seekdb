@@ -15,29 +15,30 @@
 //! An outer slot is constant throughout one invocation of a lateral
 //! subquery. A projection that merely forwards such slots can also move
 //! above a strict inner join, allowing its base scan to be shared.
+use physical_plan::OperatorKind;
 use super::super::{scan_cost, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use query::{Comparison, Predicate};
 
 pub(in super::super) fn simplify_order<T, I>(node: &mut Node<T, I>, width: usize) {
-    let Node::Sort {
+    let Node { kind: OperatorKind::Sort {
         input,
         keys,
         presorted: 0,
         window_order: false,
         ..
-    } = node
+    }, .. } = node
     else {
         return;
     };
-    let Some((Node::BindOuter { .. }, items)) = shape::projection(input) else {
+    let Some((Node { kind: OperatorKind::BindOuter { .. }, .. }, items)) = shape::projection(input) else {
         return;
     };
     keys.retain(
         |key| !matches!(items.get(key.slot.0), Some(Item::Forward(slot)) if slot.0 < width),
     );
     if keys.is_empty() {
-        *node = std::mem::replace(input.as_mut(), Node::OneRow);
+        *node = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
     }
 }
 
@@ -120,16 +121,16 @@ pub(in super::super) fn cacheable<C: PlanCatalog>(
     node: &Node<C::Table, C::Index>,
     catalog: &C,
 ) -> Result<bool, C::Error> {
-    let Node::Join { inner, .. } = node else {
+    let Node { kind: OperatorKind::Join { inner, .. }, .. } = node else {
         return Ok(false);
     };
     let table = match inner {
         Inner::Table(table) => table,
         Inner::Query(plan) => {
-            let Some((Node::BindOuter { input }, _)) = shape::projection(&plan.root) else {
+            let Some((Node { kind: OperatorKind::BindOuter { input }, .. }, _)) = shape::projection(&plan.root) else {
                 return Ok(false);
             };
-            let Node::Scan { table, .. } = input.as_ref() else {
+            let Node { kind: OperatorKind::Scan { table, .. }, .. } = input.as_ref() else {
                 return Ok(false);
             };
             table
@@ -145,12 +146,12 @@ pub(in super::super) fn apply<T, I>(
 ) -> Option<()> {
     let [left, right] = slots else { return None };
     let width = left.len();
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner,
         method: JoinMethod::NestedLoop { probe: None },
         condition,
         ..
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -176,7 +177,7 @@ pub(in super::super) fn apply<T, I>(
         }
         _ => return None,
     };
-    let (op, a, b) = physical_plan::integer_slot_comparison(&test)?;
+    let (op, a, b) = test.integer_slot_comparison()?;
     if op == Comparison::Eq || (a.0 < width) == (b.0 < width) {
         return None;
     }
@@ -184,7 +185,7 @@ pub(in super::super) fn apply<T, I>(
     let test = match inner {
         Inner::Table(_) if !condition.lateral => test,
         Inner::Query(plan) if condition.lateral => {
-            let (Node::BindOuter { input }, items) = shape::projection(&plan.root)? else {
+            let (Node { kind: OperatorKind::BindOuter { input }, .. }, items) = shape::projection(&plan.root)? else {
                 return None;
             };
             if shape::full_scan(input).is_none()
@@ -207,14 +208,14 @@ pub(in super::super) fn apply<T, I>(
                 .chain(items.iter().cloned())
                 .collect();
             project = Some(Projection::from_items(projection, 0));
-            let Node::Projection { input, .. } = std::mem::replace(&mut plan.root, Node::OneRow)
+            let Node { kind: OperatorKind::Projection { input, .. }, .. } = std::mem::replace(&mut plan.root, Node::draft(OperatorKind::OneRow))
             else {
                 unreachable!()
             };
-            let Node::BindOuter { input } = *input else {
+            let Node { kind: OperatorKind::BindOuter { input }, .. } = *input else {
                 unreachable!()
             };
-            let Node::Scan { table, .. } = *input else {
+            let Node { kind: OperatorKind::Scan { table, .. }, .. } = *input else {
                 unreachable!()
             };
             *inner = Inner::Table(table);
@@ -228,10 +229,10 @@ pub(in super::super) fn apply<T, I>(
     condition.output = JoinOutput::Matches;
     condition.reuse = InnerReuse::Materialize;
     if let Some(expressions) = project {
-        *node = Node::Projection {
-            input: Box::new(std::mem::replace(node, Node::OneRow)),
+        *node = Node::draft(OperatorKind::Projection {
+            input: Box::new(std::mem::replace(node, Node::draft(OperatorKind::OneRow))),
             expressions,
-        };
+        });
     }
     Some(())
 }
@@ -239,7 +240,7 @@ pub(in super::super) fn apply<T, I>(
 // Bypass the LATERAL output map only when the parent is also a pure
 // forwarding projection. Retain repetitions and omit hidden scan slots.
 pub(in super::super) fn compose<T, I>(node: &mut Node<T, I>) {
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -247,11 +248,11 @@ pub(in super::super) fn compose<T, I>(node: &mut Node<T, I>) {
                 memo_slots: 0,
                 ..
             },
-    } = node
+    }, .. } = node
     else {
         return;
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: join,
         expressions:
             Projection::Expressions {
@@ -259,7 +260,7 @@ pub(in super::super) fn compose<T, I>(node: &mut Node<T, I>) {
                 memo_slots: 0,
                 ..
             },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return;
     };
@@ -276,5 +277,5 @@ pub(in super::super) fn compose<T, I>(node: &mut Node<T, I>) {
         };
         *item = items[slot.0].clone();
     }
-    **input = std::mem::replace(join.as_mut(), Node::OneRow);
+    **input = std::mem::replace(join.as_mut(), Node::draft(OperatorKind::OneRow));
 }

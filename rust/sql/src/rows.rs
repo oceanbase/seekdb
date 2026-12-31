@@ -132,6 +132,17 @@ impl PartitionLocks {
     }
 }
 
+pub(crate) fn row_lock_mode(policy: physical_plan::LockPolicy) -> engine::RowLockMode {
+    use engine::RowLockMode as Mode;
+    use physical_plan::LockPolicy::*;
+    match policy {
+        KeyShare | KeyShareNoWait | KeyShareSkipLocked => Mode::KeyShare,
+        Share | ShareNoWait | ShareSkipLocked => Mode::Share,
+        NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => Mode::NoKeyUpdate,
+        Wait | NoWait | SkipLocked => Mode::Update,
+    }
+}
+
 impl Binding {
     /// Resolve the exact physical key used by both LockRows and cursor rechecks.
     pub(crate) fn lock_key(&self, keys: &[values::ScalarValue]) -> error::Result<(engine::WriteTarget, row_store::RowKey)> {
@@ -168,6 +179,18 @@ pub(crate) struct CommonRows {
     pub rows: std::sync::Arc<Vec<Vec<values::ScalarValue>>>,
 }
 
+/// A normal write owns one statement. A resumable read may hold a
+/// transaction across FETCH calls, but never an open write statement.
+#[derive(Clone, Copy)]
+pub(crate) enum StatementScope<'a> {
+    Write(&'a engine::Statement),
+    Cursor {
+        current: &'a engine::Snapshot,
+        start: engine::WritePosition,
+        acquire: &'a dyn Fn(engine::WriteTarget, &[u8], engine::RowLockMode, bool) -> error::Result<bool>,
+    },
+}
+
 pub(crate) struct Access<'a> {
     pub memory: &'a executor::MemoryBudget,
     /// One pending settings image for the whole statement attempt, including
@@ -177,6 +200,7 @@ pub(crate) struct Access<'a> {
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub cursors: Option<crate::session::cursor::View<'a>>,
     pub common: &'a [CommonRows],
+    pub load_common: Option<&'a dyn Fn(usize) -> error::Result<CommonRows>>,
     pub transition_tables: &'a [CommonRows],
     pub settings: Option<(
         &'a dyn variables::instance::Configuration,
@@ -185,7 +209,7 @@ pub(crate) struct Access<'a> {
     pub path: catalog::SearchPath<'a>,
     pub bindings: RefCell<Vec<Binding>>,
     pub owner: Option<&'a Transaction>,
-    pub statement: Option<&'a engine::Statement>,
+    pub statement: Option<StatementScope<'a>>,
     pub reads: Option<&'a RefCell<catalog::StatementReads>>,
     pub instance: &'a RowStore,
     pub snapshot: Snapshot,
@@ -351,10 +375,24 @@ impl Access<'_> {
             transaction_micros: self.transaction_micros,
             statement_settings: self.statement_settings,
             statement: self.statement,
-            common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
+            common, load_common: None, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
             path: self.path, owner: self.owner, reads: self.reads,
             instance: self.instance, snapshot: self.snapshot.clone(),
         }
+    }
+
+    /// Name lookup and visibility must use the same path, including a
+    /// change made by an earlier row of a running FETCH.
+    pub(crate) fn runtime_resolver<'a>(
+        &'a self, pending: Option<&'a variables::SessionSettings>,
+    ) -> error::Result<catalog::Resolver<'a, 'a>> {
+        let resolver = self.resolver()?;
+        Ok(match pending {
+            Some(settings) => resolver.with_search_path(
+                self.path.with_settings(settings.search_path(), settings.current_user()),
+            ),
+            None => resolver,
+        })
     }
 
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
@@ -753,6 +791,22 @@ impl ReadCatalog for &Access<'_> {
 
     type Metadata = Source;
     type Table = BindingId;
+
+    fn scan_declaration(&self, table: &BindingId, slots: Option<&[usize]>) -> Option<sql_types::RowLayout> {
+        match table.source {
+            ScanSource::Common { slot, .. } => {
+                let entry = self.common.iter().chain(self.transition_tables).nth(slot)?;
+                Some(sql_types::RowLayout::new(entry.columns.iter().map(|c| c.descriptor.clone()).collect()))
+            }
+            ScanSource::Virtual(source) => Some(crate::system_view::layout(source.fields())),
+            ScanSource::Stored(_) => {
+                let binding = self.binding(table).ok()?;
+                let layout = binding.table.codec().layout();
+                Some(scan::extended_layout(layout, slots).unwrap_or_else(|| layout.clone()))
+            }
+        }
+    }
+
     type Index = Oid;
 
     fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {

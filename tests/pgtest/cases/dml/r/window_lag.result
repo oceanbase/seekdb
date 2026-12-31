@@ -24,3 +24,7 @@ id	prior
 3	NULL
 4	NULL
 5	four
+id	len	rn	prev
+1	5	1	NULL
+97	101	33	94
+388	392	130	385

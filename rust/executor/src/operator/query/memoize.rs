@@ -16,7 +16,9 @@
 //! The cache and its memory charges are local to a nested-loop invocation.
 use super::*;
 use crate::operator::memory::Reservation;
+use crate::operator::nested_loop::{Side, Visit};
 use physical_plan::InnerReuse;
+use physical_plan::OperatorKind;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -24,7 +26,7 @@ use std::{
 };
 
 enum CachedResult {
-    Rows(Vec<Row>),
+    Batches(Vec<DataChunk>),
     Exists(bool),
 }
 
@@ -101,14 +103,15 @@ impl Cache {
         self.stats.set(stats);
     }
 
-    fn publish(&self, key: [Key; 2], result: CachedResult, reservation: Reservation) {
-        self.remaining.set(self.remaining.get() - reservation.bytes());
+    fn publish(&self, key: [Key; 2], result: CachedResult, reservation: Reservation, buffers: usize) {
+        self.remaining.set(self.remaining.get() - reservation.bytes() - buffers);
         self.entries.borrow_mut().insert(key, Arc::new((result, reservation)));
     }
 
-    fn rows(&self, outer: &[ScalarValue], memory: &MemoryBudget) -> Result<Rows, Error> {
-        let read =
-            |slot: physical_expr::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
+    fn rows(&self, outer: Side<'_>, memory: &MemoryBudget) -> Result<Rows, Error> {
+        let read = |slot: physical_expr::InputSlot| {
+            Key::read(&outer.value(slot.0)?)
+        };
         let key = match self.strategy {
             InnerReuse::Memoize { slot, .. } => {
                 // Lookup results depend on equality of the search values.
@@ -143,7 +146,8 @@ impl Cache {
         }
         Ok(Rows::Filling(Box::new(Pending {
             key,
-            rows: Vec::new(),
+            chunks: Vec::new(),
+            buffers: 0,
             reservation,
         })))
     }
@@ -153,7 +157,8 @@ impl Cache {
 // an error releases every retained row without publishing an incomplete key.
 struct Pending {
     key: [Key; 2],
-    rows: Vec<Row>,
+    chunks: Vec<DataChunk>,
+    buffers: usize,
     reservation: Reservation,
 }
 
@@ -164,57 +169,84 @@ enum Rows {
 }
 
 impl Rows {
-    fn next<E>(
+    fn visit<E: From<Error>, T, I>(
         &mut self,
         cache: &Cache,
-        read: impl FnOnce() -> Result<Option<Row>, E>,
-    ) -> Result<Option<Row>, E> {
-        match self {
-            Self::Stream => return read(),
-            Self::Shared(batch, index) => {
-                let row = match &batch.0 {
-                    CachedResult::Rows(rows) => rows.get(*index).cloned(),
-                    CachedResult::Exists(found) => (*found && *index == 0).then(Vec::new),
-                };
-                *index += usize::from(row.is_some());
-                return Ok(row);
+        plan: &PhysicalPlan<T, I>,
+        vectors: &VectorCache,
+        control: ExecContext<'_>,
+        read: impl FnOnce(&mut DataChunk) -> Result<PullResult, E>,
+        visit: &mut Visit<'_, E>,
+    ) -> Result<bool, E> {
+        let deliver = |chunk: &DataChunk, visit: &mut Visit<'_, E>| {
+            let position = chunk.rows().position(0, chunk.physical_len()).ok_or(Error::InvalidRow)?;
+            visit(Side::Position(chunk, position, &plan.output))
+        };
+        if let Self::Shared(batch, index) = self {
+            match &batch.0 {
+                CachedResult::Batches(chunks) => {
+                    let Some(chunk) = chunks.get(*index) else { return Ok(false) };
+                    deliver(chunk, visit)?;
+                }
+                CachedResult::Exists(true) if *index == 0 => visit(Side::Values(&[]))?,
+                CachedResult::Exists(_) => return Ok(false),
             }
-            Self::Filling(_) => {}
+            *index += 1;
+            return Ok(true);
+        }
+
+        let mut chunk = DataChunk::default();
+        let found = read(&mut chunk)? == PullResult::Data;
+        if found {
+            if chunk.logical_len() != 1 {
+                return Err(Error::InvalidRow.into());
+            }
+            deliver(&chunk, visit)?;
         }
         let Self::Filling(mut entry) = std::mem::replace(self, Self::Stream) else {
-            unreachable!()
+            return Ok(found);
         };
-        let next = read()?;
         if cache.existence_only {
-            // The first qualifying row settles existence. Never publish
-            // the unread tail as though this were a complete row set.
-            cache.publish(entry.key, CachedResult::Exists(next.is_some()), entry.reservation);
-        } else if let Some(row) = &next {
-            if entry.reservation.reserve_slot(&mut entry.rows).is_err()
-                || entry.reservation.grow(row_bytes(row)).is_err()
-                || entry.reservation.bytes() > cache.remaining.get()
+            cache.publish(entry.key, CachedResult::Exists(found), entry.reservation, 0);
+        } else if !found {
+            let Pending { key, chunks, reservation, buffers } = *entry;
+            cache.publish(key, CachedResult::Batches(chunks), reservation, buffers);
+        } else {
+            if chunk.sparse_for_retention() {
+                match chunk.copy_to(&plan.output, vectors) {
+                    Ok((compact, bytes)) => {
+                        if let Some(metrics) = control.metrics {
+                            metrics.record_copy(&plan.root, bytes);
+                        }
+                        chunk = compact;
+                    }
+                    Err(column_batch::BatchError::MemoryLimit) => {
+                        cache.record(|stats| stats.overflows += 1);
+                        return Ok(true);
+                    }
+                    Err(error) => return Err(Error::from(error).into()),
+                }
+            }
+            // The active Arrow buffers already charge the query. Include
+            // them once in the cache limit, in addition to owned metadata.
+            entry.buffers = entry.buffers.saturating_add(chunk.array_bytes());
+            if entry.reservation.reserve_slot(&mut entry.chunks).is_err()
+                || entry.reservation.grow(chunk.retained_metadata_bytes(entry.chunks.last())).is_err()
+                || entry.reservation.bytes().saturating_add(entry.buffers) > cache.remaining.get()
             {
                 cache.record(|stats| stats.overflows += 1);
             } else {
-                entry.rows.push(row.clone());
+                entry.chunks.push(chunk);
                 *self = Self::Filling(entry);
             }
-        } else {
-            let Pending {
-                key,
-                rows,
-                reservation,
-            } = *entry;
-            cache.publish(key, CachedResult::Rows(rows), reservation);
         }
-        Ok(next)
+        Ok(found)
     }
 }
 
 struct Probe<E> {
     rows: Rows,
     inner: Option<Box<OperatorState<E>>>,
-    prefixed: Option<(Row, Reservation)>,
 }
 
 /// Both scoped queries and suspended portals keep a single active inner
@@ -223,7 +255,9 @@ pub(super) struct Lateral<E> {
     active: crate::operator::nested_loop::JoinState<Probe<E>>,
     cache: Cache,
     rescans: apply::Constants,
-    tests: JoinState,
+    pub(super) tests: JoinState,
+    pub(super) replay: Option<state::Replay<E>>,
+    pub(super) first: Option<DataChunk>,
 }
 
 impl<
@@ -239,12 +273,16 @@ impl<
         // an outer field that is not in the inner plan's cache key.
         let mut cache = Cache::new(condition.reuse, memory);
         cache.existence_only = condition.output == physical_plan::JoinOutput::Anti
+            && condition.reuse != InnerReuse::ScalarHash
             && condition.predicates.is_empty() && condition.on_probes.is_empty();
         Self {
             active: crate::operator::nested_loop::JoinState::new(memory),
             cache,
             rescans: apply::Constants::rescans(),
             tests: JoinState::new(condition, control),
+            replay: (condition.reuse == InnerReuse::Rescan && !condition.lateral)
+                .then(|| state::Replay::new(condition, memory)).flatten(),
+            first: None,
         }
     }
 
@@ -252,12 +290,19 @@ impl<
         &mut self,
         node: &'a Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
-        child: &mut Pull<'_, E>,
+        child: &mut ColumnPull<'_, E>,
+        child_layout: &RowLayout,
         measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
-    ) -> super::Batch<E> {
-        let Operator::Join {
-            inner: physical_plan::Inner::Query(plan),
-            condition,
+        columns: &mut columnar::Columns<'_>,
+    ) -> Result<(), E> {
+        let Operator {
+            kind:
+                OperatorKind::Join {
+                    inner: physical_plan::Inner::Query(plan),
+                    method,
+                    condition,
+                    ..
+                },
             ..
         } = node
         else {
@@ -274,46 +319,47 @@ impl<
             active,
             cache,
             rescans,
-            tests,
+            tests, first, ..
         } = self;
         let mut samples = control
             .metrics
             .map(|_| crate::operator::ProbeStats::default());
         let result = active.pull_with(
-            child,
+            &mut |max, batch| match first.take() {
+                Some(binding) => { *batch = binding; Ok(PullResult::Data) }
+                None => child(max, batch),
+            },
+            child_layout,
+            NonZeroUsize::MIN,
             None,
             samples.as_mut(),
             |left, _| {
-                let prefixed = if !condition.lateral || condition.parent_width == 0 {
-                    None
-                } else {
-                    let parent = eval
-                        .outer
-                        .unwrap_or_default()
-                        .get(..condition.parent_width)
-                        .ok_or(Error::MissingInput)?;
-                    let bindings = [parent, left].concat();
-                    let mut held = memory.reserve();
-                    held.grow(row_bytes(&bindings))?;
-                    Some((bindings, held))
-                };
+                if condition.lateral && condition.parent_width > eval.outer.unwrap_or_default().len() {
+                    return Err(Error::MissingInput.into());
+                }
                 Ok(Probe {
                     rows: cache.rows(left, memory)?,
                     inner: None,
-                    prefixed,
                 })
             },
-            |probe, left, _| {
+            |probe, left, visit| {
                 control.check()?;
-                let row = probe.rows.next(cache, || {
+                probe.rows.visit(cache, plan, inputs.cache, control, |output| {
                     let inner = probe.inner.get_or_insert_with(|| {
                         if let Some(samples) = measurements {
                             samples.restart();
                         }
                         OperatorState::start(&plan.root, memory)
                     });
+                    let read = |slot: usize| {
+                        if slot < condition.parent_width {
+                            eval.outer.ok_or(Error::MissingInput)?.value(slot)
+                        } else {
+                            left.value(slot - condition.parent_width)
+                        }
+                    };
                     let outer = if condition.lateral {
-                        Some(probe.prefixed.as_ref().map_or(left, |(row, _)| row.as_slice()))
+                        Some(physical_expr::OuterBindings::new(condition.parent_width + left.len(), &read))
                     } else {
                         eval.outer
                     };
@@ -324,27 +370,24 @@ impl<
                         control,
                         memory,
                     };
-                    let Some(mut batch) = inner.next(
-                        &plan.root,
-                        &context,
-                        measurements,
-                        &mut None,
-                        NonZeroUsize::MIN,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    if batch.len() != 1 {
-                        return Err(R::invalid_row());
-                    }
-                    Ok(batch.pop())
-                })?;
-                Ok(row.map(|row| vec![row]))
+                    // Independent rescans use Replay. This dependent probe
+                    // can stop after one match or observe the next call.
+                    inner.next(&plan.root, &context, measurements, &mut None, NonZeroUsize::MIN, output)
+                }, visit)
             },
             condition.output,
-            |row| qualify(row, condition, inputs, eval, reader, control, memory, tests),
+            |row| {
+                if condition.reuse == physical_plan::InnerReuse::ScalarHash {
+                    let physical_plan::JoinMethod::HashPairs { keys, .. } = method else {
+                        return Err(R::invalid_row());
+                    };
+                    return Ok(crate::operator::full_hash::equal_keys(row, keys)?);
+                }
+                qualify(row, condition, inputs, eval, reader, control, memory, tests)
+            },
             // The parent may report a diagnostic or stop after this match.
             NonZeroUsize::MIN,
+            columns,
         );
         tests.record_pull(control, node, samples);
         if let Some(metrics) = control.metrics {

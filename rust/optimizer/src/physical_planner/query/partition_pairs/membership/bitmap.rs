@@ -14,6 +14,7 @@
 
 //! Parameterized bitmap probes for a correlated anti join. The partition
 //! equality limits the search to one leaf, but still needs a row-level check.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_expr::PhysicalExprKind as Kind;
 
@@ -129,16 +130,16 @@ pub(super) fn build<C: PlanCatalog>(
             };
             paths.push((index, key.clone()));
         }
-        children.push(Node::Join {
+        children.push(Node::draft(OperatorKind::Join {
             outer: Box::new(filtered(left, &tests)),
             inner: Inner::Query(Box::new(PhysicalPlan {
-                root: Node::Scan {
+                root: Node::draft(OperatorKind::Scan {
                     table: right,
                     access: ScanAccess::BitmapProbes {
                         intersection,
                         paths,
                     },
-                },
+                }),
                 output: output.clone(),
             })),
             method: JoinMethod::NestedLoop { probe: None },
@@ -151,7 +152,7 @@ pub(super) fn build<C: PlanCatalog>(
                 on_probes: vec![],
                 reuse: InnerReuse::Scan,
             },
-        });
+        }));
     }
-    Ok(Some(Node::Append { children }))
+    Ok(Some(Node::draft(OperatorKind::Append { children })))
 }

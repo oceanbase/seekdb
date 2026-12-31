@@ -47,6 +47,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) return_old_xmin: bool,
     pub(crate) return_xids: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
+    pub(crate) view_images: Option<executor::Reservation>,
 }
 
 /// Preserve the actual relation after partition routing. The value image
@@ -238,7 +239,7 @@ impl Writer<'_> {
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
-            returned: None, return_old_xmin: false, return_xids: false, return_images: false,
+            returned: None, view_images: None, return_old_xmin: false, return_xids: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -316,18 +317,7 @@ impl Writer<'_> {
                 for check in self.resolver.domain_input_checks(oid)? {
                     let row = std::slice::from_ref(field);
                     if let Some(context) = eval {
-                        check.verify_with_calls(
-                            "",
-                            row,
-                            Some(self.notice),
-                            &|function, args| {
-                                Ok(context
-                                    .functions
-                                    .services
-                                    .call(function, args)
-                                    .map_err(physical_expr::Error::from)?)
-                            },
-                        )?;
+                        check.verify_in("", row, Some(self.notice), &crate::CheckContext(context))?;
                     } else {
                         check.verify("", row, Some(self.notice))?;
                     }
@@ -353,7 +343,10 @@ impl Writer<'_> {
             }
         }
         for (slot, program) in storage.generated_columns() {
-            let value = program.evaluate(&row)?;
+            let value = match eval {
+                Some(context) => program.evaluate_check(&row, None, None, Some(&crate::CheckContext(context)))?,
+                None => program.evaluate(&row)?,
+            };
             row.to_mut()[*slot] = value;
             if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
                 return Err(crate::diagnostic::write_failure(
@@ -553,9 +546,7 @@ impl StatementRows<'_, '_> {
         let Some((_, context)) = self.statement_checks else {
             return leaf.check_row(row, self.writer.notice, None);
         };
-        leaf.check_row(row, self.writer.notice, Some(&|function, args| {
-            Ok(context.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
-        }))
+        leaf.check_row(row, self.writer.notice, Some(&crate::CheckContext(context)))
     }
 
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -596,38 +587,22 @@ fn check_policy(writer: &Writer<'_>, target: &Relation, leaf: &Relation, row: &[
         format!(r#"new row violates row-level security policy{name} for table "{}""#, target.name)).into())
 }
 
-impl StatementWriter for StatementRows<'_, '_> {
-    type Storage = Relation;
-    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
-    type Row<'row> = Row;
-    type Error = error::Error;
-    fn layout(storage: &Relation) -> &RowLayout {
-        storage.codec().layout()
-    }
-
-    fn column_id(storage: &Relation, slot: usize) -> u64 {
-        storage.codec().columns()[slot].id
-    }
-
-    fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
-        self.writer.identity_value(storage, slot)
-    }
-
-    fn visit(
+impl StatementRows<'_, '_> {
+    pub(crate) fn visit(
         &mut self,
         storage: &Relation,
         selection: ScanBounds,
-        consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
+        consume: impl FnMut(Row) -> error::Result<()>,
     ) -> error::Result<()> {
-        self.visit_images(storage, selection, None, consume)
+        self.visit_rows(storage, selection, None, consume)
     }
 
-    fn visit_images(
+    fn visit_rows(
         &mut self,
         storage: &Relation,
         selection: ScanBounds,
         sample: Option<&std::cell::Cell<executor::ImageStats>>,
-        mut consume: impl FnMut(Self::Row<'_>) -> error::Result<()>,
+        mut consume: impl FnMut(Row) -> error::Result<()>,
     ) -> error::Result<()> {
         let current;
         let snapshot = if self.probing_conflict {
@@ -713,6 +688,33 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         Ok(())
     }
+}
+
+impl StatementWriter for StatementRows<'_, '_> {
+    type Storage = Relation;
+    const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
+    type Error = error::Error;
+    fn layout(storage: &Relation) -> &RowLayout {
+        storage.codec().layout()
+    }
+
+    fn column_id(storage: &Relation, slot: usize) -> u64 {
+        storage.codec().columns()[slot].id
+    }
+
+    fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
+        self.writer.identity_value(storage, slot)
+    }
+
+    fn visit_images(
+        &mut self,
+        storage: &Relation,
+        selection: ScanBounds,
+        sample: Option<&std::cell::Cell<executor::ImageStats>>,
+        mut consume: impl FnMut(executor::WriteInput<'_>) -> error::Result<()>,
+    ) -> error::Result<()> {
+        self.visit_rows(storage, selection, sample, |row| consume(executor::WriteInput::Stored(row)))
+    }
 
     fn image_stats(&self) -> Option<&std::cell::Cell<executor::ImageStats>> {
         self.terms.map(|terms| &terms.images)
@@ -765,8 +767,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         let old_xmin = if self.writer.return_old_xmin {
             let leaf = storage.leaf()?;
             let key = row_store::row_key(&leaf.codec, &values)?;
-            let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&[storage_row::Layout::WRITER_XID]))?;
-            let mut cursor = scan(storage, storage, &read, ScanBounds::Encoded(&key))?;
+            // The DELETE scan already checked USING on the full row. Look up
+            // only its writer at the same snapshot, without running a volatile
+            // policy again on a projected row.
+            let columns = [storage_row::Layout::WRITER_XID];
+            let read = self.writer.engine.read(leaf.base.tablet, self.writer.snapshot, Some(&columns))?;
+            let bound = std::ops::Bound::Included(key.as_slice());
+            let mut cursor = row_store::scan_bytes(&leaf.codec, &read, read.columns(), bound, bound)?;
             cursor.advance_with_writer()?.and_then(|(_, writer)| writer)
         } else {
             None

@@ -19,7 +19,9 @@ mod ordered_set;
 pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
-use crate::operator::query::{Pull, Run};
+use column_batch::{DataChunk, VectorCache};
+use crate::operator::query::columnar::{ChunkCursor, Columns};
+use crate::operator::query::{ColumnPull, PullResult};
 use crate::operator::memory::{row_bytes, MemoryBudget};
 use physical_plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::operator::MemoryLimit;
@@ -52,274 +54,57 @@ pub(super) fn comparison_layout<'a, 'k>(
     })
 }
 
-pub(super) fn same_group(
-    previous: &[ScalarValue],
-    row: &[ScalarValue],
-    keys: &[BoundSortKey<'_>],
-) -> Result<bool, Error> {
-    for (value, bound) in previous.iter().zip(keys) {
-        let next = row.get(bound.key.slot.0).ok_or(Error::MissingInput)?;
-        if let Some(order) = bound.simple_order(value, next)? {
-            if !order.is_eq() { return Ok(false); }
-            continue;
-        }
-        let declaration = bound.declaration;
-        let next = next.view(declaration)?;
-        if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
-            return Ok(false);
-        }
+mod input;
+use input::Source;
+
+mod stream;
+pub(super) use stream::GroupStream;
+
+pub(super) struct Distinct {
+    previous: Option<Vec<ScalarValue>>,
+    memory: crate::Reservation,
+}
+
+impl Distinct {
+    pub(super) fn new(budget: &MemoryBudget) -> Self {
+        Self { previous: None, memory: budget.reserve() }
     }
-    Ok(true)
-}
 
-pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
-    keys.iter()
-        .map(|key| row.get(key.slot.0).cloned().ok_or(Error::MissingInput))
-        .collect()
-}
-
-/// The private final column sorts false (right) before true (left).
-/// Keep only the current SQL key across pulls, including when LIMIT
-/// requests one row at a time. Every output is an actual left row.
-pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    operator: sql_types::query::SetOperator,
-    budget: &MemoryBudget,
-    check: &dyn Fn() -> Result<(), E>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    use sql_types::query::SetOperator;
-    let bound = SortKey::bind_all(keys, layout)?;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
-    let mut right = 0usize;
-    let mut seen_left = false;
-    run(&mut |max| loop {
-        check()?;
-        let Some(rows) = child(max)? else { return Ok(None) };
-        let mut output = Vec::new();
-        for mut row in rows {
-            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-            if !match &previous {
-                Some(key) => same_group(key, &row, &bound)?,
-                None => false,
-            } {
-                memory.resize(row_bytes(&row))?;
-                previous = Some(row.clone());
-                right = 0;
-                seen_left = false;
-            }
-            if !left {
-                right += 1;
-                continue;
-            }
-            let keep = match operator {
-                SetOperator::Intersect => !seen_left && right != 0,
-                SetOperator::Except => !seen_left && right == 0,
-                SetOperator::IntersectAll => right != 0,
-                SetOperator::ExceptAll => right == 0,
-                _ => return Err(Error::InvalidProgram.into()),
-            };
-            right = right.saturating_sub(1);
-            seen_left = true;
-            if keep {
-                output.push(row);
-            }
-        }
-        if !output.is_empty() {
-            return Ok(Some(output));
-        }
-    })
-}
-
-pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
-    run(&mut |max| loop {
-        let Some(rows) = child(max)? else {
-            return Ok(None);
-        };
-        let mut keep = Vec::new();
-        for row in rows {
-            if let Some(prior) = &previous {
-                if same_group(prior, &row, &bound_keys)? {
-                    continue;
+    pub(super) fn select<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        chunk: &mut DataChunk,
+        input_layout: &RowLayout,
+        keys: &[SortKey],
+        layout: &RowLayout,
+        cache: &VectorCache,
+    ) -> Result<bool, E> {
+        let bound_keys = SortKey::bind_all(keys, layout)?;
+        let rows = chunk.rows().filter(chunk.physical_len(), cache, |position| {
+            let source = Source::Columns(chunk, input_layout, position);
+            if let Some(prior) = &self.previous {
+                if source.same_group(prior, &bound_keys)? {
+                    return Ok::<_, GroupError>(false);
                 }
             }
-            let key = group_keys(&row, keys)?;
-            memory.resize(row_bytes(&key))?;
-            previous = Some(key);
-            keep.push(row);
-        }
-        if !keep.is_empty() {
-            return Ok(Some(keep));
-        }
-    })
-}
-
-/// The default frame without ORDER BY contains the whole partition. Keep
-/// just that partition and the unread tail of the last input batch. The
-/// parent may request fewer rows than the frame (e.g. LIMIT 1).
-pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    peers: &[SortKey],
-    layout: &RowLayout,
-    expressions: &[AggregateExpr],
-    outputs: &[InputSlot],
-    eval: physical_expr::EvalContext<'_>,
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    mut storage: Option<&mut crate::operator::WindowStats>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    if expressions.len() != outputs.len() {
-        return Err(Error::InvalidProgram.into());
+            let key = source.retain_keys(keys)?;
+            self.memory.resize(row_bytes(&key))?;
+            self.previous = Some(key);
+            Ok(true)
+        }).map_err(GroupError::into_operator::<E>)?;
+        chunk.select(rows).map_err(Error::from)?;
+        Ok(chunk.logical_len() != 0)
     }
-    // The default frame ends at the last peer of the current row. Keep
-    // transition state across peer groups, resetting at partition boundaries.
-    let bound_peers = SortKey::bind_all(peers, layout)?;
-    let mut partition = None::<Vec<ScalarValue>>;
-    let mut partition_memory = budget.reserve();
-    let mut group = Group::new(&[], &[], expressions)?;
-    let mut totals = Vec::new();
-    let mut result_memory = budget.reserve();
-    let mut state_memory = budget.reserve();
-    let mut pending = Vec::<Vec<ScalarValue>>::new().into_iter();
-    let mut ready = Vec::<Vec<ScalarValue>>::new().into_iter();
-    // The input layout supplies the declarations on replay. Unsupported
-    // payloads stay in memory under the existing statement reservation.
-    let spill = budget.spill.as_ref().zip(budget.sort_target).filter(|_| {
-        !layout.is_empty() && layout.columns().iter().all(|column| column.sql_type.accepts_signed(0))
-    });
-    let mut disk = None::<crate::operator::spill::SignedSpool>;
-    let mut end = false;
-    let mut memory = budget.reserve();
-    let bytes = |row: &Vec<ScalarValue>| row_bytes(row).saturating_add(size_of::<Vec<ScalarValue>>());
-    run(&mut |max| {
-        if ready.len() == 0 && disk.is_none() {
-            totals.clear();
-            result_memory.resize(0)?;
-            let mut rows = Vec::new();
-            let mut buffered = 0;
-            let mut key: Option<Vec<ScalarValue>> = None;
-            let mut key_memory = budget.reserve();
-            loop {
-                if pending.len() == 0 {
-                    if end {
-                        break;
-                    }
-                    check()?;
-                    let Some(batch) = child(max)? else {
-                        end = true;
-                        break;
-                    };
-                    for row in &batch {
-                        memory.grow(bytes(row))?;
-                    }
-                    pending = batch.into_iter();
-                    continue;
-                }
-                let row = &pending.as_slice()[0];
-                let same_partition = match &partition {
-                    Some(previous) => same_group(previous, row, &bound_keys)?,
-                    None => false,
-                };
-                if let Some(previous) = &key {
-                    if !same_partition || !same_group(previous, row, &bound_peers)? { break; }
-                } else {
-                    if !same_partition {
-                        let values = group_keys(row, keys)?;
-                        partition_memory.resize(row_bytes(&values))?;
-                        partition = Some(values);
-                        group = Group::new(&[], &[], expressions)?;
-                        state_memory.resize(group.bytes())?;
-                    }
-                    let values = group_keys(row, peers)?;
-                    key_memory.resize(row_bytes(&values))?;
-                    key = Some(values);
-                }
-                group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
-                buffered += bytes(row);
-                rows.push(pending.next().unwrap());
-                if let Some((budget, _)) = spill.filter(|(_, target)| buffered > *target) {
-                    if disk.is_none() {
-                        disk = Some(crate::operator::spill::SignedSpool::new(budget, layout.len())?);
-                    }
-                    // Encoded spill records can be smaller than their in-memory rows.
-                    if let Some(storage) = &mut storage {
-                        storage.observe(buffered as u64, false);
-                    }
-                    disk.as_mut().unwrap().write(std::mem::take(&mut rows), check)?;
-                    memory.release(buffered);
-                    buffered = 0;
-                }
-            }
-            if let Some(file) = &mut disk {
-                if !rows.is_empty() {
-                    file.write(std::mem::take(&mut rows), check)?;
-                    memory.release(buffered);
-                }
-                if let Some(storage) = &mut storage {
-                    storage.observe(file.bytes(), true);
-                }
-            } else if rows.is_empty() {
-                return Ok(None);
-            } else if let Some(storage) = &mut storage {
-                storage.observe(buffered as u64, false);
-            }
-            totals = group.window_result(expressions, eval)?;
-            result_memory.resize(row_bytes(&totals))?;
-            ready = rows.into_iter();
-        }
-        check()?;
-        let mut result = if let Some(file) = &mut disk {
-            let result = file.read(max.get())?;
-            if file.exhausted() {
-                disk = None;
-            }
-            result
-        } else {
-            ready.by_ref().take(max.get()).inspect(|row| memory.release(bytes(row))).collect()
-        };
-        for row in &mut result {
-            for (total, slot) in totals.iter().zip(outputs) {
-                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = total.clone();
-            }
-        }
-        Ok(Some(result))
-    })
 }
 
 mod window;
-pub(super) use window::window_rows;
-
-fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    outputs: &[(InputSlot, physical_plan::WindowValue)],
-    pass: &[physical_plan::WindowCondition],
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut state = StreamingRows::new(outputs.len(), budget)?;
-    run(&mut |max| state.next(child, keys, layout, outputs, pass, max))
-}
+pub(super) use window::WindowStream;
 
 // Kept across successive pulls, including suspended cursor fetches.
-pub(super) struct StreamingRows {
+struct StreamingRows {
     number: i64,
+    rank: i64,
+    dense_rank: i64,
+    peer: Vec<ScalarValue>,
     stopped: bool,
     prior: Vec<ScalarValue>,
     retained: crate::operator::Reservation,
@@ -328,67 +113,81 @@ pub(super) struct StreamingRows {
 }
 
 impl StreamingRows {
-    pub(super) fn new(width: usize, budget: &MemoryBudget) -> Result<Self, MemoryLimit> {
-        let prior = vec![ScalarValue::NULL; width];
+    fn new(
+        outputs: &[(InputSlot, physical_plan::WindowValue)],
+        budget: &MemoryBudget,
+    ) -> Result<Self, MemoryLimit> {
+        let prior = vec![ScalarValue::NULL; outputs.len()];
         let mut retained = budget.reserve();
         retained.resize(row_bytes(&prior))?;
-        Ok(Self { number: 0, stopped: false, prior, retained, previous: None, memory: budget.reserve() })
+        Ok(Self {
+            number: 0,
+            rank: 0,
+            dense_rank: 0,
+            peer: Vec::new(),
+            stopped: false,
+            prior,
+            retained,
+            previous: None,
+            memory: budget.reserve(),
+        })
     }
 
-    pub(super) fn next<E: From<Error> + From<MemoryLimit>>(
+    fn advance(
         &mut self,
-        child: &mut Pull<'_, E>,
+        source: Source<'_>,
+        changes: &mut window::Changes,
         keys: &[SortKey],
-        layout: &RowLayout,
+        bound_keys: &[BoundSortKey<'_>],
+        peers: &[SortKey],
+        bound_peers: &[BoundSortKey<'_>],
         outputs: &[(InputSlot, physical_plan::WindowValue)],
         pass: &[physical_plan::WindowCondition],
-        max: std::num::NonZeroUsize,
-    ) -> crate::operator::query::Batch<E> {
+    ) -> Result<(), GroupError> {
         use physical_plan::WindowValue;
-        let bound_keys = SortKey::bind_all(keys, layout)?;
-        let Self { number, stopped, prior, retained, previous, memory } = self;
-        let Some(mut rows) = child(max)? else {
-            return Ok(None);
-        };
-        for row in &mut rows {
-            if !keys.is_empty()
-                && !previous
-                    .as_deref()
-                    .map(|prior| same_group(prior, row, &bound_keys))
-                    .transpose()?
-                    .unwrap_or(false)
-            {
-                let key = group_keys(row, keys)?;
-                memory.resize(row_bytes(&key))?;
-                *previous = Some(key);
-                *number = 0;
-                *stopped = false;
-                prior.fill(ScalarValue::NULL);
-            }
-            if *stopped {
-                for c in pass {
-                    *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
-                }
-                continue;
-            }
-            *number = number
-                .checked_add(1)
-                .ok_or(Error::IntegerDomainOutOfRange)?;
-            for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
-                let value = match operation {
-                    WindowValue::RowNumber => ScalarValue::bigint(*number),
-                    WindowValue::Lag(source) => {
-                        let current = row.get(source.0).ok_or(Error::MissingInput)?;
-                        std::mem::replace(previous_value, current.clone())
-                    }
-                    _ => return Err(Error::InvalidProgram.into()),
-                };
-                *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
-            }
-            *stopped = !run_condition::accepts(row, pass)?;
-            retained.resize(row_bytes(prior))?;
+        let Self { number, rank, dense_rank, peer, stopped, prior, retained, previous, memory } = self;
+        if !keys.is_empty()
+            && !previous.as_deref()
+                .map(|prior| source.same_group(prior, bound_keys))
+                .transpose()?
+                .unwrap_or(false)
+        {
+            let key = source.retain_keys(keys)?;
+            memory.resize(row_bytes(&key))?;
+            *previous = Some(key);
+            *number = 0;
+            *dense_rank = 0;
+            *stopped = false;
+            prior.fill(ScalarValue::NULL);
         }
-        Ok(Some(rows))
+        if *stopped {
+            for condition in pass {
+                changes.set(condition.slot, ScalarValue::NULL)?;
+            }
+            return Ok(());
+        }
+        *number = number.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?;
+        if *number == 1 || !source.same_group(peer, bound_peers)? {
+            *rank = *number;
+            *dense_rank += 1;
+            *peer = source.retain_keys(peers)?;
+        }
+        for ((output, operation), previous_value) in outputs.iter().zip(prior.iter_mut()) {
+            let value = match operation {
+                WindowValue::RowNumber => ScalarValue::bigint(*number),
+                WindowValue::Rank => ScalarValue::bigint(*rank),
+                WindowValue::DenseRank => ScalarValue::bigint(*dense_rank),
+                WindowValue::Lag(slot) => {
+                    let current = changes.read(source, *slot)?.into_owned();
+                    std::mem::replace(previous_value, current)
+                }
+                _ => return Err(Error::InvalidProgram.into()),
+            };
+            changes.set(*output, value)?;
+        }
+        *stopped = !run_condition::accepts(source, changes, pass)?;
+        retained.resize(row_bytes(prior).saturating_add(row_bytes(peer)))?;
+        Ok(())
     }
 }
 
@@ -424,6 +223,10 @@ impl From<Error> for GroupError {
     fn from(error: Error) -> Self { Self::Scalar(error) }
 }
 
+impl From<column_batch::BatchError> for GroupError {
+    fn from(error: column_batch::BatchError) -> Self { Self::Scalar(error.into()) }
+}
+
 impl From<MemoryLimit> for GroupError {
     fn from(limit: MemoryLimit) -> Self { Self::Memory(limit) }
 }
@@ -443,12 +246,11 @@ struct Group {
 }
 
 impl Group {
-    fn new(row: &[ScalarValue], keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Self, Error> {
-        let key = group_keys(row, keys)?;
-        Ok(Self {
+    fn new(key: Vec<ScalarValue>, expressions: &[AggregateExpr]) -> Self {
+        Self {
             key,
             states: std::iter::repeat_with(State::default).take(expressions.len()).collect(),
-        })
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -461,19 +263,19 @@ impl Group {
 
     fn accumulate<E: From<Error> + From<MemoryLimit>>(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
-        self.advance_except(row, expressions, layout, eval, memory, &[])
+        self.advance_except(source, expressions, layout, eval, memory, &[])
             .map_err(GroupError::into_operator)
     }
 
     fn advance_except(
         &mut self,
-        row: &[ScalarValue],
+        source: Source<'_>,
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         eval: physical_expr::EvalContext<'_>,
@@ -485,29 +287,24 @@ impl Group {
             let value = match expr {
                 AggregateExpr::SharedFinal { .. } => continue,
                 AggregateExpr::OrderedSet(call) => {
-                    if let Some(test) = call.filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
-                            continue;
-                        }
+                    if !source.passes(call.filter)?
+                        || (!call.kind.hypothetical() && source.is_null(call.start)?)
+                    {
+                        continue;
                     }
-                    let tuple = row.get(call.start.0..call.start.0 + call.order.len()).ok_or(Error::InvalidRow)?;
-                    if !call.kind.hypothetical() && tuple[0].is_null() { continue; }
+                    let tuple = source.retain(call.start, call.order.len())?;
                     if matches!(state, State::Empty) { *state = State::Ordered(transition::Ordered::default()); }
                     let State::Ordered(buffer) = state else { return Err(Error::InvalidProgram.into()) };
                     buffer.store(tuple, memory)?;
                     continue;
                 }
                 AggregateExpr::Ordered {start, filter, layout, ..} => {
-                    if let Some(test) = filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
-                            continue;
-                        }
-                    }
+                    if !source.passes(*filter)? { continue; }
                     if matches!(state, State::Empty) {
                         *state = State::Ordered(transition::Ordered::default());
                     }
                     let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
-                    let tuple = row.get(start.0..start.0 + layout.len()).ok_or(Error::InvalidRow)?;
+                    let tuple = source.retain(*start, layout.len())?;
                     buffer.store(tuple, memory)?;
                     continue;
                 }
@@ -517,7 +314,7 @@ impl Group {
                             *state = State::Ordered(transition::Ordered::default());
                         }
                         let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
-                        buffer.push(program, row, *slot, *filter, order, memory)?;
+                        buffer.push(program, source, *slot, *filter, order, memory)?;
                         continue;
                     }
                     let mut acc = match std::mem::take(state) {
@@ -526,9 +323,9 @@ impl Group {
                         _ => return Err(Error::InvalidProgram.into()),
                     };
                     if *presorted && *distinct {
-                        acc.advance_distinct(program, row, *slot, *filter, order, layout, eval)?;
+                        acc.advance_distinct(program, source, *slot, *filter, order, layout, eval)?;
                     } else {
-                        acc.advance(program,row,*slot,*filter,eval)?;
+                        acc.advance(program,source,*slot,*filter,eval)?;
                     }
                     memory.grow(acc.bytes())?;
                     *state = State::User(acc);
@@ -536,32 +333,29 @@ impl Group {
                 }
                 AggregateExpr::Dependent(slot) => {
                     if matches!(state, State::Empty) {
-                        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                        let value = source.value(*slot)?.into_owned();
                         memory.grow(value.retained_payload_bytes())?;
-                        *state = State::Value(value.clone());
+                        *state = State::Value(value);
                     }
                     continue;
                 }
                 AggregateExpr::Extremum { slot, maximum, .. } => {
-                    let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
-                    if value.is_null(){continue;}
-                    if let State::Value(prev)=state {
-                        let ty=&layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                        let order = physical_expr::compare_for_ordering(value.view(ty).map_err(Error::from)?,
-                            prev.view(ty).map_err(Error::from)?, values::NullOrder::Last)?;
-                        if !(if *maximum {order.is_gt()}else{order.is_lt()}) {continue;}
+                    if source.is_null(*slot)? { continue; }
+                    if let State::Value(prev) = state {
+                        let declaration = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                        let order = source.compare(*slot, prev, declaration)?;
+                        if !(if *maximum { order.is_gt() } else { order.is_lt() }) { continue; }
                         memory.release(prev.retained_payload_bytes());
                     }
+                    let value = source.value(*slot)?.into_owned();
                     memory.grow(value.retained_payload_bytes())?;
-                    *state=State::Value(value.clone());continue;
+                    *state = State::Value(value);
+                    continue;
                 }
                 AggregateExpr::JsonAgg { slot, filter, distinct, .. }
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
-                    if let Some(test) = filter {
-                        let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
-                        if accepted != values::Truth::True { continue; }
-                    }
-                    let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
+                    if !source.passes(*filter)? { continue; }
+                    let value = source.value(*slot)?;
                     let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
                     if matches!(state, State::Empty) {
                         *state = match expr {
@@ -569,9 +363,12 @@ impl Group {
                             _ => State::Array { array: Default::default(), last: None },
                         };
                     }
+                    let key = match expr {
+                        AggregateExpr::JsonAgg { key: Some(key), .. } => Some(source.value(*key)?),
+                        _ => None,
+                    };
                     if *distinct && !matches!(expr, AggregateExpr::ArrayAgg {order,..} if !order.is_empty()) {
-                        if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }) = (expr, &mut *state) {
-                            let current = row.get(key.0).ok_or(Error::InvalidRow)?;
+                        if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }, Some(current)) = (expr, &mut *state, key.as_deref()) {
                             let ty = &layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type;
                             if let Some(previous) = data.last_key.as_ref() {
                                 if physical_expr::compare_for_ordering(current.view(ty).map_err(Error::from)?,
@@ -599,30 +396,30 @@ impl Group {
                             memory.release(previous.retained_payload_bytes());
                         }
                         memory.grow(value.retained_payload_bytes())?;
-                        *last = Some(value.clone());
+                        *last = Some(value.as_ref().clone());
                     }
                     if let State::Json { data, .. } = state {
-                        data.push(expr, row, layout, eval, memory)?;
+                        data.push(expr, &value, key.as_deref(), layout, eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
-                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(value, *element)).transpose()?;
-                    array.push(item, row, order, memory)?;
+                    let item = (!value.is_null()).then(|| physical_expr::array_item_text(&value, *element)).transpose()?;
+                    array.push(item, source, order, memory)?;
                     continue;
                 }
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. } => {
-                    partial::advance(expr, state, row, memory)?;
+                    partial::advance(expr, state, source, memory)?;
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
-                    let Some(bytes)=row.get(slot.0).ok_or(Error::InvalidRow)?.as_bytes().map_err(Error::from)? else{continue};
+                    let Some(bytes)=source.bytes(*slot)? else{continue};
                     memory.grow(bytes.len())?;
                     match state {
                       State::Empty=>*state=State::Text(bytes.to_vec()),
                       State::Text(dst)=>{
-                        if let Some(separator)=row.get(delimiter.0).ok_or(Error::InvalidRow)?.as_bytes().map_err(Error::from)? {memory.grow(separator.len())?;dst.extend_from_slice(separator);}
+                        if let Some(separator)=source.bytes(*delimiter)? {memory.grow(separator.len())?;dst.extend_from_slice(separator);}
                         dst.extend_from_slice(bytes);
                       }
                       _=>return Err(Error::InvalidProgram.into()),
@@ -630,26 +427,21 @@ impl Group {
                 }
                 AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_) => continue,
                 AggregateExpr::CountDistinct(slot) => {
-                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
-                    if value.is_null() { continue; }
+                    if source.is_null(*slot)? { continue; }
                     let previous = match state {
                         State::Empty => 0,
                         State::DistinctCount { last, count } => {
-                            let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                            let order = physical_expr::compare_for_ordering(
-                                value.view(ty).map_err(Error::from)?,
-                                last.view(ty).map_err(Error::from)?,
-                                NullOrder::Last,
-                            )?;
-                            if order == Ordering::Equal { continue; }
+                            let declaration = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
+                            if source.compare(*slot, last, declaration)?.is_eq() { continue; }
                             memory.release(last.retained_payload_bytes());
                             *count
                         }
                         _ => return Err(Error::InvalidProgram.into()),
                     };
+                    let value = source.value(*slot)?.into_owned();
                     memory.grow(value.retained_payload_bytes())?;
                     *state = State::DistinctCount {
-                        last: value.clone(),
+                        last: value,
                         count: previous.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?,
                     };
                     continue;
@@ -659,23 +451,27 @@ impl Group {
                         *state = State::Call(call::Accumulator::default());
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
-                    accumulator.advance(call, row, &eval.functions, memory)?;
+                    let eval = match eval.functions.batch_row {
+                        Some(_) => eval,
+                        None => eval.at(0, eval.column_cache()),
+                    };
+                    accumulator.advance(call, source, &eval.functions, memory)?;
                     continue;
                 }
                 AggregateExpr::CountAll => 1,
                 AggregateExpr::Count(slot) => {
-                    if row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                    if source.is_null(*slot)? {
                         continue;
                     }
                     1
                 }
                 AggregateExpr::NumericSum(slot) => {
-                    let input = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    let input = source.value(*slot)?;
                     let Some(value) = input.as_decimal().map_err(Error::from)? else {
                         continue;
                     };
                     let next = match state {
-                        State::Empty => input.clone(),
+                        State::Empty => input.into_owned(),
                         State::NumericSum(prior) => {
                             let sum = prior.as_decimal().map_err(Error::from)?.ok_or(Error::InvalidProgram)?;
                             let next = sum.add(value, &Oid::NUMERIC.sql_type()).map_err(Error::Decimal)?;
@@ -689,7 +485,7 @@ impl Group {
                     continue;
                 }
                 AggregateExpr::Sum { slot, .. } => {
-                    let Some(value) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? else {
+                    let Some(value) = source.value(*slot)?.as_i64().map_err(Error::from)? else {
                         continue;
                     };
                     i128::from(value)
@@ -710,7 +506,8 @@ impl Group {
         expressions: &[AggregateExpr],
         layout: &RowLayout,
         check: &dyn Fn() -> Result<(), E>,
-    ) -> Result<Vec<ScalarValue>, E> {
+        columns: &mut Columns<'_>,
+    ) -> Result<bool, E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             if let AggregateExpr::OrderedSet(call) = expr {
                 let data = match std::mem::take(state) {
@@ -731,9 +528,9 @@ impl Group {
             if let AggregateExpr::Ordered {call, start, keys, distinct, presorted, layout: tuple, ..} = expr {
                 if let State::Ordered(buffer) = state {
                     let calls = std::slice::from_ref(call.as_ref());
-                    let mut group = Group::new(&[], &[], calls)?;
+                    let mut group = Group::new(Vec::new(), calls);
                     buffer.visit(*start, keys, *distinct, *presorted, layout, memory, check, |values, memory| {
-                        group.accumulate(values, calls, tuple, eval, memory)
+                        group.accumulate(Source::Stored(values), calls, tuple, eval, memory)
                     })?;
                     *state = group.states.pop().ok_or(Error::InvalidProgram)?;
                 }
@@ -744,7 +541,7 @@ impl Group {
                 }
             }
         }
-        Ok(self.emit_with_context(keys, expressions,Some(eval))?)
+        Ok(self.emit(keys, expressions, Some(eval), columns)?)
     }
 
     /// Read the cumulative frame without consuming its transition values.
@@ -777,13 +574,17 @@ impl Group {
         }).collect()
     }
 
-    fn emit(self, keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
-        self.emit_with_context(keys,expressions,None)
-    }
-
-    fn emit_with_context(mut self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<physical_expr::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
-        let mut row = Vec::with_capacity(expressions.len());
-        for (index, expr) in expressions.iter().enumerate() {
+    fn emit(
+        mut self,
+        keys: &[SortKey],
+        expressions: &[AggregateExpr],
+        eval: Option<physical_expr::EvalContext<'_>>,
+        columns: &mut Columns<'_>,
+    ) -> Result<bool, Error> {
+        // Shared finals borrow an earlier transition. Consume all other
+        // states directly into the output column in expression order.
+        columns.append_fields(expressions.len(), |index, writer| {
+            let expr = &expressions[index];
             let expr = match expr {
                 AggregateExpr::Ordered {call, ..} => call.as_ref(),
                 other => other,
@@ -800,8 +601,7 @@ impl Group {
                     Some(State::Empty) => transition::Accumulator::new(program).finish(program, eval)?,
                     _ => return Err(Error::InvalidProgram),
                 };
-                row.push(value);
-                continue;
+                return Ok(writer.append(&value)?);
             }
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
@@ -810,25 +610,22 @@ impl Group {
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };
-                row.push(accumulator.finish(call)?);
-                continue;
+                return Ok(writer.append(&accumulator.finish(call)?)?);
             }
             let state=match state {
                 State::Call(_) | State::User(_) | State::Ordered(_) => return Err(Error::InvalidProgram),
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
-                State::Number(n)=>Some(n),State::Empty=>None,
-                State::Value(value) | State::NumericSum(value) => { row.push(value); continue; },
-                State::Json { data, .. } => {
-                    row.push(data.finish(expr)?);
-                    continue;
-                }
+                State::Number(n) => Some(n),
+                State::Empty => None,
+                State::Value(value) | State::NumericSum(value) => return Ok(writer.append(&value)?),
+                State::Json { data, .. } => return Ok(writer.append(&data.finish(expr)?)?),
                 State::Array { array, .. } => {
                     let (AggregateExpr::ArrayAgg { element, .. } | AggregateExpr::CombineArray { element, .. }) = expr
                         else { return Err(Error::InvalidProgram) };
-                    row.push(physical_expr::collect_array(array.items, *element)?);
-                    continue;
+                    let value = physical_expr::collect_array(array.items, *element)?;
+                    return Ok(writer.append(&value)?);
                 }
-                State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
+                State::Text(bytes) => return Ok(writer.append(&ScalarValue::binary(bytes.into()))?),
             };
             let value = match expr {
                 AggregateExpr::Call(_) | AggregateExpr::OrderedSet(_) | AggregateExpr::SharedFinal {..} | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
@@ -846,9 +643,8 @@ impl Group {
                 }
                 _ => number_result(expr, state)?,
             };
-            row.push(value);
-        }
-        Ok(row)
+            Ok(writer.append(&value)?)
+        })
     }
 }
 
@@ -894,15 +690,49 @@ fn decimal_key(value: &Decimal) -> String {
     text
 }
 
+fn append_decimal_key(key: &mut Vec<u8>, value: &Decimal) {
+    // Keep the exponent separate. Rendering a small coefficient at a
+    // high scale would retain thousands of padding zeros per group.
+    if !value.is_finite() {
+        key.push(0);
+        key.extend_from_slice(value.to_sql_text().as_bytes());
+    } else if value.is_zero() {
+        key.push(1);
+    } else {
+        key.push(2);
+        let digits = value.coefficient().to_str_radix(10);
+        let significant = digits.trim_end_matches('0');
+        let scale = i32::from(value.scale()) - (digits.len() - significant.len()) as i32;
+        key.extend_from_slice(&scale.to_ne_bytes());
+        key.extend_from_slice(significant.as_bytes());
+    }
+    key.push(0);
+}
+
 /// Each component is self-delimiting. NULL belongs to one group and is
 /// distinct from both an empty string and a zero integer.
-fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result<(), Error> {
+fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], source: Source<'_>, layout: &RowLayout) -> Result<(), Error> {
     key.clear();
     for field in keys {
-        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
-        append_field_key(key, value)?;
+        let declaration = &layout.column(field.slot.0).ok_or(Error::MissingInput)?.sql_type;
+        if matches!(declaration.builtin(), Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA)) {
+            append_bytes_key(key, source.bytes(field.slot)?);
+        } else {
+            append_field_key(key, source.value(field.slot)?.as_ref())?;
+        }
     }
     Ok(())
+}
+
+fn append_bytes_key(key: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        None => key.push(0),
+        Some(bytes) => {
+            key.push(2);
+            key.extend_from_slice(&bytes.len().to_ne_bytes());
+            key.extend_from_slice(bytes);
+        }
+    }
 }
 
 pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
@@ -912,15 +742,16 @@ pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result
         key.push(1);
         key.extend_from_slice(&n.to_ne_bytes());
     } else if let Ok(Some(number)) = value.as_decimal() {
-        let bytes = decimal_key(number);
         key.push(3);
-        key.extend_from_slice(&bytes.len().to_ne_bytes());
-        key.extend_from_slice(bytes.as_bytes());
+        append_decimal_key(key, number);
+    } else if let Ok(Some(number)) = value.as_float() {
+        key.push(4);
+        key.extend_from_slice(&values::float_key(number).to_ne_bytes());
+    } else if let Some(member) = value.enum_member() {
+        key.push(5);
+        key.extend_from_slice(&i64::from(member).to_ne_bytes());
     } else {
-        let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
-        key.push(2);
-        key.extend_from_slice(&bytes.len().to_ne_bytes());
-        key.extend_from_slice(bytes);
+        append_bytes_key(key, value.as_bytes()?);
     }
     Ok(())
 }
@@ -938,376 +769,5 @@ fn probe_set_count(count: &mut usize, operator: sql_types::query::SetOperator) -
             matched == (operator == SetOperator::IntersectAll)
         }
         _ => return Err(Error::InvalidProgram),
-    })
-}
-
-/// The false-tagged build input is drained before the probe starts.
-/// ALL consumes one matching count per probe row. DISTINCT variants also
-/// remember keys already emitted, even when no build row existed.
-pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    layout: &RowLayout,
-    keys: &[SortKey],
-    operator: sql_types::query::SetOperator,
-    budget: &MemoryBudget,
-    check: &dyn Fn() -> Result<(), E>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    use sql_types::query::SetOperator;
-    let mut retained = budget.reserve();
-    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c| c.sql_type.record_fields().is_some())) {
-        // A record's original representation is visible to image operators.
-        // Keep one left-side representative, even when ALL emits it repeatedly.
-        let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
-        let mut groups = tuple_hash::Table::new(budget);
-        return run(&mut |max| loop {
-            check()?;
-            let Some(rows) = child(max)? else { return Ok(None) };
-            let mut output = Vec::new();
-            for mut row in rows {
-                let probe = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-                let (count, representative) = groups.get_or_insert::<E>(&row, layout, keys, || Ok(((0usize, None), 0)))?;
-                if probe != intersect && representative.is_none() {
-                    retained.grow(row_bytes(&row))?;
-                    *representative = Some(row);
-                }
-                if !probe {
-                    *count += 1;
-                    continue;
-                }
-                if probe_set_count(count, operator)? {
-                    output.push(representative.as_ref().ok_or(Error::InvalidProgram)?.clone());
-                }
-            }
-            if !output.is_empty() { return Ok(Some(output)); }
-        });
-    }
-    let mut counts = std::collections::HashMap::<Vec<u8>, usize>::new();
-    let mut key = Vec::new();
-    run(&mut |max| loop {
-        check()?;
-        let Some(rows) = child(max)? else { return Ok(None) };
-        let mut output = Vec::new();
-        for mut row in rows {
-            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
-            tuple_key(&mut key, keys, &row)?;
-            let keep = if let Some(count) = counts.get_mut(&key) {
-                if !left {
-                    *count += 1;
-                    continue;
-                }
-                probe_set_count(count, operator)?
-            } else {
-                if !left || operator == SetOperator::Except {
-                    retained.grow(key.len() + 2 * size_of::<(Vec<u8>, usize)>())?;
-                    counts.insert(key.clone(), 1);
-                }
-                left && matches!(operator, SetOperator::Except | SetOperator::ExceptAll)
-            };
-            if keep { output.push(row); }
-        }
-        if !output.is_empty() {
-            return Ok(Some(output));
-        }
-    })
-}
-
-fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>, layout: &RowLayout, keys: &[SortKey], exprs: &[AggregateExpr],
-    check: &dyn Fn() -> Result<(), E>, budget: &MemoryBudget, run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut pending = None;
-    run(&mut |max| {
-        if pending.is_none() {
-            let mut groups = tuple_hash::Table::new(budget);
-            while let Some(batch) = child(max)? {
-                for row in batch {
-                    check()?;
-                    groups.get_or_insert::<E>(&row, layout, keys, || {
-                        let values=group_keys(&row,keys)?;
-                        let bytes=row_bytes(&values);
-                        Ok((values,bytes))
-                    })?;
-                }
-            }
-            pending = Some(groups.into_groups());
-        }
-        let mut out = Vec::new();
-        for key in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
-            check()?;
-            let group = Group { key, states: std::iter::repeat_with(State::default).take(exprs.len()).collect() };
-            out.push(group.emit(keys, exprs)?);
-        }
-        Ok((!out.is_empty()).then_some(out))
-    })
-}
-
-fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    sets: &[physical_plan::GroupingSet],
-    exprs: &[AggregateExpr],
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    // Mixed aggregation emits the unkeyed groups before draining the
-    // hash tables. Preserve the order (and multiplicity) within each part.
-    let sets: Vec<_> = sets.iter().filter(|s| s.key_count == 0)
-        .chain(sets.iter().filter(|s| s.key_count != 0)).collect();
-    let mut groups: Vec<_> = sets.iter().map(|_| std::collections::HashMap::new()).collect();
-    let mut retained = budget.reserve();
-    let mut loaded = false;
-    let mut set = 0;
-    let mut pending = Vec::new();
-    run(&mut |max| {
-        if !loaded {
-            while let Some(batch) = child(max)? {
-                check()?;
-                for row in batch {
-                    for (map, set) in groups.iter_mut().zip(&sets) {
-                        if set.key_count == 0 { continue; }
-                        let value = row.get(set.order[0].slot.0).ok_or(Error::MissingInput)?;
-                        if let std::collections::hash_map::Entry::Vacant(entry) =
-                            map.entry(value.as_i64().map_err(Error::from)?)
-                        {
-                            retained.grow(4 * size_of::<(Option<i64>, ScalarValue)>())?;
-                            entry.insert(value.clone());
-                        }
-                    }
-                }
-            }
-            loaded = true;
-        }
-        let mut out = Vec::new();
-        while set < sets.len() && out.len() < max.get() {
-            check()?;
-            if sets[set].key_count == 0 {
-                // An empty grouping set has exactly one group, even on
-                // empty input. No keys from another set can be forwarded.
-                let group = Group {
-                    key: Vec::new(),
-                    states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                };
-                out.push(group.emit(&[], exprs)?);
-                set += 1;
-                continue;
-            }
-            let key = sets[set].order[0];
-            if pending.is_empty() {
-                pending.extend(std::mem::take(&mut groups[set]));
-                // Independent grouping sets preserve their own order.
-                pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
-                    if key.descending { *v } else { v.map(|n| !n) }));
-            }
-            while out.len() < max.get() {
-                let Some((_, value)) = pending.pop() else { break };
-                let group = Group {
-                    key: vec![value],
-                    states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                };
-                out.push(group.emit(&[key], exprs)?);
-            }
-            if pending.is_empty() { set += 1; }
-        }
-        Ok((!out.is_empty()).then_some(out))
-    })
-}
-
-/// Project the input once, then sort those rows in place for each set.
-/// The current set and cursor survive pulls so LIMIT can stop between groups.
-pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    sets: &[physical_plan::GroupingSet],
-    layout: &RowLayout,
-    exprs: &[AggregateExpr],
-    params: &[ScalarValue],
-    eval: physical_expr::EvalContext<'_>,
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    if physical_plan::hash_group_keys(sets, layout, exprs) {
-        if let [set] = sets {
-            return distinct_tuples(child, layout, &set.order, exprs, check, budget, run);
-        }
-        return distinct_sets(child, sets, exprs, check, budget, run);
-    }
-    use crate::operator::spill::SortRow;
-    let mut rows = Vec::new();
-    let mut retained = budget.reserve();
-    let mut memory = budget.reserve();
-    let mut loaded = false;
-    let mut set = 0;
-    let mut cursor = 0;
-    let mut bound = Vec::new();
-    run(&mut |max| {
-        if !loaded {
-            while let Some(batch) = child(max)? {
-                check()?;
-                for row in batch {
-                    let row = SortRow::new(row, rows.len(), false)?;
-                    retained.grow(row.retained_bytes().saturating_add(size_of::<SortRow>()))?;
-                    rows.push(row);
-                }
-            }
-            loaded = true;
-        }
-        let mut out = Vec::new();
-        while set < sets.len() && out.len() < max.get() {
-            check()?;
-            let spec = &sets[set];
-            let keys = &spec.order[..spec.key_count];
-            if cursor == 0 {
-                bound = SortKey::bind_all(&spec.order, layout)?;
-                if !bound.is_empty() {
-                    crate::operator::sort::sort(&mut rows, &bound, check)?;
-                }
-            }
-            // Only the empty grouping set produces a group on empty input.
-            if !rows.is_empty() || keys.is_empty() {
-                let first = rows.get(cursor).map(SortRow::values).transpose()?.unwrap_or_default();
-                let mut group = Group::new(first, keys, exprs)?;
-                memory.resize(group.bytes())?;
-                while let Some(row) = rows.get(cursor) {
-                    if cursor.is_multiple_of(1024) { check()?; }
-                    let values = row.values()?;
-                    if !same_group(&group.key, values, &bound[..keys.len()])? { break; }
-                    group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
-                    cursor += 1;
-                }
-                out.push(group.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
-                memory.resize(0)?;
-            }
-            if cursor == rows.len() {
-                set += 1;
-                cursor = 0;
-            }
-        }
-        Ok((!out.is_empty()).then_some(out))
-    })
-}
-
-/// Unordered grouped aggregates retain one transition state per key.
-/// Input order within each bucket is unchanged.
-pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    sets: &[physical_plan::GroupingSet],
-    keys: &[SortKey],
-    layout: &RowLayout,
-    exprs: &[AggregateExpr],
-    params: &[ScalarValue],
-    eval: physical_expr::EvalContext<'_>,
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut pending = None;
-    let mut payload = budget.reserve();
-    run(&mut |max| {
-        if pending.is_none() {
-            // Every occurrence owns its states, even for duplicate grouping
-            // sets. Empty sets need a total before the first input row.
-            let mut tables = Vec::new();
-            let mut totals = Vec::new();
-            if sets.is_empty() {
-                tables.push((keys, tuple_hash::Table::new(budget)));
-            }
-            for set in sets {
-                if set.key_count == 0 {
-                    let group = Group::new(&[], &[], exprs)?;
-                    payload.grow(group.bytes())?;
-                    totals.push(group);
-                } else {
-                    tables.push((&set.order[..set.key_count], tuple_hash::Table::new(budget)));
-                }
-            }
-            payload.grow(size_of_val(tables.as_slice()) + size_of_val(totals.as_slice()))?;
-            while let Some(batch) = child(max)? {
-                for row in batch {
-                    check()?;
-                    for (keys, groups) in &mut tables {
-                        let group = groups.get_or_insert::<E>(&row, layout, keys, || {
-                            let group = Group::new(&row, keys, exprs)?;
-                            let bytes = group.bytes();
-                            Ok((group, bytes))
-                        })?;
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    }
-                    for group in &mut totals {
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
-                    }
-                }
-            }
-            let keyed = tables.into_iter().flat_map(|(keys, groups)| {
-                groups.into_groups().map(move |group| (keys, group))
-            });
-            pending = Some(totals.into_iter().map(|group| (&[][..], group)).chain(keyed));
-        }
-        let mut out = Vec::new();
-        for (keys, group) in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
-            check()?;
-            out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
-        }
-        Ok((!out.is_empty()).then_some(out))
-    })
-}
-
-pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    exprs: &[AggregateExpr],
-    params: &[ScalarValue],
-    eval: physical_expr::EvalContext<'_>,
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut pending = Vec::new().into_iter();
-    let mut group: Option<Group> = None;
-    let mut end = false;
-    let mut memory = budget.reserve();
-    run(&mut |max| {
-        if end {
-            return Ok(None);
-        }
-        let mut out = Vec::new();
-        while out.len() < max.get() {
-            let Some(row) = pending.next() else {
-                check()?;
-                if let Some(batch) = child(max)? {
-                    pending = batch.into_iter();
-                    continue;
-                }
-                end = true;
-                if group.is_none() && keys.is_empty() {
-                    group = Some(Group {
-                        key: Vec::new(),
-                        states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
-                    });
-                }
-                if let Some(last) = group.take() {
-                    out.push(last.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
-                }
-                memory.resize(0)?;
-                break;
-            };
-            if !group
-                .as_ref()
-                .map(|g| same_group(&g.key, &row, &bound_keys))
-                .transpose()?
-                .unwrap_or(false)
-            {
-                let new = Group::new(&row, keys, exprs)?;
-                if let Some(old) = group.take() {
-                    out.push(old.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
-                }
-                memory.resize(new.bytes())?;
-                group = Some(new);
-            }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,eval,&mut memory)?;
-        }
-        Ok((!out.is_empty()).then_some(out))
     })
 }

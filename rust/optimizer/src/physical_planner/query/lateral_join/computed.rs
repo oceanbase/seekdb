@@ -15,6 +15,7 @@
 //! Sort a computed lateral key once per driver row. An inner equality
 //! that rejects the nullable side makes it safe to merge inside the
 //! parameterized subtree, before reattaching the driver.
+use physical_plan::OperatorKind;
 use super::super::{merge_group, PlanCatalog, ProjectionSpec};
 use super::*;
 use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
@@ -92,21 +93,21 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if columns.len() != end + right.len() {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(plan),
         method: JoinMethod::NestedLoop { probe: None },
         condition: optional,
         ..
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return Ok(());
     };
@@ -119,7 +120,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions:
             Projection::Expressions {
@@ -127,7 +128,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 memo_slots: 0,
                 layout: workspace,
             },
-    } = &mut plan.root
+    }, .. } = &mut plan.root
     else {
         return Ok(());
     };
@@ -154,13 +155,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
 
     // A cross product below BindOuter has no driver-dependent table scan.
-    if let Node::BindOuter { input } = input.as_mut() {
-        if let Node::Join {
+    if let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_mut() {
+        if let Node { kind: OperatorKind::Join {
             inner: Inner::Table(_),
             method: JoinMethod::NestedLoop { probe: None },
             condition,
             ..
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         {
             if !condition.lateral
                 && condition.predicates.is_empty()
@@ -179,36 +180,36 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     layout.push(ColumnDesc::new(result_type, true));
     let output = RowLayout::new(columns[start..].to_vec());
     let right_layout = RowLayout::new(columns.split_off(end));
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         mut outer,
         inner: Inner::Table(table),
         mut condition,
         ..
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         inner: Inner::Query(plan),
         condition: optional,
         ..
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         unreachable!()
     };
     let lookup = if let Some(path) = index {
-        Node::Scan {
+        Node::draft(OperatorKind::Scan {
             table,
             access: merge_group::scan(path),
-        }
+        })
     } else {
-        let scan = Node::Scan {
+        let scan = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        };
+        });
         merge_group::sort(scan, right_layout.clone(), std::iter::once(rhs), 0)
     };
-    let projected = std::mem::replace(&mut plan.root, Node::OneRow);
+    let projected = std::mem::replace(&mut plan.root, Node::draft(OperatorKind::OneRow));
     let sorted = merge_group::sort(
         projected,
         RowLayout::new(layout),
@@ -216,7 +217,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         0,
     );
     condition.predicates = Default::default();
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(sorted),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: lookup,
@@ -226,9 +227,9 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             keys: vec![(InputSlot(n), rhs)],
         },
         condition,
-    };
+    });
     // Remove the private sort key so all upstream slot numbers stay valid.
-    plan.root = Node::Projection {
+    plan.root = Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(
             (0..n)
@@ -237,7 +238,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 .collect(),
             0,
         ),
-    };
+    });
     plan.output = output;
     optional.output = JoinOutput::Matches;
     optional.predicates = Default::default();

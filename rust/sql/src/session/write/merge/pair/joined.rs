@@ -14,6 +14,7 @@
 
 //! A multi-relation USING is a single input to MERGE. Its column numbers
 //! are local to the source query, independent of the target's position.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::session::ReadPlan;
 use std::num::NonZeroUsize;
@@ -164,12 +165,12 @@ impl Joined {
         if count == 1 {
             use physical_plan::Operator;
             let mut root = read.root();
-            while let Operator::Projection { input, .. } = root {
+            while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = root {
                 root = input;
             }
             match (root, cte_slot) {
-                (Operator::OneRow, None) => {}
-                (Operator::Scan { table, .. }, Some(slot))
+                (Operator { kind: OperatorKind::OneRow, .. }, None) => {}
+                (Operator { kind: OperatorKind::Scan { table, .. }, .. }, Some(slot))
                     if table.common_slot() == Some(slot) => {}
                 _ => return None,
             }
@@ -197,24 +198,36 @@ impl Joined {
         control: ExecContext<'_>,
         params: &[ScalarValue],
         eval: physical_expr::EvalContext<'_>,
-        retained: &mut usize,
+        retained: &mut executor::Reservation,
     ) -> Result<Vec<Keyed>> {
         let mut rows = Vec::new();
         self.read
             .execute(params, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                    for row in batch {
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                    // Sorting or hashing only moves keys and positions.
+                    // Each array already holds its own reservation, even if
+                    // several probe results reference the same inner batch.
+                    if chunk.sparse_for_retention() {
+                        chunk = chunk.copy_to(batches.layout(), eval.column_cache())
+                            .map_err(physical_expr::Error::from)?.0;
+                    }
+                    let batch = Arc::new(std::mem::take(&mut chunk));
+                    let previous = rows.last().and_then(|item: &Keyed| match &item.row {
+                        InputRow::Position(previous, _) => Some(previous.as_ref()),
+                        InputRow::Stored(_) => None,
+                    });
+                    retained.grow(size_of::<column_batch::DataChunk>() + 2 * size_of::<usize>()
+                        + batch.retained_metadata_bytes(previous))?;
+                    for position in batch.rows().iter(batch.physical_len()) {
                         control.check()?;
-                        let key = row
-                            .get(key)
-                            .ok_or_else(sql_error::invalid_row)?
-                            .as_i64()
+                        let key = batch.value(batches.layout(), position, key)
+                            .and_then(|value| value.as_i64())
                             .map_err(physical_expr::Error::from)?
                             .map(|n| n as i32);
-                        control.account_rows(retained, std::slice::from_ref(&row))?;
-                        control.account_bytes(retained, std::mem::size_of::<Keyed>())?;
+                        retained.reserve_slot(&mut rows)?;
                         rows.push(Keyed {
-                            row,
+                            row: InputRow::Position(batch.clone(), position),
                             key,
                             leaf: catalog::Oid::INVALID,
                         });

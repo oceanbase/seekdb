@@ -14,6 +14,7 @@
 
 //! Restrict catalog nested loops through transparent name projections.
 //! Keep the original qualifications as residual checks on the joined row.
+use physical_plan::OperatorKind;
 use super::PlanCatalog;
 use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, Inner, JoinMethod, JoinOutput,
@@ -59,7 +60,7 @@ fn argument(item: &ProjectionItem) -> Option<usize> {
 fn projected<T, I>(mut node: &Node<T, I>, mut slot: usize) -> Option<(&T, usize)> {
     loop {
         match node {
-            Node::Projection { input, expressions } => {
+            Node { kind: OperatorKind::Projection { input, expressions }, .. } => {
                 match expressions {
                     Projection::Prefix(n) if slot < *n => {}
                     Projection::Expressions { items, .. }
@@ -71,10 +72,10 @@ fn projected<T, I>(mut node: &Node<T, I>, mut slot: usize) -> Option<(&T, usize)
                 }
                 node = input;
             }
-            Node::Scan {
+            Node { kind: OperatorKind::Scan {
                 table,
                 access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            } => return Some((table, slot)),
+            }, .. } => return Some((table, slot)),
             _ => return None,
         }
     }
@@ -111,13 +112,13 @@ pub(super) fn restrict<C: PlanCatalog>(
     catalog: &C,
     mut root: &mut Node<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
-    while let Node::Projection { input, .. } = root {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = root {
         root = input;
     }
-    let Node::Filter { input, predicates } = root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = root else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         condition,
@@ -125,7 +126,7 @@ pub(super) fn restrict<C: PlanCatalog>(
         // strict name filter and both physical keys below must still
         // justify replacing the join with a parameterized index loop.
         method: JoinMethod::NestedLoop { probe: None } | JoinMethod::Merge { .. },
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return Ok(());
     };
@@ -187,10 +188,10 @@ pub(super) fn restrict<C: PlanCatalog>(
         return Ok(());
     };
     let mut source = outer.as_mut();
-    while let Node::Projection { input, .. } = source {
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. } = source {
         source = input;
     }
-    let Node::Scan { access, .. } = source else {
+    let Node { kind: OperatorKind::Scan { access, .. }, .. } = source else {
         return Ok(());
     };
     *access = ScanAccess::Secondary {
@@ -204,17 +205,17 @@ pub(super) fn restrict<C: PlanCatalog>(
     };
     // The strict equality above rejects every null-extended left row.
     // Thus an index loop starting with the name lookup is equivalent.
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         mut condition,
         ..
-    } = std::mem::replace(input.as_mut(), Node::OneRow)
+    }, .. } = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
     condition.left_nulls = None;
-    **input = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+    **input = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
         outer,
         inner: IndexProbe {
             table,
@@ -223,6 +224,6 @@ pub(super) fn restrict<C: PlanCatalog>(
         outer_slot: slot,
         condition,
         suffix: Some(n),
-    });
+    }));
     Ok(())
 }

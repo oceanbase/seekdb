@@ -269,9 +269,10 @@ impl ViewCheck {
         row: &[values::ScalarValue],
         eval: physical_expr::EvalContext<'_>,
     ) -> error::Result<bool> {
+        let evaluation = physical_expr::ColumnEvaluation::values(row, &[], eval);
         for condition in &self.conditions {
             // Unlike a table CHECK, membership in a view requires TRUE.
-            let result = condition.evaluate_with_context(row, eval)?;
+            let result = evaluation.value(condition)?;
             if result.truth().map_err(physical_expr::Error::from)? != values::Truth::True {
                 return Ok(false);
             }

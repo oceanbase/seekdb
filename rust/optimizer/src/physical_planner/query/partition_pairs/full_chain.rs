@@ -15,6 +15,7 @@
 //! Partition a left-deep FULL join only when a coalesced key covers
 //! every previous input. The next join must see keys from unmatched
 //! right rows as well as keys from the first table.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item};
 use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
@@ -69,12 +70,12 @@ fn levels<'a, T, I>(
     let mut levels = Vec::new();
     for side in slots[1..].iter().rev() {
         width -= side.len();
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             condition: c,
             ..
-        } = node
+        }, .. } = node
         else {
             return None;
         };
@@ -167,10 +168,10 @@ fn join<T, I>(
             expr: expr.clone(),
             result_type: expr.result_type().clone(),
         }));
-        outer = Node::Projection {
+        outer = Node::draft(OperatorKind::Projection {
             input: Box::new(outer),
             expressions: Projection::from_items(items, 0),
-        };
+        });
     }
     let keys = level
         .keys
@@ -179,7 +180,7 @@ fn join<T, I>(
         .map(|(i, (e, r))| (e.input_slot().unwrap_or(InputSlot(w + i)), *r))
         .collect();
     let n = columns.len();
-    let node = Node::Join {
+    let node = Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: outer_node(Inner::Table(right)),
@@ -199,7 +200,7 @@ fn join<T, I>(
             lateral: false,
             parent_width: 0,
         },
-    };
+    });
     if extra == 0 {
         return node;
     }
@@ -208,10 +209,10 @@ fn join<T, I>(
         .chain(w + extra..w + extra + n)
         .map(|i| Item::Forward(InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(node),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 pub(in super::super) fn apply<C: PlanCatalog>(
@@ -223,14 +224,14 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if slots.len() < 3 || columns.len() != slots.iter().map(Vec::len).sum::<usize>() {
         return Ok(());
     }
-    while let Node::Aggregate { input, .. }
-    | Node::Projection { input, .. }
-    | Node::Sort { input, .. } = root
+    while let Node { kind: OperatorKind::Aggregate { input, .. }, .. }
+    | Node { kind: OperatorKind::Projection { input, .. }, .. }
+    | Node { kind: OperatorKind::Sort { input, .. }, .. } = root
     {
         root = input;
     }
     let (input, tests) = match &*root {
-        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
         n => (n, &[][..]),
     };
     let Some((first, levels, ids)) = levels(input, slots) else {
@@ -263,12 +264,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if !tests.is_empty() {
         branches = branches
             .into_iter()
-            .map(|n| Node::Filter {
+            .map(|n| Node::draft(OperatorKind::Filter {
                 input: Box::new(n),
                 predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
-            })
+            }))
             .collect();
     }
-    *root = Node::Append { children: branches };
+    *root = Node::draft(OperatorKind::Append { children: branches });
     Ok(())
 }

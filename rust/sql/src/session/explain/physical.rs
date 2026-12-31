@@ -14,6 +14,7 @@
 
 //! Describe a complete supported tree before execution. Slots are consumed
 //! bottom-up, while the physical plan remains borrowed for measurement.
+use physical_plan::OperatorKind;
 use crate::select::PlanningMemory;
 use super::mutation::{extend_fields, row_identity};
 mod aggregate;
@@ -202,7 +203,7 @@ struct Derived {
     merged: bool,
     retained_output: Option<sql_types::RowLayout>,
     marker: Option<std::sync::Weak<physical_expr::PhysicalExpr>>,
-    input: Option<(Anchor, Vec<std::mem::Discriminant<Node>>)>,
+    input: Option<(Anchor, Vec<std::mem::Discriminant<OperatorKind<BindingId, catalog::Oid>>>)>,
 }
 
 // Set operations have several leaf bindings. Their key layout survives
@@ -259,14 +260,14 @@ impl Derived {
     // Use an actual range instance from a direct arm, not its table OID
     // or an alias that can be reused in another query block.
     fn append_binding(node: &Node) -> Option<BindingId> {
-        let Node::Append { children } = node else {
+        let Node { kind: OperatorKind::Append { children }, .. } = node else {
             return None;
         };
         children.iter().find_map(|mut input| {
             while let Some(next) = input.unary_input() {
                 input = next;
             }
-            if let Node::Scan { table, .. } = input {
+            if let Node { kind: OperatorKind::Scan { table, .. }, .. } = input {
                 Some(*table)
             } else {
                 None
@@ -284,21 +285,21 @@ impl Derived {
             node
         };
         match node {
-            Node::Limit { input, .. }
-            | Node::Page { input, .. }
-            | Node::Sort { input, .. }
-            | Node::Distinct { input, .. }
-            | Node::Filter { input, .. }
-            | Node::LockRows { input, .. } => Self::marker(input),
-            Node::Values { rows } => rows.first()?.first(),
-            Node::Append { children } => children
+            Node { kind: OperatorKind::Limit { input, .. }, .. }
+            | Node { kind: OperatorKind::Page { input, .. }, .. }
+            | Node { kind: OperatorKind::Sort { input, .. }, .. }
+            | Node { kind: OperatorKind::Distinct { input, .. }, .. }
+            | Node { kind: OperatorKind::Filter { input, .. }, .. }
+            | Node { kind: OperatorKind::LockRows { input, .. }, .. } => Self::marker(input),
+            Node { kind: OperatorKind::Values { rows }, .. } => rows.first()?.first(),
+            Node { kind: OperatorKind::Append { children }, .. } => children
                 .iter()
-                .filter(|child| matches!(child, Node::Values { .. } | Node::Projection { .. }))
+                .filter(|child| matches!(child, Node { kind: OperatorKind::Values { .. }, .. } | Node { kind: OperatorKind::Projection { .. }, .. }))
                 .find_map(Self::marker),
-            Node::Projection {
+            Node { kind: OperatorKind::Projection {
                 expressions: Projection::Expressions { items, .. },
                 ..
-            } => items.iter().find_map(|item| match item {
+            }, .. } => items.iter().find_map(|item| match item {
                 ProjectionItem::Compute { expr, .. } => Some(expr),
                 _ => None,
             }),
@@ -314,19 +315,19 @@ impl Derived {
             .collect()
     }
 
-    fn path(mut node: &Node) -> Option<(Anchor, Vec<std::mem::Discriminant<Node>>)> {
+    fn path(mut node: &Node) -> Option<(Anchor, Vec<std::mem::Discriminant<OperatorKind<BindingId, catalog::Oid>>>)> {
         let mut path = Vec::new();
         let mut layout = None;
         while let Some(input) = node.unary_input() {
-            if let Node::SetOp { input_layout, .. } | Node::Distinct { input_layout, .. } = node {
+            if let Node { kind: OperatorKind::SetOp { input_layout, .. }, .. } | Node { kind: OperatorKind::Distinct { input_layout, .. }, .. } = node {
                 layout = Some(input_layout);
             }
-            path.push(std::mem::discriminant(node));
+            path.push(std::mem::discriminant(&node.kind));
             node = input;
         }
         let anchor = match node {
-            Node::Scan { table, .. } => Anchor::Scan(*table),
-            Node::Append { .. } | Node::MergeAppend { .. } => {
+            Node { kind: OperatorKind::Scan { table, .. }, .. } => Anchor::Scan(*table),
+            Node { kind: OperatorKind::Append { .. }, .. } | Node { kind: OperatorKind::MergeAppend { .. }, .. } => {
                 Anchor::Set(std::sync::Arc::downgrade(layout?))
             }
             _ => return None,
@@ -344,16 +345,16 @@ impl Derived {
         for _ in child.len()..path.len() {
             referenced |= matches!(
                 root,
-                PhysicalOperator::Sort { .. }
-                    | PhysicalOperator::Distinct { .. }
-                    | PhysicalOperator::Filter { .. }
+                PhysicalOperator { kind: OperatorKind::Sort { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Distinct { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Filter { .. }, .. }
             );
             root = root.unary_input()?;
         }
         // A forwarding subquery with no scoped keys needs no display node.
-        let hidden = matches!(root, PhysicalOperator::Projection {
+        let hidden = matches!(root, PhysicalOperator { kind: OperatorKind::Projection {
             expressions: physical_plan::Projection::Prefix(width), input
-        } if matches!(input.as_ref(), PhysicalOperator::Sort { input_layout, .. } if input_layout.len() > *width));
+        }, .. } if matches!(input.as_ref(), PhysicalOperator { kind: OperatorKind::Sort { input_layout, .. }, .. } if input_layout.len() > *width));
         (referenced || hidden || self.retained_output.is_some()).then_some(root)
     }
 }
@@ -687,7 +688,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             // ValueRows owns a nonempty child buffer that moves intact into
             // the parent. Keep the exact types before projection can discard
             // fields or reorder them. The address is only an identity key.
-            if let Node::ValueRows { children } = &plan.root {
+            if let Node { kind: OperatorKind::ValueRows { children }, .. } = &plan.root {
                 if !children.is_empty() {
                     self.value_rows
                         .push((children.as_ptr() as usize, plan.output.clone()));
@@ -742,7 +743,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             if self.retained.is_some() {
                 scope.retained_output = Some(plan.output.clone());
             }
-            scope.merged = matches!(plan.root, PhysicalOperator::MergeAppend { .. });
+            scope.merged = matches!(plan.root, PhysicalOperator { kind: OperatorKind::MergeAppend { .. }, .. });
             // The plan may move. Record the bound projection or VALUES output
             // so EXPLAIN can identify it without retaining a discarded branch.
             scope.marker = Derived::marker(&plan.root).map(std::sync::Arc::downgrade);
@@ -1356,7 +1357,7 @@ impl OutputTypes<'_> {
                                 bind(slot.0, prefix, &layout.column(i)?.sql_type)?;
                             }
                         }
-                        ProjectionItem::Constant(_) => {}
+                        ProjectionItem::Constant(..) => {}
                     }
                 }
                 return Some(());
@@ -1417,7 +1418,6 @@ impl<'a> Task<'a> {
     // Stop at the first real consumer, before projections remap them.
     fn consumer(todo: &[Self], columns: &'a [crate::SelectColumn]) -> Option<OutputTypes<'a>> {
         use physical_plan::Projection as Project;
-        use PhysicalOperator::*;
         let mut prefix = 0;
         for (i, task) in todo.iter().enumerate().rev() {
             if let Self::BindOuter(width) = task {
@@ -1426,19 +1426,19 @@ impl<'a> Task<'a> {
             }
             return match task {
                 Self::Finish(
-                    Limit { .. }
-                    | Filter { .. }
-                    | Page { .. }
-                    | LockRows { .. }
-                    | Projection {
+                    PhysicalOperator { kind: OperatorKind::Limit { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Filter { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Page { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::LockRows { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Projection {
                         expressions: Project::Prefix(_),
                         ..
-                    },
+                    }, .. },
                 ) => continue,
-                Self::Finish(Projection {
+                Self::Finish(PhysicalOperator { kind: OperatorKind::Projection {
                     expressions: Project::Expressions { items, .. },
                     ..
-                }) => Some(OutputTypes::Projection {
+                }, .. }) => Some(OutputTypes::Projection {
                     items,
                     prefix,
                     output: todo[..i]
@@ -1457,15 +1457,14 @@ impl<'a> Task<'a> {
     }
 
     fn input_layout(&self) -> Option<&'a std::sync::Arc<sql_types::RowLayout>> {
-        use PhysicalOperator::*;
         match self {
             Self::Finish(
-                WindowAggregates { input_layout, .. }
-                | WindowRows { input_layout, .. }
-                | Aggregate { input_layout, .. }
-                | Sort { input_layout, .. }
-                | Distinct { input_layout, .. }
-                | SetOp { input_layout, .. },
+                PhysicalOperator { kind: OperatorKind::WindowAggregates { input_layout, .. }, .. }
+                | PhysicalOperator { kind: OperatorKind::WindowRows { input_layout, .. }, .. }
+                | PhysicalOperator { kind: OperatorKind::Aggregate { input_layout, .. }, .. }
+                | PhysicalOperator { kind: OperatorKind::Sort { input_layout, .. }, .. }
+                | PhysicalOperator { kind: OperatorKind::Distinct { input_layout, .. }, .. }
+                | PhysicalOperator { kind: OperatorKind::SetOp { input_layout, .. }, .. },
             ) => Some(input_layout),
             _ => None,
         }
@@ -1490,24 +1489,24 @@ fn visit_inner<'a>(
 
 fn append_members(node: &Node) -> Option<&[Node]> {
     match node {
-        Node::Append { children } | Node::ValueRows { children } if !children.is_empty() => {
+        Node { kind: OperatorKind::Append { children }, .. } | Node { kind: OperatorKind::ValueRows { children }, .. } if !children.is_empty() => {
             Some(children)
         }
-        Node::MergeAppend { children, .. } => Some(children.as_slice()),
+        Node { kind: OperatorKind::MergeAppend { children, .. }, .. } => Some(children.as_slice()),
         _ => None,
     }
 }
 
 fn untag(member: &Node) -> Option<(&Node, bool)> {
     use physical_plan::{Projection, ProjectionItem};
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = member
+    }, .. } = member
     else {
         return None;
     };
-    let (ProjectionItem::Constant(flag), items) = items.split_last()? else {
+    let (ProjectionItem::Constant(flag, _), items) = items.split_last()? else {
         return None;
     };
     if items
@@ -1678,7 +1677,7 @@ impl<'a> Description<'a> {
                     None => Runtime::NeverExecuted,
                     Some(s) if s.build.is_some_and(|b| b.fallbacks > 0) => {
                         if matches!(step.op, Operator::Materialize)
-                            && matches!(owner, Node::Projection { .. })
+                            && matches!(owner, Node { kind: OperatorKind::Projection { .. }, .. })
                         {
                             step.fallbacks = s.build.map_or(0, |b| b.fallbacks);
                         }
@@ -1709,14 +1708,14 @@ impl<'a> Description<'a> {
                                 )
                             }
                             None if (matches!(evidence.source, Source::FilteredBuild(_))
-                                || matches!(owner, Node::Join { method: JoinMethod::ParameterizedHash { .. }, .. }))
+                                || matches!(owner, Node { kind: OperatorKind::Join { method: JoinMethod::ParameterizedHash { .. }, .. }, .. }))
                                 && s.probes.is_some_and(|p| p.loops == 0) =>
                             {
                                 Runtime::NeverExecuted
                             }
                             None if matches!(
                                 owner,
-                                Node::SubqueryFilter { .. } | Node::Scan { .. }
+                                Node { kind: OperatorKind::SubqueryFilter { .. }, .. } | Node { kind: OperatorKind::Scan { .. }, .. }
                             ) =>
                             {
                                 Runtime::NeverExecuted
@@ -1725,7 +1724,7 @@ impl<'a> Description<'a> {
                             // An integer probe builds directly on the scan or driver.
                             Some(h)
                                 if matches!(evidence.source, Source::Hash(_))
-                                    && (matches!(owner, Node::Scan { .. })
+                                    && (matches!(owner, Node { kind: OperatorKind::Scan { .. }, .. })
                                         || owner.scalar_application().is_some()) =>
                             {
                                 step.fallbacks = h.fallbacks;
@@ -1776,10 +1775,10 @@ impl<'a> Description<'a> {
                                 && !residual.is_empty()
                                 && !matches!(
                                     node,
-                                    Node::Join {
+                                    Node { kind: OperatorKind::Join {
                                         method: JoinMethod::ConstantFull { .. },
                                         ..
-                                    }
+                                    }, .. }
                                 )
                             {
                                 *rejected =
@@ -1953,12 +1952,11 @@ impl<'a> Description<'a> {
         // Range workers share the plan but open a separate scan cursor.
         // A range worker can also probe shared hash keys above the scan.
         let mut range_worker = false;
-        use PhysicalOperator::*;
         while let Some(task) = todo.pop() {
             if let Task::Visit(node) = task {
                 if !range_worker {
                     if let Some(plan) = node.scalar_application() {
-                        let images = if matches!(plan.outer, Images { .. }) {
+                        let images = if matches!(plan.outer, PhysicalOperator { kind: OperatorKind::Images { .. }, .. }) {
                             Some(origins.image_slots(&mut result.aliases)?)
                         } else {
                             None
@@ -1983,7 +1981,7 @@ impl<'a> Description<'a> {
                     range_worker,
                     scopes.last(),
                     match todo.last() {
-                        Some(Task::Finish(Filter { predicates, .. })) => predicates,
+                        Some(Task::Finish(PhysicalOperator { kind: OperatorKind::Filter { predicates, .. }, .. })) => predicates,
                         _ => &[],
                     },
                 )?),
@@ -2044,38 +2042,38 @@ impl<'a> Description<'a> {
                     inputs.push(input);
                 }
                 Task::Visit(node) => match node {
-                    Gather { input, mode, .. } if !range_worker => {
+                    PhysicalOperator { kind: OperatorKind::Gather { input, mode, .. }, .. } if !range_worker => {
                         range_worker = matches!(mode, GatherMode::Ranges);
                         todo.push(Task::Finish(node));
                         todo.push(Task::Visit(input));
                     }
-                    IndexNestedLoopJoin(_) if range_worker => return None,
-                    BindOuter { input } => {
+                    PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(_), .. } if range_worker => return None,
+                    PhysicalOperator { kind: OperatorKind::BindOuter { input }, .. } => {
                         todo.push(Task::BindOuter(scopes.last()?.len()));
                         todo.push(Task::Visit(input));
                     }
-                    OneRow => inputs.push(result.push(
+                    PhysicalOperator { kind: OperatorKind::OneRow, .. } => inputs.push(result.push(
                         Operator::Result,
                         Source::Node(node),
                         vec![],
                         Vec::new(),
                     )),
-                    FunctionScan {
+                    PhysicalOperator { kind: OperatorKind::FunctionScan {
                         input: Some(input), ..
-                    } if !range_worker => {
+                    }, .. } if !range_worker => {
                         todo.push(Task::Finish(node));
                         todo.push(Task::Visit(input));
                     }
-                    FunctionScan { input: None, .. } if !range_worker => {
+                    PhysicalOperator { kind: OperatorKind::FunctionScan { input: None, .. }, .. } if !range_worker => {
                         let adjacent = match todo
                             .iter()
                             .rev()
                             .find(|t| !matches!(t, Task::ResolveOutput(_) | Task::EnterPair(_)))
                         {
-                            Some(Task::Finish(Join {
+                            Some(Task::Finish(PhysicalOperator { kind: OperatorKind::Join {
                                 inner: Inner::Query(query),
                                 ..
-                            })) if std::ptr::eq(&query.root, node) => Some(&inputs.last()?.slots),
+                            }, .. })) if std::ptr::eq(&query.root, node) => Some(&inputs.last()?.slots),
                             _ => scopes.last(),
                         };
                         let scan = result.function(
@@ -2089,7 +2087,7 @@ impl<'a> Description<'a> {
                         )?;
                         inputs.push(scan);
                     }
-                    Values { rows } if rows.is_empty() => {
+                    PhysicalOperator { kind: OperatorKind::Values { rows }, .. } if rows.is_empty() => {
                         let group = todo.last().and_then(Task::input_layout).and_then(|layout| {
                             origins.empty_groups.iter().find(|g| g.matches(layout))
                         });
@@ -2101,7 +2099,7 @@ impl<'a> Description<'a> {
                             matches!(
                                 task,
                                 Task::Finish(
-                                    Sort { .. } | Limit { .. } | Page { .. } | LockRows { .. }
+                                    PhysicalOperator { kind: OperatorKind::Sort { .. }, .. } | PhysicalOperator { kind: OperatorKind::Limit { .. }, .. } | PhysicalOperator { kind: OperatorKind::Page { .. }, .. } | PhysicalOperator { kind: OperatorKind::LockRows { .. }, .. }
                                 )
                             )
                         }) {
@@ -2122,16 +2120,16 @@ impl<'a> Description<'a> {
                         }
                         inputs.push(input);
                     }
-                    Values { rows } => {
+                    PhysicalOperator { kind: OperatorKind::Values { rows }, .. } => {
                         let width = rows.first()?.len();
                         let scope = origins.single().and_then(|_| origins.scope(node));
                         inputs.push(result.values(node, width, Vec::new(), scope));
                     }
-                    ValueRows { .. } | Append { .. } | MergeAppend { .. }
-                        if !range_worker || matches!(node, Append { .. }) =>
+                    PhysicalOperator { kind: OperatorKind::ValueRows { .. }, .. } | PhysicalOperator { kind: OperatorKind::Append { .. }, .. } | PhysicalOperator { kind: OperatorKind::MergeAppend { .. }, .. }
+                        if !range_worker || matches!(node, PhysicalOperator { kind: OperatorKind::Append { .. }, .. }) =>
                     {
                         let members = append_members(node)?;
-                        let tagged = matches!(todo.last(), Some(Task::Finish(SetOp { .. })));
+                        let tagged = matches!(todo.last(), Some(Task::Finish(PhysicalOperator { kind: OperatorKind::SetOp { .. }, .. })));
                         todo.push(Task::Finish(node));
                         for member in members.iter().rev() {
                             if tagged {
@@ -2145,7 +2143,7 @@ impl<'a> Description<'a> {
                             }
                         }
                     }
-                    Recursive { input, joined, .. } => {
+                    PhysicalOperator { kind: OperatorKind::Recursive { input, joined, .. }, .. } => {
                         todo.push(Task::Finish(node));
                         if let Some((_, table)) = joined {
                             todo.push(Task::Table(
@@ -2155,33 +2153,33 @@ impl<'a> Description<'a> {
                         }
                         todo.push(Task::Visit(input));
                     }
-                    Scan { table, .. } => todo.push(Task::Table(table, Source::Node(node))),
-                    ScalarSubquery {
+                    PhysicalOperator { kind: OperatorKind::Scan { table, .. }, .. } => todo.push(Task::Table(table, Source::Node(node))),
+                    PhysicalOperator { kind: OperatorKind::ScalarSubquery {
                         input, result_type, ..
-                    } => {
+                    }, .. } => {
                         todo.push(Task::Finish(node));
                         todo.push(Task::ResolveOutput(OutputTypes::Row(std::slice::from_ref(
                             result_type,
                         ))));
                         todo.push(Task::Visit(input));
                     }
-                    Projection { input, .. }
-                    | ProjectSet { input, .. }
-                    | Sample { input, .. }
-                    | Filter { input, .. }
-                    | Aggregate { input, .. }
-                    | SetOp { input, .. }
-                    | Distinct { input, .. }
-                    | Sort { input, .. }
-                    | WindowAggregates { input, .. }
-                    | WindowRows { input, .. }
-                    | LockRows { input, .. }
-                    | Page { input, .. }
-                    | Limit { input, .. } => {
+                    PhysicalOperator { kind: OperatorKind::Projection { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::ProjectSet { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Sample { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Filter { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Aggregate { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::SetOp { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Distinct { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Sort { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::WindowAggregates { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::WindowRows { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::LockRows { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Page { input, .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Limit { input, .. }, .. } => {
                         todo.push(Task::Finish(node));
                         todo.push(Task::Visit(input));
                     }
-                    SubqueryFilter { outer, inner, .. } if !range_worker => {
+                    PhysicalOperator { kind: OperatorKind::SubqueryFilter { outer, inner, .. }, .. } if !range_worker => {
                         todo.push(Task::Finish(node));
                         if matches!(inner, Inner::Query(plan) if plan.root.parameterized_function().is_some())
                         {
@@ -2190,16 +2188,16 @@ impl<'a> Description<'a> {
                         visit_inner(&mut todo, inner, Source::MembershipRead(node));
                         todo.push(Task::Visit(outer));
                     }
-                    Join {
+                    PhysicalOperator { kind: OperatorKind::Join {
                         outer,
                         inner,
                         method,
                         condition,
-                    } => {
+                    }, .. } => {
                         // Range workers can probe a counted build below a
                         // partial aggregate, or a direct single-key semi join.
                         if range_worker && node.counted_scans().is_none() && !(matches!(todo.last(),
-                            Some(Task::Finish(Gather { keys, .. })) if keys.is_empty())
+                            Some(Task::Finish(PhysicalOperator { kind: OperatorKind::Gather { keys, .. }, .. })) if keys.is_empty())
                             && matches!(inner, Inner::Table(_))
                             && matches!(method, JoinMethod::Hash { outer, .. } if outer.len() == 1)
                             && condition.output == JoinOutput::Semi
@@ -2300,7 +2298,7 @@ impl<'a> Description<'a> {
                         }
                         todo.push(Task::Visit(outer));
                     }
-                    IndexNestedLoopJoin(join)
+                    PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(join), .. }
                         if !join.condition.lateral && join.condition.left_nulls.is_none() =>
                     {
                         todo.push(Task::Finish(node));
@@ -2308,47 +2306,47 @@ impl<'a> Description<'a> {
                         todo.push(Task::Table(&join.inner.table, Source::Probes(node)));
                         todo.push(Task::Visit(&join.outer));
                     }
-                    Gather { .. }
-                    | FunctionScan { .. }
-                    | ValueRows { .. }
-                    | Append { .. }
-                    | MergeAppend { .. }
-                    | Images { .. }
-                    | ScalarApply { .. }
-                    | SubqueryFilter { .. }
-                    | IndexNestedLoopJoin(_) => return None,
+                    PhysicalOperator { kind: OperatorKind::Gather { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::FunctionScan { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::ValueRows { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Append { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::MergeAppend { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::Images { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::ScalarApply { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::SubqueryFilter { .. }, .. }
+                    | PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(_), .. } => return None,
                 },
                 Task::Finish(node) => {
-                    if matches!(node, Gather { .. }) {
+                    if matches!(node, PhysicalOperator { kind: OperatorKind::Gather { .. }, .. }) {
                         range_worker = false;
                     }
                     let columns = std::ptr::eq(plan.root(), node).then_some(plan.columns());
                     let consumer = todo.last().and_then(Task::input_layout);
                     let output = match node {
-                        Append { .. } | ValueRows { .. } | MergeAppend { .. } => {
+                        PhysicalOperator { kind: OperatorKind::Append { .. }, .. } | PhysicalOperator { kind: OperatorKind::ValueRows { .. }, .. } | PhysicalOperator { kind: OperatorKind::MergeAppend { .. }, .. } => {
                             // set_groups tags the first logical output side
                             // true except when hashing an intersection.
                             let output_flag = match todo.last() {
-                                Some(Task::Finish(SetOp {
+                                Some(Task::Finish(PhysicalOperator { kind: OperatorKind::SetOp {
                                     operator, hashed, ..
-                                })) => {
+                                }, .. })) => {
                                     use sql_types::query::SetOperator::{Intersect, IntersectAll};
                                     Some(!(*hashed && matches!(operator, Intersect | IntersectAll)))
                                 }
                                 _ => None,
                             };
                             let types = match node {
-                                MergeAppend { input_layout, .. } => {
+                                PhysicalOperator { kind: OperatorKind::MergeAppend { input_layout, .. }, .. } => {
                                     Some(OutputTypes::Layout(input_layout))
                                 }
                                 _ => Task::consumer(&todo, plan.columns()),
                             };
                             result.append(access, node, &mut inputs, origins, output_flag, types)?
                         }
-                        Recursive { .. } => {
+                        PhysicalOperator { kind: OperatorKind::Recursive { .. }, .. } => {
                             result.recursive(access, origins, node, &mut inputs, scopes.last())?
                         }
-                        FunctionScan { input: Some(_), .. } => {
+                        PhysicalOperator { kind: OperatorKind::FunctionScan { input: Some(_), .. }, .. } => {
                             // The executor pulls one argument tuple before
                             // opening the set-returning function.
                             let args = inputs.pop()?;
@@ -2359,11 +2357,11 @@ impl<'a> Description<'a> {
                                 function::Arguments::Projected(&args),
                             )?
                         }
-                        SubqueryFilter { .. } => {
+                        PhysicalOperator { kind: OperatorKind::SubqueryFilter { .. }, .. } => {
                             let right = inputs.pop()?;
                             result.membership(access, node, inputs.pop()?, right, scopes.last())?
                         }
-                        Join { .. } | IndexNestedLoopJoin(_) => result.join(
+                        PhysicalOperator { kind: OperatorKind::Join { .. }, .. } | PhysicalOperator { kind: OperatorKind::IndexNestedLoopJoin(_), .. } => result.join(
                             access,
                             origins,
                             node,
@@ -2465,7 +2463,7 @@ impl<'a> Description<'a> {
         if root.slots.is_empty()
             && matches!(&result.steps[root.id.0].op, Operator::EmptyJoin(_))
             && plan.columns().iter().all(|column| !column.computed)
-            && matches!(plan.root(), Node::Filter { input, .. } if matches!(**input, Node::OneRow))
+            && matches!(plan.root(), Node { kind: OperatorKind::Filter { input, .. }, .. } if matches!(**input, Node { kind: OperatorKind::OneRow, .. }))
         {
             if verbose {
                 use sql_types::postgres::identifier::quote;
@@ -2580,10 +2578,10 @@ impl<'a> Description<'a> {
         let leaf_index = !multiple
             && matches!(
                 source,
-                Source::Node(PhysicalOperator::Scan {
+                Source::Node(PhysicalOperator { kind: OperatorKind::Scan {
                     access: ScanAccess::Secondary { .. },
                     ..
-                })
+                }, .. })
             );
         if family
             && partition.is_none()
@@ -2591,10 +2589,10 @@ impl<'a> Description<'a> {
             && (parallel
                 || !matches!(
                     source,
-                    Source::Node(PhysicalOperator::Scan {
+                    Source::Node(PhysicalOperator { kind: OperatorKind::Scan {
                         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                         ..
-                    }) | Source::Probes(PhysicalOperator::Join { .. })
+                    }, .. }) | Source::Probes(PhysicalOperator { kind: OperatorKind::Join { .. }, .. })
                         | Source::InnerBuild(_)
                         | Source::FilteredBuild(_)
                         | Source::MembershipRead(_)
@@ -2605,7 +2603,7 @@ impl<'a> Description<'a> {
         let mut children = Vec::new();
         let mut table_path = TablePath::Sequential;
         let index = match source {
-            Source::Node(PhysicalOperator::Scan { access: path, .. }) => match path {
+            Source::Node(PhysicalOperator { kind: OperatorKind::Scan { access: path, .. }, .. }) => match path {
                 ScanAccess::Table(PrimaryScan::Serial(selection)) => {
                     table_path = TablePath::serial(selection);
                     None
@@ -2689,7 +2687,7 @@ impl<'a> Description<'a> {
         // The shared hash builder requests only its key from the snapshot.
         // Retain the physical offset while hiding columns it never reads.
         if parallel {
-            if let Source::InnerBuild(Node::Join { method: JoinMethod::Hash { inner, .. }, .. }) = source {
+            if let Source::InnerBuild(Node { kind: OperatorKind::Join { method: JoinMethod::Hash { inner, .. }, .. }, .. }) = source {
                 for (index, slot) in slots.iter_mut().enumerate() {
                     if index != inner.0 { *slot = None; }
                 }
@@ -2704,10 +2702,10 @@ impl<'a> Description<'a> {
                 }
             }
         } else if self.verbose && index.as_ref().is_some_and(|i| i.covering) {
-            let Source::Node(PhysicalOperator::Scan {
+            let Source::Node(PhysicalOperator { kind: OperatorKind::Scan {
                 access: ScanAccess::Secondary { index, .. },
                 ..
-            }) = source
+            }, .. }) = source
             else {
                 return None;
             };
@@ -2854,7 +2852,7 @@ impl<'a> Description<'a> {
                 };
                 let name = format!("{qualified}.{column}");
                 Some(match node {
-                    Node::Values { rows } => {
+                    Node { kind: OperatorKind::Values { rows }, .. } => {
                         Label::Value(name, rows.first()?.get(i)?.result_type().oid())
                     }
                     _ => Label::Plain(name),
@@ -2880,9 +2878,8 @@ impl<'a> Description<'a> {
         output_flag: Option<bool>,
         types: Option<OutputTypes<'_>>,
     ) -> Option<Input> {
-        use PhysicalOperator::*;
         let nodes = append_members(node)?;
-        let types = if matches!(node, ValueRows { .. }) {
+        let types = if matches!(node, PhysicalOperator { kind: OperatorKind::ValueRows { .. }, .. }) {
             origins
                 .value_rows
                 .iter()
@@ -2902,7 +2899,7 @@ impl<'a> Description<'a> {
             } else {
                 node
             };
-            matches!(input, Values { rows } if rows.is_empty())
+            matches!(input, PhysicalOperator { kind: OperatorKind::Values { rows }, .. } if rows.is_empty())
         };
         let first = nodes.iter().position(|node| !empty(node))?;
         let width = inputs.get(start + first)?.slots.len();
@@ -2922,12 +2919,12 @@ impl<'a> Description<'a> {
             // A physical prefix projection on a merge member drops local
             // ordering columns after deduplication.
             if let (
-                MergeAppend { .. },
+                PhysicalOperator { kind: OperatorKind::MergeAppend { .. }, .. },
                 Some(scope),
-                Projection {
+                PhysicalOperator { kind: OperatorKind::Projection {
                     expressions: physical_plan::Projection::Prefix(n),
                     ..
-                },
+                }, .. },
             ) = (node, origins.single().filter(|d| d.merged), child)
             {
                 if *n != scope.columns.len() {
@@ -2958,11 +2955,11 @@ impl<'a> Description<'a> {
         }
         let slots = slots?;
         let op = match node {
-            ValueRows { .. } => return Some(self.values(node, width, children, None)),
-            Append { .. } => Operator::Append { parallel: false },
-            MergeAppend {
+            PhysicalOperator { kind: OperatorKind::ValueRows { .. }, .. } => return Some(self.values(node, width, children, None)),
+            PhysicalOperator { kind: OperatorKind::Append { .. }, .. } => Operator::Append { parallel: false },
+            PhysicalOperator { kind: OperatorKind::MergeAppend {
                 keys, input_layout, ..
-            } => {
+            }, .. } => {
                 // set_groups appends a private boolean to order source sides.
                 // It is not a user column or a constant shared by both arms.
                 let visible = if output_flag.is_some() {
@@ -3028,13 +3025,12 @@ impl<'a> Description<'a> {
         columns: Option<&[crate::SelectColumn]>,
         consumer_layout: Option<&std::sync::Arc<sql_types::RowLayout>>,
     ) -> Option<Input> {
-        use PhysicalOperator::*;
         let verbose = self.verbose;
         Some(match node {
-            WindowAggregates { .. } | WindowRows { .. } => {
+            PhysicalOperator { kind: OperatorKind::WindowAggregates { .. }, .. } | PhysicalOperator { kind: OperatorKind::WindowRows { .. }, .. } => {
                 self.window(access, node, input, &origins.targets, outer)?
             }
-            ProjectSet { targets, .. } => {
+            PhysicalOperator { kind: OperatorKind::ProjectSet { targets, .. }, .. } => {
                 // All targets read the same input. Nested set expansions
                 // already have their own ProjectSet layers in the plan.
                 let slots = targets
@@ -3062,12 +3058,12 @@ impl<'a> Description<'a> {
                 }
                 result
             }
-            Sample {
+            PhysicalOperator { kind: OperatorKind::Sample {
                 block,
                 percent,
                 seed,
                 ..
-            } => {
+            }, .. } => {
                 // Sampling is a separate cursor. At zero percent it never
                 // opens the underlying scan, even for a nonempty table.
                 let empty = Slots::new();
@@ -3085,13 +3081,13 @@ impl<'a> Description<'a> {
                 input.id = self.step(op, Source::Node(node), vec![input.id]);
                 input
             }
-            ScalarSubquery {
+            PhysicalOperator { kind: OperatorKind::ScalarSubquery {
                 replaces_minmax, ..
-            } => self.scalar_result(node, input.id, *replaces_minmax),
-            Projection {
+            }, .. } => self.scalar_result(node, input.id, *replaces_minmax),
+            PhysicalOperator { kind: OperatorKind::Projection {
                 expressions,
                 input: child,
-            } => {
+            }, .. } => {
                 let scope = if child.scalar_application().is_some() {
                     origins
                         .scope(child)
@@ -3120,8 +3116,8 @@ impl<'a> Description<'a> {
                 if let Some(columns) = columns {
                     OutputTypes::Columns(columns).resolve(access, &mut out.slots)?;
                 }
-                if matches!(child.as_ref(), OneRow)
-                    || matches!(child.as_ref(), BindOuter { input } if matches!(**input, OneRow))
+                if matches!(child.as_ref(), PhysicalOperator { kind: OperatorKind::OneRow, .. })
+                    || matches!(child.as_ref(), PhysicalOperator { kind: OperatorKind::BindOuter { input }, .. } if matches!(**input, PhysicalOperator { kind: OperatorKind::OneRow, .. }))
                 {
                     // OneRow supplies an empty tuple. Its projection is the
                     // only output of the Result, including constant casts.
@@ -3148,10 +3144,10 @@ impl<'a> Description<'a> {
                 }
                 out
             }
-            Filter {
+            PhysicalOperator { kind: OperatorKind::Filter {
                 predicates,
                 input: child,
-            } => {
+            }, .. } => {
                 // The executor tests bound columns before opening a scan.
                 // Only the remaining predicates are evaluated per tuple.
                 let bound = outer.map_or(0, Vec::len);
@@ -3182,8 +3178,8 @@ impl<'a> Description<'a> {
                         input.slots,
                     ));
                 }
-                if matches!(child.as_ref(), OneRow)
-                    || matches!(child.as_ref(),BindOuter { input } if matches!(**input, OneRow))
+                if matches!(child.as_ref(), PhysicalOperator { kind: OperatorKind::OneRow, .. })
+                    || matches!(child.as_ref(),PhysicalOperator { kind: OperatorKind::BindOuter { input }, .. } if matches!(**input, PhysicalOperator { kind: OperatorKind::OneRow, .. }))
                 {
                     let step = &mut self.steps[input.id.0];
                     self.evidence[input.id.0].source = Source::Node(node);
@@ -3229,7 +3225,7 @@ impl<'a> Description<'a> {
                     step.filter = expressions::predicates(access, predicates, &input.slots, outer)?;
                     return Some(input);
                 }
-                if let (Join { .. }, [test]) = (child.as_ref(), predicates.as_slice()) {
+                if let (PhysicalOperator { kind: OperatorKind::Join { .. }, .. }, [test]) = (child.as_ref(), predicates.as_slice()) {
                     if physical_expr::startup_test(test) {
                         let condition =
                             expressions::predicates(access, predicates, &input.slots, outer)?
@@ -3290,7 +3286,7 @@ impl<'a> Description<'a> {
                     return Some(input);
                 }
                 let slots = match (&step.op, child.as_ref()) {
-                    (Operator::Function { .. }, FunctionScan { functions, .. }) if !verbose => {
+                    (Operator::Function { .. }, PhysicalOperator { kind: OperatorKind::FunctionScan { functions, .. }, .. }) if !verbose => {
                         &origins
                             .function_origin(&functions.first()?.expression)?
                             .columns
@@ -3300,7 +3296,7 @@ impl<'a> Description<'a> {
                         | Operator::Transition { .. }
                         | Operator::Cte { .. }
                         | Operator::WorkTable { .. },
-                        Scan { table, .. },
+                        PhysicalOperator { kind: OperatorKind::Scan { table, .. }, .. },
                     ) if !verbose => &origins.relation(table)?.columns,
                     _ => &input.slots,
                 };
@@ -3309,16 +3305,16 @@ impl<'a> Description<'a> {
                         Operator::Scan {
                             index: Some(idx), ..
                         },
-                        Scan { .. },
+                        PhysicalOperator { kind: OperatorKind::Scan { .. }, .. },
                     ) => idx.residual(access, predicates, slots, outer)?,
                     _ => expressions::predicates(access, predicates, slots, outer)?,
                 };
                 self.evidence[input.id.0].filtered_by = Some(node);
                 input
             }
-            Gather {
+            PhysicalOperator { kind: OperatorKind::Gather {
                 mode, splits, keys, ..
-            } => {
+            }, .. } => {
                 let (single, planned) = match mode {
                     GatherMode::SingleCopy => (true, 1),
                     GatherMode::Ranges => (false, splits.len() + 1),
@@ -3357,13 +3353,13 @@ impl<'a> Description<'a> {
                     input.slots,
                 )
             }
-            SetOp {
+            PhysicalOperator { kind: OperatorKind::SetOp {
                 input_layout,
                 keys,
                 operator,
                 hashed,
                 ..
-            } => {
+            }, .. } => {
                 let mut slots = input.slots;
                 let flag = slots.len().checked_sub(1)?;
                 if input_layout.len() != slots.len()
@@ -3388,9 +3384,9 @@ impl<'a> Description<'a> {
                 }
                 out
             }
-            Distinct {
+            PhysicalOperator { kind: OperatorKind::Distinct {
                 input_layout, keys, ..
-            } => {
+            }, .. } => {
                 if input_layout.len() != input.slots.len()
                     || keys.iter().any(|key| key.slot.0 >= input.slots.len())
                 {
@@ -3403,12 +3399,12 @@ impl<'a> Description<'a> {
                 }
                 out
             }
-            Sort {
+            PhysicalOperator { kind: OperatorKind::Sort {
                 keys,
                 presorted,
                 input_layout,
                 ..
-            } => {
+            }, .. } => {
                 if *presorted > keys.len() {
                     return None;
                 }
@@ -3425,11 +3421,11 @@ impl<'a> Description<'a> {
                 );
                 out
             }
-            LockRows {
+            PhysicalOperator { kind: OperatorKind::LockRows {
                 input: child,
                 marks,
                 policy,
-            } => {
+            }, .. } => {
                 use physical_plan::LockPolicy::*;
                 let mode = match policy {
                     KeyShare | KeyShareNoWait | KeyShareSkipLocked => "Key Share",
@@ -3466,13 +3462,13 @@ impl<'a> Description<'a> {
                 );
                 input
             }
-            Page { .. } | Limit { .. } => {
+            PhysicalOperator { kind: OperatorKind::Page { .. }, .. } | PhysicalOperator { kind: OperatorKind::Limit { .. }, .. } => {
                 let mut out = input;
                 let ties = match node {
-                    Page {
+                    PhysicalOperator { kind: OperatorKind::Page {
                         ties: Some((layout, keys)),
                         ..
-                    } => sort_keys(keys, layout, &out.slots)?,
+                    }, .. } => sort_keys(keys, layout, &out.slots)?,
                     _ => vec![],
                 };
                 out.id = self.step(Operator::Limit(ties), Source::Node(node), vec![out.id]);
@@ -3488,14 +3484,14 @@ impl<'a> Description<'a> {
                 }
                 out
             }
-            Aggregate {
+            PhysicalOperator { kind: OperatorKind::Aggregate {
                 keys,
                 sets,
                 expressions,
                 hashed,
                 input_layout,
                 ..
-            } => {
+            }, .. } => {
                 let slot = |i: physical_expr::InputSlot| input.slots.get(i.0)?.as_ref();
                 let labels = |keys: &[physical_plan::SortKey]| {
                     keys.iter()

@@ -7,6 +7,15 @@ ANALYZE prefix_runs;
 --replace_regex /Memory: [0-9]+kB/Memory: NkB/
 EXPLAIN (ANALYZE,COSTS OFF,SUMMARY OFF,TIMING OFF,BUFFERS OFF) SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 55;
 SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 5 OFFSET 48;
+-- A lookahead does not count toward the 2N threshold. With a heap
+-- it must still terminate the group after 51 rows of child input.
+SET LOCAL enable_sort = off;
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE,COSTS OFF,SUMMARY OFF,TIMING OFF,BUFFERS OFF) SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 25;
+--replace_regex /Memory: [0-9]+kB/Memory: NkB/
+EXPLAIN (ANALYZE,COSTS OFF,SUMMARY OFF,TIMING OFF,BUFFERS OFF) SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 5;
+SELECT * FROM (SELECT * FROM prefix_runs ORDER BY a) s ORDER BY a,b LIMIT 5;
+RESET enable_sort;
 -- One group offers no early stop. The bounded heap is cheaper.
 UPDATE prefix_runs SET a=1;
 ANALYZE prefix_runs;

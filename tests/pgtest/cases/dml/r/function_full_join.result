@@ -44,3 +44,8 @@ Function Scan on unnest x (actual rows=2.00 loops=1)
         InitPlan expr_1
           ->  Aggregate (actual rows=1.00 loops=1)
                 ->  Seq Scan on members (actual rows=2.00 loops=1)
+l	r
+1	1
+l	r
+1	1
+NULL	9

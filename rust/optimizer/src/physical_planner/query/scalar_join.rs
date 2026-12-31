@@ -14,6 +14,7 @@
 
 //! Evaluate single-sided scalar subqueries once per input row. Keep the
 //! subplan so a rejected one-row input still returns SQL NULL.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{
     InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalPlan, Projection, ProjectionItem,
@@ -259,7 +260,7 @@ impl Path {
         let slots = [left.slots, right.slots];
         let mut bindings =
             PhysicalExprBuilder::correlated(&[], &slots).with_scalar_ids(delayed_ids);
-        let mut root = Operator::Join {
+        let mut root = Operator::draft(OperatorKind::Join {
             outer: Box::new(left.plan.root),
             inner: Inner::Query(Box::new(right.plan)),
             method: JoinMethod::HashPairs {
@@ -276,23 +277,23 @@ impl Path {
                 parent_width: 0,
                 left_nulls: None,
             },
-        };
+        });
         // Strip both sets of private subplan slots before addressing the
         // joined row in the original scope.
         let items = (0..slots[0].len())
             .chain(widths.0..widths.0 + slots[1].len())
             .map(|slot| ProjectionItem::Forward(InputSlot(slot)))
             .collect();
-        root = Operator::Projection {
+        root = Operator::draft(OperatorKind::Projection {
             input: Box::new(root),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         if !delayed.is_empty() {
             let probes = build_probes(delayed, &[&slots], true, catalog, &mut parameters)?;
-            root = Operator::ScalarApply {
+            root = Operator::draft(OperatorKind::ScalarApply {
                 outer: Box::new(root),
                 probes,
-            };
+            });
         }
         if !self.residual.is_empty() {
             let terms = self
@@ -345,10 +346,10 @@ impl Side {
                 local.push(probe);
             }
             let probes = build_probes(local, &[&layout], true, catalog, parameters)?;
-            root = Operator::ScalarApply {
+            root = Operator::draft(OperatorKind::ScalarApply {
                 outer: Box::new(root),
                 probes,
-            };
+            });
         }
         if !self.filters.is_empty() {
             let terms = self

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use column_batch::DataChunk;
 use error::transaction::Failure as TxFailure;
 
 use values::ScalarValue;
@@ -101,6 +102,48 @@ struct MutationInput<'a> {
     demand: Option<&'a commands::Request<'a>>,
 }
 
+/// Joined UPDATE and DELETE use the first match per physical target.
+/// Read its key first so a later match never needs the assignment payload.
+/// MERGE defers duplicate detection until a trigger has accepted a change.
+struct JoinedTargets {
+    seen: std::collections::HashSet<(catalog::Oid, Vec<u8>)>,
+    keys: executor::Reservation,
+    fields: Vec<ScalarValue>,
+}
+
+impl JoinedTargets {
+    fn new(budget: &executor::MemoryBudget) -> Self {
+        Self { seen: Default::default(), keys: budget.reserve(), fields: Vec::new() }
+    }
+
+    fn retain(
+        &mut self,
+        input: &column_batch::RowMaterializer<'_>,
+        position: usize,
+        width: usize,
+        identity: Option<(catalog::Oid, usize)>,
+        rows: &mut Vec<Vec<ScalarValue>>,
+        retained: &mut executor::Reservation,
+    ) -> error::Result<()> {
+        self.fields.clear();
+        self.fields.try_reserve_exact(width).map_err(|_| executor::MemoryLimit)?;
+        if let Some((table, key_width)) = identity {
+            input.append(position, 0..key_width, &mut self.fields).map_err(physical_expr::Error::from)?;
+            let key = (table, row_store::not_distinct_key(&self.fields)?);
+            if self.seen.contains(&key) { return Ok(()); }
+            let before = self.seen.capacity();
+            self.seen.try_reserve(1).map_err(|_| executor::MemoryLimit)?;
+            self.keys.grow((self.seen.capacity() - before).saturating_mul(size_of_val(&key)))?;
+            self.keys.grow(key.1.capacity())?;
+            self.seen.insert(key);
+        }
+        input.append(position, self.fields.len()..width, &mut self.fields).map_err(physical_expr::Error::from)?;
+        retained.reserve_slot(rows)?;
+        retained.retain_row(&self.fields)?;
+        rows.push(std::mem::take(&mut self.fields));
+        Ok(())
+    }
+}
 
 struct Returning {
     observation: Option<Box<super::WriteSourcePlan>>,
@@ -139,12 +182,26 @@ pub(super) fn returning_labels(
     access: &Access<'_>,
     returned: Option<&super::QueryRows>,
 ) -> error::Result<super::SavedLabels> {
-    use sql_types::Oid;
     let mut labels = super::SavedLabels::default();
-    let Some((columns, rows)) = returned else { return Ok(labels) };
+    if let Some((columns, rows)) = returned {
+        capture_labels(&mut labels, columns, rows.iter().map(Vec::as_slice),
+            super::ObjectNames::new(Some(super::Labels::Live(access))))?;
+    }
+    Ok(labels)
+}
+
+/// A paused result can outlive the snapshot used to resolve its output.
+pub(super) fn capture_labels<'row>(
+    labels: &mut super::SavedLabels,
+    columns: &[crate::SelectColumn],
+    rows: impl Iterator<Item = &'row [ScalarValue]> + Clone,
+    names: super::ObjectNames<'_>,
+) -> error::Result<()> {
+    use sql_types::Oid;
+    let Some(super::Labels::Live(access)) = names.labels else { return Err(sql_error::invalid_row()) };
     let mut save = |kind, id| -> error::Result<()> {
         if let std::collections::btree_map::Entry::Vacant(entry) = labels.objects.entry((kind, id)) {
-            entry.insert(access.resolver()?.object_name(kind, catalog::Oid(id))?);
+            entry.insert(names.label(kind, id)?);
         }
         Ok(())
     };
@@ -155,17 +212,18 @@ pub(super) fn returning_labels(
                 entry.insert(super::record_output_types(access, record)?);
             }
         }
-        let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
+        // The wire encoder uses the domain's base type for scalar and array output.
+        let Some(kind) = ty.builtin() else { continue };
         match kind {
             oid if oid.is_reg_type() && oid != Oid::REGCONFIG => {
-                for row in rows {
+                for row in rows.clone() {
                     if let Some(id) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
             oid if oid.array_element().is_some_and(|ty| ty.is_reg_type() && ty != Oid::REGCONFIG) => {
-                for row in rows {
+                for row in rows.clone() {
                     if let Some(bytes) = row[slot].as_bytes().map_err(physical_expr::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
@@ -178,7 +236,7 @@ pub(super) fn returning_labels(
             _ => {}
         }
     }
-    Ok(labels)
+    Ok(())
 }
 
 fn image_flag(slot: usize) -> query::Expr {
@@ -1113,6 +1171,7 @@ impl WritePlan {
                 }
                 Ok(scans)
             })?;
+            planned.rebind(access)?;
         }
         let source = planned.generate()?;
         if let (Some(options), Some(origins)) = (describe, origins) {
@@ -1151,7 +1210,7 @@ impl WritePlan {
 
     fn route_inherited_rows(
         &self, access: &Access<'_>, parameters: &[ScalarValue], eval: physical_expr::EvalContext<'_>,
-        control: ExecContext<'_>, merging: bool,
+        control: ExecContext<'_>, merging: bool, retained: &mut executor::Reservation,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
         let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
@@ -1160,20 +1219,20 @@ impl WritePlan {
             if let Some(input) = observation { input.skipped(access, source, parameters)?; }
             return Ok(routed);
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut targets = JoinedTargets::new(&access.memory.for_execution(control));
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
-            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
-            loop {
-                batches.read_into(&mut batch)?;
-                if batch.is_empty() { break; }
-                if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch.drain() {
-                    let (oid, fields) = crate::write::split_routed_input(&row)?;
-                    if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
-                        routed.entry(oid).or_default().push(fields.to_vec());
-                    }
+            let mut chunk = DataChunk::default();
+            let width = batches.layout().len().checked_sub(1).ok_or_else(sql_error::invalid_row)?;
+            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    let relation = chunk.value(batches.layout(), position, width).map_err(physical_expr::Error::from)?;
+                    let oid = crate::write::routed_oid(&relation)?;
+                    let identity = (!merging).then_some((oid, self.key_width));
+                    targets.retain(&input, position, width, identity, routed.entry(oid).or_default(), retained)?;
                 }
             }
             Ok(())
@@ -1229,6 +1288,49 @@ impl WritePlan {
         )?)
     }
 
+    // An assignment can evaluate a default before the next source row.
+    // Even an immutable source can fail, so a source-only purity check
+    // cannot justify deferring an effectful destination.
+    fn ordered_destination(&self, access: &Access<'_>, target: Target<'_>) -> bool {
+        use physical_expr::PhysicalExprKind::*;
+        use physical_plan::write::{WriteOperation, WriteValue};
+        // RETURNING reads captured images only after all writes. BEFORE
+        // triggers, including those on a routed leaf, run inside apply().
+        let insert = catalog::TriggerEvent::Insert;
+        let effects = |table: &catalog::Relation| {
+            table.has_row_security() || table.row_triggers(insert).next().is_some()
+                || !table.independent_writes()
+                || table.record_fields().iter().any(|(_, fields)| fields.iter().any(|field| {
+                    // Keep lookup failures lazy. An empty source or a NULL record
+                    // need never invoke the constraint.
+                    field.is_domain() && !access.resolver().ok()
+                        .and_then(|resolver| resolver.domain_input_checks(field.oid()).ok())
+                        .is_some_and(|checks| checks.iter().all(catalog::Check::independent))
+                }))
+        };
+        let check_effects = self.target.checks.iter()
+            .flat_map(|check| &check.conditions).any(|condition| !condition.independent());
+        if self.conflict.is_some() || check_effects || match target {
+            Target::View(_) => true,
+            Target::Table(table) => effects(table)
+                || table.is_partitioned() && table.leaves().iter().any(effects),
+        } {
+            return true;
+        }
+        let WriteOperation::Insert { rows, .. } = &self.target.operation else { return true };
+        rows.iter().flatten().any(|assignment| {
+            let WriteValue::Expression(value) = &assignment.value else { return true };
+            let source = match value.kind() {
+                AssignFloating { input, .. } | AssignCharacter { input, .. }
+                | AssignText { input, .. } | AssignBinary { input, .. }
+                | AssignSqlValue { input, .. } | AssignDecimal { input, .. }
+                | CastInteger { input, .. } => input.as_ref(),
+                _ => value.as_ref(),
+            };
+            !matches!(source.kind(), Parameter { .. } | Input(_) | Constant(_))
+        })
+    }
+
     /// Keep source iteration and duplicate-target handling in one place.
     fn for_inputs(
         &self,
@@ -1258,36 +1360,52 @@ impl WritePlan {
         }
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
-        let mut seen = std::collections::HashSet::new();
+        let budget = access.memory.for_execution(control);
+        let mut targets = JoinedTargets::new(&budget);
+        let mut retained = budget.reserve();
         let mut pending = Vec::new();
         let mut changed = 0;
-        let source_oid = |row: &[ScalarValue]| {
-            if self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned()) {
-                Ok(crate::write::split_routed_input(row)?.0)
-            } else {
-                Ok::<_, error::Error>(target.oid())
-            }
-        };
+        let partitioned = self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned());
+        // A view has no physical row identity. Equal images can represent
+        // distinct trigger calls and must be delivered in input order.
+        let defer = self.key_width > 0
+            || matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert);
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
-            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
-            loop {
-                batches.read_into(&mut batch)?;
-                if batch.is_empty() { break; }
-                if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch.drain() {
-                    if self.key_width > 0 {
-                        if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
-                            pending.push(row);
-                        }
+            // Streaming inserts can evaluate defaults or fail before the
+            // following source row. Snapshot-based updates still drain first.
+            let demand = if self.key_width == 0
+                && (batches.requires_row_order() || self.ordered_destination(access, target))
+            {
+                std::num::NonZeroUsize::MIN
+            } else {
+                std::num::NonZeroUsize::new(64).unwrap()
+            };
+            let mut chunk = DataChunk::default();
+            let mut row = Vec::new();
+            let width = batches.layout().len();
+            while batches.next(demand, &mut chunk)? {
+                if let Some(input) = observation { input.admit(chunk.logical_len()); }
+                let input = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
+                for position in chunk.rows().iter(chunk.physical_len()) {
+                    if !defer {
+                        input.append(position, 0..width, &mut row).map_err(physical_expr::Error::from)?;
+                        changed += self.target.affected(apply(&row)?);
+                        row.clear();
                         continue;
                     }
-                    if matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert) {
-                        // Two matches with equal view attributes represent two
-                        // calls. There is no physical row identity to deduplicate.
-                        pending.push(row);
-                        continue;
-                    }
-                    changed += self.target.affected(apply(&row)?);
+                    let identity = if self.key_width == 0 || merge.is_some() {
+                        None
+                    } else {
+                        let oid = if partitioned {
+                            let slot = width.checked_sub(1).ok_or_else(sql_error::invalid_row)?;
+                            let relation = chunk.value(batches.layout(), position, slot).map_err(physical_expr::Error::from)?;
+                            crate::write::routed_oid(&relation)?
+                        } else {
+                            target.oid()
+                        };
+                        Some((oid, self.key_width))
+                    };
+                    targets.retain(&input, position, width, identity, &mut pending, &mut retained)?;
                 }
             }
             Ok(())
@@ -1297,10 +1415,13 @@ impl WritePlan {
         } else {
             read(control)?;
         }
+        drop(targets);
         for row in pending {
-            changed += MergeRows::apply(merge.as_deref_mut(), source_oid(&row)?, &row[..self.key_width], || {
+            let oid = if partitioned { crate::write::split_routed_input(&row)?.0 } else { target.oid() };
+            changed += MergeRows::apply(merge.as_deref_mut(), oid, &row[..self.key_width], || {
                 Ok(self.target.affected(apply(&row)?))
             })?;
+            retained.release_row(&row);
         }
         Ok(changed)
     }
@@ -1435,8 +1556,9 @@ impl Session {
         &mut self,
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
+        result_portal: Option<&mut super::cursor::BoundOutput<'_>>,
         output: Option<PlanOutput>,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Option<super::OutputRow<'_>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
@@ -1451,8 +1573,8 @@ impl Session {
             Ok((result, labels, notices))
         })?;
         self.publish_settings(result.settings)?;
-        if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
+        if let Some(rows) = result.returned {
+            super::cursor::BoundOutput::deliver(result_portal, emit, rows, labels)?;
         }
         Ok((result.reply, notices))
     }
@@ -1512,7 +1634,9 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
-        let statement = access.statement.ok_or_else(sql_error::invalid_row)?;
+        let Some(crate::rows::StatementScope::Write(statement)) = access.statement else {
+            return Err(sql_error::invalid_row());
+        };
         let engine = self.instance.engine();
         Ok(Writer {
             statement_settings: access.statement_settings,
@@ -1529,6 +1653,7 @@ impl Session {
             after_rows: Vec::new(),
             merge: false,
             returned: None,
+            view_images: None,
             return_old_xmin: false,
             return_xids: false,
             return_images: false,
@@ -1573,7 +1698,8 @@ impl Session {
         let functions = super::functions::Calls::new(self, access);
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
+                let mut chunk = DataChunk::default();
+                while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {}
                 Ok(())
             })
         })?;
@@ -1919,7 +2045,7 @@ impl Session {
         let functions = super::functions::Calls::new(self, &access);
         let mut allowed = false;
         functions.evaluate(|eval| plan.execute(&args, &access, self.read_control(&probe, &self.instance.active_workers), eval, |mut batches| {
-            allowed = batches.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+            allowed = batches.next(std::num::NonZeroUsize::MIN, &mut DataChunk::default())?;
             Ok(())
         }))?;
         Ok(allowed)
@@ -1976,6 +2102,7 @@ impl Session {
             let mut merge = if let ActionRows::Scan(seen) = rows { Some(seen) } else { None };
             let catalog = self.instance.catalog()?;
             let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+            let mut retained = access.memory.for_execution(control).reserve();
             let inherited_join = !plan.children.is_empty() && plan.source.is_some();
             for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
                 let child;
@@ -1995,15 +2122,19 @@ impl Session {
                 changed += functions.evaluate(|eval| {
                     let result = if inherited_join {
                         if index == 0 {
-                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.is_some())?;
+                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.is_some(), &mut retained)?;
                         }
                         let mut count = 0;
                         let captured = plan.returning.as_ref().map_or(0, |output| output.source_width);
-                        for row in routed.remove(&relation.oid()).unwrap_or_default() {
+                        let rows = routed.remove(&relation.oid()).unwrap_or_default();
+                        let directory = rows.capacity() * size_of::<Vec<ScalarValue>>();
+                        for row in rows {
                             count += MergeRows::apply(merge.as_deref_mut(), relation.oid(), &row[..plan.key_width], || {
                                 Ok(target.affected(target.execute_joined(writer, relation, &row, captured, eval, control)?))
                             })?;
+                            retained.release_row(&row);
                         }
+                        retained.release(directory);
                         Ok(count)
                     } else if index == 0 {
                         plan.execute(access, writer, destination, input, eval, control, merge.as_deref_mut(), pending, after)
@@ -2025,11 +2156,19 @@ impl Session {
         }
         let returned = if let Some(output) = plan.returning.as_mut() {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
+            let mut view_images = writer.view_images.take();
+            let mut project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
                 control.check()?;
                 let crate::rows::write::ReturnedRow { row: image, event: action, old_xmin, table: leaf, old_table } = image;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
+                // A subquery holds the images until its final scan. A direct
+                // projection consumes each one before advancing to the next.
+                if !system {
+                    if let Some(held) = &mut view_images {
+                        held.release(view::image_bytes(&values, width, !output.versions.is_empty()));
+                    }
+                }
                 let xmin = if output.needs_xmin {
                     let xid = match action {
                         catalog::TriggerEvent::Delete => old_xmin.ok_or_else(sql_error::invalid_row)?,
@@ -2047,7 +2186,8 @@ impl Session {
                 let xmax = ScalarValue::bigint(i64::from(xmax));
                 if system {
                     let Target::Table(_) = destination else { return Err(sql_error::unsupported()) };
-                    let mut combined = Vec::new();
+                    let source_width = output.query_source.as_ref().map_or(0, Vec::len);
+                    let mut combined = Vec::with_capacity((width + 3) * (1 + output.versions.len()) + source_width);
                     let append = |combined: &mut Vec<ScalarValue>, offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
                         if !present {
                             // An absent version has the exact same slot layout
@@ -2055,11 +2195,10 @@ impl Session {
                             combined.resize(combined.len() + width + 3, ScalarValue::NULL);
                             return Ok(());
                         }
-                        let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
-                        row.push(ScalarValue::bigint(relation.into()));
-                        row.push(xmin.clone());
-                        row.push(xmax.clone());
-                        combined.extend(row);
+                        combined.extend_from_slice(values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?);
+                        combined.push(ScalarValue::bigint(relation.into()));
+                        combined.push(xmin.clone());
+                        combined.push(xmax.clone());
                         Ok(())
                     };
                     append(&mut combined, 0, leaf, true)?;
@@ -2080,21 +2219,17 @@ impl Session {
                     }
                     values = combined;
                 } else {
-                    values.insert(width, xmax);
-                    // Joined writes append captured source columns after the target.
-                    let slot = width + 1;
-                    values.insert(slot, xmin);
-                    values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
+                    // Insert system fields together so each suffix moves once.
+                    values.splice(width..width, [xmax, xmin, ScalarValue::bigint(leaf.into())]);
                     if !output.versions.is_empty() {
-                        let versions = slot + 2 + width * 2;
+                        let versions = width + 3 + width * 2;
+                        let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.splice(versions..versions, [
                             ScalarValue::bigint(old_table.into()),
                             ScalarValue::bigint(leaf.into()),
+                            present(!matches!(action, catalog::TriggerEvent::Insert)),
+                            present(!matches!(action, catalog::TriggerEvent::Delete)),
                         ]);
-                        let flags = versions + 2;
-                        let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
-                        values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
-                        values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));
                     }
                 }
                 Ok(values::Row::from_values(values))
@@ -2103,13 +2238,13 @@ impl Session {
                 ReturningProjection::Row { expressions, .. } => functions.evaluate(|eval| {
                     images.into_iter().map(|image| {
                         let image = project(image, false)?;
-                        expressions.iter().map(|expr| {
-                            Ok(expr.evaluate_row_with_parameters(&image, parameters, eval)?)
-                        }).collect::<error::Result<Vec<_>>>()
+                        let evaluation = physical_expr::ColumnEvaluation::values(image.values(), parameters, eval);
+                        expressions.iter().map(|expr| Ok(evaluation.value(expr)?)).collect::<error::Result<Vec<_>>>()
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
                 ReturningProjection::Query(read) => {
-                    let input = read.returning_input(output.versions.len() + usize::from(output.query_source.is_some()))?;
+                    let joined_ranges = output.versions.len() + usize::from(output.query_source.is_some());
+                    let input = read.returning_input(joined_ranges)?;
                     input.clear();
                     for image in images {
                         input.push(project(image, true)?.into_values());
@@ -2118,18 +2253,26 @@ impl Session {
                     let mut retained = 0;
                     let mut execute = |context: ExecContext<'_>| functions.evaluate(|eval| {
                         read.execute(parameters, access, context, eval, |mut batches| {
-                            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                                control.account_rows(&mut retained, &batch)?;
-                                rows.extend(batch);
+                            let mut chunk = DataChunk::default();
+                            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                                for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                                    let row = row?;
+                                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                                    rows.push(row);
+                                }
                             }
                             Ok(())
                         })
                     });
-                    if let Some(observation) = &output.observation {
-                        observation.execute(access, read, parameters, control, execute)?;
+                    let projected = if let Some(observation) = &output.observation {
+                        observation.execute(access, read, parameters, control, execute)
                     } else {
-                        execute(control)?;
-                    }
+                        execute(control)
+                    };
+                    // A later MERGE arm can keep this plan alive. Release the
+                    // completed action's images as soon as its projection ends.
+                    read.returning_input(joined_ranges)?.clear();
+                    projected?;
                     rows
                 }
             };
@@ -2139,6 +2282,45 @@ impl Session {
         let settings = functions.changes();
         pending.append(checks.into_inner());
         Ok(WriteResult { reply: Reply::Command(tag, Some(changed)), settings, returned })
+    }
+
+    fn wait_for_lock(
+        &self, release: &engine::LockRelease, deadlines: &mut WriteDeadlines, timeout: Option<Duration>,
+    ) -> error::Result<()> {
+        if deadlines.lock.is_none() {
+            deadlines.lock = timeout.and_then(|limit| Instant::now().checked_add(limit));
+        }
+        // A watch outlives the attempt. Poll disconnect and cancellation
+        // while the condition variable handles normal release.
+        loop {
+            let poll = Duration::from_millis(50);
+            let wait = self.check_write(deadlines)?.map_or(poll, |(deadline, _)| {
+                deadline.saturating_duration_since(Instant::now()).min(poll)
+            });
+            if release.wait(wait) { return Ok(()); }
+        }
+    }
+
+    // Only the current key may be retried. Restarting the cursor after a
+    // conflict would repeat its effects and rows already sent to the client.
+    pub(super) fn lock_cursor_row(
+        &self, tx: &engine::Transaction, target: engine::WriteTarget, key: &[u8],
+        mode: engine::RowLockMode, wait: bool,
+    ) -> error::Result<bool> {
+        let engine = self.instance.engine();
+        let mut deadlines = Self::write_deadlines(tx);
+        loop {
+            self.check_write(&deadlines)?;
+            let attempt = engine.begin_statement(tx)?;
+            let result = engine.lock_row(tx, &attempt, target, key, mode, wait);
+            engine.end_statement(tx, &attempt, result.is_err())?;
+            drop(attempt);
+            let Err(error) = &result else { return result };
+            let Some(engine::RowConflict(watch)) = error.downcast_ref() else { return result };
+            if let Some(release) = watch {
+                self.wait_for_lock(release, &mut deadlines, self.timeout(Key::LockTimeout))?;
+            }
+        }
     }
 
     pub(super) fn with_statement<T>(
@@ -2203,28 +2385,7 @@ impl Session {
             match attempt {
                 Err(ref error) if error.is::<RowConflict>() => {
                     if let Some(RowConflict(Some(release))) = error.downcast_ref() {
-                        if deadlines.lock.is_none() {
-                            deadlines.lock =
-                                lock_timeout.and_then(|limit| Instant::now().checked_add(limit));
-                        }
-                        // The watch owns no statement boundary. Wait with only the
-                        // enclosing transaction and release it before the next attempt.
-                        loop {
-                            // The condition variable wakes on lock release. Only
-                            // client disconnects and shutdown need periodic checks.
-                            let check_client = Duration::from_millis(50);
-                            let wait = self.check_write(&deadlines)?.map_or(
-                                check_client,
-                                |(deadline, _)| {
-                                    deadline
-                                        .saturating_duration_since(Instant::now())
-                                        .min(check_client)
-                                },
-                            );
-                            if release.wait(wait) {
-                                break;
-                            }
-                        }
+                        self.wait_for_lock(release, &mut deadlines, lock_timeout)?;
                     }
                 }
                 Err(ref error)

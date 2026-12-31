@@ -168,9 +168,10 @@ impl ExecuteArguments {
             functions = functions.with_settings(settings);
         }
         let values = functions.evaluate(|eval| {
+            let evaluation = physical_expr::ColumnEvaluation::values(&[], &[], eval);
             self.programs
                 .iter()
-                .map(|program| Ok(program.evaluate_with_context(&[], eval)?))
+                .map(|program| Ok(evaluation.value(program)?))
                 .collect()
         })?;
         if functions.changes().is_some() {

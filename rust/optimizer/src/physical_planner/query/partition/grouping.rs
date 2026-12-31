@@ -14,6 +14,7 @@
 
 //! Group independently inside a partition only when its boundary can
 //! be determined from the grouping expressions. Otherwise combine states.
+use physical_plan::OperatorKind;
 mod workers;
 use super::*;
 use physical_plan::{Projection, SortKey, TransitionPhase};
@@ -130,46 +131,46 @@ impl Request {
         mut root: &mut Node<C::Table, C::Index>,
         catalog: &mut C,
     ) -> Result<(), C::Error> {
-        while let Node::Projection {
+        while let Node { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Prefix(_),
-        }
-        | Node::Limit { input, .. } = root
+        }, .. }
+        | Node { kind: OperatorKind::Limit { input, .. }, .. } = root
         {
             root = input
         }
-        if let Node::Sort {
+        if let Node { kind: OperatorKind::Sort {
             input,
             keys,
             input_layout,
             ..
-        } = root
+        }, .. } = root
         {
             if !catalog.hash_aggregation_enabled() && keys.len() == 1 {
                 let key = keys[0];
                 let mut inner = input.as_ref();
-                while let Node::Projection {
+                while let Node { kind: OperatorKind::Projection {
                     input,
                     expressions: Projection::Prefix(_),
-                }
-                | Node::Filter { input, .. } = inner
+                }, .. }
+                | Node { kind: OperatorKind::Filter { input, .. }, .. } = inner
                 {
                     inner = input
                 }
-                if matches!(inner,Node::Aggregate{keys,expressions,..} if keys.len()==1 && keys[0].comparison==key.comparison && keys[0].descending==key.descending && keys[0].nulls_first==key.nulls_first && matches!(expressions.get(key.slot.0),Some(Agg::GroupKey(k)) if *k==keys[0].slot))
+                if matches!(inner,Node { kind: OperatorKind::Aggregate{keys,expressions,..}, .. } if keys.len()==1 && keys[0].comparison==key.comparison && keys[0].descending==key.descending && keys[0].nulls_first==key.nulls_first && matches!(expressions.get(key.slot.0),Some(Agg::GroupKey(k)) if *k==keys[0].slot))
                 {
                     self.output = input_layout.clone();
                     self.rewrite(input, catalog)?;
                     let mut inner = input.as_ref();
-                    while let Node::Projection {
+                    while let Node { kind: OperatorKind::Projection {
                         input,
                         expressions: Projection::Prefix(_),
-                    } = inner
+                    }, .. } = inner
                     {
                         inner = input
                     }
-                    if matches!(inner, Node::MergeAppend { .. }) {
-                        *root = *std::mem::replace(input, Box::new(Node::OneRow));
+                    if matches!(inner, Node { kind: OperatorKind::MergeAppend { .. }, .. }) {
+                        *root = *std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
                     }
                     return Ok(());
                 }
@@ -188,8 +189,8 @@ impl Request {
         let mut outer_sort = false;
         loop {
             match root {
-                Node::Projection { input, .. } | Node::Limit { input, .. } => root = input,
-                Node::Sort { input, .. } => {
+                Node { kind: OperatorKind::Projection { input, .. }, .. } | Node { kind: OperatorKind::Limit { input, .. }, .. } => root = input,
+                Node { kind: OperatorKind::Sort { input, .. }, .. } => {
                     outer_sort = true;
                     root = input
                 }
@@ -197,33 +198,33 @@ impl Request {
             }
         }
         let (source, having) = match &*root {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Aggregate {
+        let Node { kind: OperatorKind::Aggregate {
             input,
             input_layout,
             keys,
             sets,
             expressions,
             ..
-        } = source
+        }, .. } = source
         else {
             return Ok(());
         };
         let (input, order) = match input.as_ref() {
-            Node::Sort { input, keys, .. } => (input.as_ref(), keys.as_slice()),
+            Node { kind: OperatorKind::Sort { input, keys, .. }, .. } => (input.as_ref(), keys.as_slice()),
             n => (n, keys.as_slice()),
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions: project,
-        } = input
+        }, .. } = input
         else {
             return Ok(());
         };
         let (scan, tests) = match input.as_ref() {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
         let Some(table) = super::super::shape::full_scan(scan) else {
@@ -259,15 +260,15 @@ impl Request {
                 .map(|(t, _)| scan_leaf(t, tests))
                 .collect();
             let mut n = &mut *root;
-            if let Node::Filter { input, .. } = n {
+            if let Node { kind: OperatorKind::Filter { input, .. }, .. } = n {
                 n = input
             }
-            if let Node::Aggregate { input, hashed, .. } = n {
+            if let Node { kind: OperatorKind::Aggregate { input, hashed, .. }, .. } = n {
                 *hashed = true;
                 n = input
             }
-            if let Node::Projection { input, .. } = n {
-                **input = Node::Append { children }
+            if let Node { kind: OperatorKind::Projection { input, .. }, .. } = n {
+                **input = Node::draft(OperatorKind::Append { children })
             }
             return Ok(());
         }
@@ -276,19 +277,19 @@ impl Request {
         }
         if groups.is_empty() || self.impossible {
             let mut n = &mut *root;
-            if let Node::Filter { input, .. } = n {
+            if let Node { kind: OperatorKind::Filter { input, .. }, .. } = n {
                 n = input
             }
-            if let Node::Aggregate {
+            if let Node { kind: OperatorKind::Aggregate {
                 input,
                 input_layout,
                 hashed: use_hash,
                 ..
-            } = n
+            }, .. } = n
             {
                 *use_hash = self.impossible && hashed;
                 catalog.observe_empty_group(input_layout, input);
-                **input = Node::Values { rows: vec![] };
+                **input = Node::draft(OperatorKind::Values { rows: vec![] });
             }
             return Ok(());
         }
@@ -352,26 +353,26 @@ impl Request {
                     };
                     super::super::partition_pairs::merge(leaves, *key, &phase.layout)
                 } else {
-                    let stream = Node::Append { children: leaves };
+                    let stream = Node::draft(OperatorKind::Append { children: leaves });
                     if sorted {
                         sort(stream, &phase.layout, &phase.keys)
                     } else {
                         stream
                     }
                 };
-                Node::Aggregate {
+                Node::draft(OperatorKind::Aggregate {
                     input: Box::new(stream),
                     keys: phase.keys.clone(),
                     hashed: !sorted,
                     sets: vec![],
                     input_layout: phase.layout.clone(),
                     expressions: phase.combine.clone(),
-                }
+                })
             } else {
                 let input = if count == 1 {
                     scans.into_iter().next().unwrap()
                 } else {
-                    Node::Append { children: scans }
+                    Node::draft(OperatorKind::Append { children: scans })
                 };
                 local.group(input, expressions)
             };
@@ -401,35 +402,35 @@ impl Request {
                 &self.output,
             )
         } else {
-            Node::Append { children: plans }
+            Node::draft(OperatorKind::Append { children: plans })
         };
         Ok(())
     }
 }
 
 fn scan_leaf<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) -> Node<T, I> {
-    let scan = Node::Scan {
+    let scan = Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    };
+    });
     if tests.is_empty() {
         scan
     } else {
-        Node::Filter {
+        Node::draft(OperatorKind::Filter {
             input: Box::new(scan),
             predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
-        }
+        })
     }
 }
 
 fn sort<T, I>(node: Node<T, I>, layout: &Arc<RowLayout>, keys: &[SortKey]) -> Node<T, I> {
-    Node::Sort {
+    Node::draft(OperatorKind::Sort {
         input: Box::new(node),
         input_layout: layout.clone(),
         keys: keys.to_vec(),
         presorted: 0,
         window_order: false,
-    }
+    })
 }
 
 struct Local<'a> {
@@ -443,32 +444,32 @@ struct Local<'a> {
 
 impl Local<'_> {
     fn group<T, I>(&self, input: Node<T, I>, exprs: &[Agg]) -> Node<T, I> {
-        let node = Node::Projection {
+        let node = Node::draft(OperatorKind::Projection {
             input: Box::new(input),
             expressions: self.project.clone(),
-        };
+        });
         let node = if self.hashed {
             node
         } else {
             sort(node, self.layout, self.order)
         };
-        Node::Aggregate {
+        Node::draft(OperatorKind::Aggregate {
             input: Box::new(node),
             input_layout: self.layout.clone(),
             keys: self.keys.to_vec(),
             hashed: self.hashed,
             sets: vec![],
             expressions: exprs.to_vec(),
-        }
+        })
     }
     fn filter<T, I>(&self, input: Node<T, I>) -> Node<T, I> {
         if self.having.is_empty() {
             input
         } else {
-            Node::Filter {
+            Node::draft(OperatorKind::Filter {
                 input: Box::new(input),
                 predicates: physical_expr::ExpressionGroup::predicates(self.having.to_vec()),
-            }
+            })
         }
     }
 }

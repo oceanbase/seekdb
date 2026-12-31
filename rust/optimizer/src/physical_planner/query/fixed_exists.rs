@@ -14,6 +14,7 @@
 
 //! Apply fixed correlation keys at their own scans. A materialized semi
 //! join stops at the first witness, including when duplicates are present.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalPlan};
 use crate::fixed_exists::Restrictions;
@@ -50,7 +51,7 @@ fn join<T, I>(
     inner: PhysicalPlan<T, I>,
     output: JoinOutput,
 ) -> Operator<T, I> {
-    Operator::Join {
+    Operator::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
         method: JoinMethod::NestedLoop { probe: None },
@@ -63,7 +64,7 @@ fn join<T, I>(
             left_nulls: None,
             parent_width: 0,
         },
-    }
+    })
 }
 
 pub(super) fn build<'s, C: PlanCatalog>(
@@ -85,10 +86,10 @@ pub(super) fn build<'s, C: PlanCatalog>(
             .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
         let plan = PhysicalPlan {
-            root: Operator::Filter {
+            root: Operator::draft(OperatorKind::Filter {
                 input: Box::new(outer_node(table.source)),
                 predicates: physical_expr::ExpressionGroup::predicates(predicates),
-            },
+            }),
             output: sql_types::RowLayout::new(columns),
         };
         Ok((plan, table.slots, table.origin))

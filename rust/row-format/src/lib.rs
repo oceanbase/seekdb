@@ -65,7 +65,7 @@ pub use trigram::like_trigram;
 mod keys;
 pub use keys::{decode_signed, key, scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
-pub use expression::{RowCall, RowExpression, RowTransform};
+pub use expression::{CheckContext, RowExpression, RowTransform};
 mod codec;
 mod toast;
 

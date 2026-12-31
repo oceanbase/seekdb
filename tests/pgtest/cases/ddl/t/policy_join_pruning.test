@@ -40,5 +40,24 @@ CREATE POLICY visible ON r FOR SELECT USING (id=1);
 SET ROLE join_reader;
 SELECT DISTINCT l.id FROM l LEFT JOIN r ON l.id=r.id ORDER BY l.id;
 RESET ROLE;
+-- Stop the loop before evaluating the policy on the second row.
+INSERT INTO r VALUES (2);
+DROP POLICY visible ON r;
+CREATE POLICY second_row ON r FOR SELECT USING (1/(2-id)>0);
+SET ROLE join_reader;
+--delimiter //
+DO $$
+DECLARE x int;
+BEGIN
+  FOR x IN SELECT id FROM r LIMIT 2 LOOP
+    IF x <> 1 THEN RAISE EXCEPTION 'unexpected first row'; END IF;
+    EXIT;
+  END LOOP;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing first row'; END IF;
+END $$//
+--delimiter ;
+--error 22012
+SELECT count(*) FROM (SELECT id FROM r LIMIT 2) q;
+RESET ROLE;
 DROP TABLE l,r;
 DROP ROLE join_reader;

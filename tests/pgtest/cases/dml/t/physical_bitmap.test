@@ -11,4 +11,12 @@ explain (analyze,format json) select k,v from locators where k<3 limit 1;
 explain (analyze,format json) select k,v from locators where k<3 and v>0;
 explain (analyze, timing off, costs off, buffers off, summary off) select k,v from locators where k<3 limit 1;
 select k,v from locators where k<3 order by 1;
+-- Keep the ordered bitmap across moves and release unvisited candidates on close.
+declare bits no scroll cursor for select k,v from locators where k<3;
+fetch next from bits;
+fetch forward 2 from bits;
+close bits;
+declare early_stop no scroll cursor for select k,v from locators where k<3 and v>0;
+fetch next from early_stop;
+close early_stop;
 rollback;

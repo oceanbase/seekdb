@@ -61,14 +61,20 @@ impl Cursors for Invocation<'_, '_> {
     ) -> error::Result<u64> {
         if !self.session.portals.contains(name) {
             let env = self.environment();
+            let checks = self.pending.borrow().is_some().then(std::cell::RefCell::default);
             let (columns, values, n) = self.session.fetch_sql_cursor(
                 name,
                 id,
                 motion,
                 retain_layout,
+                receive.is_none(),
                 &env.access()?,
                 self.run.control,
+                checks.as_ref(),
             )?;
+            if let (Some(pending), Some(checks)) = (self.pending.borrow_mut().as_deref_mut(), checks) {
+                pending.append(checks.into_inner());
+            }
             if let Some(receive) = receive {
                 receive(&statement::columns(&columns)?, values, n)?;
             }
@@ -84,7 +90,7 @@ impl Cursors for Invocation<'_, '_> {
                 receive.is_none(),
             )?;
             if let Some(receive) = receive {
-                let (columns, values) = rows.row();
+                let (columns, values) = rows.row()?;
                 receive(&statement::columns(columns)?, values, n)?;
             }
             Ok(n)

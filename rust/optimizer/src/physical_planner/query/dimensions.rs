@@ -15,6 +15,7 @@
 //! Form a small independent product before a multi-relation qualification,
 //! or join a fact table to its most selective dimension first. Preserve
 //! logical column order with a final permutation, including hidden slots.
+use physical_plan::OperatorKind;
 use super::{
     access, input, outer_node, product, shape, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog,
     ProjectionSpec, Unsupported,
@@ -263,10 +264,10 @@ impl Path {
         };
         for (i, p) in self.filters {
             let scan = outer_node(sources[i].take().ok_or(Unsupported)?);
-            let filtered = Node::Filter {
+            let filtered = Node::draft(OperatorKind::Filter {
                 input: Box::new(scan),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![bind_predicate(p, &[i])?]),
-            };
+            });
             sources[i] = Some(plan(filtered, layouts[i].clone()));
         }
         let lookup = if catalog.index_scans_enabled() {
@@ -301,7 +302,7 @@ impl Path {
             };
             let (driver, order) = path.apply(table, &mut take, &layouts)?;
             let root = if slots.len() == 4 {
-                Node::Join {
+                Node::draft(OperatorKind::Join {
                     outer: Box::new(driver),
                     inner: take(b)?,
                     method: JoinMethod::Hash {
@@ -311,13 +312,13 @@ impl Path {
                         inner: slot(b, b_id)?,
                     },
                     condition: condition(vec![bind_predicate(self.key, &order)?]),
-                }
+                })
             } else {
                 driver
             };
             (root, order)
         } else {
-            let hash = Node::Join {
+            let hash = Node::draft(OperatorKind::Join {
                 outer: Box::new(outer_node(take(0)?)),
                 inner: take(b)?,
                 method: JoinMethod::Hash {
@@ -325,7 +326,7 @@ impl Path {
                     inner: slot(b, b_id)?,
                 },
                 condition: condition(vec![bind_predicate(self.key, &[0, b])?]),
-            };
+            });
             let (outer, inner, order) = if slots.len() == 4 {
                 let small = product(outer_node(take(2)?), take(3)?, vec![]);
                 let columns = layouts[0].iter().chain(&layouts[b]).cloned().collect();
@@ -350,10 +351,10 @@ impl Path {
             .collect();
         spec.filter.clear();
         Ok((
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(root),
                 expressions: Projection::from_items(items, 0),
-            },
+            }),
             slots,
             origins,
         ))
@@ -382,12 +383,12 @@ fn product<T, I>(
     inner: Inner<T, I>,
     predicates: Vec<Arc<PhysicalExpr>>,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner,
         method: JoinMethod::NestedLoop { probe: None },
         condition: condition(predicates),
-    }
+    })
 }
 
 // After pulling up required projections, a product can have multiple
@@ -478,7 +479,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
         let mut source = scan.source;
         if !local.is_empty() {
             let mut path = outer_node(source);
-            if let (true, Node::Scan { table, access }) = (
+            if let (true, Node { kind: OperatorKind::Scan { table, access }, .. }) = (
                 restrictions.is_none() && catalog.index_scans_enabled(),
                 &mut path,
             ) {
@@ -505,10 +506,10 @@ pub(super) fn build_fixed<C: PlanCatalog>(
                 .collect::<Result<_, _>>()?;
             parameters.extend(bindings.parameter_types());
             source = plan(
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(path),
                     predicates: physical_expr::ExpressionGroup::predicates(predicates),
-                },
+                }),
                 columns.clone(),
             );
         }
@@ -543,7 +544,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
                 parameters.extend(bindings.parameter_types());
                 let mut joined = product(outer, source, predicates);
                 if restrictions.as_ref().is_some_and(|q| q.materialize) {
-                    if let Node::Join { condition, .. } = &mut joined {
+                    if let Node { kind: OperatorKind::Join { condition, .. }, .. } = &mut joined {
                         condition.reuse = InnerReuse::Materialize;
                     }
                 }

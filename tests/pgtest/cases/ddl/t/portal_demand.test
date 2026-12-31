@@ -43,3 +43,838 @@ CLOSE full_resume;
 COMMIT;
 DROP TABLE demand_l,demand_r;
 DROP SEQUENCE demand_ticks;
+
+CREATE SEQUENCE window_ticks;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'window_order';
+BEGIN
+  OPEN c NO SCROLL FOR
+    SELECT rn, nextval('window_ticks') FROM
+      (SELECT row_number() OVER () AS rn FROM generate_series(1,2) i
+       WHERE nextval('window_ticks') % 2 = 1) w;
+END $$//
+--delimiter ;
+MOVE FORWARD 2 IN window_order;
+SELECT currval('window_ticks') AS calls;
+CLOSE window_order;
+COMMIT;
+DROP SEQUENCE window_ticks;
+
+CREATE SEQUENCE materialize_ticks;
+CREATE TABLE window_values AS
+  SELECT rn, nextval('materialize_ticks') AS n FROM
+    (SELECT row_number() OVER () AS rn FROM generate_series(1,2) i
+     WHERE nextval('materialize_ticks') % 2 = 1) w;
+SELECT * FROM window_values ORDER BY rn;
+DROP TABLE window_values;
+DROP SEQUENCE materialize_ticks;
+
+CREATE SEQUENCE insert_ticks;
+CREATE TABLE window_target(id bigint PRIMARY KEY, v bigint, n bigint,
+                           d bigint DEFAULT nextval('insert_ticks'));
+INSERT INTO window_target(id,v,n)
+  SELECT rn,v,nextval('insert_ticks') FROM
+    (SELECT row_number() OVER () AS rn,v FROM
+      (SELECT nextval('insert_ticks') AS v FROM generate_series(1,1)
+       UNION ALL
+       SELECT nextval('insert_ticks') FROM generate_series(1,1)) a) b;
+SELECT * FROM window_target ORDER BY id;
+DROP TABLE window_target;
+DROP SEQUENCE insert_ticks;
+
+CREATE SEQUENCE filter_ticks;
+CREATE TABLE filter_target(i int PRIMARY KEY, d bigint DEFAULT nextval('filter_ticks'));
+INSERT INTO filter_target(i)
+  SELECT i FROM generate_series(1,2) i WHERE nextval('filter_ticks') % 2 = 1;
+SELECT * FROM filter_target ORDER BY i;
+CREATE SEQUENCE page_ticks START 2;
+INSERT INTO filter_target(i)
+  SELECT i FROM generate_series(3,4) i WHERE nextval('filter_ticks') % 2 = 1
+  LIMIT nextval('page_ticks');
+SELECT * FROM filter_target WHERE i > 2 ORDER BY i;
+DROP SEQUENCE page_ticks;
+DROP TABLE filter_target;
+DROP SEQUENCE filter_ticks;
+
+CREATE SEQUENCE group_ticks;
+CREATE TABLE group_source(i int);
+INSERT INTO group_source VALUES(1),(2);
+SELECT NULL::int4 AS value FROM group_source WHERE nextval('group_ticks') > i-1 GROUP BY ();
+SELECT nextval('group_ticks') AS after_group;
+DROP TABLE group_source;
+DROP SEQUENCE group_ticks;
+
+CREATE SEQUENCE dest_ticks;
+CREATE TABLE demand_dest(i int, d bigint DEFAULT nextval('dest_ticks'));
+--error 22012
+INSERT INTO demand_dest(i) SELECT 10/(2-i) FROM generate_series(1,2) AS i;
+SELECT nextval('dest_ticks') AS after_error;
+DROP TABLE demand_dest;
+DROP SEQUENCE dest_ticks;
+
+CREATE SEQUENCE partition_ticks;
+CREATE TABLE demand_part(i int) PARTITION BY LIST(i);
+CREATE TABLE demand_leaf PARTITION OF demand_part DEFAULT;
+--delimiter //
+CREATE FUNCTION tick_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM nextval('partition_ticks');
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER ticks BEFORE INSERT ON demand_leaf FOR EACH ROW EXECUTE FUNCTION tick_insert();
+--error 22012
+INSERT INTO demand_part SELECT 10/(2-i) FROM generate_series(1,2) AS i;
+SELECT nextval('partition_ticks') AS after_trigger;
+DROP TABLE demand_part;
+DROP FUNCTION tick_insert();
+DROP SEQUENCE partition_ticks;
+
+CREATE SEQUENCE check_ticks;
+CREATE TABLE demand_base(i int);
+CREATE VIEW demand_checked AS SELECT i FROM demand_base WHERE nextval('check_ticks') > 0 WITH CHECK OPTION;
+--error 22012
+INSERT INTO demand_checked SELECT 10/(2-i) FROM generate_series(1,2) AS i RETURNING i;
+SELECT nextval('check_ticks') AS after_check;
+DROP VIEW demand_checked;
+DROP TABLE demand_base;
+DROP SEQUENCE check_ticks;
+
+CREATE TABLE demand_growth(id int PRIMARY KEY, s text, n int);
+INSERT INTO demand_growth SELECT i,'x',3145728 FROM generate_series(1,32) i;
+SELECT id FROM demand_growth WHERE octet_length(repeat(s,n)) = n;
+CREATE TABLE demand_arm(ok bool, s text, n int);
+INSERT INTO demand_arm VALUES (true,'x',35651584);
+SELECT octet_length(CASE WHEN ok THEN repeat(s,n) END) AS payload_length FROM demand_arm;
+DROP TABLE demand_growth, demand_arm;
+
+CREATE SEQUENCE nested_ticks;
+--delimiter //
+CREATE FUNCTION tick_field(int) RETURNS bool LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM nextval('nested_ticks');
+  RETURN true;
+END $$//
+CREATE FUNCTION ignore_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE DOMAIN demand_number AS int CHECK(tick_field(VALUE));
+CREATE TYPE demand_pair AS (v demand_number);
+CREATE TABLE pair_source(i int PRIMARY KEY, p demand_pair);
+INSERT INTO pair_source VALUES (1,'(1)'),(2,'(2)');
+CREATE TABLE pair_dest(p demand_pair, j int);
+CREATE TRIGGER u BEFORE UPDATE ON pair_dest FOR EACH ROW EXECUTE FUNCTION ignore_update();
+SELECT setval('nested_ticks',1,false) AS initial;
+--error 22012
+INSERT INTO pair_dest SELECT p,10/(2-i) FROM pair_source;
+SELECT nextval('nested_ticks') AS after_field;
+CREATE TABLE text_src(i int PRIMARY KEY, s text);
+INSERT INTO text_src VALUES (1,'(1)'),(2,'(2)');
+CREATE TABLE text_dest(s text CHECK (lower(s)::demand_pair IS NOT NULL), j int);
+SELECT setval('nested_ticks',1,false) AS initial;
+--error 22012
+INSERT INTO text_dest SELECT s,10/(2-i) FROM text_src;
+SELECT nextval('nested_ticks') AS after_conversion;
+DROP TABLE text_src,text_dest;
+DROP TABLE pair_source,pair_dest;
+DROP TYPE demand_pair;
+DROP DOMAIN demand_number;
+DROP FUNCTION tick_field(int);
+DROP FUNCTION ignore_update();
+DROP SEQUENCE nested_ticks;
+
+-- A loop can stop immediately. An expansion may have effects on both
+-- sides of the operator, even when a LIMIT is between the two stages.
+CREATE SEQUENCE callback_tick;
+--delimiter //
+DO $$ DECLARE x bigint; BEGIN
+  FOR x IN SELECT nextval('callback_tick') FROM generate_series(1,3) i LOOP
+    EXIT;
+  END LOOP;
+END $$//
+--delimiter ;
+SELECT nextval('callback_tick') AS after_exit;
+DROP SEQUENCE callback_tick;
+CREATE SEQUENCE expanded_tick;
+SELECT i,a,nextval('expanded_tick') AS b
+FROM (SELECT generate_series(1,2) AS i,nextval('expanded_tick') AS a LIMIT 2) q;
+DROP SEQUENCE expanded_tick;
+
+-- The ON predicate and projection both advance the same sequence.
+CREATE SEQUENCE join_tick;
+CREATE TABLE tick_left(k int);
+CREATE TABLE tick_right(k int);
+INSERT INTO tick_left VALUES(1);
+INSERT INTO tick_right VALUES(2),(4);
+SELECT tick_left.k AS l,tick_right.k AS r,nextval('join_tick') AS step
+  FROM tick_left LEFT JOIN tick_right
+  ON nextval('join_tick')%2=(tick_left.k+tick_right.k)%2;
+DROP TABLE tick_left,tick_right;
+DROP SEQUENCE join_tick;
+
+-- NO SCROLL must release skipped blocks during a single long MOVE.
+BEGIN;
+DECLARE wide_motion NO SCROLL CURSOR FOR
+  SELECT i AS n, repeat('x',CASE WHEN i < 81 THEN 1048576+i ELSE 1 END) AS payload
+  FROM generate_series(1,81) AS g(i);
+MOVE 80 FROM wide_motion;
+FETCH NEXT FROM wide_motion;
+ROLLBACK;
+
+-- An exception handler can observe a previously appended RETURN QUERY row.
+CREATE TABLE collected_rows(i int PRIMARY KEY);
+INSERT INTO collected_rows VALUES (1),(2);
+CREATE SEQUENCE collect_tick;
+--delimiter //
+CREATE FUNCTION collect_before_error() RETURNS SETOF bigint LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY SELECT 42::bigint / (2::bigint - nextval('collect_tick')) FROM collected_rows;
+EXCEPTION WHEN division_by_zero THEN
+  RETURN NEXT (-1)::bigint;
+END $$//
+--delimiter ;
+SELECT * FROM collect_before_error() AS collected(n);
+DROP FUNCTION collect_before_error();
+DROP SEQUENCE collect_tick;
+DROP TABLE collected_rows;
+
+-- A negative absolute destination is known only after EOF.
+BEGIN;
+DECLARE from_end NO SCROLL CURSOR FOR SELECT i AS n FROM generate_series(1,2050) g(i);
+FETCH ABSOLUTE -1026 FROM from_end;
+FETCH NEXT FROM from_end;
+DECLARE move_from_end NO SCROLL CURSOR FOR SELECT i AS n FROM generate_series(1,3) g(i);
+MOVE ABSOLUTE -2 FROM move_from_end;
+FETCH NEXT FROM move_from_end;
+ROLLBACK;
+
+-- The inner and outer lazy probes advance the same sequence.
+CREATE SEQUENCE nested_tick;
+SELECT n,a,(SELECT nextval('nested_tick') WHERE n=n) AS b
+FROM (SELECT n,(SELECT nextval('nested_tick') WHERE n=n) AS a FROM generate_series(1,3) v(n) LIMIT 2) d;
+DROP SEQUENCE nested_tick;
+
+-- A deferred LAG default and the outer projection must alternate.
+CREATE SEQUENCE visits;
+SELECT rn, v, nextval('visits') AS step FROM
+  (SELECT row_number() OVER (ORDER BY x) rn,
+          lag(x,10,nextval('visits')::int) OVER (ORDER BY x) v
+   FROM generate_series(1,3) g(x)) s WHERE rn<=2;
+-- NTH_VALUE validates its position when the window row is delivered.
+--error 22016
+SELECT v, n, nextval('visits') FROM
+  (SELECT lag(x,1,0) OVER w AS v, nth_value(x,2-x) OVER w AS n
+   FROM generate_series(1,2) g(x) WINDOW w AS (ORDER BY x)) s;
+SELECT nextval('visits') AS following;
+DROP SEQUENCE visits;
+
+-- A single FETCH shares one execution, including settings changed by a row.
+BEGIN;
+CREATE SCHEMA p_scope;
+CREATE TABLE p_scope.item2(i int);
+CREATE TABLE public.item2(i int);
+SET LOCAL search_path=public;
+SELECT i, CASE WHEN i=3 THEN set_config('search_path','p_scope',true) ELSE 'start' END AS setting,
+       CASE WHEN i=2 THEN '{p_scope.item2}'::regclass[] END AS names
+FROM generate_series(1,3) g(i);
+SET LOCAL search_path=public;
+--delimiter //
+DO $$ DECLARE c refcursor := 'cur'; BEGIN
+  OPEN c NO SCROLL FOR
+    SELECT CASE WHEN i=1 THEN set_config('search_path','p_scope',true)
+                WHEN to_regclass('item' || i::text) IS NULL THEN 'missing'
+                WHEN NOT pg_type_is_visible(to_regtype('item' || i::text)::oid) THEN 'hidden type'
+                WHEN NOT pg_table_is_visible(to_regclass('item' || i::text)::oid) THEN 'hidden'
+                WHEN NOT pg_table_is_visible(('item' || i::text)::regclass::oid) THEN 'stale'
+                ELSE 'found' END AS v,
+           to_regclass('p_scope.item' || i::text) AS rel,
+           to_regclass('p_scope.item' || i::text)::text AS label
+    FROM generate_series(1,2) g(i);
+END $$//
+--delimiter ;
+FETCH 2 FROM cur;
+SET LOCAL search_path=public;
+--delimiter //
+DO $$ DECLARE c refcursor := 'late'; BEGIN
+  OPEN c NO SCROLL FOR
+    SELECT CASE WHEN i=3 THEN set_config('search_path','p_scope',true) ELSE 'start' END AS v,
+           to_regclass('p_scope.item' || i::text) AS rel,
+           to_regclass('p_scope.item' || i::text)::text AS label
+    FROM generate_series(2,3) g(i);
+END $$//
+--delimiter ;
+FETCH 2 FROM late;
+SET LOCAL search_path=public;
+DECLARE live_names NO SCROLL CURSOR FOR
+  SELECT CASE WHEN i=3 THEN set_config('search_path','p_scope',true) ELSE 'start' END AS v,
+         to_regclass('p_scope.item' || i::text) AS rel
+  FROM generate_series(1,3) g(i);
+MOVE 1 FROM live_names;
+FETCH 2 FROM live_names;
+SET LOCAL search_path=public;
+SELECT CASE WHEN i=1 THEN set_config('search_path','p_scope',true)
+            WHEN pg_table_is_visible(('item' || i::text)::regclass::oid) THEN 'found'
+            ELSE 'stale' END AS v,
+       to_regclass('public.item' || i::text) AS rel,
+       to_regclass('public.item' || i::text)::text AS label
+FROM generate_series(1,2) g(i);
+ROLLBACK;
+
+-- Deferred defaults use the bindings of the current execution.
+--delimiter //
+DO $$ DECLARE fallback integer := 41; y integer; BEGIN
+  FOR y IN SELECT lead(x,1,fallback) OVER (ORDER BY x) FROM generate_series(1,2) g(x)
+  LOOP NULL; END LOOP;
+  IF y IS DISTINCT FROM 41 THEN RAISE EXCEPTION 'wrong default'; END IF;
+END $$//
+--delimiter ;
+
+-- A positional error must wait for the corresponding fetch and lazy probe.
+BEGIN;
+DECLARE pos NO SCROLL CURSOR FOR SELECT nth_value(x,2-x) OVER (ORDER BY x) AS n
+  FROM generate_series(1,2) g(x);
+FETCH NEXT FROM pos;
+--error 22016
+FETCH NEXT FROM pos;
+ROLLBACK;
+CREATE SEQUENCE probe_tick;
+--error 22016
+SELECT n,(SELECT nextval('probe_tick') WHERE n=n) AS step FROM
+  (SELECT nth_value(x,2-x) OVER (ORDER BY x) AS n FROM generate_series(1,2) g(x)) s;
+SELECT nextval('probe_tick') AS following;
+DROP SEQUENCE probe_tick;
+
+-- The cumulative values exceed work memory together. Retain one peer
+-- group and the previous distinct key, then stop at the first fetch.
+BEGIN;
+DECLARE peers NO SCROLL CURSOR FOR
+  SELECT DISTINCT ON (i % 2) i % 2 AS k, i,
+         string_agg('abcdefghijklmnop'::text, ''::text) OVER (ORDER BY i % 2, i) AS s
+  FROM generate_series(1,4000) AS g(i) ORDER BY i % 2, i;
+FETCH NEXT FROM peers;
+ROLLBACK;
+
+-- A window run condition must stop the join before the last pair.
+BEGIN;
+DECLARE early_stop NO SCROLL CURSOR FOR
+  SELECT * FROM (
+    SELECT a.x, b.y, row_number() OVER () AS rn
+    FROM (VALUES (1),(2)) a(x) LEFT JOIN (VALUES (1),(2)) b(y)
+    ON 10/(4-a.x-b.y)>0
+  ) w WHERE rn <= 1;
+FETCH NEXT FROM early_stop;
+ROLLBACK;
+
+-- Positions remain lazy across a derived join without a stop condition.
+BEGIN;
+DECLARE pos NO SCROLL CURSOR FOR
+  SELECT a.x, b.y, nth_value(a.x,2-b.y) OVER (ORDER BY a.x,b.y) AS n
+  FROM (VALUES (1),(2)) a(x) LEFT JOIN (VALUES (1),(2)) b(y) ON a.x+b.y<5;
+FETCH NEXT FROM pos;
+--error 22016
+FETCH NEXT FROM pos;
+ROLLBACK;
+
+-- Keep one left row plus the right group, not the 128 MiB product.
+BEGIN;
+CREATE TEMP TABLE gl(v text);
+CREATE TEMP TABLE gr(i int);
+INSERT INTO gl SELECT repeat('x',4096) FROM generate_series(1,128);
+INSERT INTO gr SELECT i FROM generate_series(1,256) g(i);
+DECLARE product NO SCROLL CURSOR FOR
+  SELECT count(gl.v) AS l, count(gr.i) AS r FROM gl FULL JOIN gr ON true;
+FETCH NEXT FROM product;
+ROLLBACK;
+
+-- Suspend once on the anchor and once after expanding the first work row.
+BEGIN;
+DECLARE recursive_pos NO SCROLL CURSOR FOR
+  WITH RECURSIVE walk(n) AS (
+    SELECT 1 UNION ALL SELECT 1+1/(2-n) FROM walk WHERE n<3
+  ) SELECT n FROM walk;
+FETCH NEXT FROM recursive_pos;
+FETCH NEXT FROM recursive_pos;
+--error 22012
+FETCH NEXT FROM recursive_pos;
+ROLLBACK;
+
+-- A later timestamp step cannot suppress an earlier projection effect.
+CREATE SEQUENCE cursor_ticks;
+BEGIN;
+DECLARE stepping NO SCROLL CURSOR FOR
+  SELECT t, nextval('cursor_ticks'), NULL::regclass[]
+  FROM generate_series(timestamp '294276-12-30', timestamp '294276-12-31', interval '1 day') AS g(t);
+--error 22008
+FETCH 2 FROM stepping;
+ROLLBACK;
+SELECT nextval('cursor_ticks') AS following;
+DROP SEQUENCE cursor_ticks;
+
+CREATE SEQUENCE jorder;
+BEGIN;
+DECLARE ordered_left NO SCROLL CURSOR FOR
+  SELECT a.x,b.y
+  FROM (SELECT i AS x FROM generate_series(1,2) g(i) LIMIT nextval('jorder')) a
+  LEFT JOIN (SELECT currval('jorder') AS y OFFSET 0) b ON a.x+b.y>0;
+FETCH ALL FROM ordered_left;
+ROLLBACK;
+DROP SEQUENCE jorder;
+
+CREATE SEQUENCE jwin;
+BEGIN;
+DECLARE filtered_join NO SCROLL CURSOR FOR
+  SELECT a.x,b.y,row_number() OVER () AS rn
+  FROM (SELECT nextval('jwin') AS x FROM generate_series(1,2) LIMIT 2) a
+  LEFT JOIN (VALUES (1),(2)) b(y) ON false
+  WHERE nextval('jwin') = a.x + 1 + COALESCE(b.y,0);
+FETCH ALL FROM filtered_join;
+ROLLBACK;
+DROP SEQUENCE jwin;
+
+-- Build a chain of independent inner queries from the deepest join up.
+CREATE SEQUENCE sjoin;
+BEGIN;
+DECLARE chain NO SCROLL CURSOR FOR
+  SELECT a.x,b.y,c.z,d.t FROM (VALUES (1),(2)) a(x)
+  LEFT JOIN (SELECT nextval('sjoin') AS y OFFSET 0) b ON a.x+b.y>0
+  LEFT JOIN (SELECT currval('sjoin') AS z OFFSET 0) c ON a.x+c.z>0
+  LEFT JOIN (VALUES (1),(2)) d(t) ON false;
+FETCH ALL FROM chain;
+ROLLBACK;
+DROP SEQUENCE sjoin;
+
+-- Recursive UNION uses SQL equality. A step can generate zero or many rows.
+BEGIN;
+DECLARE distinct_step CURSOR FOR WITH RECURSIVE t(x) AS
+  (SELECT 1 UNION ALL SELECT DISTINCT x+1 FROM t WHERE x<3) SELECT x FROM t;
+FETCH ALL FROM distinct_step;
+DECLARE floating CURSOR FOR WITH RECURSIVE t(x) AS
+  (SELECT 1::float8 UNION SELECT x FROM t) SELECT x FROM t;
+FETCH ALL FROM floating;
+DECLARE many CURSOR FOR WITH RECURSIVE t(x) AS
+  (SELECT 1 UNION ALL SELECT generate_series(x+1,x+2) FROM t WHERE x<2) SELECT x FROM t;
+FETCH ALL FROM many;
+DECLARE none_left CURSOR FOR WITH RECURSIVE t(x) AS
+  (SELECT 1 UNION ALL SELECT generate_series(NULLIF(x,1),x+1) FROM t WHERE x<2) SELECT x FROM t;
+FETCH ALL FROM none_left;
+DECLARE nested_step CURSOR FOR WITH RECURSIVE t(x) AS
+  (SELECT 1 UNION ALL SELECT x+1 FROM (SELECT x FROM t) s WHERE x<3) SELECT x FROM t;
+FETCH ALL FROM nested_step;
+ROLLBACK;
+
+-- Parent join inputs observe completed nested startup, including a left hash build.
+CREATE SEQUENCE s_app;
+BEGIN;
+DECLARE c NO SCROLL CURSOR FOR
+  SELECT a.x,b.y FROM (SELECT (SELECT i WHERE i=i) AS x FROM (SELECT i FROM generate_series(1,1) g(i) LIMIT nextval('s_app')) q OFFSET 0) a
+  LEFT JOIN (SELECT currval('s_app') AS y OFFSET 0) b ON a.x+b.y>0
+  LEFT JOIN (SELECT nextval('s_app') AS z OFFSET 0) c ON a.x+c.z>0;
+FETCH ALL FROM c;
+ROLLBACK;
+SELECT nextval('s_app') AS following;
+DROP SEQUENCE s_app;
+
+CREATE SEQUENCE s_fun;
+BEGIN;
+DECLARE c NO SCROLL CURSOR FOR
+  SELECT a.x,b.y FROM generate_series(1::bigint, (SELECT nextval('s_fun'))) a(x)
+  LEFT JOIN (SELECT currval('s_fun') AS y OFFSET 0) b ON a.x+b.y>0
+  LEFT JOIN (SELECT nextval('s_fun') AS z OFFSET 0) c ON a.x+c.z>0;
+FETCH ALL FROM c;
+ROLLBACK;
+SELECT nextval('s_fun') AS following;
+DROP SEQUENCE s_fun;
+
+CREATE SEQUENCE s_direct;
+BEGIN;
+DECLARE c NO SCROLL CURSOR FOR
+  SELECT a.x,b.y FROM generate_series(1::bigint, nextval('s_direct')) a(x)
+  LEFT JOIN (SELECT currval('s_direct') AS y OFFSET 0) b ON a.x+b.y>0
+  LEFT JOIN (SELECT nextval('s_direct') AS z OFFSET 0) c ON a.x+c.z>0;
+FETCH ALL FROM c;
+ROLLBACK;
+SELECT nextval('s_direct') AS following;
+DROP SEQUENCE s_direct;
+
+CREATE SEQUENCE s_hash;
+SELECT setval('s_hash',5) AS initial;
+BEGIN;
+DECLARE ch NO SCROLL CURSOR FOR
+  SELECT a.x,b.y,c.z FROM (SELECT setval('s_hash',5)+1 AS x OFFSET 0) a
+  LEFT JOIN (SELECT (SELECT nextval('s_hash') WHERE i=i) AS y FROM generate_series(1,1) g(i)) b ON a.x=b.y
+  LEFT JOIN (SELECT currval('s_hash') AS z OFFSET 0) c ON a.x+c.z>0;
+FETCH ALL FROM ch;
+ROLLBACK;
+SELECT nextval('s_hash') AS following;
+DROP SEQUENCE s_hash;
+
+-- Stop a distinct work table before the failing third term.
+BEGIN;
+DECLARE stop_early NO SCROLL CURSOR FOR WITH RECURSIVE t(n) AS
+  (SELECT 1 UNION SELECT 1+1/(2-n) FROM t WHERE n<3) SELECT n FROM t;
+FETCH NEXT FROM stop_early;
+FETCH NEXT FROM stop_early;
+CLOSE stop_early;
+DECLARE same_nan CURSOR FOR WITH RECURSIVE t(n) AS
+  (SELECT 'NaN'::float8 UNION SELECT n FROM t) SELECT n FROM t;
+FETCH ALL FROM same_nan;
+CREATE TYPE candidate AS ENUM ('a', 'b');
+DECLARE same_enum CURSOR FOR WITH RECURSIVE t(n) AS
+  (SELECT 'a'::candidate UNION SELECT n FROM t) SELECT n FROM t;
+FETCH ALL FROM same_enum;
+ROLLBACK;
+
+-- A derived table remains on the nullable side, even if FETCH needs only the seed.
+BEGIN;
+--error 42P19
+DECLARE invalid_side CURSOR FOR WITH RECURSIVE t(n) AS (
+  SELECT 1 UNION ALL SELECT x.n FROM (VALUES (1)) v(i)
+  LEFT JOIN (SELECT n FROM t) x ON v.i=x.n
+) SELECT n FROM t LIMIT 1;
+ROLLBACK;
+
+-- Keep the scale in the value, without retaining its display padding per key.
+BEGIN;
+DECLARE fractional NO SCROLL CURSOR FOR WITH RECURSIVE t(i,x) AS
+  (SELECT 1,5e-16383::numeric UNION SELECT i+1,x FROM t WHERE i<4100) SELECT i FROM t;
+MOVE FORWARD ALL FROM fractional;
+ROLLBACK;
+
+-- The byte limit can be reached after a short first row.
+BEGIN;
+CREATE SEQUENCE mixed_ticks;
+DECLARE mixed NO SCROLL CURSOR FOR
+  SELECT repeat('x', CASE WHEN i=1 THEN 1 ELSE 35651584 END), nextval('mixed_ticks')
+  FROM generate_series(1,2) AS g(i) WHERE nextval('mixed_ticks')>0;
+MOVE ALL FROM mixed;
+SELECT nextval('mixed_ticks') AS following;
+ROLLBACK;
+
+-- Only rows that matched ON reach the recursive filter.
+BEGIN;
+CREATE SEQUENCE visit_ticks;
+CREATE TEMP TABLE visit_edge(id int);
+INSERT INTO visit_edge VALUES (1),(2);
+DECLARE visit CURSOR FOR WITH RECURSIVE t(n) AS (
+  SELECT 1 UNION SELECT t.n FROM t JOIN visit_edge e ON e.id<t.n
+  WHERE nextval('visit_ticks')+e.id>t.n
+) SELECT n FROM t;
+FETCH ALL FROM visit;
+SELECT nextval('visit_ticks') AS following;
+ROLLBACK;
+
+-- A retained work table must batch successors as well as seed rows.
+BEGIN;
+DECLARE visit SCROLL CURSOR FOR WITH RECURSIVE t(i) AS (
+  SELECT i FROM generate_series(1,64) g(i)
+  UNION SELECT i+64 FROM t WHERE i<=4032
+) SELECT i FROM t;
+MOVE FORWARD 2048 FROM visit;
+FETCH NEXT FROM visit;
+FETCH LAST FROM visit;
+FETCH FIRST FROM visit;
+ROLLBACK;
+
+-- An aggregate transition observes the current recursive step, including
+-- when the caller requests all rows at once.
+BEGIN;
+CREATE SEQUENCE rr_s;
+SELECT nextval('rr_s') AS seed;
+CREATE FUNCTION rr_tick(bigint,int) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT $1 + currval(''rr_s'')';
+CREATE AGGREGATE rr_sum(int) (sfunc=rr_tick, stype=bigint, initcond='0');
+DECLARE step_total NO SCROLL CURSOR FOR WITH RECURSIVE t(n) AS
+  (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE nextval('rr_s')<=3)
+  SELECT rr_sum(n) AS total FROM t;
+FETCH ALL FROM step_total;
+ROLLBACK;
+
+BEGIN;
+DECLARE generated NO SCROLL CURSOR FOR
+  SELECT n, v FROM (VALUES (2),(1)) t(n) CROSS JOIN LATERAL generate_series(1,n) g(v);
+FETCH NEXT FROM generated;
+FETCH ALL FROM generated;
+CLOSE generated;
+ROLLBACK;
+
+CREATE SEQUENCE join_ticks;
+CREATE TEMP TABLE start_times(ts timestamp);
+INSERT INTO start_times VALUES (timestamp '294276-12-30');
+BEGIN;
+DECLARE stepping_join NO SCROLL CURSOR FOR
+  SELECT s.ts, g.v FROM start_times s LEFT JOIN LATERAL
+    generate_series(s.ts, timestamp '294276-12-31', interval '1 day') g(v)
+    ON nextval('join_ticks') > 0;
+--error 22008
+FETCH 2 FROM stepping_join;
+ROLLBACK;
+SELECT nextval('join_ticks') AS following;
+DROP SEQUENCE join_ticks;
+
+CREATE SEQUENCE transition_ticks;
+CREATE FUNCTION advance_count(bigint,int) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT $1 + nextval(''transition_ticks'')';
+CREATE AGGREGATE advanced(int) (sfunc=advance_count, stype=bigint, initcond='0');
+CREATE TEMP TABLE arguments(k int PRIMARY KEY);
+INSERT INTO arguments VALUES (1),(2);
+--error 22012
+SELECT max(v) FROM (SELECT advanced(CASE WHEN k=1 THEN k ELSE 1/(k-2) END) v FROM arguments) s;
+SELECT nextval('transition_ticks') AS following;
+--error 22012
+SELECT max(v) FROM (SELECT advanced(k) v FROM arguments WHERE 1/(k-2) <> 0) s;
+SELECT nextval('transition_ticks') AS following;
+
+BEGIN;
+CREATE TEMP TABLE demand_l(id int PRIMARY KEY);
+INSERT INTO demand_l VALUES (1),(2),(3);
+CREATE TEMP TABLE pairs(k int, v int);
+INSERT INTO pairs VALUES (1,1),(2,NULL),(3,3);
+DECLARE matched_pairs NO SCROLL CURSOR FOR
+  SELECT id FROM demand_l WHERE (id,id) IN (SELECT k,v FROM pairs);
+FETCH NEXT FROM matched_pairs;
+FETCH ALL FROM matched_pairs;
+DECLARE missing_pairs NO SCROLL CURSOR FOR
+  SELECT id FROM demand_l WHERE (id,id) NOT IN (SELECT k,v FROM pairs);
+FETCH ALL FROM missing_pairs;
+DECLARE exists_test NO SCROLL CURSOR FOR
+  SELECT id FROM demand_l a WHERE EXISTS (SELECT 1 FROM pairs b WHERE b.k=a.id AND b.v IS NOT NULL);
+FETCH NEXT FROM exists_test;
+FETCH ALL FROM exists_test;
+ROLLBACK;
+CREATE TYPE small_pair AS (x varchar(1));
+CREATE TYPE wide_pair AS (x varchar(8));
+CREATE TEMP TABLE cmp(k int PRIMARY KEY, a small_pair,b wide_pair);
+INSERT INTO cmp VALUES (1,'(x)','(x)'),(2,'(y)','(long)');
+--error 22001
+SELECT max(v) FROM (SELECT advanced(k) v FROM cmp WHERE a=b) s;
+SELECT nextval('transition_ticks') AS following;
+
+CREATE SEQUENCE q_s;
+CREATE TEMP TABLE q_t(v bigint);
+INSERT INTO q_t VALUES (1),(2);
+BEGIN;
+DECLARE q_c NO SCROLL CURSOR FOR
+  SELECT x FROM (SELECT nextval('q_s') x FROM q_t LIMIT 2) a
+  WHERE x = ANY (SELECT v FROM q_t WHERE v >= a.x AND v = currval('q_s'));
+FETCH ALL FROM q_c;
+ROLLBACK;
+
+CREATE SEQUENCE fail_probe;
+BEGIN;
+DECLARE failing_probe NO SCROLL CURSOR FOR
+  SELECT x FROM (SELECT nextval('fail_probe') x FROM q_t LIMIT 2) a
+  WHERE x = ANY (SELECT v FROM q_t WHERE 1/(a.x-1)>0);
+--error 22012
+FETCH ALL FROM failing_probe;
+ROLLBACK;
+SELECT nextval('fail_probe') AS following;
+
+CREATE TEMP TABLE lateral_count(n int);
+INSERT INTO lateral_count VALUES (2);
+CREATE SEQUENCE fail_join;
+BEGIN;
+DECLARE failing_join NO SCROLL CURSOR FOR
+  SELECT g.i, nextval('fail_join') FROM lateral_count a
+  LEFT JOIN LATERAL generate_series(1,a.n) g(i) ON 42/(a.n-g.i)>0;
+--error 22012
+FETCH 2 FROM failing_join;
+ROLLBACK;
+SELECT nextval('fail_join') AS following;
+
+--delimiter //
+CREATE FUNCTION collect_lateral() RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY SELECT 42/(2-g.i) FROM lateral_count a
+    LEFT JOIN LATERAL generate_series(1,a.n) g(i) ON TRUE;
+EXCEPTION WHEN division_by_zero THEN RETURN NEXT -1;
+END $$//
+CREATE FUNCTION first_lateral() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE j int;
+BEGIN
+  FOR j IN SELECT 42/(2-g.i) FROM lateral_count a
+    LEFT JOIN LATERAL generate_series(1,a.n) g(i) ON TRUE
+  LOOP RETURN j; END LOOP;
+  RETURN -1;
+END $$//
+--delimiter ;
+SELECT * FROM collect_lateral() AS collected(n);
+SELECT first_lateral() AS first_value;
+
+-- The window transition must observe the sequence value of its own row.
+CREATE SEQUENCE window_probe;
+CREATE TEMP TABLE window_inputs(v bigint);
+INSERT INTO window_inputs VALUES (1),(2);
+CREATE FUNCTION window_step(bigint,bigint) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT $1 + currval(''window_probe'')';
+CREATE AGGREGATE window_sum(bigint) (sfunc=window_step, stype=bigint, initcond='0');
+SELECT x,window_sum(x) OVER () AS total
+  FROM (SELECT nextval('window_probe') x FROM window_inputs LIMIT 2) a
+  WHERE x = ANY (SELECT v FROM window_inputs WHERE v >= a.x AND v = currval('window_probe'));
+
+-- A set expansion can consume more than one window partition per pull.
+CREATE SEQUENCE peer_ticks;
+CREATE TEMP TABLE peer_keys(k int);
+INSERT INTO peer_keys VALUES (1),(2);
+CREATE FUNCTION peer_step(bigint,int) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT $1 + nextval(''peer_ticks'')';
+CREATE AGGREGATE peer_sum(int) (sfunc=peer_step,stype=bigint,initcond='0');
+SELECT v, nextval('peer_ticks') AS following FROM (
+  SELECT generate_series(n,n) AS v FROM
+    (SELECT peer_sum(k) OVER (PARTITION BY k) AS n FROM peer_keys) a LIMIT 2
+) p;
+
+-- count stops on the second peer. Advancing its input past the one
+-- lookahead row would evaluate an invalid nth_value in the fourth peer.
+CREATE TEMP TABLE bounded_peers(i int, n int);
+INSERT INTO bounded_peers VALUES (1,1),(2,1),(3,1),(4,0);
+SELECT * FROM (
+  SELECT i, nth_value(i,n) OVER (ORDER BY i,n) AS v, count(*) OVER (ORDER BY i) AS c
+  FROM bounded_peers
+) s WHERE c <= 1;
+
+-- A grouped final function changes the value seen by the window transition.
+CREATE SEQUENCE final_ticks;
+CREATE FUNCTION final_add(bigint,int) RETURNS bigint LANGUAGE SQL IMMUTABLE
+  AS 'SELECT $1 + $2';
+CREATE FUNCTION final_mark(bigint) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT nextval(''final_ticks'')';
+CREATE AGGREGATE marked_group(int)
+  (sfunc=final_add,stype=bigint,initcond='0',finalfunc=final_mark);
+CREATE FUNCTION final_observe(bigint,bigint) RETURNS bigint LANGUAGE SQL VOLATILE
+  AS 'SELECT $1 + currval(''final_ticks'')';
+CREATE AGGREGATE seen_marks(bigint)
+  (sfunc=final_observe,stype=bigint,initcond='0');
+SELECT * FROM (
+  SELECT seen_marks(v) OVER () AS w, count(*) OVER () AS c
+  FROM (SELECT marked_group(i) AS v FROM bounded_peers GROUP BY i) grouped
+) s WHERE c <= 4;
+
+-- The table slots start again at zero after the correlated prefix.
+CREATE TEMP TABLE projected_probe(a int, ignored text, c int, label text);
+INSERT INTO projected_probe VALUES (1, 'unused', 5, 'five'), (2, 'unused', 7, 'seven');
+SELECT k, (SELECT label FROM projected_probe WHERE a = k AND c > k) AS label
+FROM peer_keys ORDER BY k;
+SELECT k, (SELECT 11 FROM projected_probe WHERE c = k + 4) AS hit
+FROM peer_keys ORDER BY k;
+
+-- A narrow probe of a wide row keeps the original system column suffix.
+CREATE TEMP TABLE wide_probe(k int PRIMARY KEY, pad text);
+INSERT INTO wide_probe VALUES (1, repeat('x', 1048576));
+SELECT i, (SELECT w.xmin::text FROM wide_probe w WHERE w.k <= i LIMIT 1) IS NOT NULL AS found
+FROM generate_series(0, 2) AS g(i) ORDER BY i;
+
+-- A nonunique index probe must deliver the first match to the volatile
+-- projection before the next residual predicate fails.
+CREATE TEMP TABLE probe_left(k int PRIMARY KEY);
+CREATE TEMP TABLE probe_right(id int PRIMARY KEY, k int);
+INSERT INTO probe_left VALUES (1);
+INSERT INTO probe_right VALUES (1,1),(2,1);
+INSERT INTO probe_right SELECT i,i FROM generate_series(3,3000) g(i);
+CREATE INDEX probe_right_k ON probe_right(k);
+ANALYZE probe_left;
+ANALYZE probe_right;
+CREATE SEQUENCE probe_effect;
+SET enable_hashjoin = off;
+SET enable_mergejoin = off;
+BEGIN;
+DECLARE indexed NO SCROLL CURSOR FOR
+  SELECT r.id, nextval('probe_effect') FROM probe_left l JOIN probe_right r
+    ON l.k = r.k AND 7/(l.k+1-r.id) <> 0;
+--error 22012
+FETCH 2 FROM indexed;
+ROLLBACK;
+SELECT nextval('probe_effect') AS after_probe;
+RESET enable_hashjoin;
+RESET enable_mergejoin;
+
+-- A forward-only result can release rows that have no update target.
+BEGIN;
+CREATE TEMP TABLE plain_cursor(k int);
+INSERT INTO plain_cursor VALUES (1),(2);
+DECLARE sorted NO SCROLL CURSOR FOR SELECT k FROM plain_cursor ORDER BY k;
+FETCH 1 FROM sorted;
+--error 24000
+DELETE FROM plain_cursor WHERE CURRENT OF sorted;
+ROLLBACK;
+
+-- Reading the boundary key must not start a transition in the next group.
+BEGIN;
+SET LOCAL enable_hashagg = off;
+ALTER SEQUENCE transition_ticks RESTART WITH 1;
+DECLARE grouped NO SCROLL CURSOR FOR SELECT k, advanced(k) AS steps FROM arguments GROUP BY k;
+FETCH 1 FROM grouped;
+SELECT currval('transition_ticks') AS transitions;
+FETCH 1 FROM grouped;
+SELECT currval('transition_ticks') AS transitions;
+CLOSE grouped;
+ROLLBACK;
+
+-- Prefix-only windows can stop without examining the next row.
+SELECT rank() OVER () AS r, dense_rank() OVER () AS d
+ FROM generate_series(1,3) g(i) WHERE 7/(2-i)<>0 LIMIT 1;
+BEGIN;
+DECLARE ranked NO SCROLL CURSOR FOR
+ SELECT p,k,rank() OVER w AS r,dense_rank() OVER w AS d
+ FROM (VALUES (1,1),(1,1),(1,2),(2,1)) v(p,k)
+ WINDOW w AS (PARTITION BY p ORDER BY k);
+FETCH 1 FROM ranked;
+FETCH 3 FROM ranked;
+CLOSE ranked;
+ROLLBACK;
+
+-- Repeating the current absolute position requires a rewind even from the end.
+BEGIN;
+DECLARE negative NO SCROLL CURSOR FOR SELECT i FROM generate_series(1,2) g(i);
+FETCH 1 FROM negative;
+--error 55000
+FETCH ABSOLUTE -2 FROM negative;
+ROLLBACK;
+
+-- Materializing an input never grants permission to evaluate the outer rows.
+BEGIN;
+CREATE SEQUENCE lazy_cte;
+DECLARE unopened NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte')) SELECT nextval('lazy_cte') FROM t;
+CLOSE unopened;
+DECLARE empty_read NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte') AS n) SELECT n FROM t LIMIT 0;
+FETCH ALL FROM empty_read;
+CLOSE empty_read;
+DECLARE recursive_read NO SCROLL CURSOR FOR
+ WITH RECURSIVE steps(n) AS MATERIALIZED (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<4)
+ SELECT n,nextval('lazy_cte') FROM steps;
+CLOSE recursive_read;
+SELECT nextval('lazy_cte') AS after_close;
+DECLARE deferred NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT i,nextval('lazy_cte') AS n FROM generate_series(1,2) g(i)),
+ u AS MATERIALIZED (SELECT * FROM t)
+ SELECT i,n,nextval('lazy_cte') AS projected FROM u;
+FETCH 1 FROM deferred;
+SELECT currval('lazy_cte') AS after_first;
+FETCH 1 FROM deferred;
+CLOSE deferred;
+DECLARE dynamic_read NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT nextval('lazy_cte') AS n) SELECT n FROM t LIMIT (nextval('lazy_cte')-6);
+FETCH ALL FROM dynamic_read;
+SELECT currval('lazy_cte') AS bound_only;
+DECLARE branches NO SCROLL CURSOR FOR
+ WITH b AS MATERIALIZED (SELECT nextval('lazy_cte') AS n), a AS MATERIALIZED (SELECT 7::bigint AS n)
+ SELECT n FROM a UNION ALL SELECT n FROM b;
+FETCH 1 FROM branches;
+SELECT currval('lazy_cte') AS before_b;
+FETCH 1 FROM branches;
+SELECT currval('lazy_cte') AS after_b;
+ROLLBACK;
+
+-- Leave no temporary objects or routines for the next session on this instance.
+DROP AGGREGATE advanced(int), window_sum(bigint), peer_sum(int), marked_group(int), seen_marks(bigint);
+DROP FUNCTION advance_count(bigint,int), collect_lateral(), first_lateral(),
+  window_step(bigint,bigint), peer_step(bigint,int), final_add(bigint,int),
+  final_mark(bigint), final_observe(bigint,bigint);
+DISCARD TEMP;
+DROP TYPE small_pair,wide_pair;
+DROP SEQUENCE transition_ticks,q_s,fail_probe,fail_join,window_probe,peer_ticks,final_ticks,probe_effect;

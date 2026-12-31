@@ -15,6 +15,7 @@
 //! Probe an unmodified key projected by the preserved input of a left
 //! join. Keep the projected expressions above that join so they observe
 //! NULL extension before any filter on the derived result.
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, ScanAccess,
@@ -133,38 +134,38 @@ impl Request {
         root: &mut Node<C::Table, C::Index>,
         slots: &[u64],
     ) -> Result<(), C::Error> {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(plan),
             condition,
             method,
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
-        let Node::Filter { input, .. } = outer.as_ref() else {
+        let Node { kind: OperatorKind::Filter { input, .. }, .. } = outer.as_ref() else {
             return Ok(());
         };
         if !matches!(
             **input,
-            Node::Scan {
+            Node { kind: OperatorKind::Scan {
                 access: ScanAccess::Secondary {
                     key: IndexSearch::Point(_),
                     ..
                 },
                 ..
-            }
+            }, .. }
         ) || condition.lateral
         {
             return Ok(());
         }
-        let Node::Projection { input, .. } = &mut plan.root else {
+        let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut plan.root else {
             return Ok(());
         };
-        let Node::Join { outer, .. } = input.as_mut() else {
+        let Node { kind: OperatorKind::Join { outer, .. }, .. } = input.as_mut() else {
             return Ok(());
         };
-        let Node::Scan { table, access } = outer.as_mut() else {
+        let Node { kind: OperatorKind::Scan { table, access }, .. } = outer.as_mut() else {
             return Ok(());
         };
         let Some(slot) = slots.iter().position(|&id| id == self.outer) else {
@@ -311,12 +312,12 @@ impl Reverse {
         let [test] = filters.as_slice() else {
             return Ok(());
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(q),
             condition,
             ..
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -329,16 +330,16 @@ impl Reverse {
         {
             return Ok(());
         }
-        let Node::Filter { input, .. } = outer.as_mut() else {
+        let Node { kind: OperatorKind::Filter { input, .. }, .. } = outer.as_mut() else {
             return Ok(());
         };
         if super::shape::full_scan(input).is_none() {
             return Ok(());
         }
-        let Node::Scan { table, access } = input.as_mut() else {
+        let Node { kind: OperatorKind::Scan { table, access }, .. } = input.as_mut() else {
             return Ok(());
         };
-        let Node::Projection { input: driver, .. } = &q.root else {
+        let Node { kind: OperatorKind::Projection { input: driver, .. }, .. } = &q.root else {
             return Ok(());
         };
         if super::shape::full_scan(driver).is_none() {
@@ -359,17 +360,17 @@ impl Reverse {
                 covered: false,
             },
         };
-        let left = std::mem::replace(outer, Box::new(Node::OneRow));
-        let right = std::mem::replace(&mut q.root, Node::OneRow);
+        let left = std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow)));
+        let right = std::mem::replace(&mut q.root, Node::draft(OperatorKind::OneRow));
         let inner = Inner::Query(Box::new(PhysicalPlan {
             root: *left,
             output: sql_types::RowLayout::new(columns),
         }));
-        let outer = Box::new(Node::Filter {
+        let outer = Box::new(Node::draft(OperatorKind::Filter {
             input: Box::new(right),
             predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
-        });
-        let join = Node::Join {
+        }));
+        let join = Node::draft(OperatorKind::Join {
             outer,
             inner,
             method: JoinMethod::NestedLoop { probe: None },
@@ -382,17 +383,17 @@ impl Reverse {
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
-        };
+        });
         // Restore the original range order for all consumers.
         let n = slots[1].len();
         let items = (n..n + slots[0].len())
             .chain(0..n)
             .map(|i| Item::Forward(InputSlot(i)))
             .collect();
-        *root = Node::Projection {
+        *root = Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(items, 0),
-        };
+        });
         filters.clear();
         Ok(())
     }
@@ -496,12 +497,12 @@ impl RangeProbe {
         slots: &[Vec<u64>],
     ) -> Result<(), C::Error> {
         use physical_plan::{JoinOutput, PhysicalPlan, Projection, ProjectionItem};
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner,
             condition,
             method: JoinMethod::NestedLoop { probe: None },
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -526,26 +527,26 @@ impl RangeProbe {
         }
         let mut source = outer.as_ref();
         for _ in pos + 1..prefix.len() {
-            let Node::Join { outer, .. } = source else {
+            let Node { kind: OperatorKind::Join { outer, .. }, .. } = source else {
                 return Ok(());
             };
             source = outer;
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             inner: Inner::Query(plan),
             ..
-        } = source
+        }, .. } = source
         else {
             return Ok(());
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             expressions: Projection::Expressions { items, .. },
             ..
-        } = &plan.root
+        }, .. } = &plan.root
         else {
             return Ok(());
         };
-        if !matches!(items.get(field), Some(ProjectionItem::Constant(_))) {
+        if !matches!(items.get(field), Some(ProjectionItem::Constant(..))) {
             return Ok(());
         }
         let width: usize = prefix.iter().map(Vec::len).sum();
@@ -568,7 +569,7 @@ impl RangeProbe {
         let Inner::Table(table) = std::mem::replace(
             inner,
             Inner::Query(Box::new(PhysicalPlan {
-                root: Node::OneRow,
+                root: Node::draft(OperatorKind::OneRow),
                 output: sql_types::RowLayout::new(self.columns[width..].to_vec()),
             })),
         ) else {
@@ -577,13 +578,13 @@ impl RangeProbe {
         let Inner::Query(plan) = inner else {
             unreachable!()
         };
-        plan.root = Node::Scan {
+        plan.root = Node::draft(OperatorKind::Scan {
             table,
             access: ScanAccess::Secondary {
                 index: index.storage,
                 key,
             },
-        };
+        });
         condition.lateral = true;
         condition.reuse = if catalog.memoize_enabled() {
             InnerReuse::MemoizeBinary {

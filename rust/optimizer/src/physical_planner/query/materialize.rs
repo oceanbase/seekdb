@@ -15,6 +15,7 @@
 //! Finalize rescan choices after join reordering, partition expansion and
 //! parameterized path selection. These rewrites can introduce new inner
 //! buffers or replace them with keyed probes.
+use physical_plan::OperatorKind;
 use physical_plan::{
     AggregateExpr, Inner, InnerReuse, JoinMethod, Operator as Node, ProbeKind, Projection, ProjectionItem,
     ScalarProbe, ScanAccess,
@@ -68,7 +69,7 @@ fn inner_plan<T, I>(inner: &mut Inner<T, I>) -> bool {
 /// results for initplans, row locks, sampling and volatile computations.
 pub(super) fn disable<T, I>(node: &mut Node<T, I>) -> bool {
     match node {
-        Node::Join { outer, inner, method, condition } => {
+        Node { kind: OperatorKind::Join { outer, inner, method, condition }, .. } => {
             let left = disable(outer);
             let right = inner_plan(inner);
             probes(&mut condition.on_probes);
@@ -88,52 +89,52 @@ pub(super) fn disable<T, I>(node: &mut Node<T, I>) -> bool {
             left && right && condition.on_probes.is_empty() && !condition.lateral
                 && condition.predicates.iter().all(|expr| repeatable(expr))
         }
-        Node::SubqueryFilter { outer, inner, test, materialize, .. } => {
+        Node { kind: OperatorKind::SubqueryFilter { outer, inner, test, materialize, .. }, .. } => {
             disable(outer);
             if inner_plan(inner) && !test.builds_keys() {
                 *materialize = false;
             }
             false
         }
-        Node::IndexNestedLoopJoin(join) => {
+        Node { kind: OperatorKind::IndexNestedLoopJoin(join), .. } => {
             disable(&mut join.outer);
             probes(&mut join.condition.on_probes);
             false
         }
-        Node::ScalarApply { outer, probes: items } => {
+        Node { kind: OperatorKind::ScalarApply { outer, probes: items }, .. } => {
             disable(outer);
             probes(items);
             false
         }
-        Node::Projection { input, expressions } => disable(input) && match expressions {
+        Node { kind: OperatorKind::Projection { input, expressions }, .. } => disable(input) && match expressions {
             Projection::Prefix(_) => true,
             Projection::Expressions { items, .. } => items.iter().all(|item| match item {
                 ProjectionItem::Compute { expr, .. } => repeatable(expr),
                 _ => true,
             }),
         },
-        Node::Filter { input, predicates } =>
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } =>
             disable(input) && predicates.iter().all(|expr| repeatable(expr)),
-        Node::Aggregate { input, expressions, .. } => disable(input) && expressions.iter().all(|expr|
+        Node { kind: OperatorKind::Aggregate { input, expressions, .. }, .. } => disable(input) && expressions.iter().all(|expr|
             !matches!(expr, AggregateExpr::User { .. } | AggregateExpr::SharedFinal { .. }
                 | AggregateExpr::Ordered { .. } | AggregateExpr::OrderedSet(_))),
-        Node::ProjectSet { input, targets } =>
+        Node { kind: OperatorKind::ProjectSet { input, targets }, .. } =>
             disable(input) && targets.iter().all(|expr| repeatable(expr)),
-        Node::Gather { input, .. } | Node::Limit { input, .. } | Node::Sort { input, .. }
-        | Node::SetOp { input, .. } | Node::Distinct { input, .. } => disable(input),
-        Node::WindowAggregates { input, .. } | Node::WindowRows { input, .. }
-        | Node::Page { input, .. } | Node::ScalarSubquery { input, .. }
-        | Node::BindOuter { input } | Node::LockRows { input, .. } | Node::Sample { input, .. }
-        | Node::Recursive { input, .. } | Node::FunctionScan { input: Some(input), .. } => {
+        Node { kind: OperatorKind::Gather { input, .. }, .. } | Node { kind: OperatorKind::Limit { input, .. }, .. } | Node { kind: OperatorKind::Sort { input, .. }, .. }
+        | Node { kind: OperatorKind::SetOp { input, .. }, .. } | Node { kind: OperatorKind::Distinct { input, .. }, .. } => disable(input),
+        Node { kind: OperatorKind::WindowAggregates { input, .. }, .. } | Node { kind: OperatorKind::WindowRows { input, .. }, .. }
+        | Node { kind: OperatorKind::Page { input, .. }, .. } | Node { kind: OperatorKind::ScalarSubquery { input, .. }, .. }
+        | Node { kind: OperatorKind::BindOuter { input }, .. } | Node { kind: OperatorKind::LockRows { input, .. }, .. } | Node { kind: OperatorKind::Sample { input, .. }, .. }
+        | Node { kind: OperatorKind::Recursive { input, .. }, .. } | Node { kind: OperatorKind::FunctionScan { input: Some(input), .. }, .. } => {
             disable(input);
             false
         }
-        Node::FunctionScan { input: None, functions, .. } =>
+        Node { kind: OperatorKind::FunctionScan { input: None, functions, .. }, .. } =>
             functions.iter().all(|function| repeatable(&function.expression)),
-        Node::Append { children } | Node::ValueRows { children } => branches(children),
-        Node::MergeAppend { children, .. } => branches(children.as_mut()),
-        Node::Scan { access, .. } => matches!(access, ScanAccess::Table(_) | ScanAccess::Secondary { .. } | ScanAccess::BitmapOr(_)),
-        Node::Values { rows } => rows.iter().flatten().all(|expr| repeatable(expr)),
-        Node::Images { .. } | Node::OneRow => true,
+        Node { kind: OperatorKind::Append { children }, .. } | Node { kind: OperatorKind::ValueRows { children }, .. } => branches(children),
+        Node { kind: OperatorKind::MergeAppend { children, .. }, .. } => branches(children.as_mut()),
+        Node { kind: OperatorKind::Scan { access, .. }, .. } => matches!(access, ScanAccess::Table(_) | ScanAccess::Secondary { .. } | ScanAccess::BitmapOr(_)),
+        Node { kind: OperatorKind::Values { rows }, .. } => rows.iter().flatten().all(|expr| repeatable(expr)),
+        Node { kind: OperatorKind::Images { .. }, .. } | Node { kind: OperatorKind::OneRow, .. } => true,
     }
 }

@@ -15,6 +15,7 @@
 //! Partition a FULL join on all components of a range key. Each
 //! component is bound twice: to stored attributes for routing and to
 //! projected slots for the actual equality comparison.
+use physical_plan::OperatorKind;
 use super::super::super::lateral_join::remap;
 use super::*;
 use physical_expr::PhysicalExprKind as Kind;
@@ -59,10 +60,10 @@ fn keyed<T, I>(n: Node<T, I>, width: usize, tests: &[[Test; 2]], side: usize) ->
         expr: p[side].clone(),
         result_type: p[side].result_type().clone(),
     }));
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(n),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 impl Request {
@@ -117,15 +118,15 @@ impl Request {
         catalog: &C,
         mut root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
-        while let Node::Projection { input, .. } | Node::Sort { input, .. } = root {
+        while let Node { kind: OperatorKind::Projection { input, .. }, .. } | Node { kind: OperatorKind::Sort { input, .. }, .. } = root {
             root = input
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             condition: c,
             ..
-        } = &*root
+        }, .. } = &*root
         else {
             return Ok(());
         };
@@ -177,7 +178,7 @@ impl Request {
         let children = leaves
             .into_iter()
             .map(|[(a, n), (b, m)]| {
-                let join = Node::Join {
+                let join = Node::draft(OperatorKind::Join {
                     outer: Box::new(keyed(left.branch(a), x, &tests, 0)),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: keyed(right.branch(b), y, &tests, 1),
@@ -199,14 +200,14 @@ impl Request {
                         on_probes: vec![],
                         predicates: Default::default(),
                     },
-                };
-                Node::Projection {
+                });
+                Node::draft(OperatorKind::Projection {
                     input: Box::new(join),
                     expressions: Projection::from_items(items.clone(), 0),
-                }
+                })
             })
             .collect();
-        *root = Node::Append { children };
+        *root = Node::draft(OperatorKind::Append { children });
         Ok(())
     }
 }

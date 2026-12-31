@@ -14,6 +14,7 @@
 
 //! Extract necessary per-input restrictions from a disjunctive join.
 //! The full join condition is still checked on every candidate pair.
+use physical_plan::OperatorKind;
 use super::{
     access, input, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
 };
@@ -181,10 +182,10 @@ impl Path {
             let path = bitmap(catalog, &table, &terms)?.unwrap_or(ScanAccess::Table(
                 PrimaryScan::Serial(PrimaryKeySelection::Full),
             ));
-            let mut root = Node::Scan {
+            let mut root = Node::draft(OperatorKind::Scan {
                 table,
                 access: path,
-            };
+            });
             if !terms.is_empty() {
                 let mut local = Predicate::Logical {
                     operator: Op::Or,
@@ -195,10 +196,10 @@ impl Path {
                     Some(Expr::Column(ColumnRef::Column(v)))
                 });
                 let pred = PhysicalExprBuilder::new(&scan.slots).predicate(&local)?;
-                root = Node::Filter {
+                root = Node::draft(OperatorKind::Filter {
                     input: Box::new(root),
                     predicates: physical_expr::ExpressionGroup::predicates(vec![pred]),
-                };
+                });
             }
             inputs.push(PhysicalPlan {
                 root,
@@ -219,7 +220,7 @@ impl Path {
         let test = PhysicalExprBuilder::join(vec![&slots[i], &slots[1 - i]]).predicate(&p)?;
         let inner = inputs.pop().ok_or(Unsupported)?;
         let outer = inputs.pop().ok_or(Unsupported)?;
-        let mut root = Node::Join {
+        let mut root = Node::draft(OperatorKind::Join {
             outer: Box::new(outer.root),
             inner: Inner::Query(Box::new(inner)),
             method: JoinMethod::NestedLoop { probe: None },
@@ -232,17 +233,17 @@ impl Path {
                 lateral: false,
                 parent_width: 0,
             },
-        };
+        });
         if self.reverse {
             let n = slots[1].len();
             let items = (n..n + slots[0].len())
                 .chain(0..n)
                 .map(|i| ProjectionItem::Forward(InputSlot(i)))
                 .collect();
-            root = Node::Projection {
+            root = Node::draft(OperatorKind::Projection {
                 input: Box::new(root),
                 expressions: Projection::from_items(items, 0),
-            };
+            });
         }
         spec.filter.clear();
         Ok((root, slots, origins))

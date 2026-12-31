@@ -445,19 +445,19 @@ impl<'a> NestedSql<'a> {
         row_limit: Option<usize>,
         pending: Option<&RefCell<DeferredChecks>>,
     ) -> error::Result<QueryRows> {
-        Ok(self
-            .query_with_plan(query, params, row_limit, pending, None)?
-            .0)
+        self.collect_query(query, params, row_limit, pending, None)
     }
 
-    pub(super) fn query_with_plan(
+    // A scalar record result retains one row but still executes the entire
+    // statement. A real row_limit, in contrast, stops the source itself.
+    pub(super) fn collect_query(
         &self,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
         row_limit: Option<usize>,
         pending: Option<&RefCell<DeferredChecks>>,
-        observe: Option<parser::query::PgExplainOptions>,
-    ) -> error::Result<(QueryRows, Option<super::explain::Plan>)> {
+        mut check_tail: Option<&mut RecordTail<'_>>,
+    ) -> error::Result<QueryRows> {
         let (result, checks) = self.statement(|access, checks| {
             self.check_parallel_query(access, query, params.0, true)?;
             let rewritten = Self::inline_requested_cte(access, query, params.0)?;
@@ -478,29 +478,21 @@ impl<'a> NestedSql<'a> {
                     query,
                     params,
                     &[],
+                    check_tail.as_deref_mut(),
                 )?;
                 if let Some(limit) = row_limit {
                     rows.truncate(limit);
                 }
-                return Ok(((output, rows), None));
+                return Ok((output, rows));
             }
-            let plan = if observe.is_some() {
-                super::explain::plan_input(access, query, params.0, params.1)
-                    .map(|(p, o)| (p, Some(Box::new(o))))
-            } else {
-                compile_read(access, query, params.0).map(|p| (p, None))
-            };
+            let plan = compile_read(access, query, params.0);
             // Acquiring a relation lock can outlive a catalog change. Retry
             // only this inner statement, before evaluating any expression.
             if self.can_rebind() && access.needs_rebind(&plan)? {
                 return Err(error::transaction::Failure::StaleWrite.into());
             }
-            let (plan, origins) = plan?;
-            let metrics = observe.map(|_| executor::PlanMetrics::default());
+            let plan = plan?;
             let control = self.statement_control(access);
-            let control = metrics
-                .as_ref()
-                .map_or(control, |m| control.with_metrics(m));
             let calls = RefCell::default();
             let functions = functions::Calls::new(self.session, access);
             let functions = if pending.is_some() {
@@ -508,39 +500,67 @@ impl<'a> NestedSql<'a> {
             } else {
                 functions
             };
-            let mut rows = Vec::new();
-            let limit = row_limit.unwrap_or(usize::MAX);
-            let mut retained = 0;
-            functions.evaluate(|eval| {
-                plan.execute(params.1, access, control, eval, |mut batches| {
-                    while let Some(size) = NonZeroUsize::new((limit - rows.len()).min(64)) {
-                        let Some(batch) = batches.next_batch(size)? else {
-                            break;
-                        };
-                        self.control.account_rows(&mut retained, &batch)?;
-                        rows.extend(batch);
-                    }
-                    Ok(())
-                })
+            let result = functions.evaluate(|eval| {
+                collect_read(access, &plan, params.1, control, eval, row_limit, check_tail.as_deref_mut(), None)
             })?;
             checks.append(calls.into_inner());
-            let observed = if let (Some(origins), Some(metrics), Some(options)) =
-                (origins, metrics, observe)
-            {
-                let mut description = origins
-                    .bound(access, &plan, options.verbose, params.1)
-                    .ok_or_else(sql_error::unsupported)?;
-                description.track_memory(&plan, options.memory);
-                description.attach(&metrics);
-                Some(description.finish())
-            } else {
-                None
-            };
-            Ok(((plan.columns().to_vec(), rows), observed))
+            Ok(result)
         })?;
         if let Some(pending) = pending {
             pending.borrow_mut().append(checks);
         }
         Ok(result)
     }
+}
+
+pub(super) type RecordTail<'a> = dyn FnMut(
+    &[crate::SelectColumn], &column_batch::DataChunk, &sql_types::RowLayout, usize,
+) + 'a;
+
+/// Query rows escape the plan. Stop a bounded read at its demand, but
+/// execute a scalar record body to completion even after its first row.
+pub(super) fn collect_read(
+    access: &Access<'_>,
+    plan: &super::ReadPlan,
+    parameters: &[ScalarValue],
+    control: ExecContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
+    row_limit: Option<usize>,
+    mut check_tail: Option<&mut RecordTail<'_>>,
+    mut reservation: Option<&mut executor::Reservation>,
+) -> error::Result<QueryRows> {
+    let mut rows = Vec::new();
+    let mut remaining = row_limit.unwrap_or(usize::MAX);
+    let mut retained = 0;
+    plan.execute(parameters, access, control, eval, |mut batches| {
+        let mut chunk = column_batch::DataChunk::default();
+        while let Some(size) = NonZeroUsize::new(remaining.min(64)) {
+            if !batches.next(size, &mut chunk)? {
+                break;
+            }
+            let count = chunk.logical_len();
+            remaining -= count;
+            let keep = if check_tail.is_some() { usize::from(rows.is_empty()) } else { count };
+            if keep != 0 {
+                let reader = chunk.materializer(batches.layout()).map_err(physical_expr::Error::from)?;
+                for position in chunk.rows().iter(chunk.physical_len()).take(keep) {
+                    let row = reader.retain(position).map_err(physical_expr::Error::from)?;
+                    if let Some(held) = &mut reservation {
+                        held.reserve_slot(&mut rows)?;
+                        held.retain_row(&row)?;
+                    } else {
+                        control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                    }
+                    rows.push(row);
+                }
+            }
+            if let Some(check) = &mut check_tail {
+                if keep < count {
+                    check(plan.columns(), &chunk, batches.layout(), keep);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok((plan.columns().to_vec(), rows))
 }

@@ -22,3 +22,18 @@ ALTER TABLE may_null ADD CONSTRAINT require_a NOT NULL a NOT VALID;
 EXPLAIN (COSTS OFF) SELECT * FROM lhs WHERE x NOT IN (SELECT a FROM may_null);
 SELECT * FROM lhs WHERE x NOT IN (SELECT a FROM may_null);
 SELECT x,y,(x,y) NOT IN (SELECT a,b FROM may_null) AS absent FROM lhs ORDER BY x,y;
+-- A nullable NOT IN should scan its inner table once even when the hash slots exceed work_mem.
+BEGIN;
+CREATE TEMP TABLE anti_l(k int);
+CREATE TEMP TABLE anti_r(k int);
+INSERT INTO anti_l VALUES (1),(2),(3);
+INSERT INTO anti_r SELECT i FROM generate_series(10001,14096) i;
+SET LOCAL work_mem='64kB';
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT count(*) FROM anti_l WHERE k NOT IN (SELECT k FROM anti_r);
+INSERT INTO anti_l VALUES (NULL);
+INSERT INTO anti_r VALUES (2),(2);
+SELECT count(*) FROM anti_l WHERE k NOT IN (SELECT k FROM anti_r);
+INSERT INTO anti_r VALUES (NULL);
+SELECT count(*) FROM anti_l WHERE k NOT IN (SELECT k FROM anti_r);
+ROLLBACK;

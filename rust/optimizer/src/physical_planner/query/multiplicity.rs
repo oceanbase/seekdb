@@ -14,6 +14,7 @@
 
 //! When a parent consumes only the cardinality of an inner join, repeated
 //! build keys need a count rather than a copy of each matching heap row.
+use physical_plan::OperatorKind;
 use super::{access, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
@@ -106,12 +107,12 @@ pub(super) fn compact<C: PlanCatalog>(
     if !cardinality_only(spec) {
         return Ok(());
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner,
         method,
         condition,
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
@@ -133,10 +134,10 @@ pub(super) fn compact<C: PlanCatalog>(
     let [probe] = keys.as_slice() else {
         return Ok(());
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: path,
-    } = outer.as_mut()
+    }, .. } = outer.as_mut()
     else {
         return Ok(());
     };
@@ -195,24 +196,24 @@ pub(super) fn compact<C: PlanCatalog>(
     let old = std::mem::replace(
         inner,
         Inner::Query(Box::new(PhysicalPlan {
-            root: Node::OneRow,
+            root: Node::draft(OperatorKind::OneRow),
             output,
         })),
     );
     let mut child = super::outer_node(old);
     if !predicates.is_empty() {
-        child = Node::Filter {
+        child = Node::draft(OperatorKind::Filter {
             input: Box::new(child),
             predicates: physical_expr::ExpressionGroup::predicates(predicates),
-        };
+        });
     }
     let Inner::Query(plan) = inner else {
         return Err(Unsupported.into());
     };
-    plan.root = Node::Projection {
+    plan.root = Node::draft(OperatorKind::Projection {
         input: Box::new(child),
         expressions: Projection::from_items(vec![ProjectionItem::Forward(*build)], 0),
-    };
+    });
     *method = JoinMethod::CountedHash { probe: *probe };
     Ok(())
 }

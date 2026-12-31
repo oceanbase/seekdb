@@ -81,59 +81,106 @@ impl Index {
     }
 }
 
-/// A filtered probe may be decided by the first row. Keep both the
-/// prefix and the cursor so later probes can resume, without rescanning.
-pub(super) struct Probe<C> {
-    rows: Option<C>,
+pub(super) fn build<'a, R: StatementReader>(
+    storage: &inner::Prepared<R::Storage>,
+    reader: &R,
     slots: [InputSlot; 2],
+    control: ExecContext<'_>,
+    memory: &MemoryBudget,
+    mut read: Option<&mut u64>,
+) -> Result<Option<Index>, R::Error> {
+    let mut rows = storage.scan(reader)?;
+    let mut index = Index::new(memory);
+    while let Some(row) = rows.advance()? {
+        control.check()?;
+        if let Some(count) = read.as_deref_mut() {
+            *count += 1;
+        }
+        let get = |slot: InputSlot| {
+            row.owned_value(slot.0, &sql_types::Oid::INT8.sql_type())
+                .and_then(|value| value.as_i64())
+                .map_err(physical_expr::Error::from)
+        };
+        if !index.insert(get(slots[0])?, get(slots[1])?) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(index))
+}
+
+// A filtered pair probe can stop as soon as one visible match settles it.
+// Keep the same snapshot cursor and indexed prefix across suspended pulls.
+pub(super) struct Probe<E> {
+    rows: Option<OwnedScan<E>>,
+    started: bool,
+    keys: [(InputSlot, InputSlot); 2],
     index: Index,
 }
 
-impl<C: Cursor> Probe<C>
-where
-    C::Error: From<Error> + From<ReadInterruption>,
-{
-    pub(super) fn new(rows: C, slots: [InputSlot; 2], memory: &MemoryBudget) -> Self {
-        Self { rows: Some(rows), slots, index: Index::new(memory) }
+impl<E> Probe<E> {
+    pub(super) fn new(
+        rows: OwnedScan<E>,
+        keys: [(InputSlot, InputSlot); 2],
+        memory: &MemoryBudget,
+    ) -> Self {
+        Self {
+            started: false,
+            rows: Some(rows),
+            keys,
+            index: Index::new(memory),
+        }
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.index.len()
-    }
-
-    /// None discards the partial index and retries this probe on the scan path.
-    pub(super) fn accepts(
+    pub(super) fn accepts<T, I>(
         &mut self,
-        [x, y]: [Key; 2],
+        node: &Operator<T, I>,
+        left: impl Fn(InputSlot) -> Result<ScalarValue, Error>,
         any: bool,
-        filtered: bool,
         control: ExecContext<'_>,
-        mut read: Option<&mut u64>,
-        keep: impl Fn(&dyn RowAccess) -> Result<bool, Error>,
-    ) -> Result<Option<bool>, C::Error> {
-        if let Some(mut rows) = self.rows.take() {
-            // A match proves IN, and a compatible (possibly NULL) row
-            // disproves acceptance by NOT IN. Only the converse needs EOF.
-            while !filtered || self.index.accepts(x, y, any) != any {
-                let Some(row) = rows.advance()? else {
-                    return Ok(Some(self.index.accepts(x, y, any)));
-                };
+        keep: impl Fn(&[ScalarValue]) -> Result<bool, Error>,
+    ) -> Result<Option<bool>, E>
+    where
+        E: From<Error> + From<ReadInterruption>,
+    {
+        let integer = |row: &[ScalarValue], slot: InputSlot| {
+            row.get(slot.0)
+                .ok_or(Error::MissingInput)?
+                .as_i64()
+                .map_err(Error::from)
+        };
+        let [(a, x), (b, y)] = self.keys;
+        let (a, b) = (
+            left(a)?.as_i64().map_err(Error::from)?,
+            left(b)?.as_i64().map_err(Error::from)?,
+        );
+        let before = self.index.len();
+        let mut read = 0;
+        let mut complete = true;
+        if let Some(rows) = &mut self.rows {
+            while self.index.accepts(a, b, any) != any {
                 control.check()?;
-                if let Some(count) = read.as_deref_mut() { *count += 1; }
-                if !keep(&row)? {
-                    continue;
-                }
-                let get = |slot: InputSlot| {
-                    row.value(slot.0, &sql_types::Oid::INT8.sql_type())
-                        .and_then(|value| value.as_i64())
-                        .map_err(physical_expr::Error::from)
+                let Some(right) = rows.next().transpose()? else {
+                    self.rows = None;
+                    break;
                 };
-                if !self.index.insert(get(self.slots[0])?, get(self.slots[1])?) {
-                    return Ok(None);
+                read += 1;
+                if keep(&right)? && !self.index.insert(integer(&right, x)?, integer(&right, y)?) {
+                    complete = false;
+                    break;
                 }
             }
-            self.rows = Some(rows);
         }
-        Ok(Some(self.index.accepts(x, y, any)))
+        if let Some(metrics) = control.metrics {
+            if !self.started || read > 0 {
+                metrics.record_build_part(
+                    node,
+                    read,
+                    complete.then(|| self.index.len() - before),
+                    !self.started,
+                );
+                self.started = true;
+            }
+        }
+        Ok(complete.then(|| self.index.accepts(a, b, any)))
     }
 }

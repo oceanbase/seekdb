@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use physical_plan::OperatorKind;
 use super::super::{functions::Calls, Access, ReadExecution};
 use physical_expr::{ExpressionGroup, PhysicalExpr, PhysicalExprKind as Kind};
 use physical_plan::Operator;
@@ -64,13 +65,13 @@ pub(in crate::session) fn initialize(
         return Ok(());
     }
     let mut node = plan.root_mut();
-    while let Operator::Projection { input, .. } = node {
+    while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = node {
         node = input;
     }
-    let Operator::Filter { predicates, input } = node else {
+    let Operator { kind: OperatorKind::Filter { predicates, input }, .. } = node else {
         return Ok(());
     };
-    let Operator::Scan { table, .. } = &**input else {
+    let Operator { kind: OperatorKind::Scan { table, .. }, .. } = &**input else {
         return Ok(());
     };
     if table.is_virtual()
@@ -108,7 +109,7 @@ pub(in crate::session) fn initialize(
                     if !parameter_cast(&arg) {
                         return Ok(arg);
                     }
-                    let value = arg.evaluate_without_row(params, eval)?;
+                    let value = physical_expr::ColumnEvaluation::values(&[], params, eval).value(&arg)?;
                     Ok(PhysicalExpr::constant(value, arg.result_type().clone()))
                 })?;
                 expressions[i] = PhysicalExpr::try_new(kind, expr.result_type().clone())?;

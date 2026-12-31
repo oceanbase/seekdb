@@ -16,6 +16,7 @@
 //! For A.k = B.k = C.k every matching (B,C) has a matching A in the
 //! same snapshot. This matters even for immutable arguments: evaluating
 //! arithmetic for a pair discarded by the last join could raise an error.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_expr::{ExpressionGroup, PhysicalExpr, PhysicalExprKind};
 use physical_plan::{AggregateExpr as Agg, Projection, ProjectionItem as Item, SortKey};
@@ -135,17 +136,17 @@ impl Request {
             return Ok(());
         };
         let aggregate = match root {
-            Node::Sort { input, .. } => input.as_mut(),
+            Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_mut(),
             node => node,
         };
-        let Node::Aggregate {
+        let Node { kind: OperatorKind::Aggregate {
             input,
             input_layout,
             expressions,
             keys,
             sets,
             hashed,
-        } = aggregate
+        }, .. } = aggregate
         else {
             return Ok(());
         };
@@ -160,15 +161,15 @@ impl Request {
             return Ok(());
         }
         let projection = match input.as_ref() {
-            Node::Sort {
+            Node { kind: OperatorKind::Sort {
                 input,
                 presorted: 0,
                 ..
-            } if !*hashed => input.as_ref(),
+            }, .. } if !*hashed => input.as_ref(),
             node if *hashed => node,
             _ => return Ok(()),
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input: source,
             expressions:
                 Projection::Expressions {
@@ -176,7 +177,7 @@ impl Request {
                     memo_slots: 0,
                     ..
                 },
-        } = projection
+        }, .. } = projection
         else {
             return Ok(());
         };
@@ -268,29 +269,29 @@ impl Request {
         for (((probe, _), (left, _)), (right, _)) in probes.into_iter().zip(left).zip(right) {
             let child = split.branch(probe, left, right, *hashed);
             if *hashed && split.disjoint {
-                children.push(Node::Aggregate {
+                children.push(Node::draft(OperatorKind::Aggregate {
                     input: Box::new(child),
                     input_layout: split.final_layout.clone(),
                     expressions: split.combine.clone(),
                     keys: keys.clone(),
                     sets: vec![],
                     hashed: true,
-                });
+                }));
             } else {
                 children.push(child)
             }
         }
-        let append = Node::Append { children };
+        let append = Node::draft(OperatorKind::Append { children });
         if *hashed && split.disjoint {
             *aggregate = append;
         } else {
             *input_layout = split.final_layout;
             *expressions = split.combine;
-            if let Node::Sort {
+            if let Node { kind: OperatorKind::Sort {
                 input,
                 input_layout: layout,
                 ..
-            } = input.as_mut()
+            }, .. } = input.as_mut()
             {
                 **input = append;
                 *layout = input_layout.clone();
@@ -303,12 +304,12 @@ impl Request {
 }
 
 fn split<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(table),
         condition,
         method: JoinMethod::Hash { .. },
-    } = node
+    }, .. } = node
     else {
         return None;
     };
@@ -366,7 +367,7 @@ impl Split {
                     expr: super::super::lateral_join::remap(expr, &map)?,
                     result_type: result_type.clone(),
                 },
-                Item::Constant(value) => Item::Constant(value.clone()),
+                Item::Constant(..) => item.clone(),
             });
         }
         let mut columns = input.columns().to_vec();
@@ -452,7 +453,7 @@ impl Split {
     }
 
     fn branch<T, I>(&self, probe: T, left: T, right: T, hashed: bool) -> Node<T, I> {
-        let join = |outer, inner, build, predicates| Node::Join {
+        let join = |outer, inner, build, predicates| Node::draft(OperatorKind::Join {
             outer: Box::new(outer_node(Inner::Table(outer))),
             inner,
             method: JoinMethod::Hash {
@@ -468,8 +469,8 @@ impl Split {
                 predicates,
                 reuse: InnerReuse::Scan,
             },
-        };
-        let mut source = Node::Projection {
+        });
+        let mut source = Node::draft(OperatorKind::Projection {
             input: Box::new(join(
                 left,
                 Inner::Table(right),
@@ -477,31 +478,31 @@ impl Split {
                 self.pair_test.clone(),
             )),
             expressions: self.projection.clone(),
-        };
+        });
         if !hashed {
-            source = Node::Sort {
+            source = Node::draft(OperatorKind::Sort {
                 input: Box::new(source),
                 input_layout: self.layout.clone(),
                 keys: self.keys.clone(),
                 presorted: 0,
                 window_order: false,
-            };
+            });
         }
-        let partial = Node::Aggregate {
+        let partial = Node::draft(OperatorKind::Aggregate {
             input: Box::new(source),
             input_layout: self.layout.clone(),
             keys: self.keys.clone(),
             expressions: self.local.clone(),
             sets: vec![],
             hashed,
-        };
+        });
         let states = Inner::Query(Box::new(PhysicalPlan {
             root: partial,
             output: self.output.clone(),
         }));
-        Node::Projection {
+        Node::draft(OperatorKind::Projection {
             input: Box::new(join(probe, states, InputSlot(0), self.probe_test.clone())),
             expressions: self.final_projection.clone(),
-        }
+        })
     }
 }

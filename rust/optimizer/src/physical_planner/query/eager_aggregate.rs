@@ -16,6 +16,7 @@
 //! states, not averages: each match contributes its entire group to the final
 //! transition, including repeated probe rows and groups of different sizes.
 
+use physical_plan::OperatorKind;
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_expr::{ExpressionGroup, InputSlot};
 use physical_plan::{
@@ -192,17 +193,17 @@ impl Request {
     ) -> Option<()> {
         let [left, right] = slots else { return None };
         let aggregate = match root {
-            Node::Sort { input, .. } => input.as_mut(),
+            Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_mut(),
             node => node,
         };
-        let Node::Aggregate {
+        let Node { kind: OperatorKind::Aggregate {
             input,
             input_layout,
             expressions,
             keys,
             sets,
             ..
-        } = aggregate
+        }, .. } = aggregate
         else {
             return None;
         };
@@ -210,14 +211,14 @@ impl Request {
             return None;
         }
         let (projection, sort_layout) = match input.as_mut() {
-            Node::Sort {
+            Node { kind: OperatorKind::Sort {
                 input,
                 input_layout,
                 ..
-            } => (input.as_mut(), Some(input_layout)),
+            }, .. } => (input.as_mut(), Some(input_layout)),
             node => (node, None),
         };
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input,
             expressions:
                 Projection::Expressions {
@@ -225,11 +226,11 @@ impl Request {
                     memo_slots: 0,
                     ..
                 },
-        } = projection
+        }, .. } = projection
         else {
             return None;
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             inner,
             method:
                 JoinMethod::Hash {
@@ -238,7 +239,7 @@ impl Request {
                 },
             condition,
             ..
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         else {
             return None;
         };
@@ -332,14 +333,14 @@ impl Request {
         let old = std::mem::replace(
             inner,
             Inner::Query(Box::new(PhysicalPlan {
-                root: Node::OneRow,
+                root: Node::draft(OperatorKind::OneRow),
                 output: RowLayout::new(output),
             })),
         );
-        let mut source = Node::Projection {
+        let mut source = Node::draft(OperatorKind::Projection {
             input: Box::new(super::outer_node(old)),
             expressions: Projection::from_items(arguments, 0),
-        };
+        });
         let key = SortKey {
             slot: InputSlot(0),
             comparison: Default::default(),
@@ -348,25 +349,25 @@ impl Request {
         };
         let hashed = catalog.hash_aggregation_enabled();
         if !hashed {
-            source = Node::Sort {
+            source = Node::draft(OperatorKind::Sort {
                 input: Box::new(source),
                 input_layout: layout.clone(),
                 keys: vec![key],
                 presorted: 0,
                 window_order: false,
-            };
+            });
         }
         let Inner::Query(plan) = inner else {
             unreachable!()
         };
-        plan.root = Node::Aggregate {
+        plan.root = Node::draft(OperatorKind::Aggregate {
             input: Box::new(source),
             input_layout: layout,
             expressions: local,
             keys: vec![key],
             sets: vec![],
             hashed,
-        };
+        });
         *build = InputSlot(0);
         condition.reuse = physical_plan::InnerReuse::EagerAggregate;
         condition.predicates = ExpressionGroup::predicates(predicates);

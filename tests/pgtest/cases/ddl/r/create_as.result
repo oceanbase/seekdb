@@ -16,3 +16,7 @@ NOTICE	42P07	relation "dest" already exists, skipping
 k	next_id
 2	3
 3	4
+id	bytes	copied_bytes
+1	16385	16385
+3	NULL	NULL
+4	16388	16388

@@ -20,6 +20,7 @@ mod scalars;
 use super::signed::{decode, SignedBlock, FIELD_BYTES};
 use super::{Error, RowData, SortRow, Spill, SpillBudget};
 use crate::MemoryLimit;
+use sql_types::RowLayout;
 
 const BLOCK_BYTES: usize = 8192;
 
@@ -68,7 +69,7 @@ impl Reader {
     pub(in crate::operator) fn next(
         &mut self,
         runs: &mut RunFile,
-        width: usize,
+        layout: &RowLayout,
         ordinal: usize,
     ) -> Result<Option<SortRow>, Error> {
         let file = &mut runs.file;
@@ -77,10 +78,10 @@ impl Reader {
         }
         if let Some(heads) = runs.scalar_heads {
             return self
-                .read_scalars(file, width, ordinal, heads.largest)
+                .read_scalars(file, layout, ordinal, heads.largest)
                 .map(Some);
         }
-        let end = self.position + width * FIELD_BYTES;
+        let end = self.position + layout.len() * FIELD_BYTES;
         let bytes = self
             .block
             .get(self.position..end)

@@ -26,6 +26,13 @@ pub trait RowAccess {
         declaration: &'a SqlType,
     ) -> Result<ScalarValueView<'a>, Error>;
 
+    /// Retain one requested slot. Rows holding a ScalarValue should clone
+    /// it directly to preserve value-specific record and array descriptors.
+    fn owned_value(&self, slot: usize, declaration: &SqlType) -> Result<ScalarValue, Error> {
+        self.value(slot, declaration)
+            .map(ScalarValueView::into_owned)
+    }
+
     /// Move an owned cursor row or retain a borrowing cursor's values before it advances.
     fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, Error>
     where
@@ -38,10 +45,7 @@ pub trait RowAccess {
             .columns()
             .iter()
             .enumerate()
-            .map(|(slot, column)| {
-                self.value(slot, &column.sql_type)
-                    .map(ScalarValueView::into_owned)
-            })
+            .map(|(slot, column)| self.owned_value(slot, &column.sql_type))
             .collect()
     }
 }
@@ -76,20 +80,9 @@ impl Row {
         }
     }
 
-    pub fn materialize(layout: &RowLayout, row: &impl RowAccess) -> Result<Self, Error> {
-        if row.column_count() != layout.len() {
-            return Err(Error::InvalidRow);
-        }
-        let values = layout
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(slot, column)| {
-                row.value(slot, &column.sql_type)
-                    .map(ScalarValueView::into_owned)
-            })
-            .collect::<Result<_, _>>()?;
-        Self::new(layout, values)
+    /// Consume the source so an already owned tuple can transfer its values.
+    pub fn materialize(layout: &RowLayout, row: impl RowAccess) -> Result<Self, Error> {
+        Self::new(layout, row.into_row_values(layout)?)
     }
 
     pub fn into_values(self) -> Vec<ScalarValue> {
@@ -116,6 +109,10 @@ impl Row {
 }
 
 impl RowAccess for Row {
+    fn owned_value(&self, slot: usize, _: &SqlType) -> Result<ScalarValue, Error> {
+        self.values.get(slot).cloned().ok_or(Error::MissingInput)
+    }
+
     fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, Error> {
         if self.column_count() != layout.len() {
             return Err(Error::InvalidRow);

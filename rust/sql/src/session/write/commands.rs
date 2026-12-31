@@ -15,6 +15,7 @@
 //! Nonrecursive data-modifying WITH. Bind the complete command before
 //! firing any trigger. A consumer starts before pulling its inputs and
 //! unreferenced writes run to completion after the main command.
+use physical_plan::OperatorKind;
 use super::{
     Access, AfterQueue, ExecContext, ModifyTarget, MutationInput, ScalarValue, Session, WritePlan,
     WriteResult, Writer,
@@ -137,7 +138,9 @@ impl Command {
             let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
             let (mut planned, origins) = crate::session::explain::Origins::optimize_nested(resolver, bound, observation.is_some())?;
             if let Some((query, definitions)) = membership {
-                membership::optimize(scope, query, definitions, &mut planned.optimized);
+                if membership::optimize(scope, query, definitions, &mut planned.optimized).is_some() {
+                    planned.rebind(scope)?;
+                }
             }
             if let Some(observer) = observation {
                 observer.read(origins.ok_or_else(sql_error::invalid_row)?);
@@ -198,10 +201,10 @@ impl Command {
         let mut node = source.root();
         loop {
             match node {
-                Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
+                Operator { kind: OperatorKind::Projection { input, .. }, .. } | Operator { kind: OperatorKind::Filter { input, .. }, .. } => {
                     node = input
                 }
-                Operator::Scan { table, .. } => return table.common_slot() == Some(producer),
+                Operator { kind: OperatorKind::Scan { table, .. }, .. } => return table.common_slot() == Some(producer),
                 _ => return false,
             }
         }
@@ -259,7 +262,7 @@ impl Command {
             if !matches!(plan.target.operation, WriteOperation::Insert { .. }) {
                 Producer::Whole
             } else {
-                let mut collect = |context: ExecContext<'_>| session.collect_plan(access, context, pending, source, &parameters);
+                let mut collect = |context: ExecContext<'_>| session.collect_plan(access, context, pending, source, &parameters, None);
                 let (_, rows) = if let Some(input) = plan.target.terms.as_ref().and_then(|t| t.source.as_ref()) {
                     input.execute(access, source, &parameters, control, collect)?
                 } else {
@@ -275,7 +278,7 @@ impl Command {
                     let calls =
                         crate::session::functions::Calls::new(session, access).with_checks(&checks);
                     let mut nested = writer.nested();
-                    let images = calls.evaluate(|eval| match &plan.target.table {
+                    let (images, retained) = calls.evaluate(|eval| match &plan.target.table {
                         ModifyTarget::Table(id) => {
                             let table = access.resolve(id)?;
                             let mut rows = plan.target.statement_rows(&mut nested, eval);
@@ -310,7 +313,7 @@ impl Command {
                         }
                     })?;
                     pending.append(checks.into_inner());
-                    Producer::Images(images)
+                    Producer::Images { rows: images, retained }
                 }
             }
         };
@@ -332,7 +335,7 @@ impl Command {
         let session = writer.session;
         let output = match &mut self.operation {
             Operation::Read(plan) => {
-                Output::Read(session.collect_plan(access, control, pending, plan, params.1)?)
+                Output::Read(session.collect_plan(access, control, pending, plan, params.1, None)?)
             }
             Operation::MergeRead(plan) => {
                 Output::Write(session.run_merge_read(access, control, plan, params.1)?)
@@ -371,7 +374,7 @@ impl Command {
 enum Producer {
     Whole,
     Values(usize),
-    Images(Vec<values::Row>),
+    Images { rows: Vec<values::Row>, retained: Option<executor::Reservation> },
     Source(Vec<Vec<ScalarValue>>),
 }
 
@@ -380,7 +383,7 @@ impl Producer {
         match self {
             Self::Whole => 1,
             Self::Values(count) => *count,
-            Self::Images(rows) => rows.len(),
+            Self::Images { rows, .. } => rows.len(),
             Self::Source(rows) => rows.len(),
         }
     }
@@ -393,7 +396,7 @@ impl Producer {
             match self {
                 Self::Whole => {}
                 Self::Values(_) => input.batch = WriteBatch::Values(index),
-                Self::Images(rows) => input.batch = WriteBatch::Image(index, &rows[index]),
+                Self::Images { rows, .. } => input.batch = WriteBatch::Image(index, &rows[index]),
                 Self::Source(rows) => input.source = Some(&rows[index]),
             }
         }
@@ -482,7 +485,7 @@ impl Results {
         // A consuming INSERT can modify the same relation as its input.
         // Preserve the order of their writes even without row triggers.
         let writes = chain[1..].iter().any(|&i| matches!(commands[i].operation, Operation::Write { .. }));
-        let producer = if chain.len() > 1 && (writes || after.has_batches()) {
+        let mut producer = if chain.len() > 1 && (writes || after.has_batches()) {
             let scope = access.with_common(&self.common[..first]);
             commands[first].producer(&scope, writer, control, pending, params)?
         } else {
@@ -512,6 +515,12 @@ impl Results {
                     let rows = output.rows()?;
                     control.account_rows(&mut self.retained, &rows)?;
                     self.common[slot].rows = rows.into();
+                }
+            }
+            if let Producer::Images { rows, retained: Some(held) } = &mut producer {
+                if let Some(row) = rows.get_mut(index) {
+                    let image = mem::replace(row, values::Row::from_values(Vec::new()));
+                    held.release_row(&image.into_values());
                 }
             }
             for (&slot, buffer) in chain.iter().zip(&mut saved) {
@@ -720,7 +729,7 @@ pub(in crate::session) fn check_read_only_select(
             Operation::Read(plan) => {
                 let mut node = plan.root();
                 while let Some(input) = node.unary_input() {
-                    if let Operator::LockRows { marks, policy, .. } = node {
+                    if let physical_plan::OperatorKind::LockRows { marks, policy, .. } = &node.kind {
                         let tag = match policy {
                             KeyShare | KeyShareNoWait | KeyShareSkipLocked => "SELECT FOR KEY SHARE",
                             Share | ShareNoWait | ShareSkipLocked => "SELECT FOR SHARE",

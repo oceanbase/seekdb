@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Prepare the description before execution, then attach the observations from that run.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::select;
 use crate::rows::DeferredChecks;
@@ -205,18 +206,20 @@ impl<'a> Analysis<'a> {
         let execution = Summary::start(&self.summary);
         let start = BufferReads::snapshot();
         let mut receiver = if materialize { None } else { serialization::Receiver::new(self.display.options) };
-        let needs_rows = materialize || receiver.is_some() || mode == Mode::SingleCopy;
-        let deliver = needs_rows.then_some(|batch: Vec<Vec<ScalarValue>>| {
-            delivered += batch.len() as u64;
+        let worker_reads = functions.run_read(plan, self.values, control, mode, |chunk| {
+            delivered += chunk.logical_len() as u64;
             if materialize {
-                control.account_rows(&mut retained, &batch)?;
-                rows.extend(batch);
+                for row in crate::session::owned_rows(chunk, plan.output_layout()) {
+                    let row = row?;
+                    control.account_rows(&mut retained, std::slice::from_ref(&row))?;
+                    rows.push(row);
+                }
             } else if let Some(receiver) = &mut receiver {
-                receiver.batch(self.session, access, &functions, plan.columns(), &batch)?;
+                let batch = crate::OutputRow::selected(chunk, plan.output_layout(), plan.columns().len())?;
+                receiver.batch(self.session, access, &functions, plan.columns(), batch)?;
             }
             Ok(())
-        });
-        let worker_reads = functions.run_read(plan, self.values, control, mode, deliver)?;
+        })?;
         if let (Some(summary), Some(receiver)) = (&mut self.summary, receiver) {
             summary.serialization = receiver.metrics;
         }
@@ -415,10 +418,10 @@ impl WriteSourcePlan {
             // inside the scans have independent counters.
             use physical_plan::Operator;
             let mut root = source.root();
-            while let Operator::Projection { input, .. } = root {
+            while let Operator { kind: OperatorKind::Projection { input, .. }, .. } = root {
                 root = input;
             }
-            if let Operator::Filter { .. } = root {
+            if let Operator { kind: OperatorKind::Filter { .. }, .. } = root {
                 if let Some(removed) = metrics.get(root).and_then(|stats| stats.rows_removed) {
                     self.filtered.set(removed);
                 }

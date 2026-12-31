@@ -14,26 +14,27 @@
 
 //! Follow forwarded keys through projected joins without lifting a
 //! constant out of an input that can later be null-extended.
+use physical_plan::OperatorKind;
 use super::*;
 use crate::physical_planner::PlanCatalog;
 use physical_plan::{IndexSearch, ScanAccess};
 
 fn fields<T, I>(mut node: &Node<T, I>) -> Option<&[Item]> {
-    while let Node::Projection {
+    while let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Prefix(_),
-    } = node
+    }, .. } = node
     {
         node = input;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         expressions: Projection::Expressions { items, .. },
         input,
-    } = node
+    }, .. } = node
     else {
         return None;
     };
-    matches!(**input, Node::Scan { .. }).then_some(items)
+    matches!(**input, Node { kind: OperatorKind::Scan { .. }, .. }).then_some(items)
 }
 
 pub(in super::super) fn replace(
@@ -65,34 +66,34 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
     let [left, right] = slots else { return Ok(()) };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer: driver,
         inner: Inner::Query(side),
         condition: top,
         method: strategy,
-    } = root
+    }, .. } = root
     else {
         return Ok(());
     };
     if !matches!(top.output, JoinOutput::PreserveLeft { .. })
         || top.lateral
         || !matches!(strategy, JoinMethod::NestedLoop { probe: None })
-        || !matches!(driver.as_ref(), Node::Scan { .. } | Node::Values { .. })
+        || !matches!(driver.as_ref(), Node { kind: OperatorKind::Scan { .. }, .. } | Node { kind: OperatorKind::Values { .. }, .. })
     {
         return Ok(());
     }
     let Some(parent) = equality(top, left.len()) else {
         return Ok(());
     };
-    let Node::Projection { input, .. } = &mut side.root else {
+    let Node { kind: OperatorKind::Projection { input, .. }, .. } = &mut side.root else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         condition,
         method,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return Ok(());
     };
@@ -106,29 +107,29 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
         return Ok(());
     };
     let width = match outer.as_ref() {
-        Node::Projection {
+        Node { kind: OperatorKind::Projection {
             expressions: Projection::Prefix(n),
             ..
-        } => *n,
+        }, .. } => *n,
         _ => items.len(),
     };
     let Some((x, y)) = equality(condition, width) else {
         return Ok(());
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         expressions: Projection::Expressions { items: columns, .. },
         input,
-    } = &mut inner.root
+    }, .. } = &mut inner.root
     else {
         return Ok(());
     };
     let Some(Item::Forward(physical)) = columns.get(y.0) else {
         return Ok(());
     };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: path,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return Ok(());
     };
@@ -137,7 +138,7 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
         // parent projection, including the null mask on unmatched rows.
         Some(Item::Forward(_))
             if columns.len() == 1
-                && matches!(driver.as_ref(), Node::Values { .. })
+                && matches!(driver.as_ref(), Node { kind: OperatorKind::Values { .. }, .. })
                 && catalog.index_scans_enabled() =>
         {
             let Some(index) = catalog.positive_key_index(table, physical.0)? else {
@@ -157,19 +158,19 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
         }
         // A constant projected below the lower join is valid for every
         // real row of its preserved input, never for a miss of the top join.
-        Some(Item::Constant(value))
-            if matches!(driver.as_ref(), Node::Scan { .. })
+        Some(Item::Constant(value, _))
+            if matches!(driver.as_ref(), Node { kind: OperatorKind::Scan { .. }, .. })
                 && columns.iter().all(|v| matches!(v, Item::Forward(_))) =>
         {
             let Some(test) = replace(&condition.predicates[0], x, value, width + y.0, *physical)
             else {
                 return Ok(());
             };
-            let source = std::mem::replace(input, Box::new(Node::OneRow));
-            **input = Node::Filter {
+            let source = std::mem::replace(input, Box::new(Node::draft(OperatorKind::OneRow)));
+            **input = Node::draft(OperatorKind::Filter {
                 input: source,
                 predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
-            };
+            });
             condition.predicates = Default::default();
             condition.reuse = InnerReuse::Materialize;
             top.reuse = InnerReuse::Scan;

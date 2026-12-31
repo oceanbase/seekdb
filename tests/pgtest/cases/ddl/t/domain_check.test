@@ -15,3 +15,10 @@ select * from amounts order by id;
 drop table amounts;
 drop domain dest.posnum;
 drop schema dest;
+set search_path = public;
+create domain path_check as int check (
+  current_setting('search_path') = current_setting('search_path', true)
+  and current_setting('search_path') = 'public'
+);
+select 1::path_check as checked;
+drop domain path_check;

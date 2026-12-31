@@ -15,6 +15,7 @@
 //! Drive a RIGHT JOIN from its single preserved constant row. Push the
 //! resulting restriction through the preserved spine only. Tests of a
 //! nullable prefix stay on that completed prefix, above null extension.
+use physical_plan::OperatorKind;
 use super::*;
 
 pub(in super::super) fn request(node: &LogicalPlan<'_>) -> Option<Predicate> {
@@ -179,7 +180,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     if !local.is_empty() {
-        let Node::Join { outer, .. } = &mut prefix else {
+        let Node { kind: OperatorKind::Join { outer, .. }, .. } = &mut prefix else {
             return Err(Unsupported.into());
         };
         let mut bindings =
@@ -188,8 +189,8 @@ pub(in super::super) fn build<C: PlanCatalog>(
             .iter()
             .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
-        let input = std::mem::replace(outer, Box::new(Node::OneRow));
-        **outer = Node::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)};
+        let input = std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow)));
+        **outer = Node::draft(OperatorKind::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)});
     }
     if buffer_prefix {
         prefix = reverse(prefix, &columns, slots.last().ok_or(Unsupported)?.len());
@@ -203,19 +204,19 @@ pub(in super::super) fn build<C: PlanCatalog>(
         .chain(0..row.slots.len())
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    let join = Node::Join {
+    let join = Node::draft(OperatorKind::Join {
         outer: Box::new(outer_node(row.source)),
         inner: plan(prefix, columns),
         method: JoinMethod::NestedLoop { probe: None },
         condition: top,
-    };
+    });
     slots.push(row.slots);
     origins.push(row.origin);
     Ok((
-        Node::Projection {
+        Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(items, 0),
-        },
+        }),
         slots,
         origins,
     ))
@@ -257,12 +258,12 @@ fn prefix_rows<C: PlanCatalog>(
 }
 
 fn reverse<T, I>(root: Node<T, I>, cols: &[sql_types::ColumnDesc], width: usize) -> Node<T, I> {
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(right),
         method: JoinMethod::NestedLoop { probe: None },
         mut condition,
-    } = root
+    }, .. } = root
     else {
         return root;
     };
@@ -271,27 +272,27 @@ fn reverse<T, I>(root: Node<T, I>, cols: &[sql_types::ColumnDesc], width: usize)
         || condition.lateral
         || !condition.on_probes.is_empty()
     {
-        return Node::Join {
+        return Node::draft(OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             method: JoinMethod::NestedLoop { probe: None },
             condition,
-        };
+        });
     }
     let n = cols.len() - width;
     condition.reuse = InnerReuse::Materialize;
-    let input = Node::Join {
+    let input = Node::draft(OperatorKind::Join {
         outer: Box::new(outer_node(Inner::Table(right))),
         inner: plan(*outer, cols[..n].to_vec()),
         condition,
         method: JoinMethod::NestedLoop { probe: None },
-    };
+    });
     let items = (width..cols.len())
         .chain(0..width)
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(input),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }

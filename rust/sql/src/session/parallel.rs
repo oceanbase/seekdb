@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::{functions, Access, Key, ReadPlan, Session, Setting};
+use column_batch::DataChunk;
 use executor::ExecContext;
 use query::ParallelSafety;
 use sql_error::{Diagnostic, SqlState};
@@ -139,7 +140,7 @@ impl Session {
         plan: &ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
-    ) -> error::Result<Option<(Vec<Vec<ScalarValue>>, u64)>> {
+    ) -> error::Result<Option<(DataChunk, u64)>> {
         control.check()?;
         // Single-copy debug plans also fall back to the leader if no worker
         // can launch. Preserve the planned Gather for EXPLAIN.
@@ -207,7 +208,7 @@ impl Session {
         plan: &ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+    ) -> error::Result<DataChunk> {
         if (self.disconnected)() {
             return Err(executor::ReadInterruption::Cancelled.into());
         }
@@ -218,7 +219,7 @@ impl Session {
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
-            common: &[],
+            common: &[], load_common: None,
             transition_tables: &[],
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
@@ -234,16 +235,15 @@ impl Session {
                 .clone(),
         };
         let calls = functions::Calls::new(self, &access);
-        let mut result = Vec::new();
+        let mut result = DataChunk::default();
         calls.evaluate(|eval| {
             plan.execute(parameters, &access, control, eval, |mut batches| {
-                let batch = batches
-                    .next_batch(NonZeroUsize::MIN)?
-                    .ok_or_else(sql_error::invalid_row)?;
-                if batch.len() != 1 || batches.next_batch(NonZeroUsize::MIN)?.is_some() {
+                if !batches.next(NonZeroUsize::MIN, &mut result)?
+                    || result.logical_len() != 1
+                    || batches.next(NonZeroUsize::MIN, &mut DataChunk::default())?
+                {
                     return Err(sql_error::invalid_row());
                 }
-                result = batch;
                 Ok(())
             })
         })?;

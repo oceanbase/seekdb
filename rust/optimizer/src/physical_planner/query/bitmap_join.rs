@@ -14,6 +14,7 @@
 
 //! Select bitmap paths for independent scans in a loop. Full passes
 //! need an index containing every row, including rows with null keys.
+use physical_plan::OperatorKind;
 use super::{access, Input, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PhysicalPlan, PrimaryKeySelection,
@@ -84,14 +85,14 @@ fn install<T, I>(
     let mut columns = Vec::new();
     inner.append_columns(&mut columns)?;
     let target = Inner::Query(Box::new(PhysicalPlan {
-        root: Node::OneRow,
+        root: Node::draft(OperatorKind::OneRow),
         output: sql_types::RowLayout::new(columns),
     }));
     let previous = std::mem::replace(&mut inner.source, target);
     let (Inner::Table(table), Inner::Query(plan)) = (previous, &mut inner.source) else {
         unreachable!()
     };
-    plan.root = Node::Scan { table, access };
+    plan.root = Node::draft(OperatorKind::Scan { table, access });
     Ok(())
 }
 
@@ -100,16 +101,16 @@ pub(super) fn full<C: PlanCatalog>(
     node: &mut Node<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
     let mut scan = node;
-    while let Node::Projection { input, .. }
-    | Node::Filter { input, .. }
-    | Node::BindOuter { input } = scan
+    while let Node { kind: OperatorKind::Projection { input, .. }, .. }
+    | Node { kind: OperatorKind::Filter { input, .. }, .. }
+    | Node { kind: OperatorKind::BindOuter { input }, .. } = scan
     {
         scan = input;
     }
-    if let Node::Scan {
+    if let Node { kind: OperatorKind::Scan {
         table,
         access: access @ ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = scan
+    }, .. } = scan
     {
         if let Some(index) = catalog.full_bitmap_index(table)? {
             *access = bitmap(index, None);

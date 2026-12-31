@@ -17,6 +17,7 @@
 //! independently. This relies on each key becoming NULL when its entire
 //! input is absent. In particular COALESCE inside a key is unsafe unless
 //! it represents an already merged column.
+use physical_plan::OperatorKind;
 use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
@@ -274,10 +275,10 @@ impl Step {
                 super::point_join::seek(catalog, &mut outer, std::slice::from_ref(&p), false)?;
             }
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
-            outer = Node::Filter {
+            outer = Node::draft(OperatorKind::Filter {
                 input: Box::new(outer),
                 predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&p)?]),
-            };
+            });
         }
         let mut layout = vec![&[][..]; slots.len()];
         layout.push(&inner.slots);
@@ -286,14 +287,14 @@ impl Step {
         if catalog.index_scans_enabled() {
             super::point_join::seek(catalog, &mut scan, std::slice::from_ref(&self.right), false)?;
         }
-        let right = Node::Filter {
+        let right = Node::draft(OperatorKind::Filter {
             input: Box::new(scan),
             predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&self.right)?]),
-        };
+        });
         if gate.is_some() {
             prefix.extend_from_slice(&columns);
         }
-        let root = Node::Join {
+        let root = Node::draft(OperatorKind::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: right,
@@ -325,7 +326,7 @@ impl Step {
             } else {
                 JoinMethod::NestedLoop { probe: None }
             },
-        };
+        });
         let root = if let Some(gate) = gate {
             gate.wrap(root, RowLayout::new(prefix))
         } else {
@@ -344,19 +345,19 @@ impl<T, I> Gate<T, I> {
     fn wrap(self, input: Node<T, I>, output: RowLayout) -> Node<T, I> {
         // The driving side produces a single zero-width row on success,
         // or no rows at all. Only success opens the guarded input.
-        let values = Node::ScalarApply {
-            outer: Box::new(Node::OneRow),
+        let values = Node::draft(OperatorKind::ScalarApply {
+            outer: Box::new(Node::draft(OperatorKind::OneRow)),
             probes: self.probes,
-        };
-        let test = Node::Filter {
+        });
+        let test = Node::draft(OperatorKind::Filter {
             input: Box::new(values),
             predicates: physical_expr::ExpressionGroup::predicates(vec![self.predicate]),
-        };
-        let driver = Node::Projection {
+        });
+        let driver = Node::draft(OperatorKind::Projection {
             input: Box::new(test),
             expressions: physical_plan::Projection::Prefix(0),
-        };
-        Node::Join {
+        });
+        Node::draft(OperatorKind::Join {
             outer: Box::new(driver),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: input,
@@ -372,6 +373,6 @@ impl<T, I> Gate<T, I> {
                 left_nulls: None,
             },
             method: JoinMethod::NestedLoop { probe: None },
-        }
+        })
     }
 }

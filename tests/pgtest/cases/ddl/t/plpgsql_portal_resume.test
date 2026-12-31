@@ -12,9 +12,31 @@ END $$//
 CREATE FUNCTION take_one(c refcursor) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE n bigint;
 BEGIN FETCH c INTO n; RETURN n; END $$//
+CREATE FUNCTION make_scratch() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE 'CREATE TEMP TABLE scratch(i int) ON COMMIT DROP';
+  RETURN 1;
+END $$//
 CREATE FUNCTION risky(c refcursor) RETURNS refcursor LANGUAGE plpgsql AS $$
 BEGIN OPEN c FOR SELECT 10/(id-3) AS n FROM input_rows; RETURN c; END $$//
 --delimiter ;
+BEGIN;
+DECLARE deferred NO SCROLL CURSOR FOR
+ WITH t AS MATERIALIZED (SELECT make_scratch() AS i) SELECT i FROM t;
+SELECT take_one('deferred');
+COMMIT;
+--error 42P01
+SELECT * FROM scratch;
+DROP FUNCTION make_scratch();
+BEGIN;
+DECLARE moved NO SCROLL CURSOR FOR SELECT repeat('x',65536) FROM generate_series(1,1100);
+--delimiter //
+DO $$ DECLARE p refcursor := 'moved'; BEGIN
+  MOVE FORWARD ALL IN p;
+  IF NOT FOUND THEN RAISE EXCEPTION 'no rows moved'; END IF;
+END $$//
+--delimiter ;
+ROLLBACK;
 BEGIN;
 SELECT open_tickets('cur',10);
 --error 55000
@@ -157,3 +179,89 @@ DROP FUNCTION rc_first();
 DROP FUNCTION fx_open(refcursor);
 DROP FUNCTION logrow(int);
 DROP TABLE sidefx;
+
+-- A runtime LIMIT under ProjectSet must suspend between input rows.
+CREATE SEQUENCE expanded_tick;
+CREATE SEQUENCE expanded_limit START 2;
+BEGIN;
+--delimiter //
+DO $$
+DECLARE c refcursor := 'expanding_page';
+BEGIN
+  OPEN c NO SCROLL FOR
+    SELECT a, generate_series(1,1) AS item, nextval('expanded_tick') AS ticket
+    FROM (SELECT nextval('expanded_tick') AS a FROM generate_series(1,2) g
+          LIMIT nextval('expanded_limit')) t;
+END $$//
+--delimiter ;
+FETCH NEXT FROM expanding_page;
+ROLLBACK;
+DROP SEQUENCE expanded_limit;
+DROP SEQUENCE expanded_tick;
+
+-- The index supplies the peer order. A first FETCH must not retain the wide tail.
+SET max_parallel_workers_per_gather=0;
+SET enable_seqscan=off;
+CREATE TABLE paged(id int PRIMARY KEY, k int NOT NULL, v text STORAGE PLAIN);
+CREATE INDEX paged_k ON paged(k);
+INSERT INTO paged VALUES (1,1,'ok'), (2,2,'ok');
+--delimiter //
+DO $$ BEGIN
+  FOR i IN 3..20 LOOP
+    INSERT INTO paged VALUES(i,i,repeat('x',4200000));
+  END LOOP;
+END $$//
+--delimiter ;
+BEGIN;
+--delimiter //
+DO $$ DECLARE c refcursor := 'pc'; BEGIN
+  OPEN c NO SCROLL FOR SELECT k,v FROM paged ORDER BY k FETCH FIRST 1 ROW WITH TIES;
+END $$//
+--delimiter ;
+FETCH NEXT FROM pc;
+ROLLBACK;
+DROP TABLE paged;
+RESET enable_seqscan;
+RESET max_parallel_workers_per_gather;
+
+-- Two suspended sets overlap, but consumed payloads leave the account.
+CREATE FUNCTION wide_result() RETURNS SETOF text LANGUAGE SQL AS
+  $$ SELECT repeat('x',65536) FROM generate_series(1,640) $$;
+--delimiter //
+--error 53200
+DO $$ DECLARE a refcursor; b refcursor; x text; BEGIN
+  OPEN a NO SCROLL FOR SELECT wide_result();
+  FETCH a INTO x;
+  OPEN b NO SCROLL FOR SELECT wide_result();
+  FETCH b INTO x;
+END $$//
+DO $$ DECLARE a refcursor; b refcursor; x text; BEGIN
+  OPEN a NO SCROLL FOR SELECT wide_result();
+  MOVE FORWARD 639 FROM a;
+  OPEN b NO SCROLL FOR SELECT wide_result();
+  FETCH b INTO x;
+END $$//
+DO $$ DECLARE a refcursor; b refcursor; x text; BEGIN
+  OPEN a NO SCROLL FOR SELECT wide_result();
+  FETCH a INTO x;
+  BEGIN
+    FETCH PRIOR FROM a INTO x;
+  EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL;
+  END;
+  OPEN b NO SCROLL FOR SELECT wide_result();
+  FETCH b INTO x;
+END $$//
+DO $$ DECLARE a refcursor; b refcursor; x text; BEGIN
+  OPEN a NO SCROLL FOR SELECT string_to_table('x',repeat('a',41943040));
+  FETCH a INTO x;
+  OPEN b NO SCROLL FOR SELECT wide_result();
+  FETCH b INTO x;
+END $$//
+--delimiter ;
+DROP FUNCTION wide_result();
+
+CREATE FUNCTION big_one() RETURNS SETOF text LANGUAGE SQL AS
+  $$ SELECT repeat('x',41943040) FROM generate_series(1,1) $$;
+--error 53200
+SELECT octet_length(v) FROM big_one() t(v);
+DROP FUNCTION big_one();

@@ -14,6 +14,7 @@
 
 //! Merge ordered UNION ALL scans under a simple derived table. Local
 //! projections run against the parent layout, including for reordered leaves.
+use physical_plan::OperatorKind;
 use super::{Input, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
@@ -117,7 +118,7 @@ pub(super) fn apply<C: PlanCatalog>(
     let Inner::Query(plan) = &mut child.source else {
         return Ok(());
     };
-    let Node::Append { children } = &plan.root else {
+    let Node { kind: OperatorKind::Append { children }, .. } = &plan.root else {
         return Ok(());
     };
     if children.len() != order.expressions.len() || children.len() < 2 {
@@ -135,7 +136,7 @@ pub(super) fn apply<C: PlanCatalog>(
     let mut arms = Vec::new();
     for (branch, expr) in children.iter().zip(&order.expressions) {
         let (scan, projection) = match branch {
-            Node::Projection { input, expressions } => (&**input, Some(expressions)),
+            Node { kind: OperatorKind::Projection { input, expressions }, .. } => (&**input, Some(expressions)),
             node => (node, None),
         };
         let Some(table) = super::shape::full_scan(scan) else {
@@ -163,20 +164,20 @@ pub(super) fn apply<C: PlanCatalog>(
             } else {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
             };
-            let mut stream = Node::Scan { table, access };
+            let mut stream = Node::draft(OperatorKind::Scan { table, access });
             if let Some(expressions) = projection {
-                stream = Node::Projection {
+                stream = Node::draft(OperatorKind::Projection {
                     input: Box::new(stream),
                     expressions: expressions.clone(),
-                };
+                });
             }
             if !sorted {
-                stream = Node::Sort {
+                stream = Node::draft(OperatorKind::Sort {
                     input: Box::new(stream),
                     presorted: 0, window_order: false,
                     keys: vec![key],
                     input_layout: layout.clone(),
-                };
+                });
             }
             streams.push(stream);
         }
@@ -200,16 +201,16 @@ pub(super) fn partitions<C: PlanCatalog>(
 ) -> Result<(), C::Error> {
     use physical_plan::{Projection, ProjectionItem};
     let root = match root {
-        Node::Limit { input, .. } => input.as_mut(),
+        Node { kind: OperatorKind::Limit { input, .. }, .. } => input.as_mut(),
         node => node,
     };
-    let Node::Sort { input, keys, input_layout, presorted: 0, window_order: false } = root
+    let Node { kind: OperatorKind::Sort { input, keys, input_layout, presorted: 0, window_order: false }, .. } = root
         else { return Ok(()) };
-    let Node::Projection { input, expressions } = input.as_ref() else { return Ok(()) };
-    let Node::Scan {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = input.as_ref() else { return Ok(()) };
+    let Node { kind: OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = input.as_ref() else { return Ok(()) };
+    }, .. } = input.as_ref() else { return Ok(()) };
     let mut required = Vec::new();
     for slot in 0..input_layout.len() {
         let source = match expressions {
@@ -233,18 +234,18 @@ pub(super) fn partitions<C: PlanCatalog>(
     let mut streams = Vec::new();
     for (table, index) in paths {
         let prefix = index.positions.iter().zip(0..order.len()).take_while(|(a,b)| **a == *b).count();
-        let mut stream = Node::Projection {
-            input: Box::new(Node::Scan { table, access: super::merge_group::scan(index) }),
+        let mut stream = Node::draft(OperatorKind::Projection {
+            input: Box::new(Node::draft(OperatorKind::Scan { table, access: super::merge_group::scan(index) })),
             expressions: expressions.clone(),
-        };
+        });
         if prefix < keys.len() {
-            stream = Node::Sort {
+            stream = Node::draft(OperatorKind::Sort {
                 input: Box::new(stream),
                 input_layout: input_layout.clone(),
                 keys: keys.clone(),
                 presorted: if catalog.incremental_sort_enabled() { prefix } else { 0 },
                 window_order: false,
-            };
+            });
         }
         streams.push(stream);
     }
@@ -260,12 +261,12 @@ pub(super) fn combine<T, I>(
     keys: &[SortKey],
     output: &[sql_types::ColumnDesc],
 ) -> Node<T, I> {
-    if children.iter().all(|child| matches!(child, Node::Sort { presorted: 0, .. })) {
+    if children.iter().all(|child| matches!(child, Node { kind: OperatorKind::Sort { presorted: 0, .. }, .. })) {
         let children = children.into_iter().map(|child| {
-            let Node::Sort { input, .. } = child else { unreachable!() };
+            let Node { kind: OperatorKind::Sort { input, .. }, .. } = child else { unreachable!() };
             *input
         }).collect();
-        Node::Append { children }
+        Node::draft(OperatorKind::Append { children })
     } else {
         let layout = Arc::new(sql_types::RowLayout::new(output.to_vec()));
         merge_keys(children, keys, &layout)
@@ -289,12 +290,12 @@ pub(super) fn merge_keys<T, I>(
     // Pruning may leave no streams. An empty Append is already ordered
     // and terminates immediately without constructing a merge cursor.
     if nodes.len() < 2 {
-        return nodes.pop().unwrap_or(Node::Append { children: nodes });
+        return nodes.pop().unwrap_or(Node::draft(OperatorKind::Append { children: nodes }));
     }
     let right = nodes.split_off(nodes.len() / 2);
-    Node::MergeAppend {
+    Node::draft(OperatorKind::MergeAppend {
         children: Box::new([merge_keys(nodes, keys, layout), merge_keys(right, keys, layout)]),
         keys: keys.to_vec(),
         input_layout: layout.clone(),
-    }
+    })
 }

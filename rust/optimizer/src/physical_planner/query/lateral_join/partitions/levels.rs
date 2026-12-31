@@ -15,6 +15,7 @@
 //! Partition correlated probes with multiple strict equalities. The
 //! comparison sees the current outer row followed by the local scan,
 //! even when the original lateral projection reordered those columns.
+use physical_plan::OperatorKind;
 use super::*;
 
 fn key(test: &PhysicalExpr, width: usize) -> Option<Keys> {
@@ -47,17 +48,17 @@ pub(super) fn probes<C: PlanCatalog>(
     driver: &[u64],
 ) -> Result<bool, C::Error> {
     let (join, post) = match &*root {
-        Node::Filter { input, predicates } if predicates.len() == 1 => {
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } if predicates.len() == 1 => {
             (input.as_ref(), predicates.first())
         }
         n => (n, None),
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(q),
         method: JoinMethod::NestedLoop { probe: None },
         condition: c,
-    } = join
+    }, .. } = join
     else {
         return Ok(false);
     };
@@ -77,7 +78,7 @@ pub(super) fn probes<C: PlanCatalog>(
     let Some(left) = shape::full_scan(outer) else {
         return Ok(false);
     };
-    let Node::Projection { input, expressions } = &q.root else {
+    let Node { kind: OperatorKind::Projection { input, expressions }, .. } = &q.root else {
         return Ok(false);
     };
     let Some(items) = shape::unmemoized_items(expressions) else {
@@ -86,16 +87,16 @@ pub(super) fn probes<C: PlanCatalog>(
     if !items.iter().all(|i| matches!(i, Item::Forward(_))) {
         return Ok(false);
     }
-    let Node::BindOuter { input } = input.as_ref() else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
         return Ok(false);
     };
     let (right, sample) = match input.as_ref() {
-        Node::Sample {
+        Node { kind: OperatorKind::Sample {
             input,
             block,
             percent,
             seed: Some(seed),
-        } if post.is_none() && c.output == JoinOutput::Matches => {
+        }, .. } if post.is_none() && c.output == JoinOutput::Matches => {
             (shape::full_scan(input), Some((*block, percent, seed)))
         }
         n if post.is_some() => (shape::full_scan(n), None),
@@ -149,12 +150,12 @@ pub(super) fn probes<C: PlanCatalog>(
     for [mut a, mut b] in groups {
         let mut scan = outer_node(Inner::Table(b.pop().unwrap().0));
         if let Some((block, percent, seed)) = sample {
-            scan = Node::Sample {
+            scan = Node::draft(OperatorKind::Sample {
                 input: Box::new(scan),
                 block,
                 percent: percent.clone(),
                 seed: Some(seed.clone()),
-            }
+            })
         }
         children.push(leaf_join(
             a.pop().unwrap().0,
@@ -164,7 +165,7 @@ pub(super) fn probes<C: PlanCatalog>(
             &q.output,
         ));
     }
-    *root = Node::Append { children };
+    *root = Node::draft(OperatorKind::Append { children });
     Ok(true)
 }
 
@@ -272,12 +273,12 @@ impl Groups {
         driver: &[u64],
         early: &[Predicate],
     ) -> Result<(), C::Error> {
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(q),
             method: JoinMethod::NestedLoop { probe: None },
             condition: c,
-        } = &*root
+        }, .. } = &*root
         else {
             return Ok(());
         };
@@ -292,27 +293,27 @@ impl Groups {
             return Ok(());
         }
         let (base, filters) = match outer.as_ref() {
-            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
         let Some(base) = shape::full_scan(base) else {
             return Ok(());
         };
-        let Node::Projection { input, expressions } = &q.root else {
+        let Node { kind: OperatorKind::Projection { input, expressions }, .. } = &q.root else {
             return Ok(());
         };
         let Some(items) = shape::unmemoized_items(expressions) else {
             return Ok(());
         };
-        let Node::BindOuter { input } = input.as_ref() else {
+        let Node { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else {
             return Ok(());
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             condition: local,
             ..
-        } = input.as_ref()
+        }, .. } = input.as_ref()
         else {
             return Ok(());
         };
@@ -363,7 +364,7 @@ impl Groups {
             if children.len() == 1 {
                 children.pop().unwrap()
             } else {
-                Node::Append { children }
+                Node::draft(OperatorKind::Append { children })
             }
         };
         let mut children = vec![];
@@ -376,10 +377,10 @@ impl Groups {
                         if filters.is_empty() {
                             scan
                         } else {
-                            Node::Filter {
+                            Node::draft(OperatorKind::Filter {
                                 input: Box::new(scan),
                                 predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
-                            }
+                            })
                         }
                     })
                     .collect(),
@@ -389,20 +390,20 @@ impl Groups {
             let build = append(
                 build
                     .into_iter()
-                    .map(|(t, _)| Node::Projection {
-                        input: Box::new(Node::Filter {
-                            input: Box::new(Node::BindOuter {
+                    .map(|(t, _)| Node::draft(OperatorKind::Projection {
+                        input: Box::new(Node::draft(OperatorKind::Filter {
+                            input: Box::new(Node::draft(OperatorKind::BindOuter {
                                 input: Box::new(outer_node(Inner::Table(t))),
-                            }),
+                            })),
                             predicates: physical_expr::ExpressionGroup::predicates(tests.clone()),
-                        }),
+                        })),
                         expressions: Projection::from_items(
                             (w..w + self.left_width)
                                 .map(|s| Item::Forward(InputSlot(s)))
                                 .collect(),
                             0,
                         ),
-                    })
+                    }))
                     .collect(),
             );
             let probe = append(
@@ -411,7 +412,7 @@ impl Groups {
                     .map(|(t, _)| outer_node(Inner::Table(t)))
                     .collect(),
             );
-            let pair = Node::Join {
+            let pair = Node::draft(OperatorKind::Join {
                 outer: Box::new(build),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: probe,
@@ -423,14 +424,14 @@ impl Groups {
                     build_left: true,
                 },
                 condition: condition(false, JoinOutput::Matches),
-            };
-            let root = Node::Projection {
-                input: Box::new(Node::BindOuter {
+            });
+            let root = Node::draft(OperatorKind::Projection {
+                input: Box::new(Node::draft(OperatorKind::BindOuter {
                     input: Box::new(pair),
-                }),
+                })),
                 expressions: expressions.clone(),
-            };
-            children.push(Node::Join {
+            });
+            children.push(Node::draft(OperatorKind::Join {
                 outer: Box::new(driver),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root,
@@ -438,9 +439,9 @@ impl Groups {
                 })),
                 method: JoinMethod::NestedLoop { probe: None },
                 condition: condition(true, c.output),
-            });
+            }));
         }
-        *root = Node::Append { children };
+        *root = Node::draft(OperatorKind::Append { children });
         Ok(())
     }
 }

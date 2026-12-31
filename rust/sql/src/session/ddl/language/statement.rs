@@ -16,7 +16,7 @@
 //! Prepared reads own their snapshot and bindings, including across re-entrant
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 use super::*;
-use crate::session::{environment::Environment, output_batch_size, ReadPlan, Reply};
+use crate::session::{environment::Environment, OUTPUT_BATCH_ROWS, ReadPlan, Reply};
 use sql_spi::{
     Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements,
 };
@@ -141,20 +141,28 @@ impl Plan for Prepared<'_, '_, '_> {
                 host.run,
                 host.pending.borrow().is_some(),
             );
-            let limit = output_batch_size(&self.plan, access)?;
             spi.query(&self.plan, &self.args.values, |mut batches| {
+                // A callback can stop a loop, and RETURN QUERY can keep
+                // earlier results when an exception handler catches a
+                // later error. Both consumers observe ordered effects.
+                let limit = if batches.requires_ordered_callback() {
+                    NonZeroUsize::MIN
+                } else {
+                    OUTPUT_BATCH_ROWS
+                };
                 let mut request = if reentrant {
                     limit.min(NonZeroUsize::new(10).unwrap())
                 } else {
                     limit
                 };
-                while let Some(batch) = batches.next_batch(request)? {
+                let mut chunk = column_batch::DataChunk::default();
+                while batches.next(request, &mut chunk)? {
                     host.run.control.check()?;
                     if reentrant {
                         spi.publish(host.pending.borrow_mut().as_deref_mut())
                     }
-                    for row in batch {
-                        if !receive(row)? {
+                    for row in crate::session::owned_rows(&chunk, batches.layout()) {
+                        if !receive(row?)? {
                             return Ok(());
                         }
                     }

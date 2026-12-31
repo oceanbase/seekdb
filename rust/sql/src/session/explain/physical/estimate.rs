@@ -14,6 +14,7 @@
 
 //! Estimate the selected physical path from catalog statistics and the
 //! same page and CPU charges used by the optimizer. Never open an input cursor.
+use physical_plan::OperatorKind;
 use super::{Description, Evidence, Node, Operator, ReadPlan, Source, Step, TablePath};
 use crate::{rows::Access, SelectColumn};
 use optimizer::physical_planner::cost::{heap_pages, CPU_OPERATOR_COST, CPU_TUPLE_COST};
@@ -92,11 +93,11 @@ impl Estimate {
     // A forwarding projection is folded into its producer. Window result
     // slots are typed NULLs until the owning layer fills them.
     fn project(&mut self, input: &Node, layout: &RowLayout) -> Option<()> {
-        if let Node::Projection { expressions, .. } = input {
+        if let Node { kind: OperatorKind::Projection { expressions, .. }, .. } = input {
             let mut bytes = 0;
             for (index, column) in layout.columns().iter().enumerate() {
                 if let Projection::Expressions { items, .. } = expressions {
-                    if matches!(items.get(index)?, ProjectionItem::Constant(v) if v.is_null()) {
+                    if matches!(items.get(index)?, ProjectionItem::Constant(v, _) if v.is_null()) {
                         continue;
                     }
                 }
@@ -152,13 +153,13 @@ impl Step {
                     parallel: false,
                     ..
                 },
-                Node::Scan {
+                Node { kind: OperatorKind::Scan {
                     table,
                     access: ScanAccess::Secondary {
                         key: IndexSearch::ParameterPrefix { bitmap: true, rows, index_cost, cost, .. },
                         ..
                     },
-                },
+                }, .. },
             ) if index.bitmap && index.condition_slot.is_some() => {
                 let [edge] = self.children.as_slice() else {
                     return None;
@@ -199,7 +200,7 @@ impl Step {
                     parallel: false,
                     ..
                 },
-                Node::Scan { table, .. },
+                Node { kind: OperatorKind::Scan { table, .. }, .. },
             ) => {
                 let binding = access.binding(table).ok()?;
                 let mut leaves = binding.leaves();
@@ -209,7 +210,7 @@ impl Step {
                 }
                 Estimate::sequential(access, leaf, output)
             }
-            (Operator::Result, Node::Projection { input, expressions }) => {
+            (Operator::Result, Node { kind: OperatorKind::Projection { input, expressions }, .. }) => {
                 let computed = match expressions {
                     Projection::Prefix(_) => 0,
                     Projection::Expressions { items, .. } => items
@@ -218,7 +219,7 @@ impl Step {
                         .count(),
                 };
                 let mut estimate = match (input.as_ref(), self.children.as_slice()) {
-                    (Node::OneRow, []) => Estimate {
+                    (Node { kind: OperatorKind::OneRow, .. }, []) => Estimate {
                         startup: 0.0,
                         total: 0.0,
                         rows: 1,
@@ -232,21 +233,21 @@ impl Step {
                             // A unary parent immediately follows its child in
                             // postorder. Accept only this projection's layout.
                             let (source, layout) = match consumer? {
-                                Node::Sort {
+                                Node { kind: OperatorKind::Sort {
                                     input,
                                     input_layout,
                                     ..
-                                }
-                                | Node::WindowAggregates {
+                                }, .. }
+                                | Node { kind: OperatorKind::WindowAggregates {
                                     input,
                                     input_layout,
                                     ..
-                                }
-                                | Node::WindowRows {
+                                }, .. }
+                                | Node { kind: OperatorKind::WindowRows {
                                     input,
                                     input_layout,
                                     ..
-                                } => (input, input_layout),
+                                }, .. } => (input, input_layout),
                                 _ => return None,
                             };
                             if !std::ptr::eq(source.as_ref(), node) {
@@ -270,11 +271,11 @@ impl Step {
                 let mut estimate = match (&self.op, node) {
                     (
                         Operator::Sort { presorted: 0, .. },
-                        Node::Sort {
+                        Node { kind: OperatorKind::Sort {
                             input,
                             input_layout,
                             ..
-                        },
+                        }, .. },
                     ) => {
                         child.project(input, input_layout)?;
                         // Codegen's full sort charges two operations per
@@ -289,14 +290,14 @@ impl Step {
                     }
                     (
                         Operator::Window { run, .. },
-                        Node::WindowAggregates {
+                        Node { kind: OperatorKind::WindowAggregates {
                             input,
                             input_layout,
                             partition,
                             peers,
                             outputs,
                             ..
-                        },
+                        }, .. },
                     ) if run.is_empty() => {
                         child.project(input, input_layout)?;
                         child.window(
@@ -307,7 +308,7 @@ impl Step {
                     }
                     (
                         Operator::Window { run, .. },
-                        Node::WindowRows {
+                        Node { kind: OperatorKind::WindowRows {
                             input,
                             input_layout,
                             partition,
@@ -315,7 +316,7 @@ impl Step {
                             outputs,
                             frame,
                             ..
-                        },
+                        }, .. },
                     ) if run.is_empty() => {
                         child.project(input, input_layout)?;
                         let framed = frame.iter().flat_map(|f| f.outputs.iter().copied());

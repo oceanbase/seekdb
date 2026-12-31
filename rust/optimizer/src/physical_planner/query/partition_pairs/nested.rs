@@ -14,6 +14,7 @@
 
 //! Probe a covering index with the output of an aligned two-table join.
 //! Project after joining its inputs, so a computed key can use both rows.
+use physical_plan::OperatorKind;
 use super::super::lateral_join::{equality, remap};
 use super::*;
 use physical_plan::{
@@ -42,12 +43,12 @@ fn dependent<T, I>(
     output: RowLayout,
     tests: Vec<Test>,
 ) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan { root, output })),
         method: JoinMethod::NestedLoop { probe: None },
         condition: matches_only(tests, true),
-    }
+    })
 }
 
 fn reverse<T, I>(node: Node<T, I>, offset: usize, left: usize, right: usize) -> Node<T, I> {
@@ -55,10 +56,10 @@ fn reverse<T, I>(node: Node<T, I>, offset: usize, left: usize, right: usize) -> 
         .chain(offset..offset + right)
         .map(|i| Item::Forward(InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(node),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 fn text_keys(test: &Test, width: usize) -> Option<(usize, usize)> {
@@ -133,29 +134,29 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     }
     let node = match root {
-        Node::Sort { input, .. } => input.as_mut(),
+        Node { kind: OperatorKind::Sort { input, .. }, .. } => input.as_mut(),
         n => n,
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items: targets, .. },
-    } = node
+    }, .. } = node
     else {
         return Ok(());
     };
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: join,
         predicates: post,
-    } = input.as_ref()
+    }, .. } = input.as_ref()
     else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = join.as_ref()
+    }, .. } = join.as_ref()
     else {
         return Ok(());
     };
@@ -189,17 +190,17 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input: local,
         expressions,
-    } = &inner.root
+    }, .. } = &inner.root
     else {
         return Ok(());
     };
     let Some(items) = shape::unmemoized_items(expressions) else {
         return Ok(());
     };
-    if let Node::Append { children } = local.as_ref() {
+    if let Node { kind: OperatorKind::Append { children }, .. } = local.as_ref() {
         if catalog.join_methods().hash && items.len() == r.len() {
             let path = associate::Path {
                 target,
@@ -221,10 +222,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if catalog.join_methods().hash {
         return Ok(());
     }
-    let Node::Filter {
+    let Node { kind: OperatorKind::Filter {
         input: pair,
         predicates,
-    } = local.as_ref()
+    }, .. } = local.as_ref()
     else {
         return Ok(());
     };
@@ -234,12 +235,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((field, filter)) = restriction(filter, x) else {
         return Ok(());
     };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Table(driver),
         method: JoinMethod::NestedLoop { probe: None },
         condition: link,
-    } = pair.as_ref()
+    }, .. } = pair.as_ref()
     else {
         return Ok(());
     };
@@ -317,13 +318,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         // A parameterized pair is inexpensive for one or two driver
         // rows. Otherwise keep the first lookup open across the scan.
         let nested = rows / distinct <= 2.;
-        let mut source = Some(Node::Filter {
+        let mut source = Some(Node::draft(OperatorKind::Filter {
             input: Box::new(outer_node(Inner::Table(driver))),
             predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
-        });
+        }));
         let joined = if nested {
-            Node::BindOuter {
-                input: Box::new(Node::Scan {
+            Node::draft(OperatorKind::BindOuter {
+                input: Box::new(Node::draft(OperatorKind::Scan {
                     table: base,
                     access: ScanAccess::Secondary {
                         index: point,
@@ -333,10 +334,10 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                             covered: false,
                         },
                     },
-                }),
-            }
+                })),
+            })
         } else {
-            Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(source.take().unwrap()),
                 inner: IndexProbe {
                     table: base,
@@ -345,22 +346,22 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 outer_slot: b,
                 suffix: None,
                 condition: matches_only(vec![], false),
-            })
+            }))
         };
-        let local = Node::Filter {
+        let local = Node::draft(OperatorKind::Filter {
             input: Box::new(reverse(joined, 0, x, y)),
             predicates: local_tests.clone(),
-        };
-        let computed = Node::Projection {
+        });
+        let computed = Node::draft(OperatorKind::Projection {
             input: Box::new(local),
             expressions: expressions.clone(),
-        };
+        });
         let slots = index
             .positions
             .iter()
             .map(|&i| [projected, InputSlot(value)][i])
             .collect();
-        let lookup = Node::Scan {
+        let lookup = Node::draft(OperatorKind::Scan {
             table: target,
             access: ScanAccess::Secondary {
                 index: index.storage,
@@ -369,7 +370,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                     covered: true,
                 },
             },
-        };
+        });
         let pair = dependent(computed, lookup, target_layout.clone(), tests.clone());
         let (result, offset) = match source {
             Some(driver) => (dependent(driver, pair, pair_layout.clone(), vec![]), y),
@@ -377,6 +378,6 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         children.push(reverse(result, offset, w, r.len()));
     }
-    **input = Node::Append { children };
+    **input = Node::draft(OperatorKind::Append { children });
     Ok(())
 }

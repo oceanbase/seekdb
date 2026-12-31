@@ -68,3 +68,14 @@ SELECT 2/(id-7) AS x FROM orders ORDER BY id DESC LIMIT 1;
 --error 22012
 SELECT 2/(id-7) AS x FROM orders ORDER BY x LIMIT 1;
 DROP TABLE orders;
+
+-- A shared argument must be released before evaluating the next position.
+CREATE TABLE expanded(s text, n int);
+INSERT INTO expanded VALUES ('a',35651584),('b',35651584);
+SELECT num_nonnulls(repeat(s,n),repeat(s,n)) AS copies FROM expanded;
+SELECT octet_length(NULLIF(repeat(s,n),s)) AS bytes FROM expanded LIMIT 1;
+SELECT octet_length(greatest(repeat(s,n),s)) AS bytes FROM expanded LIMIT 1;
+-- Repeated results share the same 34 MiB vector. The second row can resume.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT repeat(s,n) AS a, octet_length(repeat(s,n)), repeat(s,n) AS b FROM expanded;
+DROP TABLE expanded;

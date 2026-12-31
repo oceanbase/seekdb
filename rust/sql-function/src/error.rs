@@ -79,6 +79,21 @@ pub enum FunctionError {
     },
 }
 
+impl From<column_batch::BatchError> for FunctionError {
+    fn from(error: column_batch::BatchError) -> Self {
+        use column_batch::BatchError;
+        match error {
+            BatchError::Value(error) => error.into(),
+            BatchError::CapacityOverflow => Self::ProgramLimit,
+            BatchError::Closed => Self::InvalidRow,
+            BatchError::MemoryLimit => Self::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::OUT_OF_MEMORY,
+                "query memory limit exceeded",
+            ))),
+        }
+    }
+}
+
 impl From<values::Error> for FunctionError {
     fn from(error: values::Error) -> Self {
         match error {

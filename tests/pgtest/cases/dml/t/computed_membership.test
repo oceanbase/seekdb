@@ -43,6 +43,17 @@ INSERT INTO kright(v) VALUES (2),(2);
 SELECT 1 AS unexpected WHERE nextval('singleton_keys')::int IN (SELECT v FROM kright);
 SELECT currval('singleton_keys') AS calls;
 
+-- A NULL-only inner still evaluates the outer key. An empty inner skips it.
+DELETE FROM kright;
+INSERT INTO kright(v) VALUES(NULL),(NULL);
+SELECT 1 AS null_in WHERE nextval('singleton_keys')::int IN (SELECT v FROM kright);
+SELECT 1 AS null_not_in WHERE nextval('singleton_keys')::int NOT IN (SELECT v FROM kright);
+SELECT currval('singleton_keys') AS after_nulls;
+DELETE FROM kright;
+SELECT 1 AS empty_in WHERE nextval('singleton_keys')::int IN (SELECT v FROM kright);
+SELECT 1 AS empty_not_in WHERE nextval('singleton_keys')::int NOT IN (SELECT v FROM kright);
+SELECT currval('singleton_keys') AS still_three;
+
 -- The materialized rows fit the statement budget, but their hash set does
 -- not. A second evaluation would turn a miss (1) into a match (3).
 SET LOCAL work_mem = '128MB';

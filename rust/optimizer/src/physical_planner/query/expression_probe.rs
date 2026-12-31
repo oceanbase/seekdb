@@ -14,6 +14,7 @@
 
 //! Project a right-side key once per row and use it to probe an indexed
 //! left input. Only the probe sees the extra slot and reversed row order.
+use physical_plan::OperatorKind;
 use super::{access, outer_node, PlanBuildError, PlanCatalog};
 use crate::physical_planner::join::placement::references_prefix;
 use physical_plan::{
@@ -69,10 +70,10 @@ pub(super) fn choose<'a, C: PlanCatalog>(
     conditions: &'a [Predicate],
     probes: &[(usize, crate::ScalarProbe<'_>)],
 ) -> Result<Option<Path<'a, C::Index>>, C::Error> {
-    let Node::Scan {
+    let Node { kind: OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = root
+    }, .. } = root
     else {
         return Ok(None);
     };
@@ -132,20 +133,20 @@ impl<I> Path<'_, I> {
         key: Arc<PhysicalExpr>,
         probes: Vec<ScalarProbe<T, I>>,
     ) -> Result<Node<T, I>, PlanBuildError> {
-        let Node::Scan { table, .. } = left else {
+        let Node { kind: OperatorKind::Scan { table, .. }, .. } = left else {
             return Err(PlanBuildError::Unsupported);
         };
         let mut driver = outer_node(right);
         if prefix != 0 {
-            driver = Node::BindOuter {
+            driver = Node::draft(OperatorKind::BindOuter {
                 input: Box::new(driver),
-            };
+            });
         }
         if !probes.is_empty() {
-            driver = Node::ScalarApply {
+            driver = Node::draft(OperatorKind::ScalarApply {
                 outer: Box::new(driver),
                 probes,
-            };
+            });
         }
         // Keep the whole expression above ScalarApply, so CASE and COALESCE
         // request only the subplans selected for this particular row.
@@ -156,10 +157,10 @@ impl<I> Path<'_, I> {
             expr: key,
             result_type: result_type.clone(),
         });
-        driver = Node::Projection {
+        driver = Node::draft(OperatorKind::Projection {
             input: Box::new(driver),
             expressions: Projection::from_items(items, 0),
-        };
+        });
 
         // Secondary indexes yield candidates. Recheck equality with the
         // projected key, without rerunning the expression on duplicates.
@@ -174,7 +175,7 @@ impl<I> Path<'_, I> {
             ),
             Oid::BOOL.sql_type(),
         )?;
-        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
             outer: Box::new(driver),
             inner: IndexProbe {
                 table,
@@ -191,14 +192,14 @@ impl<I> Path<'_, I> {
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
-        });
+        }));
         let items = (base..base + left_width)
             .chain(0..right_width)
             .map(forward)
             .collect();
-        Ok(Node::Projection {
+        Ok(Node::draft(OperatorKind::Projection {
             input: Box::new(join),
             expressions: Projection::from_items(items, 0),
-        })
+        }))
     }
 }

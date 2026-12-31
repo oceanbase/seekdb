@@ -24,4 +24,8 @@ INSERT INTO copied
 SELECT d.k,(SELECT v FROM details WHERE k=d.k ORDER BY v)
 FROM (SELECT k FROM drivers ORDER BY k LIMIT 1) d;
 SELECT count(*) AS written FROM copied;
+-- LIMIT applies to the VALUES arms, never to a subquery inside one arm.
+SELECT arr FROM (VALUES (ARRAY(SELECT v FROM details WHERE k=1 ORDER BY v)), (ARRAY[9]) LIMIT 1) q(arr);
+--error 21000
+VALUES ((SELECT v FROM details WHERE k=1 ORDER BY v) + 1), (0) LIMIT 1;
 DROP TABLE copied,details,drivers;

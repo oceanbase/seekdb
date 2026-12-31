@@ -27,6 +27,9 @@ pub enum ScanBounds<'key> {
     Full,
     PrimaryKey(i64),
     PrimaryRange { first: i64, last: i64 },
+    /// Planner splits may be relative to a heap's first visible locator.
+    /// A SQL range always uses absolute keys, including on heaps.
+    ParallelRange { first: i64, last: i64 },
 }
 
 fn resolve_key(

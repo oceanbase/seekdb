@@ -12,22 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-wit_bindgen::generate!({
-    world: "math",
-    inline: r#"
-        package example:math;
+#![cfg_attr(target_arch = "wasm32", no_std)]
+#![forbid(unsafe_code)]
 
-        world math {
-            export add: func(a: f64, b: f64) -> f64;
-            export sub: func(a: f64, b: f64) -> f64;
-            export in-range: func(x: f64, min: f64, max: f64) -> bool;
-        }
-    "#,
-});
-
-struct Math;
-
-impl Guest for Math {
+#[cfg(target_arch = "wasm32")]
+column_abi::export! {
     fn add(a: f64, b: f64) -> f64 {
         a + b
     }
@@ -36,9 +25,8 @@ impl Guest for Math {
         a - b
     }
 
-    fn in_range(x: f64, min: f64, max: f64) -> bool {
-        min <= x && x <= max
+    #[name = "in-range"]
+    fn in_range(value: f64, min: f64, max: f64) -> bool {
+        min <= value && value <= max
     }
 }
-
-export!(Math);

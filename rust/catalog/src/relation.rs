@@ -552,10 +552,10 @@ impl Relation {
 
     /// Checks are bound to this revision's attribute identities. Adding,
     /// validating or dropping a constraint publishes a new revision.
-    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String), calls: Option<&row_store::RowCall<'_>>) -> error::Result<()> {
+    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String), calls: Option<&dyn row_store::CheckContext>) -> error::Result<()> {
         for check in &self.checks {
             if let Some(call) = calls {
-                check.verify_with_calls(&self.name, row, Some(notice), call)?;
+                check.verify_in(&self.name, row, Some(notice), call)?;
             } else {
                 check.verify(&self.name, row, Some(notice))?;
             }
@@ -615,6 +615,13 @@ impl Relation {
     pub fn write_functions(&self) -> impl Iterator<Item = Oid> + '_ {
         self.defaults.generated_calls.iter()
             .chain(self.checks.iter().flat_map(|check| check.calls.iter())).copied()
+    }
+
+    /// Permission dependencies only enumerate named functions. A conversion
+    /// can also invoke a domain constraint through a session callback.
+    pub fn independent_writes(&self) -> bool {
+        self.checks.iter().all(Check::independent)
+            && self.defaults.generated.iter().all(|(_, expression)| expression.independent())
     }
 
     pub fn generated_columns(&self) -> &[(usize, row_store::RowExpression)] {

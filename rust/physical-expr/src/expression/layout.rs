@@ -51,7 +51,6 @@ impl WorkspaceLayout {
         expression.target = target;
         let site = self.arities.len();
         let mut position = 0;
-        // Keep the original site for standalone evaluation and EXPLAIN.
         // Bound calls use the destination on each of their arguments.
         let call = match &expression.kind {
             Call { arguments, .. } => Some(arguments.len()),

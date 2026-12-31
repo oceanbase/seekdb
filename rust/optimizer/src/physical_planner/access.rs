@@ -103,7 +103,7 @@ pub(super) fn point_arguments<'a>(
                     Some(KeyArgument::Parameter(*index)),
                 _ if !value.depends_on_row() && !value.uses_parameter()
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
-                    crate::physical_planner::build_row_expression(value, &[]).ok()?.evaluate(&[]).ok().map(KeyArgument::Value),
+                    super::PhysicalExprBuilder::standalone(&[]).fold_constant(value, &[]).map(KeyArgument::Value),
                 _ => None,
             }
         })

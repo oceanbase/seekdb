@@ -17,3 +17,15 @@ ON d.k=a.key
 WHEN NOT MATCHED THEN INSERT VALUES (a.key,a.tag||b.v)
 RETURNING a.key,a.v,b.id,b.v,new;
 SELECT * FROM dst ORDER BY k,payload;
+-- Sparse source positions must survive a batch boundary and key reordering.
+CREATE TEMP TABLE m_dest(k int, payload text);
+INSERT INTO m_dest VALUES (1,'before'),(101,'before'),(300,'unchanged');
+CREATE TEMP TABLE m_keys(k int);
+CREATE TEMP TABLE m_text(k int,v text);
+INSERT INTO m_keys SELECT n FROM generate_series(1,145) n;
+INSERT INTO m_text SELECT n,'v'||n::text FROM generate_series(1,145) n;
+MERGE INTO m_dest d USING m_keys a JOIN m_text b ON a.k=b.k AND b.k%2=1
+ON d.k=a.k
+WHEN MATCHED AND b.v='v101' THEN UPDATE SET payload=b.v
+WHEN NOT MATCHED AND b.k>=141 THEN INSERT VALUES (a.k,b.v);
+SELECT * FROM m_dest ORDER BY k;

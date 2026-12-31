@@ -24,3 +24,25 @@ MOVE BACKWARD 2 IN series_cursor;
 FETCH BACKWARD ALL FROM series_cursor;
 MOVE BACKWARD ALL IN series_cursor;
 ROLLBACK;
+
+-- Retaining each single match as a slice would keep 72 MiB of source
+-- buffers alive. The scrollable result only contains 288 values.
+BEGIN;
+CREATE TEMP TABLE sparse_scroll(i int PRIMARY KEY, keep bool, payload text);
+INSERT INTO sparse_scroll SELECT i,i%32=0,repeat('x',8192) FROM generate_series(1,9216) g(i);
+DECLARE sparse_scan SCROLL CURSOR FOR SELECT payload FROM sparse_scroll WHERE keep;
+MOVE FORWARD ALL FROM sparse_scan;
+MOVE BACKWARD ALL FROM sparse_scan;
+ROLLBACK;
+
+-- Half the rows survive, but they occupy only 300 bytes of the 75 MiB input.
+BEGIN;
+CREATE TEMP TABLE skewed_scroll(i int PRIMARY KEY, keep bool, payload text);
+INSERT INTO skewed_scroll SELECT i,i%2=1,CASE WHEN i%2=1 THEN 'x' ELSE repeat('y',262144) END
+  FROM generate_series(1,600) g(i);
+DECLARE skewed SCROLL CURSOR FOR SELECT i,payload FROM skewed_scroll WHERE keep;
+MOVE FORWARD ALL FROM skewed;
+FETCH PRIOR FROM skewed;
+MOVE BACKWARD ALL FROM skewed;
+FETCH NEXT FROM skewed;
+ROLLBACK;

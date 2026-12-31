@@ -17,3 +17,13 @@ select * from (values (2),(3),(10001),(null)) p(g),
 select * from (values (2),(3)) p(g),
   lateral(select s.k from src s where s.k=any
     (select d.v from dictionary d where d.g=p.g and d.v=s.k offset 0)) q order by 1,2;
+
+-- Resume inside the matching group, then pass a miss and a NULL probe.
+begin;
+declare members no scroll cursor for
+select * from (values (2),(3),(10001),(null)) p(g),
+  lateral(select s.k from src s where s.k=any
+    (select d.v from dictionary d where d.g=p.g offset 0)) q;
+fetch next from members;
+fetch all from members;
+rollback;

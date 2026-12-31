@@ -38,3 +38,13 @@ id	total	guarded	label	repeated
 9	12	6	Last	lastLast
 x
 1
+copies
+2
+2
+bytes
+35651584
+bytes
+35651584
+QUERY PLAN
+Result (actual rows=2.00 loops=1)
+  ->  Seq Scan on expanded (actual rows=2.00 loops=1)

@@ -35,6 +35,19 @@ pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub control: ExecContext<'a>,
 }
 
+// The result aliases NEW on insert/update and OLD on delete. Charge
+// the extra slots, but only count the payload again if it is distinct.
+pub(super) fn image_bytes(values: &Vec<ScalarValue>, width: usize, versions: bool) -> usize {
+    let mut bytes = values.capacity() * size_of::<ScalarValue>();
+    for (slot, value) in values.iter().enumerate() {
+        if versions && (width..3 * width).contains(&slot) && value.shares_payload(&values[slot % width]) {
+            continue;
+        }
+        bytes = bytes.saturating_add(value.retained_payload_bytes());
+    }
+    bytes
+}
+
 impl ViewRows<'_, '_, '_> {
     fn apply(
         &mut self,
@@ -93,6 +106,9 @@ impl ViewRows<'_, '_, '_> {
                 }
             }
             values.extend_from_slice(self.captured);
+            let held = writer.view_images.get_or_insert_with(|| self.access.memory.for_execution(self.control).reserve());
+            held.reserve_slot(output)?;
+            held.grow(image_bytes(&values, view.metadata.columns.len(), writer.return_images))?;
             output.push(ReturnedRow {
                 row: Row::from_values(values),
                 event,
@@ -108,7 +124,6 @@ impl ViewRows<'_, '_, '_> {
 impl StatementWriter for ViewRows<'_, '_, '_> {
     type Storage = TriggerView;
     const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
-    type Row<'row> = Row;
     type Error = error::Error;
 
     fn layout(view: &TriggerView) -> &sql_types::RowLayout {
@@ -123,19 +138,21 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         Err(catalog::Error::InvalidCatalog.into())
     }
 
-    fn visit(
+    fn visit_images(
         &mut self,
         view: &TriggerView,
         selection: ScanBounds,
-        mut consume: impl FnMut(Row) -> error::Result<()>,
+        _sample: Option<&std::cell::Cell<executor::ImageStats>>,
+        mut consume: impl FnMut(executor::WriteInput<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
         if !matches!(selection, ScanBounds::Full) {
             return Err(sql_error::invalid_row());
         }
         if let Some(row) = self.old {
-            return consume(Row::from_values(row.to_vec()));
+            return consume(executor::WriteInput::Stored(Row::from_values(row.to_vec())));
         }
         if let Some(join) = view.join.as_deref() {
+            let consume = |row| consume(executor::WriteInput::Stored(row));
             if let Some(stats) = self.terms.and_then(|t| t.view_join.as_deref()) {
                 return join::visit::<true>(&mut stats.borrow_mut(),
                     self.writer, join, self.control, self.eval, consume);
@@ -152,17 +169,16 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
             stored = crate::select::plan_stored(resolver, self.access, oid, resolver.view_source(oid)?)?;
             (&stored, self.control)
         };
-        let mut retained = 0;
         plan.execute(&[], self.access, control, self.eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                self.control.account_rows(&mut retained, &batch)?;
-                for row in batch {
-                    consume(Row::from_values(row))?;
-                }
+            let mut chunk = column_batch::DataChunk::default();
+            while batches.next(std::num::NonZeroUsize::new(64).unwrap(), &mut chunk)? {
+                consume(executor::WriteInput::Batch(&chunk, batches.layout()))?;
             }
             Ok(())
         })
     }
+
+    fn image_budget(&self) -> Option<&executor::MemoryBudget> { Some(self.access.memory) }
 
     fn image_stats(&self) -> Option<&std::cell::Cell<executor::ImageStats>> {
         self.terms.map(|t| &t.images)

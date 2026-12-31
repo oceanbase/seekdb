@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+column-batch = { workspace = true }
 base64 = { workspace = true }
 ring = "0.17"
 stringprep = "0.1"

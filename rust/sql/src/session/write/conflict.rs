@@ -85,10 +85,13 @@ impl ConflictProjection {
         let control = self.observation.as_ref().and_then(|o| o.metrics.as_ref())
             .map_or(control, |m| control.with_metrics(m));
         let result = self.read.execute(&args, scope, control, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(2).unwrap())? {
-                for row in batch {
-                    if projected.replace(row).is_some() { return Err(sql_error::invalid_row()); }
+            let mut chunk = column_batch::DataChunk::default();
+            while batches.next(std::num::NonZeroUsize::new(2).unwrap(), &mut chunk)? {
+                if projected.is_some() || chunk.logical_len() != 1 {
+                    return Err(sql_error::invalid_row());
                 }
+                let position = chunk.rows().position(0, chunk.physical_len()).ok_or_else(sql_error::invalid_row)?;
+                projected = Some(chunk.materializer(batches.layout()).and_then(|input| input.retain(position)).map_err(physical_expr::Error::from)?);
             }
             Ok(())
         });
@@ -606,8 +609,9 @@ impl Conflict {
             let row = if self.projected.is_empty() {
                 row
             } else {
+                let evaluation = physical_expr::ColumnEvaluation::values(row, &[], eval);
                 projection = self.projected.iter().map(|expr| match expr {
-                    Some(expr) => expr.evaluate_with_context(row, eval),
+                    Some(expr) => evaluation.value(expr),
                     None => Ok(ScalarValue::NULL),
                 }).collect::<Result<Vec<_>, _>>()?;
                 &projection
@@ -686,7 +690,7 @@ impl Conflict {
                 };
                 let result = executor::read_images(scan, writer, table, values, eval, control);
                 writer.probing_conflict = false;
-                let mut rows = result?;
+                let (mut rows, _retained) = result?;
                 let Some(before) = rows.pop() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
                 };
@@ -712,7 +716,7 @@ impl Conflict {
                 };
                 let candidates = executor::read_images(rows, writer, table, values, eval, control);
                 writer.probing_conflict = false;
-                let candidates = candidates?;
+                let (candidates, _retained) = candidates?;
                 let [before] = candidates.as_slice() else {
                     return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleWrite).into());
                 };

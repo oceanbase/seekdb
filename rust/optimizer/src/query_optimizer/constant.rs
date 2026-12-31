@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::physical_planner::PhysicalExprBuilder;
 use query::Expr;
 use values::ScalarValue;
 
@@ -19,20 +20,12 @@ pub fn constant_integer(expr: &Expr) -> Option<i64> {
     constant_value(expr)?.as_i64().ok()?
 }
 
-fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_expr::Error>> {
+pub fn constant_value(expr: &Expr) -> Option<ScalarValue> {
     if expr.depends_on_row()
         || expr.uses_parameter()
         || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
     {
         return None;
     }
-    Some(
-        crate::physical_planner::build_row_expression(expr, &[])
-            .ok()?
-            .evaluate(&[]),
-    )
-}
-
-pub fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
-    evaluate_constant(expr)?.ok()
+    PhysicalExprBuilder::standalone(&[]).fold_constant(expr, &[])
 }

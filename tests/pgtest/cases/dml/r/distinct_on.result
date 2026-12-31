@@ -20,3 +20,7 @@ id	label
 1	b
 2	e
 3	NULL
+i	n	m
+1	1	2
+2	3	4
+3	5	6

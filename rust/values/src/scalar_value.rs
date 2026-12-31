@@ -21,6 +21,9 @@ use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
 use std::sync::Arc;
 
+mod column;
+pub use column::ColumnBytes;
+
 const INLINE_BYTE_CAPACITY: usize = 14;
 
 #[derive(Clone, Debug)]
@@ -177,7 +180,7 @@ impl ScalarValue {
     }
 
     /// Validate already converted bytes. Padding and truncation belong to assignment.
-    pub(crate) fn validate_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<(), Error> {
+    pub fn validate_bytes(declaration: &SqlType, bytes: &[u8]) -> Result<(), Error> {
         // Catalog "char" shares byte storage and C ordering with text,
         // but its payload can be any single byte, including 0 and 0xff.
         if declaration.oid() == Oid::CHAR {
@@ -402,6 +405,18 @@ impl ScalarValue {
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
+        }
+    }
+
+    /// Equal values can occupy different allocations. This checks whether
+    /// retaining another copy keeps exactly the same payload alive.
+    pub fn shares_payload(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::SharedBytes(a), Repr::SharedBytes(b))
+            | (Repr::StoredBytes(_, a), Repr::StoredBytes(_, b)) => Arc::ptr_eq(a, b),
+            (Repr::TypedBytes(a), Repr::TypedBytes(b)) => Arc::ptr_eq(a, b),
+            (Repr::Decimal(a), Repr::Decimal(b)) => Arc::ptr_eq(a, b),
+            _ => false,
         }
     }
 

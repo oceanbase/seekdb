@@ -14,6 +14,7 @@
 
 //! A pruned outer join can lose a matching leaf on either side.
 //! Join the two surviving streams before grouping and recheck the filter.
+use physical_plan::OperatorKind;
 use super::*;
 use physical_plan::{AggregateExpr as Agg, SortKey};
 
@@ -58,17 +59,17 @@ pub(in super::super::super) fn empty<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
     fixed: &[usize],
 ) {
-    let Node::Sort { input, .. } = root else {
+    let Node { kind: OperatorKind::Sort { input, .. }, .. } = root else {
         return;
     };
-    let Node::Aggregate {
+    let Node { kind: OperatorKind::Aggregate {
         keys,
         hashed,
         input: source,
         input_layout,
         expressions,
         sets,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return;
     };
@@ -80,10 +81,10 @@ pub(in super::super::super) fn empty<C: PlanCatalog>(
     {
         return;
     }
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         expressions: Projection::Prefix(_),
         ..
-    } = source.as_ref()
+    }, .. } = source.as_ref()
     else {
         return;
     };
@@ -105,14 +106,14 @@ pub(in super::super::super) fn empty<C: PlanCatalog>(
     }
     *hashed = false;
     catalog.observe_empty_group(input_layout, source);
-    **source = Node::Sort {
-        input: Box::new(Node::Values { rows: vec![] }),
+    **source = Node::draft(OperatorKind::Sort {
+        input: Box::new(Node::draft(OperatorKind::Values { rows: vec![] })),
         keys: keys.clone(),
         input_layout: input_layout.clone(),
         presorted: 0,
         window_order: false,
-    };
-    *root = std::mem::replace(input.as_mut(), Node::OneRow);
+    });
+    *root = std::mem::replace(input.as_mut(), Node::draft(OperatorKind::OneRow));
 }
 
 impl Request {
@@ -124,14 +125,14 @@ impl Request {
         if self.continuation.is_some() || !catalog.hash_aggregation_enabled() {
             return Ok(false);
         }
-        let Node::Aggregate {
+        let Node { kind: OperatorKind::Aggregate {
             hashed: false,
             input,
             keys,
             sets,
             expressions,
             ..
-        } = &mut plan.root
+        }, .. } = &mut plan.root
         else {
             return Ok(false);
         };
@@ -143,11 +144,11 @@ impl Request {
         {
             return Ok(false);
         }
-        let Node::Sort {
+        let Node { kind: OperatorKind::Sort {
             input: project,
             keys: order,
             ..
-        } = input.as_mut()
+        }, .. } = input.as_mut()
         else {
             return Ok(false);
         };
@@ -167,21 +168,21 @@ impl Request {
                 ..*k
             });
         }
-        let Node::Projection {
+        let Node { kind: OperatorKind::Projection {
             input: filtered, ..
-        } = project.as_mut()
+        }, .. } = project.as_mut()
         else {
             return Ok(false);
         };
-        let Node::Filter { input: join, .. } = filtered.as_mut() else {
+        let Node { kind: OperatorKind::Filter { input: join, .. }, .. } = filtered.as_mut() else {
             return Ok(false);
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             condition,
             method,
-        } = join.as_ref()
+        }, .. } = join.as_ref()
         else {
             return Ok(false);
         };
@@ -225,10 +226,10 @@ impl Request {
                 .into_iter()
                 .map(|t| computed::chain::filtered(t, scan.filters))
                 .collect();
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 expressions: scan.projection.clone(),
-                input: Box::new(Node::Append { children }),
-            }
+                input: Box::new(Node::draft(OperatorKind::Append { children })),
+            })
         };
         let kind = if condition.left_nulls.is_some() {
             JoinKind::Full
@@ -244,18 +245,18 @@ impl Request {
             false,
             kind,
         );
-        **input = std::mem::replace(project.as_mut(), Node::OneRow);
-        if let Node::Aggregate { hashed, .. } = &mut plan.root {
+        **input = std::mem::replace(project.as_mut(), Node::draft(OperatorKind::OneRow));
+        if let Node { kind: OperatorKind::Aggregate { hashed, .. }, .. } = &mut plan.root {
             *hashed = true
         }
-        let agg = std::mem::replace(&mut plan.root, Node::OneRow);
-        plan.root = Node::Sort {
+        let agg = std::mem::replace(&mut plan.root, Node::draft(OperatorKind::OneRow));
+        plan.root = Node::draft(OperatorKind::Sort {
             input: Box::new(agg),
             keys: final_order,
             input_layout: plan.output.clone().into(),
             presorted: 0,
             window_order: false,
-        };
+        });
         Ok(true)
     }
 }

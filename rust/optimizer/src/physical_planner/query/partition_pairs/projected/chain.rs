@@ -15,6 +15,7 @@
 //! Extend a projected FULL join with an expression-partitioned input.
 //! Check partition bounds against base columns, but evaluate the key on
 //! projected rows so missing inputs also null their constant fields.
+use physical_plan::OperatorKind;
 use super::*;
 use query::{CatalogColumnId, ColumnIdentity};
 use physical_expr::PhysicalExprKind as Kind;
@@ -84,15 +85,15 @@ impl Continuation {
         root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
         let (node, post) = match &mut *root {
-            Node::Filter { input, predicates } => (input.as_mut(), predicates.as_slice()),
+            Node { kind: OperatorKind::Filter { input, predicates }, .. } => (input.as_mut(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(inner),
             condition: c,
             ..
-        } = node
+        }, .. } = node
         else {
             return Ok(());
         };
@@ -137,7 +138,7 @@ impl Continuation {
         }) else {
             return Ok(());
         };
-        let Node::Join { outer: first, .. } = outer.as_ref() else {
+        let Node { kind: OperatorKind::Join { outer: first, .. }, .. } = outer.as_ref() else {
             return Ok(());
         };
         let Some(left) = Scan::read(first, key.0) else {
@@ -152,7 +153,7 @@ impl Continuation {
             return Ok(());
         }
         pair.apply(catalog, outer)?;
-        let Node::Append { children } = outer.as_mut() else {
+        let Node { kind: OperatorKind::Append { children }, .. } = outer.as_mut() else {
             return Ok(());
         };
         if children.len() != leaves.len() {
@@ -171,11 +172,11 @@ impl Continuation {
             .drain(..)
             .zip(leaves)
             .map(|(prefix, [_, (t, _)])| {
-                let table = Node::Projection {
+                let table = Node::draft(OperatorKind::Projection {
                     input: Box::new(right.branch(t)),
                     expressions: Projection::from_items(items.clone(), 0),
-                };
-                let join = Node::Join {
+                });
+                let join = Node::draft(OperatorKind::Join {
                     outer: Box::new(prefix),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: table,
@@ -197,22 +198,22 @@ impl Continuation {
                         widths: (width, columns.len()),
                         build_left: false,
                     },
-                };
-                let result = Node::Projection {
+                });
+                let result = Node::draft(OperatorKind::Projection {
                     input: Box::new(join),
                     expressions: Projection::Prefix(width + self.width),
-                };
+                });
                 if post.is_empty() {
                     result
                 } else {
-                    Node::Filter {
+                    Node::draft(OperatorKind::Filter {
                         input: Box::new(result),
                         predicates: physical_expr::ExpressionGroup::predicates(post.to_vec()),
-                    }
+                    })
                 }
             })
             .collect();
-        *root = Node::Append { children };
+        *root = Node::draft(OperatorKind::Append { children });
         Ok(())
     }
 }

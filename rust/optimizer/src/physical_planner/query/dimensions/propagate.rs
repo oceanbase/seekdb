@@ -15,6 +15,7 @@
 //! A strict equality to a projected key rejects a whole nullable
 //! dimension. Propagate its fixed value to the other dimension scans,
 //! retaining the correlated projection as the source of the probe key.
+use physical_plan::OperatorKind;
 use super::projected::split;
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
@@ -229,21 +230,21 @@ impl Path {
         let Inner::Query(project) = e else {
             return Err(Unsupported.into());
         };
-        let Node::Projection { input, expressions } = project.root else {
+        let Node { kind: OperatorKind::Projection { input, expressions }, .. } = project.root else {
             return Err(Unsupported.into());
         };
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer: driver,
             inner: Inner::Query(result),
             ..
-        } = *input
+        }, .. } = *input
         else {
             return Err(Unsupported.into());
         };
-        let seed = Node::Projection {
+        let seed = Node::draft(OperatorKind::Projection {
             input: Box::new(result.root),
             expressions,
-        };
+        });
         let restricted = |i: usize, source| -> Result<_, C::Error> {
             let key = keys[i];
             let ty = layouts[i][key.0].sql_type.clone();
@@ -261,10 +262,10 @@ impl Path {
             )
             .map_err(|_| Unsupported)?;
             Ok(plan(
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(outer_node(source)),
                     predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
-                },
+                }),
                 layouts[i].clone(),
             ))
         };
@@ -276,7 +277,7 @@ impl Path {
             let Inner::Table(table) = a else {
                 return Err(Unsupported.into());
             };
-            let lookup = Node::Scan {
+            let lookup = Node::draft(OperatorKind::Scan {
                 table,
                 access: ScanAccess::Secondary {
                     index,
@@ -286,13 +287,13 @@ impl Path {
                         slot: InputSlot(0),
                     },
                 },
-            };
+            });
             lateral(seed, plan(lookup, layouts[0].clone()))
         } else {
             product(seed, restricted(0, a)?, vec![])
         };
         let width = slots[4].len() + slots[0].len();
-        let hash = Node::Join {
+        let hash = Node::draft(OperatorKind::Join {
             outer: Box::new(probe),
             inner: b,
             method: JoinMethod::HashPairs {
@@ -301,7 +302,7 @@ impl Path {
                 widths: (width, slots[1].len()),
             },
             condition: condition(vec![]),
-        };
+        });
         let branch = product(
             product(hash, restricted(3, d)?, vec![residual]),
             restricted(2, c)?,
@@ -326,10 +327,10 @@ impl Path {
             })
             .collect();
         Ok((
-            Node::Projection {
+            Node::draft(OperatorKind::Projection {
                 input: Box::new(joined),
                 expressions: Projection::from_items(items, 0),
-            },
+            }),
             slots,
             origins,
         ))
@@ -337,7 +338,7 @@ impl Path {
 }
 
 pub(super) fn lateral<T, I>(outer: Node<T, I>, inner: Inner<T, I>) -> Node<T, I> {
-    Node::Join {
+    Node::draft(OperatorKind::Join {
         outer: Box::new(outer),
         inner,
         method: JoinMethod::NestedLoop { probe: None },
@@ -345,5 +346,5 @@ pub(super) fn lateral<T, I>(outer: Node<T, I>, inner: Inner<T, I>) -> Node<T, I>
             lateral: true,
             ..condition(vec![])
         },
-    }
+    })
 }

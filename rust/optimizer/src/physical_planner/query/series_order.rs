@@ -15,6 +15,7 @@
 //! A LATERAL projection of outer columns over an independent series
 //! changes multiplicity only. Immutable keys may be sorted first. Other
 //! keys must be evaluated on every row of the expanded stream.
+use physical_plan::OperatorKind;
 use super::{lateral_join, product, LogicalPlan, ProjectionSpec};
 use physical_expr::InputSlot;
 use physical_plan::{
@@ -90,24 +91,24 @@ pub(super) fn apply<T, I>(
 ) -> Option<()> {
     let [left, _] = slots else { return None };
     let sort = match &mut *root {
-        Operator::Distinct { input, .. } => &mut **input,
+        Operator { kind: OperatorKind::Distinct { input, .. }, .. } => &mut **input,
         node => &mut *node,
     };
-    let Operator::Sort {
+    let Operator { kind: OperatorKind::Sort {
         input,
         input_layout,
         presorted: 0,
         window_order: false,
         ..
-    } = sort
+    }, .. } = sort
     else {
         return None;
     };
     let width = input_layout.len();
-    let Operator::Projection {
+    let Operator { kind: OperatorKind::Projection {
         input: join,
         expressions,
-    } = input.as_mut()
+    }, .. } = input.as_mut()
     else {
         return None;
     };
@@ -119,12 +120,12 @@ pub(super) fn apply<T, I>(
     else {
         return None;
     };
-    let Operator::Join {
+    let Operator { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(inner),
         method: JoinMethod::NestedLoop { probe: None },
         condition,
-    } = join.as_mut()
+    }, .. } = join.as_mut()
     else {
         return None;
     };
@@ -138,7 +139,7 @@ pub(super) fn apply<T, I>(
     {
         return None;
     }
-    let Operator::Projection {
+    let Operator { kind: OperatorKind::Projection {
         input: bound,
         expressions:
             Projection::Expressions {
@@ -146,18 +147,18 @@ pub(super) fn apply<T, I>(
                 memo_slots: 0,
                 ..
             },
-    } = &mut inner.root
+    }, .. } = &mut inner.root
     else {
         return None;
     };
-    let Operator::BindOuter { input: scan } = bound.as_mut() else {
+    let Operator { kind: OperatorKind::BindOuter { input: scan }, .. } = bound.as_mut() else {
         return None;
     };
-    let Operator::FunctionScan {
+    let Operator { kind: OperatorKind::FunctionScan {
         functions,
         input: None,
         ordinality: false,
-    } = scan.as_ref()
+    }, .. } = scan.as_ref()
     else {
         return None;
     };
@@ -188,7 +189,7 @@ pub(super) fn apply<T, I>(
         .map(|item| {
             Some(match item {
                 Item::Forward(slot) => Item::Forward(InputSlot(source(slot.0)?)),
-                Item::Constant(_) => item.clone(),
+                Item::Constant(..) => item.clone(),
                 Item::Compute { expr, result_type } => Item::Compute {
                     expr: lateral_join::remap(expr, &source)?,
                     result_type: result_type.clone(),
@@ -201,14 +202,14 @@ pub(super) fn apply<T, I>(
             function.expression.result_type().clone(),
             false,
         )]),
-        root: std::mem::replace(scan.as_mut(), Operator::OneRow),
+        root: std::mem::replace(scan.as_mut(), Operator::draft(OperatorKind::OneRow)),
     });
     *expressions = Projection::from_items(targets, 0);
     match strategy {
         Strategy::SortOuter => {
-            *join = std::mem::replace(outer, Box::new(Operator::OneRow));
+            *join = std::mem::replace(outer, Box::new(Operator::draft(OperatorKind::OneRow)));
             *root =
-                product::expand_sorted(std::mem::replace(root, Operator::OneRow), width, series);
+                product::expand_sorted(std::mem::replace(root, Operator::draft(OperatorKind::OneRow)), width, series);
         }
         Strategy::ReplaySeries => {
             // Only the independent integer series is shared. The parent

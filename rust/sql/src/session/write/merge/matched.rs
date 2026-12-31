@@ -201,13 +201,17 @@ impl MatchedJoin {
 
     pub(super) fn project(
         &self,
-        row: &[ScalarValue],
+        chunk: &column_batch::DataChunk,
+        layout: &sql_types::RowLayout,
+        input: &column_batch::RowMaterializer<'_>,
+        position: usize,
+        workspace: &physical_expr::ExpressionWorkspace,
         parameters: &[ScalarValue],
         eval: physical_expr::EvalContext<'_>,
     ) -> error::Result<Option<(usize, Vec<ScalarValue>)>> {
-        let choice = row
-            .get(1)
-            .ok_or_else(sql_error::invalid_row)?
+        let choice = chunk
+            .value(layout, position, 1)
+            .map_err(physical_expr::Error::from)?
             .as_i64()
             .map_err(physical_expr::Error::from)?
             .ok_or_else(sql_error::invalid_row)?;
@@ -222,17 +226,17 @@ impl MatchedJoin {
             .ok_or_else(sql_error::invalid_row)?;
         let mut fields = Vec::with_capacity(exprs.len() + self.old_width.unwrap_or(1));
         if self.old_width.is_none() {
-            fields.push(row[0].clone());
+            fields.push(chunk.value(layout, position, 0).map_err(physical_expr::Error::from)?);
         }
+        // Bind just the selected position. Only this arm's expressions read
+        // their input columns and evaluate assignments or captured values.
+        let evaluation = workspace.position(chunk, position, parameters, eval, eval.column_cache())?;
         for expr in exprs {
-            fields.push(expr.evaluate_with_values(row, parameters, eval)?);
+            fields.push(evaluation.value(expr)?);
         }
         if let Some(width) = self.old_width {
-            let split = row
-                .len()
-                .checked_sub(width)
-                .ok_or_else(sql_error::invalid_row)?;
-            fields.extend_from_slice(&row[split..]);
+            let split = layout.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
+            input.append(position, split..layout.len(), &mut fields).map_err(physical_expr::Error::from)?;
         }
         Ok(Some((action, fields)))
     }

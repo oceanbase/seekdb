@@ -21,7 +21,9 @@ use query::{
     BoundParameter, ColumnRef, ComparisonType, Expr, LiteralForm, LogicalOperator, Predicate,
 };
 use sql_function::{CallDescription, FunctionInfo, FunctionManager};
-use physical_expr::{PhysicalExpr, PhysicalExprKind, PreparedComparison};
+use physical_expr::{
+    with_standalone_context, ColumnEvaluation, PhysicalExpr, PhysicalExprKind, PreparedComparison,
+};
 use values::{Decimal, OverflowPolicy, ScalarValue};
 use sql_types::{postgres::routines::routine, Oid, SqlType};
 
@@ -64,7 +66,6 @@ pub(super) struct LoweredGroup {
 pub struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
-    next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
     outer_ends: Vec<usize>,
@@ -86,7 +87,7 @@ impl<'a> PhysicalExprBuilder<'a> {
     }
 
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, standalone: false, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+        Self { inputs, standalone: false, set_width: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -165,7 +166,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                                     }
                                 }
                             }
-                            let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
+                            let cmp = Self::compare(*operator, ComparisonType::Value, lhs, rhs)?;
                             pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
                         }
                         pair = slots.try_into().ok();
@@ -244,7 +245,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     None
                 };
                 let comparison = Self::build(
-                    self.compare(*operator, ComparisonType::Value, left, right)?,
+                    Self::compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
                 SubqueryTest::Quantified { comparison, any: *any, text: None, numeric_probe, pair: None, membership }
@@ -263,12 +264,13 @@ impl<'a> PhysicalExprBuilder<'a> {
         Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
-    fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
-        let site = self.next_site;
-        self.next_site += 1;
+    fn call(
+        function: Arc<FunctionInfo>,
+        volatility: sql_types::postgres::routines::Volatility,
+        mut arguments: Box<[Arc<PhysicalExpr>]>,
+    ) -> PhysicalExprKind {
         // Reduce immutable operands before constructing the enclosing operator.
         // This also makes the same literal available to EXPLAIN and execution.
-        let mut arguments = arguments;
         for arg in &mut arguments {
             if matches!(arg.kind(), PhysicalExprKind::Call { .. }) {
                 if let Some(value) = arg.plan_literal() {
@@ -276,11 +278,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
             }
         }
-        PhysicalExprKind::Call { function, arguments, site, volatility }
+        PhysicalExprKind::Call { function, arguments, volatility }
     }
 
     fn compare(
-        &mut self, operator: query::ComparisonOperator, comparison_type: ComparisonType,
+        operator: query::ComparisonOperator, comparison_type: ComparisonType,
         left: Arc<PhysicalExpr>, right: Arc<PhysicalExpr>,
     ) -> Result<PhysicalExprKind, PlanBuildError> {
         // Record ordering and equality inspect the component values, including
@@ -295,7 +297,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         Ok(match prepare_comparison(operator, comparison_type, &left, &right)? {
             PreparedComparison::Catalog(function) => {
                 let query::ComparisonOperator::Catalog(procedure) = operator else { unreachable!() };
-                self.call(function, procedure.volatility, Box::new([left, right]))
+                Self::call(function, procedure.volatility, Box::new([left, right]))
             }
             PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall { fields: Box::default(),
                 function: sql_types::postgres::routines::SessionFunction::UserComparison {
@@ -383,7 +385,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
             Arc::make_mut(&mut function).set_stored_input();
         }
-        Ok(self.call(function, procedure.volatility, arguments))
+        Ok(Self::call(function, procedure.volatility, arguments))
     }
 
     /// Build scalar operations above the aggregate, replacing each group
@@ -437,20 +439,29 @@ impl<'a> PhysicalExprBuilder<'a> {
         self.build_expression(expression, false)
     }
 
+    /// Evaluate a planning-time constant under this builder's SQL binding rules.
+    /// The caller determines which expressions can be folded.
+    pub(crate) fn fold_constant(
+        mut self, expression: &Expr, parameters: &[ScalarValue],
+    ) -> Option<ScalarValue> {
+        let expression = self.expression(expression).ok()?;
+        with_standalone_context(|context| {
+            ColumnEvaluation::values(&[], parameters, context).value(&expression).ok()
+        })
+    }
+
     pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         // Inline expression-only SQL functions before folding a literal
         // record constructor. Keep the named result type on the scan.
         if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
             if !def.result_fields.is_empty() && !def.language.is_procedural() && operands.iter().all(|arg|
                 !arg.depends_on_row() && !arg.uses_parameter() && arg.is_immutable()
-                    && PhysicalExprBuilder::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
+                    && Self::new(&[]).fold_constant(arg, &[]).is_some())
             {
                 if let Some(body) = def.inline(operands).filter(|body|
                     !body.depends_on_row() && !body.uses_parameter() && body.is_immutable())
                 {
-                    if let Some(value) = PhysicalExprBuilder::new(&[]).expression(&body).ok()
-                        .and_then(|expr| expr.evaluate(&[]).ok())
-                    {
+                    if let Some(value) = Self::new(&[]).fold_constant(&body, &[]) {
                         return Ok(PhysicalExpr::constant(value, return_type.clone()));
                     }
                 }
@@ -584,10 +595,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
                 use sql_types::postgres::routines::SessionFunction;
-                let call = if matches!(def.body, query::FunctionBody::Wasm { .. }) {
-                    Some(SessionFunction::Wasm(def.oid))
+                let call = if let query::FunctionBody::Wasm { independent, .. } = &def.body {
+                    Some(SessionFunction::Wasm {
+                        oid: def.oid,
+                        independent: *independent && def.volatility == sql_types::postgres::routines::Volatility::Immutable,
+                    })
                 } else {
-                    // CHECK expressions can call SQL bodies through RowCall.
+                    // CHECK expressions can call SQL bodies in the executing statement.
                     // Procedural expression bodies still need their standalone form.
                     def.routine_call()
                         .filter(|call| {
@@ -971,7 +985,7 @@ impl<'a> PhysicalExprBuilder<'a> {
             } => {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
-                self.compare(*operator, *comparison_type, left, right)?
+                Self::compare(*operator, *comparison_type, left, right)?
             }
             Predicate::Between { subject, lower, upper, comparison_types, operators, negated } => {
                 let input = self.expression(subject)?;

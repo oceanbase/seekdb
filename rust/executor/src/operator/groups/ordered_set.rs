@@ -34,7 +34,7 @@ pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
     let direct = call
         .direct
         .iter()
-        .map(|e| e.evaluate_with_values(direct_inputs, params, eval))
+        .map(|expr| physical_expr::ColumnEvaluation::values(direct_inputs, params, eval).value(expr))
         .collect::<Result<Vec<_>, _>>()?;
     let mut order = SortKey::bind_all(&call.order, layout)?;
     for (i, key) in order.iter_mut().enumerate() {
@@ -147,7 +147,7 @@ fn hypothetical<E: From<Error>>(
     keys: &[BoundSortKey<'_>],
     check: &dyn Fn() -> Result<(), E>,
 ) -> Result<ScalarValue, E> {
-    let target = SortRow::new(args, rows.len(), false)?;
+    let target = SortRow::new(args, rows.len());
     let mut before = 0i64;
     let mut peers = 0i64;
     let mut groups = 0i64;

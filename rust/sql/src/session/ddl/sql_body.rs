@@ -44,7 +44,7 @@ impl Session {
             plan_builder::build_session_expression(&expression, &[]).map_err(|_| sql_error::unsupported())?;
         let value = functions::Calls::new(self, access)
             .with_checks(checks)
-            .evaluate(|eval| Ok(call.evaluate_with_values(&[], parameters.1, eval)?))?;
+            .evaluate(|eval| Ok(physical_expr::ColumnEvaluation::values(&[], parameters.1, eval).value(&call)?))?;
         let fields = expression.output_fields();
         if fields.is_empty() {
             return Ok(None);
@@ -261,40 +261,38 @@ impl Session {
                     let [column] = analyzed.query.projection.as_mut_slice() else {
                         return Err(sql_error::unsupported());
                     };
-                    let binder = binding::state::Binder::simple(current);
-                    column.expression = binding::assignment_expression(
-                        &binder, column.expression.clone(), function.result.clone(),
-                    )?;
-                    column.sql_type = Some(function.result.clone());
+                    super::routine::bind_scalar_result(column, current, &function.result)?;
                 }
                 let plan = analyzed.plan(current)?;
                 self.check_worker_read(access, &plan)?;
                 self.routine_records.borrow_mut().bind(block.oid, source, &plan, current)?;
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
-                functions::Calls::new(self, access)
-                    .with_checks(checks)
-                    .evaluate(|eval| {
-                        let mut first = None;
-                        plan.execute(
-                            args,
-                            access,
-                            control,
-                            eval,
-                            |mut batches| {
-                                if result == Oid::VOID {
-                                    while batches.next_batch(NonZeroUsize::MIN)?.is_some() {}
-                                } else if first.is_none() {
-                                    first = batches
-                                        .next_batch(NonZeroUsize::MIN)?
-                                        .and_then(|mut b| b.pop())
-                                        .and_then(|mut row| row.pop());
-                                }
-                                Ok(())
-                            },
-                        )?;
-                        Ok(first.unwrap_or(ScalarValue::NULL))
-                    })
+                let calls = functions::Calls::new(self, access).with_checks(checks);
+                let value = calls.evaluate(|eval| {
+                    let mut first = None;
+                    plan.execute(
+                        args,
+                        access,
+                        control,
+                        eval,
+                        |mut batches| {
+                            let mut chunk = column_batch::DataChunk::default();
+                            if result == Oid::VOID {
+                                let request = NonZeroUsize::new(column_batch::MAX_ROWS).unwrap();
+                                while batches.next(request, &mut chunk)? {}
+                            } else if first.is_none() && batches.next(NonZeroUsize::MIN, &mut chunk)? {
+                                first = Some(super::routine::first_value(&chunk, batches.layout())?);
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    Ok(first.unwrap_or(ScalarValue::NULL))
+                })?;
+                if last && function.result.is_domain() {
+                    calls.check_domain(result, &value)?;
+                }
+                Ok(value)
             }
             crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
                 if self.active.is_none() {

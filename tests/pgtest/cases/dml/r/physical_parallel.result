@@ -33,6 +33,17 @@ k
 5
 6
 NULL
+k
+0
+1
+k
+2
+k
+3
+4
+5
+6
+NULL
 QUERY PLAN
 Gather
   Workers Planned: 1

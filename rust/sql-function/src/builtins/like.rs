@@ -55,8 +55,8 @@ fn normalize<'a>(pattern: &'a [u8], escape: &[u8], binary: bool) -> Result<Cow<'
 }
 
 pub(crate) fn like_escape(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let pattern = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    let escape = call.value(1)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let pattern = call.bytes(0)?;
+    let escape = call.bytes(1)?;
     let binary = call.info.description.function_oid == LIKE_ESCAPE_BYTEA;
     Ok(ScalarValue::binary(normalize(pattern, escape, binary)?.into_owned().into()))
 }
@@ -214,18 +214,18 @@ fn literal_runs(mut input: &[u8], pattern: &[u8]) -> bool {
 }
 
 pub fn match_like(
-    input: &ScalarValue,
-    pattern: &ScalarValue,
-    escape: &ScalarValue,
+    input: Option<&[u8]>,
+    pattern: Option<&[u8]>,
+    escape: Option<&[u8]>,
     binary: bool,
     insensitive: bool,
     collation: Option<Oid>,
 ) -> Result<ScalarValue, Error> {
-    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
+    let (Some(pattern), Some(escape)) = (pattern, escape) else {
         return Ok(ScalarValue::NULL);
     };
     let pattern = normalize(pattern, escape, binary)?;
-    let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    let Some(input) = input else { return Ok(ScalarValue::NULL) };
     // Normalization doubles literal backslashes. Only an odd trailing run
     // leaves an escape without a character, independent of the input text.
     if pattern.iter().rev().take_while(|&&c| c == b'\\').count() % 2 != 0 {
@@ -256,7 +256,9 @@ pub(crate) fn text_like(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let insensitive = matches!(op, TEXTICLIKE | TEXTICNLIKE | NAMEICLIKE | NAMEICNLIKE | BPCHARICLIKE | BPCHARICNLIKE);
     let negate = matches!(op, TEXTNLIKE | TEXTICNLIKE | NAMENLIKE | NAMEICNLIKE | BPCHARNLIKE | BPCHARICNLIKE | BYTEANLIKE);
     let binary = matches!(op, BYTEALIKE | BYTEANLIKE);
-    let escape = ScalarValue::binary(b"\\"[..].into());
-    let result = match_like(call.value(0)?, call.value(1)?, &escape, binary, insensitive, call.input_collation())?;
+    let result = match_like(
+        Some(call.bytes(0)?), Some(call.bytes(1)?), Some(b"\\"),
+        binary, insensitive, call.input_collation(),
+    )?;
     Ok(ScalarValue::boolean((result == ScalarValue::boolean(true)) != negate))
 }

@@ -192,11 +192,12 @@ impl<'a> PlanStorage<'a> {
     }
 
     fn node(&mut self, node: &'a Node) {
-        use Operator::*;
+        use physical_plan::OperatorKind::*;
+        self.shared_layout(&node.output);
         if let Some(child) = node.unary_input() {
             self.boxed_node(child);
         }
-        match node {
+        match &node.kind {
             OneRow | BindOuter { .. } | ScalarSubquery { .. } | Limit { .. } | Images { .. } => {}
             Scan { access, .. } => self.scan(access),
             Filter { predicates, .. } => self.expression_group(predicates),
@@ -280,7 +281,7 @@ impl<'a> PlanStorage<'a> {
             | Distinct {
                 input_layout, keys, ..
             } => {
-                if let MergeAppend { children, .. } = node {
+                if let MergeAppend { children, .. } = &node.kind {
                     self.fixed(size_of_val(children.as_ref()));
                     self.pending.extend(children.iter());
                 }
@@ -377,11 +378,11 @@ impl<'a> PlanStorage<'a> {
                     expressions,
                     outputs,
                     ..
-                } = node
+                } = &node.kind
                 {
                     self.vector(outputs);
                     self.aggregates(expressions);
-                } else if let WindowRows { outputs, frame, .. } = node {
+                } else if let WindowRows { outputs, frame, .. } = &node.kind {
                     for (_, output) in self.vector(outputs) {
                         self.window_value(output);
                     }
@@ -416,7 +417,7 @@ impl<'a> PlanStorage<'a> {
             for item in self.vector(items) {
                 match item {
                     ProjectionItem::Compute { expr, .. } => self.expression(expr),
-                    ProjectionItem::Constant(value) => self.fixed(value.retained_payload_bytes()),
+                    ProjectionItem::Constant(value, _) => self.fixed(value.retained_payload_bytes()),
                     ProjectionItem::Forward(_) => {}
                 }
             }

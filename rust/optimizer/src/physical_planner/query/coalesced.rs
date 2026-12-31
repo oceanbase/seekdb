@@ -14,6 +14,7 @@
 
 //! Parameterize equality scans with the surviving side of a FULL USING
 //! column. Keep the original qualification for recheck after the fetch.
+use physical_plan::OperatorKind;
 use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess,
@@ -22,7 +23,7 @@ use query::{ColumnRef, Comparison, Expr, Predicate};
 use physical_expr::InputSlot;
 
 pub(super) fn computed<T, I>(n: &Node<T, I>) -> bool {
-    matches!(n,Node::Projection{input,expressions:Projection::Expressions{items,..}} if matches!(**input,Node::Scan{..}) && items.iter().any(|i|matches!(i,ProjectionItem::Compute{..})))
+    matches!(n,Node { kind: OperatorKind::Projection{input,expressions:Projection::Expressions{items,..}}, .. } if matches!(**input,Node { kind: OperatorKind::Scan{..}, .. }) && items.iter().any(|i|matches!(i,ProjectionItem::Compute{..})))
 }
 
 fn parameter(slots: &[Vec<u64>], conditions: &[Predicate]) -> Option<(u64, Vec<InputSlot>)> {
@@ -109,7 +110,7 @@ pub(super) fn indexed<C: PlanCatalog>(
     let mut columns = Vec::new();
     inner.append_columns(&mut columns)?;
     let plan = PhysicalPlan {
-        root: Node::OneRow,
+        root: Node::draft(OperatorKind::OneRow),
         output: sql_types::RowLayout::new(columns),
     };
     let Inner::Table(table) = std::mem::replace(&mut inner.source, Inner::Query(Box::new(plan)))
@@ -119,10 +120,10 @@ pub(super) fn indexed<C: PlanCatalog>(
     let Inner::Query(plan) = &mut inner.source else {
         unreachable!()
     };
-    plan.root = Node::Scan {
+    plan.root = Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Secondary { index, key },
-    };
+    });
     Ok(true)
 }
 

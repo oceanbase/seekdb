@@ -105,8 +105,8 @@ impl Host for Invocation<'_, '_> {
         let checks = RefCell::default();
         let calls = functions::Calls::new(self.session, &access).with_checks(&checks);
         for check in access.resolver()?.domain_input_checks(domain)? {
-            check.verify_with_calls("", std::slice::from_ref(value), None, &|f, args| {
-                calls.invoke(f, args)
+            calls.evaluate(|context| {
+                check.verify_in("", std::slice::from_ref(value), None, &crate::CheckContext(context))
             })?;
         }
         if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
@@ -155,6 +155,7 @@ impl Host for Invocation<'_, '_> {
         let tx = env.transaction();
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
+        let cursors = self.session.activity.cursors.borrow().mark();
         // Drop all RefCell borrows before entering the language recursively.
         let constraints = &self.session.activity.constraints;
         let deferred = self.pending.borrow().as_deref()
@@ -177,6 +178,7 @@ impl Host for Invocation<'_, '_> {
                 checks.rollback_to(&point, constraints);
             }
             self.session.portals.rollback(mark);
+            self.session.activity.cursors.borrow_mut().rollback(cursors);
             self.run.settings.replace(saved);
         }
         result

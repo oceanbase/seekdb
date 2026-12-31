@@ -19,7 +19,7 @@
 use super::{merge_group, shape::int4_key as field, LogicalPlan, PlanCatalog, ProjectionSpec};
 use crate::{logical_plan::join::plain_scan, RowLimit};
 use physical_plan::{
-    JoinMethod, JoinOutput, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    JoinMethod, JoinOutput, Operator as Node, OperatorKind, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use query::{Comparison, Expr, JoinKind, Predicate};
 use sql_types::query::SortComparison;
@@ -125,13 +125,13 @@ impl Prefix {
         catalog: &C,
         node: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
-        let Node::Join {
+        let OperatorKind::Join {
             outer,
             condition,
             method:
                 JoinMethod::NestedLoop { .. } | JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. },
             ..
-        } = node
+        } = &mut node.kind
         else {
             return Ok(());
         };
@@ -140,7 +140,7 @@ impl Prefix {
         {
             return Ok(());
         }
-        let Node::Scan { table, access } = outer.as_mut() else {
+        let OperatorKind::Scan { table, access } = &mut outer.kind else {
             return Ok(());
         };
         if !matches!(
@@ -156,12 +156,12 @@ impl Prefix {
             return Ok(());
         };
         *access = merge_group::scan(index);
-        let input = std::mem::replace(outer, Box::new(Node::OneRow));
-        **outer = Node::Limit {
+        let input = std::mem::replace(outer, Box::new(Node::draft(OperatorKind::OneRow)));
+        **outer = Node::draft(OperatorKind::Limit {
             input,
             count: self.count,
             offset: 0,
-        };
+        });
         Ok(())
     }
 }

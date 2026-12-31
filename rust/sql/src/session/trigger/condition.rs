@@ -114,7 +114,7 @@ impl Session {
         let mut access = self.access_for(Some(tx), None)?;
         access.statement_settings = settings;
         functions::Calls::new(self, &access).evaluate(|eval| {
-            let value = condition.predicate.evaluate_with_context(&values, eval)?;
+            let value = physical_expr::ColumnEvaluation::values(&values, &[], eval).value(&condition.predicate)?;
             Ok(value.as_i64().map_err(physical_expr::Error::from)? == Some(1))
         })
     }

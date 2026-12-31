@@ -14,6 +14,7 @@
 
 //! When no complete partition key is available, both independent
 //! appends must participate in one join. Never zip by leaf position.
+use physical_plan::OperatorKind;
 use super::*;
 
 pub(super) fn append<C: PlanCatalog>(
@@ -30,7 +31,7 @@ pub(super) fn append<C: PlanCatalog>(
         .into_iter()
         .map(|(t, _, _)| outer_node(Inner::Table(t)))
         .collect();
-    Ok(Some((Node::Append { children }, rows)))
+    Ok(Some((Node::draft(OperatorKind::Append { children }), rows)))
 }
 
 use physical_plan::{IndexSearch, Projection, ProjectionItem, ScanAccess};
@@ -182,7 +183,7 @@ impl Request {
             Self::Outer(path) => {
                 let Some((input, middle))=computed::chain::split(prefix) else {return Ok(())};
                 let mut scan=input;
-                while let Node::Filter{input,..}=scan {scan=input}
+                while let Node { kind: OperatorKind::Filter{input,..}, .. }=scan {scan=input}
                 let Some(left) = shape::full_scan(scan) else { return Ok(()) };
                 if let Some(plan)=path.build(catalog,[left,middle,right],slots,spec)? {
                     *root=plan;
@@ -204,7 +205,7 @@ impl Request {
                     let Some(index) = catalog.leaf_key(&table, b)?.1 else {
                         return Ok(());
                     };
-                    children.push(Node::Scan {
+                    children.push(Node::draft(OperatorKind::Scan {
                         table,
                         access: ScanAccess::Secondary {
                             index,
@@ -213,15 +214,15 @@ impl Request {
                                 comparison: op,
                             },
                         },
-                    });
+                    }));
                 }
                 if children.is_empty() {
                     return Ok(());
                 }
-                *root = Node::Join {
+                *root = Node::draft(OperatorKind::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
-                        root: Node::Append { children },
+                        root: Node::draft(OperatorKind::Append { children }),
                         output: RowLayout::new(inner.clone()),
                     })),
                     method: JoinMethod::NestedLoop { probe: None },
@@ -236,7 +237,7 @@ impl Request {
                         lateral: true,
                         parent_width: 0,
                     },
-                };
+                });
             }
             Self::Star {
                 ids: [a, b, c],
@@ -309,7 +310,7 @@ impl Request {
                             )
                         })
                         .collect();
-                    (Node::Append { children }, total)
+                    (Node::draft(OperatorKind::Append { children }), total)
                 };
                 let join = computed::chain::hash(
                     local,
@@ -326,10 +327,10 @@ impl Request {
                         .chain(x..x + z)
                         .map(|s| ProjectionItem::Forward(InputSlot(s)))
                         .collect();
-                    Node::Projection {
+                    Node::draft(OperatorKind::Projection {
                         input: Box::new(join),
                         expressions: Projection::from_items(items, 0),
-                    }
+                    })
                 } else {
                     join
                 };
@@ -343,7 +344,7 @@ impl Request {
 // An earlier join-order decision may have swapped the two scans. Accept
 // only the exact permutation that puts all original columns back.
 fn sources<T, I>(mut node: &Node<T, I>, x: usize, y: usize) -> Option<(&T, &T)> {
-    while let Node::Filter { input, .. } = node {
+    while let Node { kind: OperatorKind::Filter { input, .. }, .. } = node {
         node = input
     }
     let (node, swap) = match shape::projection(node) {

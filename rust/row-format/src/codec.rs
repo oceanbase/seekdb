@@ -589,6 +589,19 @@ impl RowCodec {
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         self.restore_primary(key, &mut values)?;
+        // An ordering key alone can lose scale or padding. Leave unselected
+        // values NULL like other projected-out columns, so parent conversion
+        // never validates a partial key or expands an unused stored image.
+        if let Some(ids) = selected.filter(|_| !self.compact_primary) {
+            for &slot in self.primary_slots() {
+                let column = &self.columns[slot];
+                if !Self::primary_image(&column.column_type.sql_type) { continue; }
+                let id = u32::try_from(column.id).map_err(|_| Error::InvalidRow)?;
+                if !ids.contains(&id) {
+                    values[slot] = ScalarValue::NULL;
+                }
+            }
+        }
         let writer = self.decode_fields(row, selected, &mut values)?;
         Ok((Row::from_values(values), writer))
     }

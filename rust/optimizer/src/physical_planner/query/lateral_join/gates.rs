@@ -14,6 +14,7 @@
 
 //! A parameter-only gate on an inner product can run once at its driver.
 //! Flatten the product only if no gate crosses a null-extending boundary.
+use physical_plan::OperatorKind;
 use super::*;
 use qualify::unconditional;
 
@@ -43,18 +44,18 @@ fn inspect<T, I>(
 ) -> Option<()> {
     match node {
         n if shape::full_scan(n).is_some() => Some(()),
-        Node::Filter { input, predicates } => {
+        Node { kind: OperatorKind::Filter { input, predicates }, .. } => {
             for p in predicates {
                 tests.push(parameter(p, width)?);
             }
             inspect(input, width, tests)
         }
-        Node::Join {
+        Node { kind: OperatorKind::Join {
             outer,
             inner,
             condition: c,
             method: JoinMethod::NestedLoop { probe: None },
-        } if !c.lateral
+        }, .. } if !c.lateral
             && c.on_probes.is_empty()
             && c.left_nulls.is_none()
             && matches!(
@@ -85,14 +86,14 @@ fn collect<T, I>(
     steps: &mut Vec<(T, JoinCondition<T, I>)>,
 ) {
     match node {
-        Node::Scan { table, .. } => steps.push((table, prefix)),
-        Node::Filter { input, .. } => collect(*input, prefix, steps),
-        Node::Join {
+        Node { kind: OperatorKind::Scan { table, .. }, .. } => steps.push((table, prefix)),
+        Node { kind: OperatorKind::Filter { input, .. }, .. } => collect(*input, prefix, steps),
+        Node { kind: OperatorKind::Join {
             outer,
             inner,
             condition,
             ..
-        } => {
+        }, .. } => {
             collect(*outer, prefix, steps);
             match inner {
                 Inner::Table(table) => steps.push((table, condition)),
@@ -105,12 +106,12 @@ fn collect<T, I>(
 
 pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Option<()> {
     let [driver, output] = slots else { return None };
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition: c,
         method: JoinMethod::NestedLoop { probe: None },
-    } = root
+    }, .. } = root
     else {
         return None;
     };
@@ -120,12 +121,12 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
         || c.parent_width != 0
         || c.left_nulls.is_some()
         || !c.predicates.is_empty()
-        || !matches!(**outer, Node::Scan { .. })
+        || !matches!(**outer, Node { kind: OperatorKind::Scan { .. }, .. })
     {
         return None;
     }
     let (input, items) = shape::projection(&plan.root)?;
-    let Node::BindOuter { input } = input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = input else {
         return None;
     };
     if items.len() != output.len() || !items.iter().all(|item| matches!(item, Item::Forward(_))) {
@@ -137,31 +138,31 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     if predicates.is_empty() {
         return None;
     }
-    let Node::Join {
+    let Node { kind: OperatorKind::Join {
         outer,
         inner: Inner::Query(plan),
         condition,
         ..
-    } = std::mem::replace(root, Node::OneRow)
+    }, .. } = std::mem::replace(root, Node::draft(OperatorKind::OneRow))
     else {
         unreachable!()
     };
-    let Node::Projection {
+    let Node { kind: OperatorKind::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = plan.root
+    }, .. } = plan.root
     else {
         unreachable!()
     };
-    let Node::BindOuter { input } = *input else {
+    let Node { kind: OperatorKind::BindOuter { input }, .. } = *input else {
         unreachable!()
     };
     let mut steps = Vec::new();
     collect(*input, condition, &mut steps);
-    let mut source = Node::Filter {
+    let mut source = Node::draft(OperatorKind::Filter {
         input: outer,
         predicates: physical_expr::ExpressionGroup::predicates(predicates),
-    };
+    });
     for (i, (table, mut condition)) in steps.into_iter().enumerate() {
         condition.lateral = false;
         condition.parent_width = 0;
@@ -171,14 +172,14 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
         } else {
             InnerReuse::Materialize
         };
-        source = Node::Join {
+        source = Node::draft(OperatorKind::Join {
             outer: Box::new(source),
             inner: Inner::Table(table),
             condition,
             method: JoinMethod::NestedLoop { probe: None },
-        };
+        });
     }
-    *root = Node::Projection {
+    *root = Node::draft(OperatorKind::Projection {
         input: Box::new(source),
         expressions: Projection::from_items(
             (0..width)
@@ -187,7 +188,7 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
                 .collect(),
             0,
         ),
-    };
+    });
     Some(())
 }
 
@@ -202,10 +203,10 @@ pub(in super::super) fn startup<T, I>(
 ) -> Option<()> {
     use physical_plan::ProbeKind;
     let [local] = slots else { return None };
-    let Node::ScalarApply { outer, probes } = node else {
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = node else {
         return None;
     };
-    if !matches!(outer.as_ref(),Node::BindOuter{input} if matches!(**input,Node::Scan{..})) {
+    if !matches!(outer.as_ref(),Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::Scan{..}, .. })) {
         return None;
     }
     let end = prefix + local.len();
@@ -220,7 +221,7 @@ pub(in super::super) fn startup<T, I>(
         return None;
     }
     let (input, items) = shape::projection(&probe.input)?;
-    if !matches!(input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+    if !matches!(input,Node { kind: OperatorKind::BindOuter{input}, .. } if matches!(**input,Node { kind: OperatorKind::OneRow, .. })) {
         return None;
     }
     let [Item::Compute { expr, .. }] = items else {

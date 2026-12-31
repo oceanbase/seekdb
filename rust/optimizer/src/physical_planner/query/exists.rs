@@ -14,6 +14,7 @@
 
 //! Choose between building a set of inner keys and probing an index for
 //! each candidate. EXISTS beneath OR must retain its boolean result.
+use physical_plan::OperatorKind;
 use super::{LogicalPlan, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Operator as Node, ProbeKind, ScalarProbe, ScanAccess, TupleSearch,
@@ -173,7 +174,7 @@ impl Choice {
         slots: &[Vec<u64>],
     ) -> Result<(), C::Error> {
         let [ScalarProbe {
-            input: Node::Scan { table, access },
+            input: Node { kind: OperatorKind::Scan { table, access }, .. },
             kind,
             ..
         }] = probes
@@ -188,10 +189,10 @@ impl Choice {
         else {
             return Ok(());
         };
-        let Node::Scan {
+        let Node { kind: OperatorKind::Scan {
             table: lhs,
             access: path,
-        } = root
+        }, .. } = root
         else {
             return Ok(());
         };
@@ -270,10 +271,10 @@ pub(super) fn partition<C: PlanCatalog>(
     root: &mut Node<C::Table, C::Index>,
 ) -> Result<(), C::Error> {
     use physical_plan::{ExistsStrategy, PrimaryKeySelection, PrimaryScan};
-    let Node::Filter { input, predicates } = root else {
+    let Node { kind: OperatorKind::Filter { input, predicates }, .. } = root else {
         return Ok(());
     };
-    let Node::ScalarApply { outer, probes } = &**input else {
+    let Node { kind: OperatorKind::ScalarApply { outer, probes }, .. } = &**input else {
         return Ok(());
     };
     let [ScalarProbe {
@@ -298,10 +299,10 @@ pub(super) fn partition<C: PlanCatalog>(
     if leaves.len() <= 1 {
         return Ok(());
     }
-    let scan = |table| Node::Scan {
+    let scan = |table| Node::draft(OperatorKind::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    };
+    });
     let children = leaves
         .into_iter()
         .map(|(leaf, inner, rows)| {
@@ -319,16 +320,16 @@ pub(super) fn partition<C: PlanCatalog>(
                     strategy,
                 },
             };
-            Node::Filter {
-                input: Box::new(Node::ScalarApply {
+            Node::draft(OperatorKind::Filter {
+                input: Box::new(Node::draft(OperatorKind::ScalarApply {
                     outer: Box::new(scan(leaf)),
                     probes: vec![local],
-                }),
+                })),
                 predicates: predicates.clone(),
-            }
+            })
         })
         .collect();
-    *root = Node::Append { children };
+    *root = Node::draft(OperatorKind::Append { children });
     Ok(())
 }
 
@@ -344,7 +345,7 @@ pub(super) fn parallel_semi<C: PlanCatalog>(
     conditions: &[Predicate],
     rows: f32,
 ) -> Result<Option<(super::ParallelScan, physical_expr::InputSlot, physical_expr::InputSlot)>, C::Error> {
-    let (Node::Scan { table, .. }, physical_plan::Inner::Table(build)) = (outer, &inner.source)
+    let (Node { kind: OperatorKind::Scan { table, .. }, .. }, physical_plan::Inner::Table(build)) = (outer, &inner.source)
     else {
         return Ok(None);
     };

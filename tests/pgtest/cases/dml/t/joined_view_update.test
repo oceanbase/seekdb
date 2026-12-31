@@ -30,3 +30,60 @@ explain(verbose,costs off) update tagged set qty=qty+3 where qty=7 returning old
 update tagged set qty=qty+3 where qty=7 returning old.*,new.*,*;
 select * from stocks order by label;
 rollback;
+
+begin;
+create sequence image_calls;
+--delimiter //
+create function accept_image() returns trigger language plpgsql as $$
+begin
+  perform nextval('image_calls');
+  return new;
+end;
+$$//
+--delimiter ;
+-- The narrow hash input fits. Its matches still retain the wide probe payloads.
+create temp table one_key(k int,n int);
+create temp table payloads(f int,p text);
+insert into one_key values(1,0);
+insert into payloads select 1,repeat(chr(48+i),1048576) from generate_series(1,70) i;
+create temp view wide_join as select one_key.*,p from one_key join payloads on k=f;
+create trigger incoming instead of update on wide_join for each row execute function accept_image();
+savepoint before_scan;
+--error 53200
+update wide_join set n=n+1;
+rollback to before_scan;
+-- Hash and retained images overlap during the probe. Each side fits by itself.
+create temp table padded(k int,n int,pad text);
+insert into padded select i,i,repeat(chr(48+i),1048576) from generate_series(1,40) i;
+create temp table probe(f int,p text);
+insert into probe select i,repeat(chr(60+i),1048576) from generate_series(1,40) i;
+create temp view both_wide as select k,n,p from padded join probe on k=f;
+create trigger paired instead of update on both_wide for each row execute function accept_image();
+savepoint before_both;
+--error 53200
+update both_wide set n=n+1;
+rollback to before_both;
+select nextval('image_calls') as untouched;
+-- The last assignment fits once the consumed before-images have been released.
+create temp view late_image as select n,repeat('x',1048576+n) as p from generate_series(1,56) n;
+create trigger late_change instead of update on late_image for each row execute function accept_image();
+update late_image set p=repeat('y',case when n=56 then 10485760 else 1 end);
+select currval('image_calls') as after_images;
+-- RETURNING projects one integer but the trigger returns a complete new row.
+create temp view tiny as select n,''::text as p from generate_series(1,70) n;
+create trigger growing instead of update on tiny for each row execute function accept_image();
+-- NEW shares the trigger result payload. Counting it twice would reject 40 MiB.
+with changed as (update tiny set p=repeat('y',1048576+n) where n<=40 returning new.n)
+select count(*) as small_return from changed;
+-- DELETE returns the old tuple. Its second occurrence also shares storage.
+--delimiter //
+create function accept_delete() returns trigger language plpgsql as $$
+begin return old; end;
+$$//
+--delimiter ;
+create trigger removing instead of delete on late_image for each row execute function accept_delete();
+with gone as (delete from late_image where n<=40 returning old.n)
+select count(*) as old_return from gone;
+--error 53200
+update tiny set p=repeat('y',1048576+n) returning n;
+rollback;

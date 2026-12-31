@@ -23,15 +23,6 @@ pub fn scan<'a, R: RowRead>(
     first: Option<i64>,
     last: Option<i64>,
 ) -> Result<RowCursor<'a, R::Rows>, Error> {
-    scan_projected(codec, read, read.columns(), first, last)
-}
-
-/// A worker-local read may be dropped once it has opened its owned iterator.
-/// The pinned read's matching column list remains valid until the scan ends.
-pub fn scan_projected<'a, R: RowRead>(
-    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>,
-    first: Option<i64>, last: Option<i64>,
-) -> Result<RowCursor<'a, R::Rows>, Error> {
     let first = first.map(key);
     let last = last.map(key);
     let lower = first
@@ -40,7 +31,7 @@ pub fn scan_projected<'a, R: RowRead>(
     let upper = last
         .as_ref()
         .map_or(Unbounded, |key| Included(key.as_slice()));
-    scan_bytes(codec, read, columns, lower, upper)
+    scan_bytes(codec, read, read.columns(), lower, upper)
 }
 
 /// Encoded bounds are consumed when opening the iterator. They can borrow
@@ -229,10 +220,6 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> 
         Self { rows, encoding: IndexEncoding::Tuple }
     }
 
-    pub fn locators(mut self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
-        std::iter::from_fn(move || self.next_locator(codec))
-    }
-
     /// A resumable scan owns the relation and borrows its codec for one step.
     pub fn next_locator(&mut self, codec: &RowCodec) -> Option<Result<crate::RowKey, Error>> {
         self.rows.next().map(|entry| {
@@ -384,6 +371,15 @@ impl LocatorBitmap {
             *bits &= other.0.get(block).copied().unwrap_or_default();
             *bits != 0
         });
+    }
+
+    /// Compressed locator payload that will outlive the current fetch.
+    pub fn payload_bytes(&self) -> usize {
+        let fixed = self.0.len().saturating_mul(std::mem::size_of::<(i64, u64)>());
+        self.1.iter().fold(fixed, |bytes, key| {
+            bytes.saturating_add(std::mem::size_of::<crate::RowKey>())
+                .saturating_add(if key.spilled() { key.capacity() } else { 0 })
+        })
     }
 
     /// Number of distinct heap locators, before consuming the bitmap.

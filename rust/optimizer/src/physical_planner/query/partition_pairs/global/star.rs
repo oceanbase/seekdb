@@ -14,6 +14,7 @@
 
 //! Join two dimensions on the same preserved key. The inner edge can
 //! run first and discard driver leaves that cannot contribute any row.
+use physical_plan::OperatorKind;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -245,10 +246,10 @@ impl Path {
                         }
                     }
                 }
-                plan = Node::Join {
+                plan = Node::draft(OperatorKind::Join {
                     outer: Box::new(plan),
                     inner: Inner::Query(Box::new(PhysicalPlan {
-                        root: Node::Scan { table, access },
+                        root: Node::draft(OperatorKind::Scan { table, access }),
                         output: RowLayout::new(layout.clone()),
                     })),
                     method,
@@ -267,7 +268,7 @@ impl Path {
                         on_probes: vec![],
                         reuse: InnerReuse::Scan,
                     },
-                };
+                });
                 width += layout.len();
             }
             if self.inner {
@@ -276,16 +277,16 @@ impl Path {
                     .chain(x..x + z)
                     .map(|i| ProjectionItem::Forward(InputSlot(i)))
                     .collect();
-                plan = Node::Projection {
+                plan = Node::draft(OperatorKind::Projection {
                     input: Box::new(plan),
                     expressions: Projection::from_items(items, 0),
-                };
+                });
             }
             if !post.is_empty() {
-                plan = Node::Filter {
+                plan = Node::draft(OperatorKind::Filter {
                     input: Box::new(plan),
                     predicates: physical_expr::ExpressionGroup::predicates(post.clone()),
-                };
+                });
             }
             children.push(plan);
         }
@@ -293,6 +294,6 @@ impl Path {
             super::super::dedup_join_order(spec, &self.edges[1], 2);
         }
         spec.filter.clear();
-        Ok(Some(Node::Append { children }))
+        Ok(Some(Node::draft(OperatorKind::Append { children })))
     }
 }

@@ -10,3 +10,5 @@ low
 1
 quantity_of	pg_typeof
 9	quantity
+block_quantity	pg_typeof
+9	quantity

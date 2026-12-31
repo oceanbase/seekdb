@@ -1975,6 +1975,65 @@ fn point_batches_follow_visible_history_across_frozen_generations() {
 }
 
 #[test]
+fn restarting_a_scan_preserves_disjoint_serializable_ranges() {
+    use std::ops::Bound::{Excluded, Included};
+
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(1);
+    let scan = |prefixes: [u8; 2]| {
+        let tx = engine.begin(Isolation::Serializable, false).unwrap();
+        let snapshot = engine.snapshot(Some(&tx)).unwrap();
+        let scans = prefixes.map(|prefix| (prefix, snapshot.for_paged_scan()));
+        // Interleave a forward and a reverse scan. Each page reopens its lease.
+        for position in 0..=512 {
+            for (i, (prefix, scan)) in scans.iter().enumerate() {
+                let reverse = i == 1;
+                let lower = format!("{}{:04}", *prefix as char, if reverse { 0 } else { position });
+                let upper = format!("{}{:04}", *prefix as char, if reverse { 9999 - position } else { 9999 });
+                let lease = scan.pin_physical(tablet, None).unwrap();
+                assert!(lease.begin_scan(&transaction::ScanRange {
+                    lower: if reverse || position == 0 { Included(lower.as_bytes()) } else { Excluded(lower.as_bytes()) },
+                    upper: if !reverse || position == 0 { Included(upper.as_bytes()) } else { Excluded(upper.as_bytes()) },
+                    reverse, limit: 1,
+                }).unwrap());
+            }
+        }
+        tx
+    };
+    let a = scan([b'a', b'c']);
+    let b = scan([b'b', b'd']);
+    write(&engine, &a, tablet, &[Mutation::put(b"a8000", b"1")]).unwrap();
+    write(&engine, &b, tablet, &[Mutation::put(b"b8000", b"2")]).unwrap();
+    engine.commit(&a).unwrap();
+    engine.commit(&b).unwrap();
+}
+
+#[test]
+fn paged_scan_cannot_hide_a_conflict_on_a_newly_included_endpoint() {
+    use std::ops::Bound::{Excluded, Included};
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(1);
+    let reader = || {
+        let tx = engine.begin(Isolation::Serializable, false).unwrap();
+        let snapshot = engine.snapshot(Some(&tx)).unwrap().for_paged_scan();
+        for upper in [Excluded(&b"b"[..]), Included(&b"b"[..])] {
+            let lease = snapshot.pin_physical(tablet, None).unwrap();
+            assert!(lease.begin_scan(&transaction::ScanRange {
+                lower: Included(b"a"), upper, reverse: false, limit: 1,
+            }).unwrap());
+        }
+        tx
+    };
+    let a = reader();
+    let b = reader();
+    write(&engine, &a, tablet, &[Mutation::put(b"a", b"1")]).unwrap();
+    write(&engine, &b, tablet, &[Mutation::put(b"b", b"2")]).unwrap();
+    engine.commit(&a).unwrap();
+    assert!(matches!(engine.commit(&b), Err(Error::Outcome(TxFailure::Serialization))));
+    engine.abort(&b).unwrap();
+}
+
+#[test]
 fn abort_passes_held_ddl_but_a_later_commit_waits() {
     use std::sync::mpsc;
     let (_dir, wal) = new_wal();

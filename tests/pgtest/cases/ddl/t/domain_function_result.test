@@ -21,5 +21,15 @@ select quantity_of(9),pg_typeof(quantity_of(0));
 select quantity_of(-2);
 --error 23502
 select quantity_of(null);
+--delimiter //
+create function block_quantity(v int) returns quantity language sql
+  as $$select 1; select v where v <> 0$$//
+--delimiter ;
+select block_quantity(9), pg_typeof(block_quantity(9));
+--error 23514
+select block_quantity(-2);
+--error 23502
+select block_quantity(0);
+drop function block_quantity(integer);
 drop function quantity_of(integer);
 drop domain quantity;

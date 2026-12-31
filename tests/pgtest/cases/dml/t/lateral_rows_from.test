@@ -61,3 +61,11 @@ DROP VIEW srf_saved_rows;
 DROP FUNCTION srf_shapes(), srf_scan_once();
 DROP TABLE srf_shape, srf_guard;
 DROP SEQUENCE srf_scan_seq;
+
+-- No VALUES arm may expand into several rows, even behind LIMIT.
+--error 0A000
+VALUES (1), (generate_series(1,2)) LIMIT 1;
+--error 0A000
+SELECT * FROM (VALUES (generate_series(1,2)),(3)) v(i);
+--error 0A000
+SELECT * FROM (VALUES (generate_series(1,2))) v(i);

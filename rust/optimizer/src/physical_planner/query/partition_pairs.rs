@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Use a separate join for each aligned pair of range partitions.
+use physical_plan::OperatorKind;
 use super::{
     access, outer_node, product, shape, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec,
 };
@@ -286,12 +287,12 @@ impl Path {
         let mut prefix = &*root;
         let mut extensions = Vec::new();
         for _ in &self.chain {
-            let Node::Join {
+            let Node { kind: OperatorKind::Join {
                 outer,
                 inner: Inner::Table(table),
                 condition,
                 ..
-            } = prefix
+            }, .. } = prefix
             else {
                 return Ok(());
             };
@@ -305,12 +306,12 @@ impl Path {
             extensions.push(table);
             prefix = outer;
         }
-        let Node::Join {
+        let Node { kind: OperatorKind::Join {
             outer,
             inner: Inner::Table(right),
             condition,
             ..
-        } = prefix
+        }, .. } = prefix
         else {
             return Ok(());
         };
@@ -321,10 +322,10 @@ impl Path {
             return Ok(());
         }
         let mut scan = outer.as_ref();
-        while let Node::Filter { input, .. } = scan {
+        while let Node { kind: OperatorKind::Filter { input, .. }, .. } = scan {
             scan = input
         }
-        let Node::Scan { table: left, .. } = scan else {
+        let Node { kind: OperatorKind::Scan { table: left, .. }, .. } = scan else {
             return Ok(());
         };
         let mut leaves = Vec::new();
@@ -358,13 +359,13 @@ impl Path {
             if predicates[i].is_empty() {
                 node
             } else {
-                Node::Filter {
+                Node::draft(OperatorKind::Filter {
                     input: Box::new(node),
                     predicates: physical_expr::ExpressionGroup::predicates(predicates[i].clone()),
-                }
+                })
             }
         };
-        let hash = |outer, inner, build_left| Node::Join {
+        let hash = |outer, inner, build_left| Node::draft(OperatorKind::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: inner,
@@ -384,7 +385,7 @@ impl Path {
                 output: condition.output,
                 left_nulls: condition.left_nulls,
             },
-        };
+        });
         // A whole-row reference must retain the parent's record layout
         // and NULL extension. Join the two complete append inputs.
         let parent_join = self.chain.is_empty()
@@ -449,12 +450,12 @@ impl Path {
         }
         if parent_join {
             children.push(hash(
-                Node::Append {
+                Node::draft(OperatorKind::Append {
                     children: left_children,
-                },
-                Node::Append {
+                }),
+                Node::draft(OperatorKind::Append {
                     children: right_children,
-                },
+                }),
                 sizes[0] < sizes[1],
             ));
         }
@@ -488,7 +489,7 @@ impl Path {
             children = children
                 .into_iter()
                 .zip(pairs)
-                .map(|(outer, [_, (inner, _)])| Node::Join {
+                .map(|(outer, [_, (inner, _)])| Node::draft(OperatorKind::Join {
                     outer: Box::new(outer),
                     inner: Inner::Query(Box::new(PhysicalPlan {
                         root: outer_node(Inner::Table(inner)),
@@ -508,7 +509,7 @@ impl Path {
                         output: JoinOutput::PreserveLeft { null_width: n },
                         left_nulls: None,
                     },
-                })
+                }))
                 .collect();
             tables.push(table);
             width += n;
@@ -516,7 +517,7 @@ impl Path {
         *root = if children.len() == 1 {
             children.remove(0)
         } else {
-            Node::Append { children }
+            Node::draft(OperatorKind::Append { children })
         };
         spec.filter.clear();
         if self.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
@@ -564,7 +565,7 @@ fn probe<T, I>(
     reverse: Option<usize>,
 ) -> Node<T, I> {
     use physical_plan::{IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem};
-    let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+    let join = Node::draft(OperatorKind::IndexNestedLoopJoin(IndexNestedLoopJoin {
         inner: IndexProbe { table, index },
         outer: Box::new(outer),
         outer_slot: InputSlot(key),
@@ -578,16 +579,16 @@ fn probe<T, I>(
             output: JoinOutput::PreserveLeft { null_width: width },
             left_nulls: None,
         },
-    });
+    }));
     let Some(offset) = reverse else { return join };
     let items = (offset..offset + width)
         .chain(0..offset)
         .map(|i| ProjectionItem::Forward(InputSlot(i)))
         .collect();
-    Node::Projection {
+    Node::draft(OperatorKind::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
-    }
+    })
 }
 
 /// Balance presorted partition streams so execution stack usage grows logarithmically.
@@ -598,11 +599,11 @@ pub(super) fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: physical_plan::So
         while let Some(a) = iter.next() {
             children.push(match iter.next() {
                 None => a,
-                Some(b) => Node::MergeAppend {
+                Some(b) => Node::draft(OperatorKind::MergeAppend {
                     children: Box::new([a, b]),
                     keys: vec![sort],
                     input_layout: layout.clone(),
-                },
+                }),
             })
         }
     }

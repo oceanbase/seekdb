@@ -536,7 +536,7 @@ pub enum Projection {
 #[derive(Clone, Debug)]
 pub enum ProjectionItem {
     Forward(InputSlot),
-    Constant(ScalarValue),
+    Constant(ScalarValue, ColumnDesc),
     Compute {
         expr: Arc<PhysicalExpr>,
         result_type: SqlType,
@@ -613,7 +613,7 @@ impl Projection {
                     }
                     physical_expr::PhysicalExprKind::Constant(value) => {
                         validate_projection_result(value, expr.result_type(), result_type)?;
-                        ProjectionItem::Constant(value.clone())
+                        ProjectionItem::Constant(value.clone(), column.clone())
                     }
                     _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
                 })
@@ -646,44 +646,6 @@ pub fn validate_projection_result(
 pub struct PhysicalPlan<T, I> {
     pub root: Operator<T, I>,
     pub output: RowLayout,
-}
-
-impl<T, I> PhysicalPlan<T, I> {
-    /// Only read ahead on a streaming range scan. A limit, point lookup,
-    /// ordered diagnostic stage or blocking operator keeps control of pulls.
-    pub fn streaming_scan(&self) -> Option<&T> {
-        let mut node = &self.root;
-        loop {
-            match node {
-                Operator::Scan {
-                    table,
-                    access:
-                        ScanAccess::Table(PrimaryScan::Serial(
-                            PrimaryKeySelection::Full | PrimaryKeySelection::Range { .. },
-                        )),
-                } => return Some(table),
-                Operator::Projection { input, expressions } => {
-                    if let Projection::Expressions { items, .. } = expressions {
-                        if items
-                            .iter()
-                            .any(|item| matches!(item, ProjectionItem::Compute { .. }))
-                        {
-                            return None;
-                        }
-                    }
-                    node = input;
-                }
-                Operator::Filter { input, predicates }
-                    if predicates
-                        .iter()
-                        .all(|p| simple_predicate(p)) =>
-                {
-                    node = input
-                }
-                _ => return None,
-            }
-        }
-    }
 }
 
 /// Every conjunct compares the same inner text column to an outer
@@ -778,7 +740,7 @@ pub enum ProbeKind {
         output: Option<Box<RowLayout>>,
     },
     /// Preserve the declared type so execution can select the storage codec.
-    Array(SqlType),
+    Array { element: SqlType, result: SqlType },
     /// Only EXPLAIN retains this layout. The executor tests for a row
     /// without consuming its fields, including any folded literals.
     Exists(Option<RowLayout>),
@@ -813,20 +775,20 @@ impl<T, I> ScalarProbe<T, I> {
 
     /// Only a single literal over one row is independent of evaluation
     /// order, errors and side effects. Never merge a general expression.
-    pub fn literal(&self) -> Option<&ScalarValue> {
+    pub fn literal(&self) -> Option<(&ScalarValue, &ColumnDesc)> {
         if !self.fixed_for_scan() || !matches!(self.kind, ProbeKind::Scalar(_)) {
             return None;
         }
-        let Operator::Projection {
+        let Operator { kind: OperatorKind::Projection {
             input,
             expressions: Projection::Expressions { items, memo_slots: 0, .. },
-        } = &self.input else { return None };
-        let [ProjectionItem::Constant(value)] = items.as_slice() else { return None };
+        }, .. } = &self.input else { return None };
+        let [ProjectionItem::Constant(value, column)] = items.as_slice() else { return None };
         let row = match input.as_ref() {
-            Operator::BindOuter { input } => input.as_ref(),
+            Operator { kind: OperatorKind::BindOuter { input }, .. } => input.as_ref(),
             node => node,
         };
-        matches!(row, Operator::OneRow).then_some(value)
+        matches!(row, Operator { kind: OperatorKind::OneRow, .. }).then_some((value, column))
     }
 
     /// Resolve independent bindings to lazy slots once per invocation.
@@ -837,7 +799,7 @@ impl<T, I> ScalarProbe<T, I> {
         let mut seen = std::collections::BTreeMap::new();
         let mut slots = None;
         for (index, probe) in probes.iter().enumerate() {
-            let Some(value) = probe.literal().and_then(|v| v.as_i64().ok().flatten()) else {
+            let Some(value) = probe.literal().and_then(|(v, _)| v.as_i64().ok().flatten()) else {
                 continue;
             };
             let original = *seen.entry(value).or_insert(index);
@@ -967,15 +929,29 @@ impl RangeFunction {
     }
 }
 
-pub enum Operator<T, I> {
+pub struct Operator<T, I> {
+    pub output: Arc<RowLayout>,
+    pub kind: OperatorKind<T, I>,
+}
+
+impl<T, I> Operator<T, I> {
+    /// During optimization inputs may still be replaced or pruned. Freeze
+    /// declarations only after the final physical shape has been chosen.
+    pub fn draft(kind: OperatorKind<T, I>) -> Self {
+        static EMPTY: std::sync::OnceLock<Arc<RowLayout>> = std::sync::OnceLock::new();
+        Self { output: EMPTY.get_or_init(|| Arc::new(RowLayout::new(Vec::new()))).clone(), kind }
+    }
+}
+
+pub enum OperatorKind<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
-    Gather { input: Box<Self>, mode: GatherMode, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
+    Gather { input: Box<Operator<T, I>>, mode: GatherMode, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         lookup: Option<(usize, usize)>,
         traversal: Option<Box<physical_expr::traversal::Traversal>>,
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         joined: Option<(usize, T)>,
         parent_width: usize,
         distinct: bool,
@@ -983,47 +959,47 @@ pub enum Operator<T, I> {
         expressions: Vec<Arc<PhysicalExpr>>,
     },
     Sample {
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         block: bool,
         percent: Arc<PhysicalExpr>,
         seed: Option<Arc<PhysicalExpr>>,
     },
-    BindOuter { input: Box<Self> },
+    BindOuter { input: Box<Operator<T, I>> },
     FunctionScan {
         /// A one-row projection for arguments containing subqueries.
-        input: Option<Box<Self>>,
+        input: Option<Box<Operator<T, I>>>,
         functions: Vec<RangeFunction>,
         ordinality: bool,
     },
     /// VALUES with subplans. Each child computes a single row on demand.
-    ValueRows { children: Vec<Self> },
-    Append { children: Vec<Self> },
+    ValueRows { children: Vec<Operator<T, I>> },
+    Append { children: Vec<Operator<T, I>> },
     MergeAppend {
-        children: Box<[Self; 2]>,
+        children: Box<[Operator<T, I>; 2]>,
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
     },
     Values { rows: Vec<ExpressionGroup> },
     /// Already evaluated row images from the statement's writer.
     Images { rows: Vec<Vec<ScalarValue>> },
-    ScalarSubquery { input: Box<Self>, result_type: SqlType, replaces_minmax: bool },
-    ScalarApply { outer: Box<Self>, probes: Vec<ScalarProbe<T, I>> },
+    ScalarSubquery { input: Box<Operator<T, I>>, result_type: SqlType, replaces_minmax: bool },
+    ScalarApply { outer: Box<Operator<T, I>>, probes: Vec<ScalarProbe<T, I>> },
     Scan { table: T, access: ScanAccess<I> },
-    Filter { input: Box<Self>, predicates: ExpressionGroup },
-    Projection { input: Box<Self>, expressions: Projection },
-    ProjectSet { input: Box<Self>, targets: Vec<Arc<PhysicalExpr>> },
-    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey>, presorted: usize, window_order: bool },
+    Filter { input: Box<Operator<T, I>>, predicates: ExpressionGroup },
+    Projection { input: Box<Operator<T, I>>, expressions: Projection },
+    ProjectSet { input: Box<Operator<T, I>>, targets: Vec<Arc<PhysicalExpr>> },
+    Sort { input: Box<Operator<T, I>>, input_layout: Arc<RowLayout>, keys: Vec<SortKey>, presorted: usize, window_order: bool },
     SetOp {
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
         operator: sql_types::query::SetOperator,
         hashed: bool,
     },
-    Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Distinct { input: Box<Operator<T, I>>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
         hashed: bool,
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
         sets: Vec<GroupingSet>,
@@ -1031,7 +1007,7 @@ pub enum Operator<T, I> {
     },
     WindowAggregates {
         conditions: WindowConditions,
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
         peers: Vec<SortKey>,
@@ -1040,27 +1016,27 @@ pub enum Operator<T, I> {
     },
     WindowRows {
         conditions: WindowConditions,
-        input: Box<Self>,
+        input: Box<Operator<T, I>>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
         peers: Vec<SortKey>,
         outputs: Vec<(InputSlot, WindowValue)>,
         frame: Option<Box<WindowFrame>>,
     },
-    LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
+    LockRows { input: Box<Operator<T, I>>, marks: Box<[RowMark]>, policy: LockPolicy },
     Page {
-        input: Box<Self>, count: RowBound, offset: Option<RowBound>,
+        input: Box<Operator<T, I>>, count: RowBound, offset: Option<RowBound>,
         ties: Option<(Arc<RowLayout>, Vec<SortKey>)>,
     },
-    Limit { input: Box<Self>, count: u64, offset: u64 },
+    Limit { input: Box<Operator<T, I>>, count: u64, offset: u64 },
     SubqueryFilter {
-        outer: Box<Self>,
+        outer: Box<Operator<T, I>>,
         inner: Inner<T, I>,
         predicates: ExpressionGroup,
         test: SubqueryTest,
         materialize: bool,
     },
-    Join { outer: Box<Self>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },
+    Join { outer: Box<Operator<T, I>>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
@@ -1079,18 +1055,18 @@ impl<T, I> Operator<T, I> {
     ) -> Self {
         let materialize = matches!(inner, Inner::Query(_)) || test.materializes(predicates.len());
         let predicates = ExpressionGroup::predicates(predicates);
-        Self::SubqueryFilter { outer, inner, predicates, test, materialize }
+        Self::draft(OperatorKind::SubqueryFilter { outer, inner, predicates, test, materialize })
     }
 
     /// Predicate in the parent Filter that rechecks this bitmap scan.
     pub fn bitmap_recheck(&self) -> Option<usize> {
         match self {
-            Self::Scan { access: ScanAccess::Secondary {
+            Self { kind: OperatorKind::Scan { access: ScanAccess::Secondary {
                 key: IndexSearch::Tuple(TupleSearch {
                     heap: Some(HeapFetch::BitmapRecheck { predicate, .. }), ..
                 }), ..
-            }, .. } => Some(*predicate),
-            Self::Scan { access: ScanAccess::BitmapOr(paths), .. } => match paths.first()?.1.heap {
+            }, .. }, .. } => Some(*predicate),
+            Self { kind: OperatorKind::Scan { access: ScanAccess::BitmapOr(paths), .. }, .. } => match paths.first()?.1.heap {
                 Some(HeapFetch::BitmapRecheck { predicate, .. }) => Some(predicate),
                 _ => None,
             },
@@ -1105,17 +1081,17 @@ impl<T, I> Operator<T, I> {
         loop {
             while let Some(input) = node.unary_input() { node = input; }
             let (outer, inner) = match node {
-                Operator::Scan { table, .. } if matches!(source, LockSource::Base) => return Some(table),
-                Operator::SubqueryFilter { outer, .. }
-                | Operator::ScalarApply { outer, .. } => {
+                Operator { kind: OperatorKind::Scan { table, .. }, .. } if matches!(source, LockSource::Base) => return Some(table),
+                Operator { kind: OperatorKind::SubqueryFilter { outer, .. }, .. }
+                | Operator { kind: OperatorKind::ScalarApply { outer, .. }, .. } => {
                     node = outer;
                     continue;
                 }
-                Operator::Join { outer, inner, .. } => (outer, match inner {
+                Operator { kind: OperatorKind::Join { outer, inner, .. }, .. } => (outer, match inner {
                     Inner::Table(table) => Some(table),
                     Inner::Query(_) => None,
                 }),
-                Operator::IndexNestedLoopJoin(join) => (&join.outer, Some(&join.inner.table)),
+                Operator { kind: OperatorKind::IndexNestedLoopJoin(join), .. } => (&join.outer, Some(&join.inner.table)),
                 _ => return None,
             };
             match source {
@@ -1129,23 +1105,23 @@ impl<T, I> Operator<T, I> {
 
     pub fn scalar_application(&self) -> Option<ScalarApplication<'_, T, I>> {
         let (applied, projection) = match self {
-            Self::Projection { input, expressions } => (&**input, Some(expressions)),
+            Self { kind: OperatorKind::Projection { input, expressions }, .. } => (&**input, Some(expressions)),
             _ => (self, None),
         };
         let (applied, filters) = match applied {
-            Self::Filter { input, predicates } => (&**input, predicates.as_slice()),
+            Self { kind: OperatorKind::Filter { input, predicates }, .. } => (&**input, predicates.as_slice()),
             _ => (applied, &[][..]),
         };
-        let Self::ScalarApply { outer, probes } = applied else { return None };
+        let Self { kind: OperatorKind::ScalarApply { outer, probes }, .. } = applied else { return None };
         Some(ScalarApplication { outer, probes, filters, projection })
     }
 
     fn scan_comparison(&self) -> Option<(&PhysicalExpr, &PhysicalExpr, usize)> {
         use physical_expr::PhysicalExprKind as Kind;
         use sql_types::postgres::routines::Volatility;
-        let Self::Filter { input, predicates } = self else { return None };
-        let Self::BindOuter { input } = input.as_ref() else { return None };
-        if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }
+        let Self { kind: OperatorKind::Filter { input, predicates }, .. } = self else { return None };
+        let Self { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else { return None };
+        if !matches!(input.as_ref(), Self { kind: OperatorKind::Scan { .. }, .. }) { return None; }
         let (a, b) = match predicates.first()?.kind() {
             Kind::Call { arguments, function, volatility: Volatility::Immutable, .. }
                 if function.row_function().is_none() && function.is_comparison() && arguments.len() == 2 =>
@@ -1182,9 +1158,9 @@ impl<T, I> Operator<T, I> {
     /// its nullable slots once, including values from null-extended rows.
     pub fn outer_null_test(&self) -> Option<(InputSlot, bool)> {
         use physical_expr::PhysicalExprKind::{IsNull, IsNotNull};
-        let Self::Filter { input, predicates } = self else { return None };
-        let Self::BindOuter { input } = input.as_ref() else { return None };
-        if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }
+        let Self { kind: OperatorKind::Filter { input, predicates }, .. } = self else { return None };
+        let Self { kind: OperatorKind::BindOuter { input }, .. } = input.as_ref() else { return None };
+        if !matches!(input.as_ref(), Self { kind: OperatorKind::Scan { .. }, .. }) { return None; }
         let [test] = predicates.as_slice() else { return None };
         match test.kind() {
             IsNull(value) => Some((value.input_slot()?, false)),
@@ -1196,10 +1172,10 @@ impl<T, I> Operator<T, I> {
     /// An Append arm can run directly on a worker snapshot if all of
     /// its outputs are unmodified slots of a full scan.
     pub fn forwarded_scan(&self) -> Option<(&T, Vec<usize>)> {
-        let Self::Projection { input, expressions: Projection::Expressions { items, .. } } = self else {
+        let Self { kind: OperatorKind::Projection { input, expressions: Projection::Expressions { items, .. } }, .. } = self else {
             return None;
         };
-        let Self::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) } =
+        let Self { kind: OperatorKind::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) }, .. } =
             &**input else { return None };
         let slots = items.iter().map(|item| match item {
             ProjectionItem::Forward(slot) => Some(slot.0),
@@ -1211,21 +1187,21 @@ impl<T, I> Operator<T, I> {
     /// A counted hash join has no payload and the build projects just
     /// its key. Range workers can read it directly only for plain heaps.
     pub fn counted_scans(&self) -> Option<(&T, InputSlot, &T, InputSlot)> {
-        let Self::Join {
+        let Self { kind: OperatorKind::Join {
             outer,
             inner: Inner::Query(build),
             method: JoinMethod::CountedHash { probe },
             condition,
-        } = self else { return None };
+        }, .. } = self else { return None };
         if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
             || condition.lateral || !condition.on_probes.is_empty() || !condition.predicates.is_empty()
             || condition.parent_width != 0 || condition.reuse != InnerReuse::Scan {
             return None;
         }
-        let Self::Scan {
+        let Self { kind: OperatorKind::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = &**outer else { return None };
+        }, .. } = &**outer else { return None };
         let (inner, columns) = build.root.forwarded_scan()?;
         let [key] = columns.as_slice() else { return None };
         Some((table, *probe, inner, InputSlot(*key)))
@@ -1238,11 +1214,11 @@ impl<T, I> Operator<T, I> {
     /// A direct function depending on preceding input slots is opened
     /// once per probe instead of preparing an independent row buffer.
     pub fn parameterized_function(&self) -> Option<(&[RangeFunction], bool)> {
-        let Self::FunctionScan {
+        let Self { kind: OperatorKind::FunctionScan {
             input: None,
             functions,
             ordinality,
-        } = self
+        }, .. } = self
         else {
             return None;
         };
@@ -1254,35 +1230,35 @@ impl<T, I> Operator<T, I> {
 
     pub fn unary_input(&self) -> Option<&Self> {
         match self {
-            Self::Gather { input, .. }
-            | Self::Recursive { input, .. }
-            | Self::Sample { input, .. }
-            | Self::BindOuter { input }
-            | Self::Filter { input, .. }
-            | Self::Projection { input, .. }
-            | Self::ProjectSet { input, .. }
-            | Self::Sort { input, .. }
-            | Self::SetOp { input, .. }
-            | Self::Distinct { input, .. }
-            | Self::Aggregate { input, .. }
-            | Self::LockRows { input, .. }
-            | Self::Page { input, .. }
-            | Self::Limit { input, .. }
-            | Self::ScalarSubquery { input, .. }
-            | Self::WindowAggregates { input, .. }
-            | Self::WindowRows { input, .. } => Some(input),
-            Self::FunctionScan { input, .. } => input.as_deref(),
-            Self::ValueRows { .. }
-            | Self::Append { .. }
-            | Self::MergeAppend { .. }
-            | Self::ScalarApply { .. }
-            | Self::OneRow
-            | Self::Images { .. }
-            | Self::Values { .. }
-            | Self::Scan { .. }
-            | Self::IndexNestedLoopJoin(_)
-            | Self::Join { .. }
-            | Self::SubqueryFilter { .. } => None,
+            Self { kind: OperatorKind::Gather { input, .. }, .. }
+            | Self { kind: OperatorKind::Recursive { input, .. }, .. }
+            | Self { kind: OperatorKind::Sample { input, .. }, .. }
+            | Self { kind: OperatorKind::BindOuter { input }, .. }
+            | Self { kind: OperatorKind::Filter { input, .. }, .. }
+            | Self { kind: OperatorKind::Projection { input, .. }, .. }
+            | Self { kind: OperatorKind::ProjectSet { input, .. }, .. }
+            | Self { kind: OperatorKind::Sort { input, .. }, .. }
+            | Self { kind: OperatorKind::SetOp { input, .. }, .. }
+            | Self { kind: OperatorKind::Distinct { input, .. }, .. }
+            | Self { kind: OperatorKind::Aggregate { input, .. }, .. }
+            | Self { kind: OperatorKind::LockRows { input, .. }, .. }
+            | Self { kind: OperatorKind::Page { input, .. }, .. }
+            | Self { kind: OperatorKind::Limit { input, .. }, .. }
+            | Self { kind: OperatorKind::ScalarSubquery { input, .. }, .. }
+            | Self { kind: OperatorKind::WindowAggregates { input, .. }, .. }
+            | Self { kind: OperatorKind::WindowRows { input, .. }, .. } => Some(input),
+            Self { kind: OperatorKind::FunctionScan { input, .. }, .. } => input.as_deref(),
+            Self { kind: OperatorKind::ValueRows { .. }, .. }
+            | Self { kind: OperatorKind::Append { .. }, .. }
+            | Self { kind: OperatorKind::MergeAppend { .. }, .. }
+            | Self { kind: OperatorKind::ScalarApply { .. }, .. }
+            | Self { kind: OperatorKind::OneRow, .. }
+            | Self { kind: OperatorKind::Images { .. }, .. }
+            | Self { kind: OperatorKind::Values { .. }, .. }
+            | Self { kind: OperatorKind::Scan { .. }, .. }
+            | Self { kind: OperatorKind::IndexNestedLoopJoin(_), .. }
+            | Self { kind: OperatorKind::Join { .. }, .. }
+            | Self { kind: OperatorKind::SubqueryFilter { .. }, .. } => None,
         }
     }
 }
@@ -1291,11 +1267,33 @@ impl<T, I> Operator<T, I> {
 
 // Only the projection nearest the scan and filters below it name table slots.
 // A blocking operator or join in between needs the complete input layout.
-pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
+pub fn scan_slots<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
+    selected_slots(node, SlotSource::Scan)
+}
+
+/// Only used to select Arrow writers after binding. Never change the
+/// reader's row layout based on these indices.
+pub fn projected_columns<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
+    selected_slots(node, SlotSource::BoundScan)
+}
+
+/// The outer prefix consumed by the projection and filters directly
+/// above a binding. Other consumers still see the complete binding.
+pub fn projected_outer_columns<T, I>(node: &crate::Operator<T, I>) -> Option<Vec<usize>> {
+    selected_slots(node, SlotSource::Outer)
+}
+
+enum SlotSource {
+    Scan,
+    BoundScan,
+    Outer,
+}
+
+fn selected_slots<T, I>(mut node: &crate::Operator<T, I>, source: SlotSource) -> Option<Vec<usize>> {
     let mut selected = None;
     loop {
         match node {
-            Operator::Projection { expressions, .. } => {
+            Operator { kind: OperatorKind::Projection { expressions, .. }, .. } => {
                 let mut slots = Vec::new();
                 match expressions {
                     Projection::Prefix(width) => slots.extend(0..*width),
@@ -1303,7 +1301,7 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
                         for item in items {
                             match item {
                                 ProjectionItem::Forward(slot) => slots.push(slot.0),
-                                ProjectionItem::Constant(_) => (),
+                                ProjectionItem::Constant(..) => (),
                                 ProjectionItem::Compute { expr, .. } => {
                                     expr.visit_inputs(&mut |slot| slots.push(slot.0));
                                 }
@@ -1313,47 +1311,43 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
                 }
                 selected = Some(slots);
             }
-            Operator::Filter { predicates, .. } => {
+            Operator { kind: OperatorKind::Filter { predicates, .. }, .. } => {
                 if let Some(slots) = &mut selected {
                     for expr in predicates {
                         expr.visit_inputs(&mut |slot| slots.push(slot.0));
                     }
                 }
             }
-            Operator::Scan { .. } | Operator::Append { .. } => {
+            Operator { kind: OperatorKind::BindOuter { input }, .. } if !matches!(source, SlotSource::Scan) => {
+                // The binding prepends outer constants. The underlying
+                // table uses only the suffix, numbered from zero.
+                let prefix = node.output.len().checked_sub(input.output.len())?;
+                if matches!(source, SlotSource::Outer) {
+                    let mut slots = selected?;
+                    slots.retain(|&slot| slot < prefix);
+                    slots.sort_unstable();
+                    slots.dedup();
+                    return Some(slots);
+                }
+                if let Some(slots) = &mut selected {
+                    slots.retain_mut(|slot| {
+                        if *slot < prefix { return false; }
+                        *slot -= prefix;
+                        true
+                    });
+                }
+            }
+            Operator { kind: OperatorKind::Scan { .. }, .. } | Operator { kind: OperatorKind::Append { .. }, .. } => {
                 let mut slots = selected?;
                 slots.sort_unstable();
                 slots.dedup();
                 return Some(slots);
             }
-            Operator::IndexNestedLoopJoin(join) => return scan_slots(&join.outer),
+            Operator { kind: OperatorKind::IndexNestedLoopJoin(join), .. } => return scan_slots(&join.outer),
             _ => selected = None,
         }
         node = node.unary_input()?;
     }
-}
-
-/// A strict built-in comparison of two signed integer slots can be
-/// evaluated before constructing a joined tuple. Keep casts, user
-/// operators and null-safe equality on the expression evaluator.
-pub fn integer_slot_comparison(
-    expr: &PhysicalExpr,
-) -> Option<(sql_types::postgres::Comparison, InputSlot, InputSlot)> {
-    use sql_types::{postgres::{Comparison, routines::Volatility}, Oid};
-    let (comparison, left, right) = match expr.kind() {
-        PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
-        PhysicalExprKind::Call { function, arguments, volatility: Volatility::Immutable, .. }
-            if function.is_strict() => {
-                let [left, right] = arguments.as_ref() else { return None };
-                (function.comparison()?, left, right)
-            }
-        _ => return None,
-    };
-    let integer = |e: &PhysicalExpr| matches!(e.result_type().builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
-    if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
-        return None;
-    }
-    Some((comparison, left.input_slot()?, right.input_slot()?))
 }
 
 pub fn simple_predicate(expr: &PhysicalExpr) -> bool {

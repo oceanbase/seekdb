@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Estimate the cost of eliminating duplicates after pruning UNION arms.
+use physical_plan::OperatorKind;
 use super::{LogicalPlan, PlanCatalog};
 use query::{ColumnRef, Expr, SetBranchExecution};
 use sql_types::query::SetOperator;
@@ -126,7 +127,7 @@ pub(super) fn merge_ordered_prefix<T, I>(
     let Inner::Query(plan) = &mut child.source else {
         return;
     };
-    let Node::Append { children } = &mut plan.root else {
+    let Node { kind: OperatorKind::Append { children }, .. } = &mut plan.root else {
         return;
     };
     let width = spec.projection.len();
@@ -135,10 +136,10 @@ pub(super) fn merge_ordered_prefix<T, I>(
     }
     let mut order = None;
     for input in children.iter() {
-        let Node::Distinct { input, .. } = input else {
+        let Node { kind: OperatorKind::Distinct { input, .. }, .. } = input else {
             return;
         };
-        let Node::Sort { keys, .. } = &**input else {
+        let Node { kind: OperatorKind::Sort { keys, .. }, .. } = &**input else {
             return;
         };
         let Some(prefix) = keys.get(..width) else {
@@ -154,20 +155,20 @@ pub(super) fn merge_ordered_prefix<T, I>(
         order = Some(prefix.to_vec());
     }
     let Some(keys) = order else { return };
-    let project = |input| Node::Projection {
+    let project = |input| Node::draft(OperatorKind::Projection {
         input: Box::new(input),
         expressions: Projection::Prefix(width),
-    };
+    });
     let [a, b] = std::mem::take(children)
         .try_into()
         .unwrap_or_else(|_| unreachable!("checked two streams"));
     plan.output = sql_types::RowLayout::new(plan.output.columns()[..width].to_vec());
     child.slots.truncate(width);
-    plan.root = Node::MergeAppend {
+    plan.root = Node::draft(OperatorKind::MergeAppend {
         children: Box::new([project(a), project(b)]),
         input_layout: std::sync::Arc::new(plan.output.clone()),
         keys,
-    };
+    });
     spec.input_order = (0..width).collect();
     spec.hash_distinct = false;
 }
