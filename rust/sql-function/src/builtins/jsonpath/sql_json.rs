@@ -163,15 +163,59 @@ pub struct JsonPathInput<'a> {
     pub(super) passing: &'a [(String, Argument)],
 }
 
+// The complete visitor enters the chain, its root and the final emit
+// in addition to one frame per step.
+const MAX_DIRECT_STEPS: usize = MAX_EXECUTION_DEPTH - 3;
+
+enum Projection<'a> {
+    Single(Document<'a>),
+    Elements(pg::jsonb::Position, usize),
+}
+
 impl<'a> JsonPathInput<'a> {
     fn is_null(self) -> bool {
         self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
     }
 
-    // A packed scalar selected by $ is already the entire item sequence.
+    // A successful object lookup has identical strict and lax semantics.
+    // Leave missing members, implicit array unwrapping and other steps to
+    // the interpreter. Its depth limit must still apply to long chains.
+    fn project(self, mut steps: Steps<'_>) -> Result<Option<Projection<'a>>> {
+        let (Some(data), None) = (self.doc.packed_json(Oid::JSONB), self.vars) else {
+            return Ok(None);
+        };
+        let mut node = document_root(data, self.position)?;
+        let mut depth = 0;
+        while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+            depth += 1;
+            if depth > MAX_DIRECT_STEPS {
+                return Ok(None);
+            }
+            match step {
+                Access::Field(key) => {
+                    let Some(child) = node.get(pg::Subscript::Field(key)).map_err(invalid)? else {
+                        return Ok(None);
+                    };
+                    node = child;
+                }
+                Access::Elements
+                    if node.kind() == "array" && tail.split_first().map_err(invalid)?.is_none() =>
+                {
+                    return Ok(Some(Projection::Elements(
+                        node.position(data).map_err(invalid)?,
+                        node.count(),
+                    )));
+                }
+                _ => return Ok(None),
+            }
+            steps = tail;
+        }
+        Ok(Some(Projection::Single(node)))
+    }
+
     // Keep the original owner alive through conversion and charge the same
     // path and result bytes as Mode::Rows. Explicit vars require validation.
-    fn root_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
+    fn projected_scalar(self, ctx: FunctionContext<'_>) -> Result<Option<&'a str>> {
         let (Some(code), Some(data), None) = (
             self.path.packed_json(Oid::JSONPATH),
             self.doc.packed_json(Oid::JSONB),
@@ -185,19 +229,18 @@ impl<'a> JsonPathInput<'a> {
             .memory_budget_bytes()
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
-        if !matches!(
-            Program::read(code)
-                .map_err(invalid)?
-                .expr
-                .read()
-                .map_err(invalid)?,
-            Op::Root
-        ) {
-            return Ok(None);
-        }
-        let raw = document_root(data, self.position)?
-            .scalar()
-            .map_err(invalid)?;
+        let path = Program::read(code).map_err(invalid)?;
+        let node = match path.expr.read().map_err(invalid)? {
+            Op::Root => document_root(data, self.position)?,
+            Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Root) => {
+                let Some(Projection::Single(node)) = self.project(steps)? else {
+                    return Ok(None);
+                };
+                node
+            }
+            _ => return Ok(None),
+        };
+        let raw = node.scalar().map_err(invalid)?;
         if raw.is_some_and(|s| s.len() + size_of::<ScalarValue>() > remaining) {
             return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
         }
@@ -264,7 +307,7 @@ fn sequence(
         let found = execute(input, ctx, Mode::Exists, true, false)?;
         return boolean(found.as_i64()? == Some(1), ty, ctx).map(Some);
     }
-    let (mut raw, count, temporal) = if let Some(scalar) = input.root_scalar(ctx)? {
+    let (mut raw, count, temporal) = if let Some(scalar) = input.projected_scalar(ctx)? {
         (Cow::Borrowed(scalar), 1, None)
     } else {
         let mut raw = String::new();

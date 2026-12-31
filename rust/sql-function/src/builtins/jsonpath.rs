@@ -37,6 +37,8 @@ pub(crate) mod sql_json;
 mod volatility;
 mod walk;
 
+const MAX_EXECUTION_DEPTH: usize = 128;
+
 type Result<T> = std::result::Result<T, Error>;
 type Emit<'a, 'd> = dyn FnMut(Item<'d>) -> Result<bool> + 'a;
 
@@ -325,7 +327,7 @@ impl<'a> Execution<'a> {
     }
     fn enter(&self) -> Result<Frame<'_>> {
         self.check()?;
-        if self.depth.get() >= 128 {
+        if self.depth.get() >= MAX_EXECUTION_DEPTH {
             return Err(Error::ProgramLimit);
         }
         self.depth.set(self.depth.get() + 1);

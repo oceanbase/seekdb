@@ -25,8 +25,14 @@ pub(super) struct Scan {
     position: Option<Position>,
     path: ScalarValue,
     branches: Vec<Branch>,
-    started: bool,
+    state: State,
     tz: bool,
+}
+
+enum State {
+    New,
+    Walking,
+    Elements(Position, std::ops::Range<usize>),
 }
 
 struct Branch {
@@ -257,42 +263,57 @@ impl Scan {
         if path.needs_ids || (!path.lax && strict) {
             return Ok(None);
         }
-        let Op::Chain(base, mut steps) = path.expr.read().map_err(invalid)? else {
+        let Op::Chain(base, steps) = path.expr.read().map_err(invalid)? else {
             return Ok(None);
         };
         if !matches!(base.read().map_err(invalid)?, Op::Root) {
             return Ok(None);
         }
-        let mut depth = 0;
-        while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
-            match step {
-                // In strict mode an error after a successful match can
-                // invalidate every earlier match. Only fan out at the end.
-                Access::Elements | Access::Fields
-                    if !path.lax && tail.split_first().map_err(invalid)?.is_some() =>
-                {
-                    return Ok(None)
-                }
-                Access::Field(_) | Access::Fields | Access::Elements => {}
-                Access::Filter(test) if bound(test, input, 0)? => {}
-                Access::Index(ranges) if path.lax && static_ranges(ranges, ctx)? => {}
-                _ => return Ok(None),
-            }
-            depth += 1;
-            if depth >= 126 {
-                return Ok(None);
-            }
-            steps = tail;
-        }
+        let state = match input.project(steps)? {
+            // A terminal wildcard over an actual array requires no stack.
+            Some(Projection::Elements(pos, count)) => State::Elements(pos, 0..count),
+            _ if Self::streamable(steps, path.lax, input, ctx)? => State::New,
+            _ => return Ok(None),
+        };
         let data = input.doc.json_storage(Oid::JSONB)?;
         Ok(Some(Self {
             doc: packed(input.doc, Oid::JSONB, data)?,
             position: input.position,
             path: packed(input.path, Oid::JSONPATH, code)?,
             branches: Vec::new(),
-            started: false,
+            state,
             tz,
         }))
+    }
+
+    fn streamable(
+        mut steps: Steps<'_>,
+        lax: bool,
+        input: JsonPathInput<'_>,
+        ctx: FunctionContext<'_>,
+    ) -> Result<bool> {
+        let mut depth = 0;
+        while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+            match step {
+                // In strict mode an error after a successful match can
+                // invalidate every earlier match. Only fan out at the end.
+                Access::Elements | Access::Fields
+                    if !lax && tail.split_first().map_err(invalid)?.is_some() =>
+                {
+                    return Ok(false)
+                }
+                Access::Field(_) | Access::Fields | Access::Elements => {}
+                Access::Filter(test) if bound(test, input, 0)? => {}
+                Access::Index(ranges) if lax && static_ranges(ranges, ctx)? => {}
+                _ => return Ok(false),
+            }
+            depth += 1;
+            if depth > MAX_DIRECT_STEPS {
+                return Ok(false);
+            }
+            steps = tail;
+        }
+        Ok(true)
     }
 
     pub(super) fn next(
@@ -301,7 +322,7 @@ impl Scan {
         ctx: FunctionContext<'_>,
     ) -> Result<Option<(&ScalarValue, Document<'_>)>> {
         ctx.control.check()?;
-        if self.started && self.branches.is_empty() {
+        if matches!(self.state, State::Walking) && self.branches.is_empty() {
             return Ok(None);
         }
         let data = self
@@ -317,6 +338,16 @@ impl Scan {
             .memory_budget_bytes()
             .checked_sub(code.len())
             .ok_or_else(|| fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"))?;
+        if let State::Elements(pos, indices) = &mut self.state {
+            let Some(i) = indices.next() else {
+                return Ok(None);
+            };
+            let node = pos
+                .resume(data)
+                .and_then(|array| array.child(i))
+                .map_err(invalid)?;
+            return Ok(Some((&self.doc, node)));
+        }
         let retained = self.branches.capacity() * size_of::<Branch>();
         // Between pulls an active terminal branch can continue without
         // reopening the interpreter. New branches use the same matcher.
@@ -347,10 +378,10 @@ impl Scan {
             budget,
         )?;
         let mut held = exec.reserve(retained)?;
-        let mut current = if self.started {
+        let mut current = if matches!(self.state, State::Walking) {
             None
         } else {
-            self.started = true;
+            self.state = State::Walking;
             let Op::Chain(_, steps) = path.expr.read().map_err(invalid)? else {
                 return Err(Error::InvalidProgram);
             };

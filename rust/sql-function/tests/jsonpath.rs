@@ -343,11 +343,63 @@ fn an_empty_filtered_range_does_not_finish_the_parent_scan() {
             r#"[[0,1,2,3,4],[0,0,0,0,0],[5,6,7,8,9]]"#,
             "$[*][0 to 1, 2 to last, 0]?(@ >= 3)",
         );
-        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
-        for expected in ["3", "4", "5", "6", "7", "8", "9", "5"] {
-            let row = rows.next_value(ctx).unwrap().unwrap();
-            assert_eq!(row.as_bytes().unwrap().unwrap(), expected.as_bytes());
+        for inputs in [&args[..2], &args[..]] {
+            let mut rows = JsonPathRows::open(inputs, false, ctx, &mut |_| false).unwrap();
+            for expected in ["3", "4", "5", "6", "7", "8", "9", "5"] {
+                let row = rows.next_value(ctx).unwrap().unwrap();
+                assert_eq!(row.as_bytes().unwrap().unwrap(), expected.as_bytes());
+            }
+            assert!(rows.next_value(ctx).unwrap().is_none());
         }
-        assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}
+
+#[test]
+fn nested_member_projection_preserves_ownership_budget_and_cancellation() {
+    use sql_function::{sql_json, JsonDocuments, JsonResult, JsonVariables};
+    use sql_types::postgres::sql_json::{Behavior, Operation, Options};
+
+    with_standalone_context(|ctx| {
+        let limit = Limited(Cell::new(false));
+        let ctx = FunctionContext {
+            control: &limit,
+            ..ctx
+        };
+        let vars = JsonVariables::default();
+        let mut opt = Options::new(Operation::Value);
+        opt.error = Behavior::Default;
+        let [_, path, ..] = arguments("null", "strict $.a.v");
+        let bytes = limit.memory_budget_bytes() - path.packed_json(Oid::JSONPATH).unwrap().len();
+        let mut rows = {
+            let raw = format!(
+                r#"{{"a":{{"v":99}},"items":[{{"a":{{"v":7}}}},{{"a":{{"v":"{}"}}}},{{"a":{{"v":8}}}}]}}"#,
+                "x".repeat(bytes - 2)
+            );
+            let [doc, rows, ..] = arguments(&raw, "$.items[*]");
+            JsonDocuments::open(vars.input(&doc, &rows), false, ctx).unwrap()
+        };
+        let mut read = || {
+            let item = rows.next_document(&vars, ctx)?.unwrap();
+            sql_json(
+                opt,
+                None,
+                item.input(&vars, &path),
+                &Oid::INT4.sql_type(),
+                ctx,
+            )
+        };
+        let JsonResult::Value(first) = read().unwrap() else {
+            panic!("expected the first nested value");
+        };
+        assert_eq!(first.as_i64().unwrap(), Some(7));
+        assert!(matches!(
+            read(),
+            Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY
+        ));
+        limit.0.set(true);
+        assert!(matches!(
+            read(),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        ));
     });
 }
