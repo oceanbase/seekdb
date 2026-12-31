@@ -147,6 +147,7 @@ pub struct Projection<'a>(&'a Node);
 
 #[derive(Clone, Copy)]
 pub struct JsonTable<'a> {
+    pub columns: &'a [Node],
     pub syntax: &'a Node,
     pub document: &'a Node,
     pub path: &'a Node,
@@ -803,6 +804,7 @@ impl Node {
 
     pub fn as_json_table(&self) -> Option<JsonTable<'_>> {
         (self.kind == Kind::JsonTable).then(|| JsonTable {
+            columns: child(self, Kind::DerivedColumns).map_or(&[], |n| &n.children),
             syntax: self,
             document: &self.children[0],
             path: &self.children[1],

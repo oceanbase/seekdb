@@ -57,7 +57,9 @@ impl Node {
 
     pub fn json_format_location(&self) -> (usize, &str) {
         let node = self.unparenthesized();
-        node.children.first().map_or((node.start, ""), |target| (target.start, target.text.as_str()))
+        node.children.first().map_or((node.start, ""), |target| {
+            (target.start, target.text.as_str())
+        })
     }
 
     pub fn sql_json(&self) -> Option<(Options, Option<&Self>, &[Self])> {
@@ -137,7 +139,9 @@ impl Node {
         };
         let mut source = Self::table(query, Some(name("json_array_items")))?;
         // Validate the width after binding expands SELECT * and resolves views.
-        source.children.push(Self::new(Kind::JsonArraySource, vec![]).at(start, end));
+        source
+            .children
+            .push(Self::new(Kind::JsonArraySource, vec![]).at(start, end));
         source.children.push(Self::new(
             Kind::DerivedColumns,
             vec![Self::name(name("item"))],
@@ -204,19 +208,17 @@ impl Node {
         columns
     }
 
-    pub(crate) fn json_column(name: String, mut node: Self) -> Self {
-        node.text = name.into();
-        node
+    pub(crate) fn json_column(name: Name, node: Self) -> Self {
+        node.text(name.text).at(name.start, name.end)
     }
 
-    pub fn json_table_inputs(&self) -> Option<(&Self, &[Self], bool)> {
+    pub fn json_table_inputs(&self) -> Option<(&Self, &[Self], Behavior)> {
+        let Some(Operator::SqlJson(opt)) = self.operator else {
+            return None;
+        };
         if self.kind != Kind::JsonTable {
             return None;
         }
-        Some((
-            &self.children[2],
-            &self.children[3].children,
-            self.value != 0,
-        ))
+        Some((&self.children[2], &self.children[3].children, opt.error))
     }
 }

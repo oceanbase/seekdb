@@ -871,7 +871,7 @@ fn bind_json_table_source<'sql>(
         query: Some(frame),
         ..Namespace::from_tables(scope)
     };
-    let (vars, layout, strict) = table
+    let (vars, layout, behavior) = table
         .syntax
         .json_table_inputs()
         .ok_or_else(sql_error::syntax)?;
@@ -889,13 +889,18 @@ fn bind_json_table_source<'sql>(
         return Ok(None);
     };
     let (argument, fields) =
-        crate::sql_json::table(builtins, values, layout, strict, table.syntax.as_text())?;
+        crate::sql_json::table(builtins, values, layout, behavior, table.syntax)?;
+    if table.columns.len() > fields.len() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+            format!("JSON_TABLE function has {} columns available but {} columns specified",
+                fields.len(), table.columns.len())).into());
+    }
     let columns: Vec<_> = fields
         .into_iter()
         .enumerate()
         .map(|(index, (name, ty))| Column {
             id: index as u64,
-            name: name.into_bytes(),
+            name: table.columns.get(index).map_or_else(|| name.into_bytes(), |n| n.as_text().to_vec()),
             visibility: ColumnVisibility::Visible,
             not_null_for_read: false,
             auto_increment: false,

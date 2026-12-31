@@ -113,6 +113,7 @@ fn check_names<'a>(
                     String::from_utf8_lossy(name)
                 ),
             )
+            .at_offset(column.span().start)
             .into());
         }
         let (opt, _, args) = column.sql_json().ok_or_else(sql_error::syntax)?;
@@ -123,6 +124,7 @@ fn check_names<'a>(
                     SqlState::SYNTAX_ERROR,
                     "only one FOR ORDINALITY column is allowed",
                 )
+                .at_offset(column.span().start)
                 .into())
             }
             Operation::Ordinality => ordinal = true,
@@ -136,16 +138,27 @@ pub(crate) fn table(
     catalog: &dyn Builtins,
     mut values: Vec<Expr>,
     layout: &[Node],
-    strict: bool,
-    label: &[u8],
+    behavior: Behavior,
+    syntax: &Node,
 ) -> error::Result<(Expr, Fields)> {
     context(catalog, &mut values, None)?;
-    check_names(layout, &mut std::collections::HashSet::from([label]))?;
+    check_names(
+        layout,
+        &mut std::collections::HashSet::from([syntax.as_text()]),
+    )?;
     let fields = columns(layout, &values[3..])?;
     let result = SqlType::anonymous_record(fields.clone()).ok_or_else(sql_error::unsupported)?;
     let mut opt = Options::new(Operation::Table);
-    if strict {
-        opt.error = Behavior::Error;
+    match behavior {
+        Behavior::Implicit | Behavior::EmptyArray => {}
+        Behavior::Error => opt.error = Behavior::Error,
+        _ => {
+            let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid ON ERROR behavior");
+            report.detail = Some(
+                "Only EMPTY [ ARRAY ] or ERROR is allowed in the top-level ON ERROR clause.".into(),
+            );
+            return Err(report.at_offset(syntax.span().start).into());
+        }
     }
     Ok((call(opt, values, result), fields))
 }
