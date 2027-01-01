@@ -127,17 +127,24 @@ struct Backend {
 }
 
 impl Backends {
-    pub(crate) fn register(
+    /// Return false to retry startup if the role changed before admission.
+    pub(crate) fn try_register(
         &self,
         pid: i32,
         connection: &catalog::Connection,
         role: &catalog::LoginRole,
+        snapshot: &engine::Snapshot,
         activity: Arc<BackendActivity>,
-    ) -> error::Result<()> {
+    ) -> error::Result<bool> {
         let user = Oid(role.id);
         // Admission and publication share the same lock. Count the original
         // login across databases, including sessions opened before ALTER ROLE.
         let mut backends = self.0.lock().unwrap();
+        // Order admission against committed role edits while the set of
+        // sessions is stable. Do all catalog reads outside this mutex.
+        if !role.is_current(snapshot) {
+            return Ok(false);
+        }
         if !role.superuser && role.connection_limit >= 0 {
             let active = backends.values().filter(|backend| backend.user.0 == user).count();
             if active as i64 >= role.connection_limit {
@@ -152,7 +159,7 @@ impl Backends {
             user: (user, role.name.clone()),
             activity,
         });
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {

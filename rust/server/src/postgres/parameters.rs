@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, ProtocolSession, Session};
+use super::{errors, ClientInfo, Login, PgWireError, PgWireResult, ProtocolSession};
 use pgwire::api::auth::ServerParameterProvider;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,21 +35,20 @@ impl ServerParameterProvider for Provider {
 impl Login {
     pub(super) fn admit(&self, client: &impl ClientInfo, role: &sql::LoginRole) -> PgWireResult<()> {
         let metadata = client.metadata();
-        let mut session = self.session.lock();
-        session
-            .start_login(metadata.get("database").map(String::as_str), Some(role))
-            .map_err(fatal)?;
+        let mut parameters = Vec::new();
         if let Some(options) = metadata.get("options") {
-            apply_options(&mut session, options)?;
+            parse_options(&mut parameters, options)?;
         }
         for (key, value) in metadata {
             match key.as_str() {
                 "user" | "database" | "options" => continue,
                 name if name.starts_with("_pq_.") => continue,
-                _ => session.startup_parameter(key, value).map_err(fatal)?,
+                _ => parameters.push((key.clone(), value.clone())),
             }
         }
-        session.register_backend(client.pid_and_secret_key().0, role).map_err(fatal)?;
+        let database = metadata.get("database").map(String::as_str);
+        let pid = client.pid_and_secret_key().0;
+        self.session.lock().start_login(database, Some((role, pid)), &parameters).map_err(fatal)?;
         client
             .session_extensions()
             .insert(Arc::clone(&self.session));
@@ -68,7 +67,7 @@ fn fatal(error: error::Error) -> PgWireError {
 }
 
 // Startup options use backslash-escaped whitespace, not shell quoting.
-fn apply_options(session: &mut Session, options: &str) -> PgWireResult<()> {
+fn parse_options(parameters: &mut Vec<(String, String)>, options: &str) -> PgWireResult<()> {
     let invalid = || {
         let mut diagnostic = sql_error::Diagnostic::error(
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
@@ -104,9 +103,7 @@ fn apply_options(session: &mut Session, options: &str) -> PgWireResult<()> {
                 .ok_or_else(invalid)?
         };
         let (name, text) = setting.split_once('=').ok_or_else(invalid)?;
-        session
-            .startup_parameter(&name.replace('-', "_"), text)
-            .map_err(fatal)?;
+        parameters.push((name.replace('-', "_"), text.to_owned()));
     }
     Ok(())
 }

@@ -56,13 +56,26 @@ impl Reader<'_> {
 }
 
 /// Identity and verifier from one committed catalog snapshot. Never log key material.
-#[derive(PartialEq, Eq)]
 pub struct LoginRole {
     pub id: u32,
     pub name: String,
     pub superuser: bool,
     pub connection_limit: i64,
     pub verifier: Option<String>,
+}
+
+impl LoginRole {
+    /// Only a change to the authenticated identity invalidates a SCRAM proof.
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.verifier == other.verifier
+    }
+
+    /// Every edit to pg_authid invalidates the row's primary-key slot at commit.
+    /// This checks the in-memory generation without fetching the row again.
+    pub fn is_current(&self, snapshot: &dyn catalog_storage::View) -> bool {
+        let slot = crate::cache::slot(Role::DEF.tablet(GLOBAL), &row_store::key(self.id.into()));
+        snapshot.cache_generation(slot).is_some()
+    }
 }
 
 impl ClusterCatalog {
