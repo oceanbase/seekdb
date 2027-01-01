@@ -13,3 +13,20 @@ k	tag	n
 2	NULL	44
 nullable_rows
 2
+tableoid	region	order_id	amount	note
+cc_orders_east	east	42	250	upd-e
+tableoid	region	order_id	amount	note
+cc_orders_east	east	42	250	upd-e
+cc_orders_east	east	43	50	other-e
+cc_orders_west	west	42	100	init-w
+region	tag	n
+east	NULL	11
+region	tag	n
+east	a	20
+east	NULL	11
+west	NULL	30
+tableoid	code	tenant	v
+cc_ppk_2	a	11	25
+tableoid	code	tenant	v
+cc_ppk_1	a	1	10
+cc_ppk_2	a	11	25

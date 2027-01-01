@@ -25,3 +25,51 @@ SELECT count(*) AS nullable_rows FROM cc_null;
 DROP TABLE cc_null;
 DROP TABLE cc_groups;
 DROP TABLE cc_items;
+CREATE TABLE cc_orders(region text NOT NULL, order_id int NOT NULL, amount int CONSTRAINT cc_orders_chk CHECK(amount > 0), note text, CONSTRAINT cc_orders_uk UNIQUE(region, order_id)) PARTITION BY LIST(region);
+CREATE TABLE cc_orders_east PARTITION OF cc_orders FOR VALUES IN ('east');
+CREATE TABLE cc_orders_west(amount int CONSTRAINT cc_orders_chk CHECK(amount > 0), note text, order_id int NOT NULL, region text NOT NULL, CONSTRAINT cc_orders_west_local UNIQUE(order_id, region));
+ALTER TABLE cc_orders ATTACH PARTITION cc_orders_west FOR VALUES IN ('west');
+CREATE UNIQUE INDEX cc_orders_idx ON cc_orders(region, amount);
+INSERT INTO cc_orders VALUES ('east', 42, 200, 'init-e'), ('west', 42, 100, 'init-w'), ('east', 43, 50, 'other-e');
+INSERT INTO cc_orders VALUES ('east', 42, 250, 'upd-e') ON CONFLICT ON CONSTRAINT cc_orders_uk DO UPDATE SET amount = excluded.amount, note = excluded.note RETURNING tableoid::regclass, region, order_id, amount, note;
+INSERT INTO cc_orders VALUES ('west', 42, 999, 'skip-w') ON CONFLICT ON CONSTRAINT cc_orders_uk DO NOTHING;
+--error 42704
+INSERT INTO cc_orders VALUES ('west', 42, 300, 'bad') ON CONFLICT ON CONSTRAINT cc_orders_missing DO UPDATE SET amount = excluded.amount;
+--error 42704
+INSERT INTO cc_orders VALUES ('west', 42, 300, 'bad') ON CONFLICT ON CONSTRAINT cc_orders_idx DO NOTHING;
+--error 42809
+INSERT INTO cc_orders VALUES ('west', 42, 300, 'bad') ON CONFLICT ON CONSTRAINT cc_orders_chk DO NOTHING;
+--error 21000
+INSERT INTO cc_orders VALUES ('west', 42, 111, 'dup1'), ('west', 42, 222, 'dup2') ON CONFLICT ON CONSTRAINT cc_orders_uk DO UPDATE SET amount = excluded.amount;
+SELECT tableoid::regclass, region, order_id, amount, note FROM cc_orders ORDER BY region, order_id;
+CREATE TABLE cc_pnulls(region text NOT NULL, tag text, n int, CONSTRAINT cc_pnulls_distinct UNIQUE(region, tag), CONSTRAINT cc_pnulls_nnd UNIQUE NULLS NOT DISTINCT(region, tag)) PARTITION BY LIST(region);
+CREATE TABLE cc_pnulls_east PARTITION OF cc_pnulls FOR VALUES IN ('east');
+CREATE TABLE cc_pnulls_west PARTITION OF cc_pnulls FOR VALUES IN ('west');
+INSERT INTO cc_pnulls VALUES ('east', NULL, 10), ('east', 'a', 20), ('west', NULL, 30);
+INSERT INTO cc_pnulls VALUES ('east', NULL, 11) ON CONFLICT ON CONSTRAINT cc_pnulls_nnd DO UPDATE SET n = excluded.n RETURNING region, tag, n;
+--error 23505
+INSERT INTO cc_pnulls VALUES ('east', NULL, 99) ON CONFLICT ON CONSTRAINT cc_pnulls_distinct DO UPDATE SET n = excluded.n;
+--error 23505
+INSERT INTO cc_pnulls VALUES ('west', NULL, 31) ON CONFLICT ON CONSTRAINT cc_pnulls_distinct DO NOTHING;
+INSERT INTO cc_pnulls VALUES ('west', NULL, 31) ON CONFLICT ON CONSTRAINT cc_pnulls_nnd DO NOTHING;
+SELECT region, tag, n FROM cc_pnulls ORDER BY region, tag;
+CREATE TABLE cc_ppk(code text, tenant int, v int, CONSTRAINT cc_ppk_pk PRIMARY KEY(tenant, code)) PARTITION BY RANGE(tenant);
+CREATE TABLE cc_ppk_1 PARTITION OF cc_ppk FOR VALUES FROM (0) TO (10);
+CREATE TABLE cc_ppk_2 PARTITION OF cc_ppk FOR VALUES FROM (10) TO (20);
+INSERT INTO cc_ppk VALUES ('a', 1, 10), ('a', 11, 20);
+INSERT INTO cc_ppk VALUES ('a', 11, 25) ON CONFLICT ON CONSTRAINT cc_ppk_pk DO UPDATE SET v = excluded.v RETURNING tableoid::regclass, code, tenant, v;
+SELECT tableoid::regclass, code, tenant, v FROM cc_ppk ORDER BY tenant, code;
+CREATE TABLE cc_pdef(region text, id int, CONSTRAINT cc_pdef_uk UNIQUE(region, id) DEFERRABLE) PARTITION BY LIST(region);
+CREATE TABLE cc_pdef_e PARTITION OF cc_pdef FOR VALUES IN ('east');
+--error 55000
+INSERT INTO cc_pdef VALUES ('east', 1) ON CONFLICT ON CONSTRAINT cc_pdef_uk DO UPDATE SET id = excluded.id;
+--error 55000
+INSERT INTO cc_pdef VALUES ('east', 1) ON CONFLICT ON CONSTRAINT cc_pdef_uk DO NOTHING;
+CREATE TABLE cc_pempty(k int, v int, CONSTRAINT cc_pempty_uk UNIQUE(k)) PARTITION BY RANGE(k);
+--error 23514
+INSERT INTO cc_pempty VALUES (1, 10) ON CONFLICT ON CONSTRAINT cc_pempty_uk DO UPDATE SET v = excluded.v;
+DROP TABLE cc_pempty;
+DROP TABLE cc_pdef;
+DROP TABLE cc_ppk;
+DROP TABLE cc_pnulls;
+DROP TABLE cc_orders;

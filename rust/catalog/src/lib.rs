@@ -51,8 +51,8 @@ mod opclass;
 pub use opclass::{IndexAccess, IndexMethod, RECORD_IMAGE_OPS, TEXT_PATTERN_OPS};
 mod resolve;
 pub use resolve::{
-    BlockFunction, ILiteralOutput, ProcedureCandidate, ResolvedRelation, Resolver, ScanDefinition,
-    ScanSource, SearchPath,
+    BlockFunction, ILiteralOutput, PartitionConstraint, ProcedureCandidate, ResolvedRelation,
+    Resolver, ScanDefinition, ScanSource, SearchPath,
 };
 mod storage;
 use records::*;
