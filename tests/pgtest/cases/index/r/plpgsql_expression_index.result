@@ -82,6 +82,23 @@ id
 1
 id	n
 2	5
+unindexed_under_hijack
+hijacked
+QUERY PLAN
+Index Scan using hijack_tbl_ix on hijack_tbl
+  Index Cond: (sp_norm(code) = 'def'::text)
+id
+2
+id
+QUERY PLAN
+Index Scan using hijack_tbl_short_ix on hijack_tbl
+  Index Cond: (sp_short(code) = 'def'::text)
+id
+2
+id
+QUERY PLAN
+Seq Scan on hijack_tbl
+  Filter: (sp_norm(code) = 'def'::text)
 id
 2
 id

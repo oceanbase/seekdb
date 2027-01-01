@@ -498,20 +498,40 @@ BEGIN
   PERFORM 1;
   RETURN lower(btrim(s));
 END $$//
-CREATE FUNCTION hijack.lower(s text) RETURNS text VOLATILE LANGUAGE sql AS $$ SELECT 'hijacked'::text $$//
+CREATE FUNCTION sp_short(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN lower(btrim(s));
+END $$//
+CREATE FUNCTION sp_unindexed(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN lower(btrim(s));
+END $$//
+CREATE FUNCTION hijack.lower(s text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT 'hijacked'::text $$//
 --delimiter ;
 CREATE INDEX hijack_tbl_ix ON hijack_tbl (sp_norm(code));
-SET search_path = hijack, public;
-INSERT INTO hijack_tbl VALUES (1, '  AbC  '), (2, '  DeF  ');
-RESET search_path;
+CREATE INDEX hijack_tbl_short_ix ON hijack_tbl (sp_short(code));
+SET search_path = hijack, pg_catalog, public;
+INSERT INTO public.hijack_tbl VALUES (1, '  AbC  '), (2, '  DeF  ');
+-- Unindexed PL/pgSQL function still uses caller search_path normally
+SELECT public.sp_unindexed('  DeF  ') AS unindexed_under_hijack;
+-- Indexed PL/pgSQL functions bind equivalently under both forced Index Scan and forced Seq Scan
 SET enable_seqscan = off;
-SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'def';
-SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'hijacked';
 SET enable_seqscan = on;
 SET enable_indexscan = off;
 SET enable_bitmapscan = off;
-SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'def';
-SELECT id FROM hijack_tbl WHERE sp_norm(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'hijacked';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'hijacked';
+RESET search_path;
 RESET enable_seqscan;
 RESET enable_indexscan;
 RESET enable_bitmapscan;
@@ -696,7 +716,7 @@ SELECT count(*) AS remaining_ledger_indexes FROM pg_indexes WHERE tablename = 'l
 -- Cleanup
 DROP TABLE expr_repl, oc_items, hijack_tbl, reject_tbl, null_keys, guarded, norm_items, ledger;
 DROP SCHEMA hijack CASCADE;
-DROP FUNCTION sp_norm(text), oc_norm(text), expr_key(date),
+DROP FUNCTION sp_norm(text), sp_short(text), sp_unindexed(text), oc_norm(text), expr_key(date),
               bad_union(int), bad_distinct_on(int), bad_imp_return(date),
               bad_imp_declare(date), bad_imp_assign(date), bad_imp_into(date),
               bad_imp_foreach(date[]), bad_random_short(int), bad_assert_vol_short(int),
