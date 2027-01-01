@@ -584,7 +584,10 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
                 use sql_types::postgres::routines::SessionFunction;
-                let call = if matches!(def.body, query::FunctionBody::Wasm { .. }) {
+                let projection = if self.standalone { expression.index_projection() } else { None };
+                let call = if projection.is_some() {
+                    None
+                } else if matches!(def.body, query::FunctionBody::Wasm { .. }) {
                     Some(SessionFunction::Wasm(def.oid))
                 } else {
                     // CHECK expressions can call SQL bodies through RowCall.
@@ -621,11 +624,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                         result_type,
                     );
                 };
-                let query::FunctionBody::Expression(expr) = &def.body else {
-                    return Err(PlanBuildError::Unsupported);
+                let (expr, performs) = match (&def.body, projection) {
+                    (_, Some(steps)) => steps,
+                    (query::FunctionBody::Expression(expr), None) => (expr.as_ref(), &[][..]),
+                    _ => return Err(PlanBuildError::Unsupported),
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
-                let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
+                let mut body = std::borrow::Cow::Borrowed(expr);
                 if def.args.iter().any(|ty| ty.oid() == Oid::ANYENUM) {
                     body.to_mut().substitute_columns(&mut |mut var, _| {
                         let i = usize::try_from(var.catalog_id()?.0.checked_sub(1)?).ok()?;
@@ -637,6 +642,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                 PhysicalExprKind::SqlCall {
                     function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
+                    performs: performs.iter().map(|step| PhysicalExprBuilder::new(&ids).expression(step))
+                        .collect::<Result<_, _>>()?,
                     body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
                         let mut bindings = PhysicalExprBuilder::new(&ids);

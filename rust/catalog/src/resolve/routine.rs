@@ -57,7 +57,7 @@ impl Proc {
         match language {
             Self::SQL => body.sql_type().is_some(),
             Self::PLPGSQL => matches!(body,
-                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
+                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings, .. }
                     if outputs.is_empty() && bindings.is_empty()),
             _ => false,
         }
@@ -317,6 +317,11 @@ impl Resolver<'_, '_> {
             && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
         {
             return Err(Error::InvalidCatalog);
+        }
+        if let query::FunctionBody::Block { index_steps, .. } = &mut body {
+            if p.proconfig.is_some() || p.prosecdef != 0 {
+                index_steps.clear();
+            }
         }
         // ALTER FUNCTION SET can turn a previously inlined quoted expression
         // into a session-dependent call. RESET can reuse its stored expression.

@@ -264,6 +264,7 @@ impl CatalogEdit<'_> {
                     }
                 }
             }
+            self.check_index_key_change(&old)?;
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
             if needs_session {
@@ -366,6 +367,27 @@ impl CatalogEdit<'_> {
                 read.resolver().format_type(oid, None)
             }).collect::<Result<Vec<_>, Error>>()?;
             return Err(Error::FunctionNameConflict(name.into(), args.join(", "), schema));
+        }
+        Ok(())
+    }
+
+    // Existing keys were computed with the old body and NULL policy. A new
+    // body or invocation policy could invalidate them even if it still binds.
+    fn check_index_key_change(&self, old: &Proc) -> Result<(), Error> {
+        if old.prolang != Proc::PLPGSQL || old.provolatile != Volatility::Immutable {
+            return Ok(());
+        }
+        let read = self.writer().read;
+        for dep in read.incoming(ObjectAddress::procedure(old.oid))? {
+            if dep.classid == Class::DEF.oid && dep.objsubid == 0
+                && read.get::<IndexEntry>(dep.objid)?.is_some()
+            {
+                let def = self.resolver().load_function(old.clone())?;
+                if def.index_projection().is_some() {
+                    return Err(Error::DependentObjects);
+                }
+                break;
+            }
         }
         Ok(())
     }
@@ -478,12 +500,14 @@ impl CatalogEdit<'_> {
             }
             FunctionChange::Volatility(volatility) => {
                 if old.provolatile == volatility { return Ok(()); }
+                self.check_index_key_change(&old)?;
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
+                self.check_index_key_change(&old)?;
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -521,6 +545,7 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
+                self.check_index_key_change(&old)?;
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }

@@ -11,8 +11,311 @@ END $$//
 CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
 CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
 
---error 0A000
+-- Backfill must evaluate PERFORM on pre-existing rows and leave no
+-- index behind on failure. The same name can be used after cleanup.
+INSERT INTO ledger VALUES (2147483647);
+--error 22003
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
+DELETE FROM ledger WHERE n = 2147483647;
+CREATE INDEX ledger_ix ON ledger (checked_key(n));
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 2;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+INSERT INTO ledger VALUES (3), (4);
+SELECT n FROM ledger WHERE checked_key(n) = 3;
+UPDATE ledger SET n = 5 WHERE n = 3;
+DELETE FROM ledger WHERE n = 4;
+-- The discarded PERFORM can still fail. Neither row may survive.
+--error 22003
+INSERT INTO ledger VALUES (6), (2147483647);
+--error 22003
+UPDATE ledger SET n = CASE WHEN n = 2 THEN 7 ELSE 2147483647 END;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+SELECT n FROM ledger WHERE checked_key(n) = 7;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 5;
+SELECT n FROM ledger WHERE checked_key(n) = 5;
+SELECT n FROM ledger WHERE checked_key(n) = 4;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_indexonlyscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 5;
+SELECT n FROM ledger WHERE checked_key(n) = 5;
+SELECT n FROM ledger WHERE checked_key(n) = 4;
+SELECT n FROM ledger ORDER BY n;
+REINDEX INDEX ledger_ix;
+SELECT n FROM ledger WHERE checked_key(n) = 5;
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 5;
+SELECT n FROM ledger WHERE checked_key(n) = 5;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP INDEX ledger_ix;
+
+-- Multiple discarded expressions, strict NULL inputs and a non-identity key.
+--delimiter //
+CREATE FUNCTION shift_key(n int) RETURNS int STRICT IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 10 / coalesce(n, 0);
+  PERFORM n + 1;
+  RETURN n + 10;
+END $$//
+CREATE FUNCTION reads_table(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1 FROM ledger;
+  RETURN n;
+END $$//
+CREATE FUNCTION random_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM random();
+  RETURN n;
+END $$//
+--delimiter ;
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (reads_table(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (random_key(n));
+CREATE UNIQUE INDEX ledger_shift ON ledger (shift_key(n));
+-- A non-strict evaluation of either NULL would divide by zero.
+INSERT INTO ledger VALUES (NULL), (NULL);
+--kill
+--start
+--error 22012
+INSERT INTO ledger VALUES (0);
+--error 22003
+INSERT INTO ledger VALUES (2147483647);
+--error 23505
+INSERT INTO ledger VALUES (2);
+--error 2BP01
+ALTER FUNCTION shift_key(int) VOLATILE;
+--error 2BP01
+ALTER FUNCTION shift_key(int) SECURITY DEFINER;
+--error 2BP01
+ALTER FUNCTION shift_key(int) CALLED ON NULL INPUT;
+--delimiter //
+--error 2BP01
+CREATE OR REPLACE FUNCTION shift_key(n int) RETURNS int STRICT IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN n + 11;
+END $$//
+--delimiter ;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE shift_key(n) = 12;
+SELECT n FROM ledger WHERE shift_key(n) = 12;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP INDEX ledger_shift;
+DROP FUNCTION shift_key(int), reads_table(int), random_key(int);
+
+-- A PL variable or positional alias may shadow a declared parameter.
+-- Keep the ordinary call, but never index a different input slot.
+--delimiter //
+CREATE FUNCTION status_key(found int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN found::int; END $$//
+CREATE FUNCTION alias_key(a int, "$1" int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN $1; END $$//
+CREATE FUNCTION label_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN label_key.n; END $$//
+CREATE FUNCTION label_check(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM label_check.n; RETURN n; END $$//
+CREATE FUNCTION aggregate_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM count(*); RETURN n; END $$//
+CREATE FUNCTION window_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM row_number() OVER (); RETURN n; END $$//
+--delimiter ;
+SELECT status_key(2) AS status, alias_key(3, 4) AS alias_value, label_key(5) AS labeled;
+SELECT aggregate_key(6) AS aggregated, window_key(7) AS windowed;
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (status_key(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (alias_key(n, n));
+ALTER FUNCTION label_key(int) RENAME TO renamed_key;
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (renamed_key(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (label_check(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (aggregate_key(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (window_key(n));
+DROP FUNCTION status_key(int), alias_key(int,int), renamed_key(int), label_check(int),
+              aggregate_key(int), window_key(int);
+
+-- Use the current volatility even if the original declaration omitted it.
+--delimiter //
+CREATE FUNCTION late_key(n int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN PERFORM $1 + 1; RETURN $1 * 2; END $$//
+--delimiter ;
+--error 42P17
+CREATE INDEX ledger_late ON ledger (late_key(n));
+ALTER FUNCTION late_key(int) IMMUTABLE;
+CREATE INDEX ledger_late ON ledger (late_key(n));
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE late_key(n) = 10;
+SELECT n FROM ledger WHERE late_key(n) = 10;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP INDEX ledger_late;
+DROP FUNCTION late_key(int);
+
+-- Keep operator resolution stable in both PERFORM and RETURN, without
+-- changing the caller's path or admitting a user-defined operator.
+BEGIN;
+CREATE SCHEMA alt;
+CREATE FUNCTION alt.plus(a int, b int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT a + b + 100';
+CREATE OPERATOR alt.+ (LEFTARG = int4, RIGHTARG = int4, FUNCTION = alt.plus);
+--delimiter //
+CREATE FUNCTION shadow_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n + 1; END $$//
+--delimiter ;
+CREATE INDEX shadow_ix ON ledger(shadow_key(n));
+SET search_path = alt, pg_catalog, public;
+SELECT shadow_key(2) AS key_value, checked_key(2147483646) AS checked;
+SELECT 2 + 1 AS caller_value;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE shadow_key(n) = 3;
+SELECT n FROM ledger WHERE shadow_key(n) = 3;
+SELECT n FROM ledger WHERE shadow_key(n) = 103;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_indexonlyscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE shadow_key(n) = 3;
+SELECT n FROM ledger WHERE shadow_key(n) = 3;
+SELECT n FROM ledger WHERE shadow_key(n) = 103;
+--delimiter //
+CREATE FUNCTION public.user_op_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1; RETURN n + 1; END $$//
+--delimiter ;
+SELECT user_op_key(2) AS user_value;
+--error 0A000
+CREATE INDEX user_op_ix ON ledger(user_op_key(n));
+ROLLBACK;
+
+-- A different schema can supply lower(). Only the fully qualified
+-- normalization chain stays bound to the same built-ins for every caller.
+CREATE SCHEMA alt;
+CREATE FUNCTION alt.lower(text) RETURNS text IMMUTABLE LANGUAGE sql AS 'SELECT ''alt''::text';
+CREATE TABLE labels(id int, tag text);
+INSERT INTO labels VALUES (1, '  DeF  '), (2, 'ghi'), (3, NULL);
+--delimiter //
+CREATE FUNCTION tag_key(s text) RETURNS text IMMUTABLE STRICT LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_catalog.length(s);
+  RETURN pg_catalog.lower(pg_catalog.btrim(s));
+END $$//
+CREATE FUNCTION unqualified_key(s text) RETURNS text IMMUTABLE STRICT LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_catalog.length(s);
+  RETURN pg_catalog.btrim(lower(s));
+END $$//
+--delimiter ;
+--error 0A000
+CREATE INDEX tag_bad ON labels(unqualified_key(tag));
+CREATE UNIQUE INDEX tag_ix ON labels(tag_key(tag));
+SET search_path = alt, pg_catalog, public;
+SELECT tag_key(' DeF '), unqualified_key(' DeF ');
+--error 23505
+INSERT INTO labels VALUES (4, ' DEF');
+UPDATE labels SET tag = '  HiJ  ' WHERE id = 2;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM labels WHERE tag_key(tag) = 'hij';
+SELECT id FROM labels WHERE tag_key(tag) = 'hij';
+REINDEX INDEX public.tag_ix;
+SELECT id FROM labels WHERE tag_key(tag) = 'hij';
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_indexonlyscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM labels WHERE tag_key(tag) = 'hij';
+SELECT id FROM labels WHERE tag_key(tag) = 'hij';
+RESET search_path;
+RESET enable_indexscan;
+RESET enable_indexonlyscan;
+RESET enable_bitmapscan;
+-- A projection must recheck nested calls after ACL changes. Roll back
+-- the role, ownership and built-in privileges together.
+BEGIN;
+CREATE ROLE tag_owner;
+GRANT CREATE ON SCHEMA public TO tag_owner;
+ALTER TABLE labels OWNER TO tag_owner;
+REVOKE EXECUTE ON FUNCTION pg_catalog.lower(text) FROM PUBLIC;
+SET ROLE tag_owner;
+SAVEPOINT denied;
+--error 42501
+CREATE INDEX tag_other ON labels(tag_key(tag));
+ROLLBACK TO denied;
+--error 42501
+INSERT INTO labels VALUES (4, 'klm');
+ROLLBACK TO denied;
+--error 42501
+REINDEX INDEX tag_ix;
+ROLLBACK TO denied;
+SELECT id FROM labels ORDER BY id;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION pg_catalog.lower(text) TO tag_owner;
+REVOKE EXECUTE ON FUNCTION pg_catalog.length(text) FROM PUBLIC;
+SET ROLE tag_owner;
+SAVEPOINT denied_perform;
+--error 42501
+UPDATE labels SET tag = 'klm' WHERE id = 1;
+ROLLBACK TO denied_perform;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION pg_catalog.length(text) TO tag_owner;
+REVOKE EXECUTE ON FUNCTION tag_key(text) FROM PUBLIC;
+SET ROLE tag_owner;
+SAVEPOINT denied_key;
+--error 42501
+INSERT INTO labels VALUES (4, 'klm');
+ROLLBACK TO denied_key;
+--error 42501
+REINDEX INDEX tag_ix;
+ROLLBACK TO denied_key;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION tag_key(text) TO tag_owner;
+SET ROLE tag_owner;
+INSERT INTO labels VALUES (4, 'klm');
+REINDEX INDEX tag_ix;
+SELECT id FROM labels WHERE tag_key(tag) = 'klm';
+RESET ROLE;
+ROLLBACK;
+DROP TABLE labels;
+DROP FUNCTION tag_key(text), unqualified_key(text), alt.lower(text);
+DROP SCHEMA alt;
+
+-- Inherited expression indexes backfill existing rows during ATTACH.
+BEGIN;
+CREATE ROLE part_owner;
+GRANT CREATE ON SCHEMA public TO part_owner;
+SET ROLE part_owner;
+CREATE TABLE part_p(n int) PARTITION BY RANGE(n);
+CREATE TABLE part_c(n int);
+INSERT INTO part_c VALUES (2), (5);
+CREATE INDEX part_ix ON part_p(checked_key(n));
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION pg_catalog.int4pl(int,int) FROM PUBLIC;
+SET ROLE part_owner;
+SAVEPOINT denied_attach;
+--error 42501
+ALTER TABLE part_p ATTACH PARTITION part_c FOR VALUES FROM (0) TO (1000);
+ROLLBACK TO denied_attach;
+SELECT count(*) AS attached FROM part_p;
+SELECT count(*) AS child_indexes FROM pg_index WHERE indrelid = 'part_c'::regclass;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION pg_catalog.int4pl(int,int) TO part_owner;
+SET ROLE part_owner;
+ALTER TABLE part_p ATTACH PARTITION part_c FOR VALUES FROM (0) TO (1000);
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM part_c WHERE checked_key(n) = 5;
+SELECT n FROM part_p WHERE checked_key(n) = 5;
+RESET ROLE;
+ROLLBACK;
+
 --error 0A000
 CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
 --error 0A000

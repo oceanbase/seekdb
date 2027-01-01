@@ -563,6 +563,9 @@ impl CatalogEdit<'_> {
                 };
                 let id = w.oid()?;
                 let tablet = if let Some(edit) = &mut leaf {
+                    // ATTACH PARTITION and LIKE can backfill stored keys
+                    // without going through CREATE INDEX binding.
+                    self.resolver().require_index_functions(&definition.parts)?;
                     let tablet = w.read.db.root(id);
                     let column = match definition.parts.first() {
                         Some(IndexPart::Column(id, _)) => *id,

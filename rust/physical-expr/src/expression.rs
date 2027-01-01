@@ -127,7 +127,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// arguments are children in the caller's expression tree.
     SqlCall {
         function: Oid, plpgsql: bool,
-        arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
+        arguments: Vec<T>, performs: Box<[Arc<PhysicalExpr>]>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
     SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, sql_types::Oid)]> },
@@ -271,10 +271,10 @@ impl<T> PhysicalExprKind<T> {
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
+            Self::SqlCall { arguments, performs, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
                 function, plpgsql,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
-                body, returns_set, strict, assertions, notices,
+                performs, body, returns_set, strict, assertions, notices,
             },
             Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
                 fields,
@@ -587,9 +587,11 @@ impl PhysicalExpr {
             depth = depth.max(child.depth + 1);
             size = size.saturating_add(child.size);
         });
-        if let PhysicalExprKind::SqlCall { body, .. } = &kind {
-            depth = depth.max(body.depth + 1);
-            size = size.saturating_add(body.size);
+        if let PhysicalExprKind::SqlCall { performs, body, .. } = &kind {
+            for step in performs.iter().chain([body]) {
+                depth = depth.max(step.depth + 1);
+                size = size.saturating_add(step.size);
+            }
         }
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
@@ -623,7 +625,11 @@ impl PhysicalExpr {
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
         }
-        if let PhysicalExprKind::SqlCall { body, assertions, notices, .. } = &self.kind {
+        if let PhysicalExprKind::SqlCall { performs, body, assertions, notices, .. } = &self.kind {
+            bytes += size_of_val(performs.as_ref());
+            for step in performs {
+                bytes += step.retained_bytes_if(include);
+            }
             bytes += assertions.capacity() * size_of::<FunctionAssertion>();
             for check in assertions {
                 bytes += check.condition.retained_bytes_if(include);

@@ -750,6 +750,38 @@ impl Session {
             }))
         } else if handler.is_some() {
             let mut stored = None;
+            // A later ALTER FUNCTION can change volatility. Prepare the
+            // projection here and check current volatility at CREATE INDEX.
+            let index_steps = match &offered {
+                Some(sql_spi::Projection::IndexKey { performs, result: sql })
+                    if !procedure && !body.returns_set && outputs.is_empty() && !has_defaults
+                        && !polymorphic_block && args.iter().chain([result])
+                            .all(|ty| index_scalar(ty) || ty.builtin() == Some(Oid::TEXT)) =>
+                {
+                    bind_index_steps(performs, sql, |source, returning| {
+                        let mut parsed = parser::parse(
+                            source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
+                            parser::ParseMode::Sql, stack(),
+                        ).map_err(|_| sql_error::syntax())?;
+                        let Some(node) = parsed.sql_function_body(&aliases) else { return Ok(None) };
+                        // A qualified parameter depends on the function's current label.
+                        if node.find_column_reference(|path| path.len() > 1).is_some() {
+                            return Ok(None);
+                        }
+                        let step = if returning {
+                            bind_assignment(scope.clone(), node, result.clone())?
+                        } else {
+                            let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
+                            binding::bind_table_expression(
+                                node, scope.clone(), name.table.as_bytes(), context,
+                                &binding::state::Binder::simple(resolver),
+                            )?
+                        };
+                        Ok((index_step(&step) || text_key(node, &step)).then_some(step))
+                    })?
+                }
+                _ => Vec::new(),
+            };
             if let Some(sql_spi::Projection::Scalar {
                 sql, assertions: checks, notices: messages,
             }) = offered.filter(|_| {
@@ -792,7 +824,7 @@ impl Session {
             match stored {
                 Some(body) => body,
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
-                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
+                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings, index_steps },
             }
         } else if let Some(bound) = bound_body { bound } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
@@ -1150,6 +1182,66 @@ fn parameter_scope(
         columns,
     };
     Ok((scope, aliases))
+}
+
+fn bind_index_steps(
+    performs: &[Vec<u8>],
+    result: &[u8],
+    bind: impl Fn(&[u8], bool) -> error::Result<Option<query::Expr>>,
+) -> error::Result<Vec<query::Expr>> {
+    let mut steps = Vec::with_capacity(performs.len() + 1);
+    for (i, source) in performs.iter().map(Vec::as_slice).chain([result]).enumerate() {
+        match bind(source, i == performs.len()) {
+            Ok(Some(step)) => steps.push(step),
+            // PL normally binds SQL at invocation. A row-expression
+            // restriction (e.g. an aggregate) must not reject the block.
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) if deferred_binding(&error) || Diagnostic::from_error(&error)
+                .is_some_and(|d| d.state.code().starts_with("42")) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(steps)
+}
+
+fn index_scalar(ty: &SqlType) -> bool {
+    matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BOOL))
+}
+
+// A named call can rebind when the caller changes search_path. Check the
+// qualification of every source call as well as its bound implementation.
+fn text_key(node: &parser::Node, expr: &query::Expr) -> bool {
+    use sql_types::postgres::builtins::procedure as proc;
+    let Some(([schema], _, [arg])) = node.function_call() else { return false };
+    let query::Expr::Call { function: query::Function::Procedure(call), operands, .. } = expr
+        else { return false };
+    let [input] = operands.as_ref() else { return false };
+    schema.as_text() == b"pg_catalog"
+        && matches!(call.oid, proc::LOWER | proc::UPPER | proc::BTRIM_TEXT | proc::LENGTH_TEXT)
+        && (matches!(input, query::Expr::Column(_)) || text_key(arg, input))
+}
+
+// Indexed results must not depend on the invoking session's search path,
+// time zone, text formatting, or a user-defined function hidden in the body.
+fn index_step(expr: &query::Expr) -> bool {
+    use query::{Expr, Function};
+    match expr {
+        Expr::Column(_) => expr.sql_type().as_ref().is_some_and(index_scalar),
+        Expr::SignedInteger { .. } | Expr::Boolean(_) | Expr::Null => true,
+        Expr::Coalesce { operands, return_type, .. } => {
+            index_scalar(return_type) && operands.iter().all(index_step)
+        }
+        Expr::Predicate(predicate) => predicate.is_immutable() && !predicate.any_child(|arg| !index_step(arg)),
+        Expr::Call { function, sql: None, operands, return_type, .. } => {
+            let simple = match function {
+                Function::Procedure(proc) => proc.operator.is_some_and(|oid| oid < Oid::FIRST_USER),
+                Function::CatalogCast { .. } | Function::AssignmentCast | Function::Cast => true,
+                _ => false,
+            };
+            simple && index_scalar(return_type) && function.is_immutable() && operands.iter().all(index_step)
+        }
+        _ => false,
+    }
 }
 
 fn calls_user_function(expr: &query::Expr) -> bool {

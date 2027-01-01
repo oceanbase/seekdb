@@ -1,3 +1,96 @@
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 2)
+n
+2
+n
+3
+n
+2
+n
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 5)
+n
+5
+n
+QUERY PLAN
+Seq Scan on ledger
+  Filter: (checked_key(n) = 5)
+n
+5
+n
+n
+2
+5
+n
+5
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 5)
+n
+5
+QUERY PLAN
+Index Scan using ledger_shift on ledger
+  Index Cond: (shift_key(n) = 12)
+n
+2
+status	alias_value	labeled
+1	4	5
+aggregated	windowed
+6	7
+QUERY PLAN
+Index Scan using ledger_late on ledger
+  Index Cond: (late_key(n) = 10)
+n
+5
+key_value	checked
+3	2147483646
+caller_value
+103
+QUERY PLAN
+Index Scan using shadow_ix on ledger
+  Index Cond: (shadow_key(n) = 3)
+n
+2
+n
+QUERY PLAN
+Seq Scan on ledger
+  Filter: (shadow_key(n) = 3)
+n
+2
+n
+user_value
+103
+tag_key	unqualified_key
+def	alt
+QUERY PLAN
+Index Scan using tag_ix on labels
+  Index Cond: (tag_key(tag) = 'hij'::text)
+id
+2
+id
+2
+QUERY PLAN
+Seq Scan on labels
+  Filter: (tag_key(tag) = 'hij'::text)
+id
+2
+id
+1
+2
+3
+id
+4
+attached
+0
+child_indexes
+0
+QUERY PLAN
+Index Scan using part_c_checked_key_idx on part_c
+  Index Cond: (checked_key(n) = 5)
+n
+5
 a	color	b	c	c_type	d
 7	red	3	40000	integer	{6}
 k

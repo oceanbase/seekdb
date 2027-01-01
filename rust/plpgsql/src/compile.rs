@@ -406,6 +406,24 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        if prior.first().is_some_and(|s| matches!(s.action, Action::Perform(_))) && expr.row.is_none() {
+            // A projection binds input columns directly. PL also binds FOUND
+            // and positional aliases, either of which can hide an argument.
+            for slot in 0..self.inputs {
+                let name = self.namespace.parameter_name(slot)?;
+                let position = format!("${}", slot + 1);
+                if self.namespace.lookup(last.scope, None, name) != Some(slot)
+                    || self.namespace.lookup(last.scope, None, &position) != Some(slot)
+                {
+                    return None;
+                }
+            }
+            let performs = prior.iter().map(|statement| match &statement.action {
+                Action::Perform(sql) => Some(sql.clone()),
+                _ => None,
+            }).collect::<Option<_>>()?;
+            return Some(sql_spi::Projection::IndexKey { performs, result: expr.sql.clone() });
+        }
         let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {

@@ -374,6 +374,7 @@ pub(crate) fn create(
                 parts.push(resolver.index_expression(table.oid(), expr, option)?);
             }
         }
+        resolver.require_index_functions(&parts)?;
         for node in index.include {
             let def = column(node.as_text(), node)?;
             parts.push(catalog::IndexPart::Included(def.id));

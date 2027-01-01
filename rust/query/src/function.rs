@@ -137,6 +137,10 @@ pub enum FunctionBody {
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bindings: Vec<PlOutput>,
+        /// Bound PERFORM expressions in source order, ending with RETURN.
+        /// Ordinary calls still run prosrc through the language handler.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        index_steps: Vec<Expr>,
     },
 }
 
@@ -176,7 +180,7 @@ pub struct AtomicUpdate {
 
 impl FunctionBody {
     pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
-        let Self::Block { result, outputs, bindings } = self else { return false };
+        let Self::Block { result, outputs, bindings, .. } = self else { return false };
         if !bindings.is_empty() {
             if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
                 return false;
@@ -252,6 +256,14 @@ impl SqlFunction {
         }
         self.polymorphic = types;
         Ok(())
+    }
+
+    /// Eligible blocks bind only built-in operations. Ordinary PL calls
+    /// must resolve the same operations as the stored index expression.
+    pub fn index_projection(&self) -> Option<(&Expr, &[Expr])> {
+        let FunctionBody::Block { index_steps, .. } = &self.body else { return None };
+        if self.volatility != Volatility::Immutable { return None; }
+        index_steps.split_last()
     }
 
     /// Expression bodies can run in a standalone evaluator. Source bodies
@@ -445,6 +457,16 @@ impl crate::Expr {
             }
         }
         Vec::new()
+    }
+
+    /// Only a direct index key with column inputs can use this projection.
+    /// Keep nested calls and predicates subject to the usual session checks.
+    pub fn index_projection(&self) -> Option<(&Expr, &[Expr])> {
+        let Self::Call { sql: Some(def), operands, .. } = self else { return None };
+        if operands.is_empty() || !operands.iter().all(|arg| matches!(arg, Expr::Column(_))) {
+            return None;
+        }
+        def.index_projection()
     }
 
     pub fn requires_session_routine(&self) -> bool {

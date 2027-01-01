@@ -97,6 +97,13 @@ impl Session {
             let block = resolver.block_function(oid)?;
             let frame = if block.definer || !block.config.is_empty() {
                 InvocationSettings::function(settings, self.function_parameters(access, &block, caller)?)
+            } else if block.definition.index_projection().is_some() {
+                // PL rebinds each statement at invocation. A caller's operator
+                // (e.g. alt.+) must not change a key already bound to pg_catalog.
+                let mut local = caller.clone();
+                let path = variables::Value::Text("pg_catalog".into());
+                local.assign(variables::Key::SearchPath, Some(path), true, true);
+                InvocationSettings::Isolated(functions::AttemptSettings::new(Some(Box::new(local))))
             } else {
                 InvocationSettings::Shared(settings)
             };

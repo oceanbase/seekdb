@@ -69,7 +69,29 @@ impl IndexExpression {
     }
 }
 
+impl Resolver<'_, '_> {
+    pub fn require_index_functions(self, parts: &[IndexPart]) -> Result<()> {
+        for oid in parts.iter().flat_map(IndexPart::projection_calls) {
+            self.require_execute(oid)?;
+        }
+        Ok(())
+    }
+}
+
 impl IndexPart {
+    // A standalone projection bypasses the PL handler that normally checks
+    // permissions when binding each statement in the block.
+    pub(crate) fn projection_calls(&self) -> impl Iterator<Item = Oid> + '_ {
+        let projection = match self {
+            Self::Expression(expr, _) => expr.value.index_projection().map(|steps| (&expr.value, steps)),
+            _ => None,
+        };
+        projection.into_iter().flat_map(|(key, (result, performs))| {
+            key.called_function().into_iter()
+                .chain(performs.iter().chain([result]).flat_map(Expr::called_functions))
+        })
+    }
+
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
         let key = if let Some(element) = ty.record_element().filter(|_| ty.domain_array_storage().is_none()) {
