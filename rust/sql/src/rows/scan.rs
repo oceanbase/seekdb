@@ -1133,14 +1133,37 @@ impl<'tx> IndexReader for Access<'tx> {
             Ok(Box::new(rows) as Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>)
         };
         if let Some(HeapFetch::Inverted { query, .. }) = &key.heap {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let finish_hit = move |item: Result<(values::Row, Option<u32>), row_store::Error>| {
+                let (row, writer) = item?;
+                let row = leaf.parent_row(table.codec().layout(), row)?;
+                if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
+                finish(row.into_values(), writer)
+            };
+            if let (physical_plan::PostingQuery::Term(value), true) = (query.as_ref(), leaf.codec().compact_primary())
+            {
+                use storage_row::RowScan;
+                check()?;
+                let prefix = Some(std::slice::from_ref(value));
+                let mut postings = row_store::tuple_range(index, leaf.index_target(*id)?, prefix, prefix)?;
+                let mut charge = self.memory.reserve();
+                charge.grow(row_store::DenseLocators::MASK_BYTES)?;
+                let mut count = bitmap_rows.map(|rows| rows.insert(0));
+                let next = move || {
+                    let _keep = &charge;
+                    postings.next_with(|key, value| {
+                        if let Some(n) = &mut count { **n += 1; }
+                        row_store::RowCodec::signed_index_locator(key, value.bytes())
+                    }).map_err(row_store::Error::Engine)?.transpose()
+                };
+                let rows = row_store::DenseLocators::scan_ordered(leaf.codec(), read, next, check);
+                return Ok(Box::new(rows.map(finish_hit)));
+            }
             let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
-            // Adjacent hits usually share a compressed block. Fetch them
-            // together and check every candidate against the same snapshot.
             let (dense, count) = match bitmap.into_dense() {
                 Ok(dense) => dense,
                 Err(sparse) => return fetch_bitmap(sparse, charge, bitmap_rows),
             };
-            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             if let Some(rows) = bitmap_rows {
                 *rows = Some(count);
             }
@@ -1148,10 +1171,7 @@ impl<'tx> IndexReader for Access<'tx> {
             let rows = dense.scan(leaf.codec(), read, check);
             return Ok(Box::new(rows.map(move |item| {
                 let _keep = &charge;
-                let (row, writer) = item?;
-                let row = leaf.parent_row(table.codec().layout(), row)?;
-                if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
-                finish(row.into_values(), writer)
+                finish_hit(item)
             })));
         }
         if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {

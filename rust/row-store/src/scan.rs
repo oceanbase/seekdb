@@ -530,36 +530,104 @@ impl DenseLocators {
     const WORDS: usize = 256;
     pub const MASK_BYTES: usize = Self::WORDS * size_of::<u64>();
 
+    /// One exact posting term has a constant key prefix followed by the
+    /// ordered signed primary key. Build only the next heap window. Ranges,
+    /// unions and intersections must combine their postings before this step.
+    pub fn scan_ordered<'a, R: RowRead>(
+        codec: &'a RowCodec, read: &'a R,
+        mut next: impl FnMut() -> Result<Option<i64>, Error> + 'a,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+    ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
+        // A short first window bounds startup work even for LIMIT 1.
+        let mut words = 8;
+        let mut pending = None;
+        let mut done = false;
+        Self::scan_windows(codec, read, check, move |check| {
+            if done { return Ok(None); }
+            let mut mask = Vec::new();
+            let mut base = 0;
+            let mut previous = None;
+            loop {
+                let id = if let Some(id) = pending.take() {
+                    id
+                } else {
+                    check().map_err(Error::Engine)?;
+                    let Some(id) = next()? else {
+                        done = true;
+                        break;
+                    };
+                    id
+                };
+                if previous.is_some_and(|last| id < last) { return Err(Error::InvalidRow); }
+                previous = Some(id);
+                let block = id >> 6;
+                if mask.is_empty() { base = block; }
+                if block - base >= words {
+                    pending = Some(id);
+                    break;
+                }
+                let slot = (block - base) as usize;
+                mask.resize(slot + 1, 0);
+                mask[slot] |= 1 << (id & 63);
+            }
+            words = Self::WORDS as i64;
+            Ok((!mask.is_empty()).then_some((base, mask)))
+        })
+    }
+
     /// Merge each window of compact locators with one bounded heap scan.
     /// Check the returned keys even when the storage layer prunes gaps.
     pub fn scan<'a, R: RowRead>(
         self, codec: &'a RowCodec, read: &'a R,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
-        use std::sync::Arc;
         let mut blocks = self.0.into_iter().peekable();
-        let mut batch: Option<(RowCursor<'a, R::Rows>, Targets)> = None;
-        std::iter::from_fn(move || loop {
-            if let Some((heap, targets)) = &mut batch {
-                if let Some(id) = targets.next() {
-                    return Some(heap.advance_to(&key(id), check));
-                }
-            }
-            drop(batch.take());
-            let (base, head) = blocks.next()?;
-            // Bound both scratch space and the distance a storage cursor
-            // can travel without returning control for a cancellation check.
+        Self::scan_windows(codec, read, check, move |_| {
+            let Some((base, head)) = blocks.next() else { return Ok(None); };
             let mut mask = Vec::with_capacity(Self::WORDS);
             mask.push(head);
             while let Some((block, bits)) = blocks.next_if(|(block, _)| *block - base < Self::WORDS as i64) {
                 mask.resize((block - base) as usize, 0);
                 mask.push(bits);
             }
+            Ok(Some((base, mask)))
+        })
+    }
+
+    fn scan_windows<'a, R: RowRead>(
+        codec: &'a RowCodec, read: &'a R,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+        mut next: impl FnMut(&mut dyn FnMut() -> error::Result<()>) -> Result<Option<(i64, Vec<u64>)>, Error> + 'a,
+    ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
+        use std::sync::Arc;
+        let mut batch: Option<(Option<RowCursor<'a, R::Rows>>, Targets)> = None;
+        std::iter::from_fn(move || loop {
+            if let Some((heap, targets)) = &mut batch {
+                if let Some(id) = targets.next() {
+                    return Some(match heap {
+                        Some(heap) => heap.advance_to(&key(id), check),
+                        None => scan(codec, read, Some(id), Some(id))
+                            .and_then(|mut point| point.advance_to(&key(id), check)),
+                    });
+                }
+            }
+            drop(batch.take());
+            let (base, mask) = match next(check).transpose()? {
+                Ok(window) => window,
+                Err(err) => return Some(Err(err)),
+            };
+            let head = mask[0];
             let first = (base << 6) | i64::from(head.trailing_zeros());
             let end = base + mask.len() as i64 - 1;
             let last = (end << 6) | i64::from(63 - mask.last().unwrap().leading_zeros());
+            let count = mask.iter().map(|word| u64::from(word.count_ones())).sum::<u64>();
             let mask = Arc::new(mask);
-            let filter = mask.clone();
+            let targets = Targets { base, mask, position: 0, bits: head };
+            if count < 64 || first.abs_diff(last) >= count * 8 {
+                batch = Some((None, targets));
+                continue;
+            }
+            let filter = targets.mask.clone();
             let keep = Arc::new(move |bytes: &[u8]| {
                 let Ok(id) = row_format::decode_signed(bytes) else { return true };
                 filter.get(((id >> 6) - base) as usize).is_some_and(|bits| bits & (1 << (id & 63)) != 0)
@@ -569,7 +637,7 @@ impl DenseLocators {
                 Err(e) => return Some(Err(Error::Engine(e))),
             };
             let heap = RowCursor { codec, rows, columns: read.columns() };
-            batch = Some((heap, Targets { base, mask, position: 0, bits: head }));
+            batch = Some((Some(heap), targets));
         })
     }
 }
