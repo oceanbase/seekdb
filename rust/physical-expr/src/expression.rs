@@ -147,6 +147,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         element: Oid,
     },
     Range { inputs: Vec<T> },
+    TrigramSimilarity { left: T, right: T },
     Record {
         inputs: Vec<T>,
         types: Vec<SqlType>,
@@ -298,6 +299,10 @@ impl<T> PhysicalExprKind<T> {
             Self::Range { inputs } => PhysicalExprKind::Range {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
+            Self::TrigramSimilarity { left, right } => PhysicalExprKind::TrigramSimilarity {
+                left: map(left)?,
+                right: map(right)?,
+            },
             Self::Record { inputs, types } => PhysicalExprKind::Record {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 types,
@@ -426,7 +431,9 @@ impl<T> PhysicalExprKind<T> {
             }
             Self::ArrayComparison { input: left, array: right, .. }
             | Self::ArrayAccess { array: left, key: right, .. }
-            | Self::NativeCompare(_, _, left, right) | Self::NullIf(_, left, right) => {
+            | Self::NativeCompare(_, _, left, right)
+            | Self::NullIf(_, left, right)
+            | Self::TrigramSimilarity { left, right } => {
                 visit(left);
                 visit(right);
             }

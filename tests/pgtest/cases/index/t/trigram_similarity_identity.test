@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE SCHEMA trig_identity;
+CREATE SCHEMA trig_moved;
+CREATE ROLE trig_member_owner;
+CREATE EXTENSION pg_trgm WITH SCHEMA trig_identity;
+CREATE TABLE trgm_member_ref(oid oid);
+INSERT INTO trgm_member_ref SELECT oid FROM pg_proc WHERE proname='similarity' AND pronamespace='trig_identity'::regnamespace;
+CREATE TABLE trig_identity_rows(id int PRIMARY KEY, title text);
+INSERT INTO trig_identity_rows VALUES(1,'alpha abc'),(2,'beta'),(3,'abc xyz');
+CREATE INDEX trig_identity_idx ON trig_identity_rows USING gin(title trig_identity.gin_trgm_ops);
+ALTER FUNCTION trig_identity.similarity(text,text) RENAME TO sim_renamed;
+CREATE FUNCTION trig_identity.similarity(text,text) RETURNS real LANGUAGE sql AS 'SELECT 0::real';
+SELECT trig_identity.sim_renamed('a','a') AS after_rename;
+--kill
+--start
+SELECT trig_identity.sim_renamed('a','a') AS rename_restart;
+SELECT p.oid=i.oid AS same_oid,p.proname,n.nspname,r.rolname,d.deptype FROM pg_extension e JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.deptype='e' JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner CROSS JOIN trgm_member_ref i WHERE e.extname='pg_trgm';
+ALTER FUNCTION trig_identity.sim_renamed(text,text) OWNER TO trig_member_owner;
+--shutdown
+--start
+SELECT trig_identity.sim_renamed('a','a') AS owner_restart;
+SELECT p.oid=i.oid AS same_oid,p.proname,n.nspname,r.rolname,d.deptype FROM pg_extension e JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.deptype='e' JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner CROSS JOIN trgm_member_ref i WHERE e.extname='pg_trgm';
+ALTER FUNCTION trig_identity.sim_renamed(text,text) SET SCHEMA trig_moved;
+--kill
+--start
+SELECT trig_moved.sim_renamed('café','caffè') AS schema_restart;
+SELECT p.oid=i.oid AS same_oid,p.proname,n.nspname,r.rolname,d.deptype FROM pg_extension e JOIN pg_depend d ON d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.deptype='e' JOIN pg_proc p ON d.classid='pg_proc'::regclass AND d.objid=p.oid JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles r ON r.oid=p.proowner CROSS JOIN trgm_member_ref i WHERE e.extname='pg_trgm';
+SET enable_seqscan=off;
+SELECT id FROM trig_identity_rows WHERE title LIKE '%abc%' ORDER BY id;
+--error 2BP01
+DROP FUNCTION trig_moved.sim_renamed(text,text);
+DROP TABLE trig_identity_rows;
+DROP EXTENSION pg_trgm;
+--error 42883
+SELECT trig_moved.sim_renamed('a','a');
+SELECT trig_identity.similarity('a','a') AS decoy_survives;
+DROP FUNCTION trig_identity.similarity(text,text);
+DROP TABLE trgm_member_ref;
+DROP ROLE trig_member_owner;
+DROP SCHEMA trig_identity;
+DROP SCHEMA trig_moved;
+RESET enable_seqscan;

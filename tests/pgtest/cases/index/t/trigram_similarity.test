@@ -1,0 +1,79 @@
+--disable_query_log
+--error 42883
+SELECT similarity('ocean', 'ocean');
+--error 42883
+SELECT pg_catalog.similarity('ocean', 'ocean');
+CREATE SCHEMA trig_sim;
+CREATE EXTENSION pg_trgm WITH SCHEMA trig_sim;
+SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name='pg_trgm';
+--error 42883
+SELECT similarity('ocean', 'ocean');
+SELECT proname, proargnames, procost, prorows, provolatile, proisstrict, proparallel, prorettype::regtype::text, proargtypes::regtype[]::text FROM pg_proc WHERE proname='similarity' AND pronamespace='trig_sim'::regnamespace;
+SELECT trig_sim.similarity(a, b) AS ab, trig_sim.similarity(b, a) AS ba
+FROM (VALUES
+  ('ocean', 'ocean'),
+  ('Ocean Base', 'ocean-base'),
+  ('ocean', 'base'),
+  ('café', 'caffè'),
+  ('café', 'café'),
+  ('Café', 'café'),
+  ('Éclair', 'éclair'),
+  ('中', '中'),
+  ('中文', '中文'),
+  ('测试搜索', '搜索测试'),
+  ('😀foo', 'foo😀'),
+  ('a', 'a'),
+  ('ab', 'ab'),
+  ('abc', 'abc'),
+  ('a', 'ab'),
+  ('a', 'b'),
+  ('a b c', 'c b a'),
+  ('a-a', 'a'),
+  ('0', '00'),
+  ('123', '1234'),
+  ('  foo  bar ', 'foo-bar'),
+  ('foo_bar', 'foo bar'),
+  ('foo123', 'foo_123'),
+  ('pg_trgm', 'pg trgm'),
+  ('SeekDB', 'seekdb'),
+  ('---', '...'),
+  ('---', 'a'),
+  ('aaa', 'aaaaa'),
+  ('banana', 'bandana'),
+  ('word', 'words'),
+  ('hello world', 'world hello'),
+  ('', ''),
+  ('', 'ocean'),
+  (NULL::text, 'ocean'),
+  ('ocean', NULL::text),
+  (NULL::text, NULL::text)
+) AS pairs(a, b);
+CREATE ROLE trgm_sim_reader;
+GRANT USAGE ON SCHEMA trig_sim TO trgm_sim_reader;
+REVOKE EXECUTE ON FUNCTION trig_sim.similarity(text, text) FROM PUBLIC;
+SET ROLE trgm_sim_reader;
+--error 42501
+SELECT trig_sim.similarity('ocean', 'ocean');
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION trig_sim.similarity(text, text) TO trgm_sim_reader;
+SET ROLE trgm_sim_reader;
+SELECT trig_sim.similarity('ocean', 'ocean') AS allowed;
+RESET ROLE;
+REVOKE USAGE ON SCHEMA trig_sim FROM trgm_sim_reader;
+REVOKE EXECUTE ON FUNCTION trig_sim.similarity(text, text) FROM trgm_sim_reader;
+DROP ROLE trgm_sim_reader;
+ALTER FUNCTION trig_sim.similarity(text, text) VOLATILE;
+--error 42P17
+CREATE TABLE trgm_bad_gen(a text, b text, s real GENERATED ALWAYS AS (trig_sim.similarity(a, b)) STORED);
+ALTER FUNCTION trig_sim.similarity(text, text) IMMUTABLE;
+CREATE TABLE trgm_ok_gen(a text, b text, s real GENERATED ALWAYS AS (trig_sim.similarity(a, b)) STORED);
+INSERT INTO trgm_ok_gen(a, b) VALUES ('café', 'caffè'), ('Ocean Base', 'ocean-base'), ('', ''), (NULL, 'ocean');
+SELECT s FROM trgm_ok_gen ORDER BY a NULLS LAST;
+DROP TABLE trgm_ok_gen;
+--kill
+--start
+SELECT trig_sim.similarity('café', 'caffè') AS after_restart;
+DROP EXTENSION pg_trgm;
+--error 42883
+SELECT trig_sim.similarity('ocean', 'ocean');
+DROP SCHEMA trig_sim;

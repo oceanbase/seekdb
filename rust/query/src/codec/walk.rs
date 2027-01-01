@@ -1089,6 +1089,16 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
+            Function::TrigramSimilarity => {
+                if operands.len() != 2
+                    || result.oid() != TypeOid::FLOAT4
+                    || !operands.iter().all(|operand| {
+                        operand.sql_type().and_then(|ty| ty.builtin()) == Some(TypeOid::TEXT)
+                    })
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::ArrayConstructor => {
                 let element = if let Some(element) = result.record_element().or_else(|| result.enum_element().map(SqlType::oid)) {
                     if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {

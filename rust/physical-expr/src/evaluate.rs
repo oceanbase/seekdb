@@ -926,6 +926,16 @@ impl PhysicalExpr {
                         sql_error::SqlState::INVALID_PARAMETER_VALUE, message))))?;
                 Ok(postgres::text(text))
             }
+            PhysicalExprKind::TrigramSimilarity { left, right } => {
+                let left = child(left)?;
+                let right = child(right)?;
+                if left.is_null() || right.is_null() {
+                    return Ok(ScalarValue::NULL);
+                }
+                let left = left.as_bytes()?.ok_or(Error::InvalidText)?;
+                let right = right.as_bytes()?.ok_or(Error::InvalidText)?;
+                Ok(ScalarValue::float(trigram_similarity(left, right)))
+            }
             PhysicalExprKind::Record { inputs, types } => record::construct(
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
                 types,
@@ -1267,6 +1277,55 @@ impl PhysicalExpr {
                 }
             }
         }
+    }
+}
+
+fn extract_trigrams(bytes: &[u8]) -> Vec<[u8; 3]> {
+    let mut trigrams = Vec::new();
+    let mut prev = *b"  ";
+    let mut in_word = false;
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() {
+            let ch = byte.to_ascii_lowercase();
+            trigrams.push([prev[0], prev[1], ch]);
+            prev = [prev[1], ch];
+            in_word = true;
+        } else if in_word {
+            // PostgreSQL pg_trgm pads each word with two leading spaces and one trailing space.
+            trigrams.push([prev[0], prev[1], b' ']);
+            prev = *b"  ";
+            in_word = false;
+        }
+    }
+    if in_word {
+        trigrams.push([prev[0], prev[1], b' ']);
+    }
+    trigrams.sort_unstable();
+    trigrams.dedup();
+    trigrams
+}
+
+fn trigram_similarity(left: &[u8], right: &[u8]) -> f32 {
+    let a = extract_trigrams(left);
+    let b = extract_trigrams(right);
+    let mut common = 0usize;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                common += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let union = a.len() + b.len() - common;
+    if union == 0 {
+        0.0
+    } else {
+        common as f32 / union as f32
     }
 }
 

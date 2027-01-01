@@ -1,0 +1,50 @@
+name	default_version	installed_version
+pg_trgm	native-gin-2	native-gin-2
+proname	proargnames	procost	prorows	provolatile	proisstrict	proparallel	prorettype	proargtypes
+similarity	NULL	1	0	i	t	s	real	[0:1]={text,text}
+ab	ba
+1	1
+1	1
+0	0
+0.5	0.5
+1	1
+1	1
+1	1
+0	0
+0	0
+0	0
+1	1
+1	1
+1	1
+1	1
+0.25	0.25
+0	0
+1	1
+1	1
+0.25	0.25
+0.5	0.5
+1	1
+1	1
+0.5	0.5
+1	1
+1	1
+0	0
+0	0
+1	1
+0.5555556	0.5555556
+0.5714286	0.5714286
+1	1
+0	0
+0	0
+NULL	NULL
+NULL	NULL
+NULL	NULL
+allowed
+1
+s
+0
+1
+0.5
+NULL
+after_restart
+0.5

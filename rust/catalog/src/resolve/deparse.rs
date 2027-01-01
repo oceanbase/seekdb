@@ -1842,6 +1842,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::UnnestArrays => format!("UNNEST({})", self.args(operands)?),
+                Function::TrigramSimilarity => format!("similarity({})", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                     let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;

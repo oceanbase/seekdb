@@ -73,6 +73,8 @@ pub enum Function {
     JsonArray { absent: bool, returning: Oid },
     /// FROM unnest(a, b, ...) pairs independently typed arrays by position.
     UnnestArrays,
+    /// Internal pg_trgm C-locale trigram similarity kernel.
+    TrigramSimilarity,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
