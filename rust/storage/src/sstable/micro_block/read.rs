@@ -176,10 +176,14 @@ enum StringEncoding<'a> {
 }
 
 #[derive(Clone, Copy)]
+enum DiffParts<'a> {
+    Single { prefix: &'a [u8], suffix: &'a [u8] },
+    Runs { descriptors: &'a [u8], alphabet: &'a [u8], common: &'a [u8] },
+}
+
+#[derive(Clone, Copy)]
 struct StringDiffMeta<'a> {
-    descriptors: &'a [u8],
-    alphabet: &'a [u8],
-    common: &'a [u8],
+    parts: DiffParts<'a>,
     data: DiffData<'a>,
     string_size: usize,
     packed_width: usize,
@@ -603,6 +607,7 @@ impl<'a> Block<'a> {
         let mut string_size_check = 0usize;
         let mut common_size = 0usize;
         let mut diff_size = 0usize;
+        let mut single_offset = None;
         for &descriptor in descriptors {
             let count = (descriptor >> 1) as usize;
             if count == 0 {
@@ -614,6 +619,7 @@ impl<'a> Block<'a> {
             if descriptor & 1 == 0 {
                 common_size = common_size.checked_add(count).ok_or(Error::SizeOverflow)?;
             } else {
+                single_offset = (diff_size == 0).then_some(common_size);
                 diff_size = diff_size.checked_add(count).ok_or(Error::SizeOverflow)?;
             }
         }
@@ -640,10 +646,18 @@ impl<'a> Block<'a> {
             }
             DiffData::Variable { offset: data_offset, length: data_length }
         };
+        // Physical keys often vary in just one contiguous range. Split the
+        // shared bytes once. Packed alphabets still need per-byte decoding.
+        let common = checked_slice(meta, common_start, common_size)?;
+        let parts = match single_offset {
+            Some(split) if alphabet.is_empty() => {
+                let (prefix, suffix) = common.split_at(split);
+                DiffParts::Single { prefix, suffix }
+            }
+            _ => DiffParts::Runs { descriptors, alphabet, common },
+        };
         Ok(StringDiffMeta {
-            descriptors,
-            alphabet,
-            common: checked_slice(meta, common_start, common_size)?,
+            parts,
             data,
             string_size,
             packed_width,
@@ -800,6 +814,7 @@ impl<'a> Block<'a> {
         checked_slice(self.meta, column.offset, column.length)
     }
 
+    #[inline]
     pub(crate) fn row(&self, row_id: usize) -> Result<RowRef<'a>> {
         if row_id >= self.header.row_count {
             return Err(Error::InvalidArgument);
@@ -1258,7 +1273,7 @@ impl<'a> Block<'a> {
         &self,
         row: RowRef<'a>,
         column: ColumnHeader,
-        meta: StringDiffMeta<'a>,
+        meta: &StringDiffMeta<'a>,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
         if let Some(special) = self.extended_cell(row, column)? {
@@ -1286,14 +1301,37 @@ impl<'a> Block<'a> {
         decoded
             .try_reserve(meta.string_size)
             .map_err(|_| Error::SizeOverflow)?;
+        match meta.parts {
+            DiffParts::Single { prefix, suffix } => {
+                decoded.extend_from_slice(prefix);
+                decoded.extend_from_slice(packed);
+                decoded.extend_from_slice(suffix);
+            }
+            DiffParts::Runs { descriptors, alphabet, common } => {
+                Self::append_diff_runs(descriptors, alphabet, common, packed, decoded)?;
+            }
+        }
+        Ok(ProjectionCell::Decoded {
+            offset: output_offset,
+            length: meta.string_size,
+        })
+    }
+
+    fn append_diff_runs(
+        descriptors: &[u8],
+        alphabet: &[u8],
+        common: &[u8],
+        packed: &[u8],
+        decoded: &mut Vec<u8>,
+    ) -> Result<()> {
         let mut common_position = 0usize;
         let mut diff_position = 0usize;
-        for &descriptor in meta.descriptors {
+        for &descriptor in descriptors {
             let count = (descriptor >> 1) as usize;
             if descriptor & 1 == 0 {
-                decoded.extend_from_slice(&meta.common[common_position..common_position + count]);
+                decoded.extend_from_slice(&common[common_position..common_position + count]);
                 common_position += count;
-            } else if meta.alphabet.is_empty() {
+            } else if alphabet.is_empty() {
                 decoded.extend_from_slice(&packed[diff_position..diff_position + count]);
                 diff_position += count;
             } else {
@@ -1304,15 +1342,12 @@ impl<'a> Block<'a> {
                     } else {
                         byte & 0xf
                     };
-                    decoded.push(*meta.alphabet.get(index as usize).ok_or(Error::InvalidData)?);
+                    decoded.push(*alphabet.get(index as usize).ok_or(Error::InvalidData)?);
                 }
                 diff_position += count;
             }
         }
-        Ok(ProjectionCell::Decoded {
-            offset: output_offset,
-            length: meta.string_size,
-        })
+        Ok(())
     }
 
     fn decode_string_prefix(
@@ -1483,6 +1518,7 @@ impl<'a> Block<'a> {
         self.project_cell_with_scratch(self.row(row_id)?, column_id, decoded, &mut Vec::new())
     }
 
+    #[inline]
     pub(crate) fn project_cell_with_scratch(
         &self,
         row: RowRef<'a>,
@@ -1529,7 +1565,7 @@ impl<'a> Block<'a> {
         match column.kind {
             HEX_PACKING => self.decode_hex(row, column, decoded),
             STRING_DIFF | STRING_PREFIX => match self.strings[column_id].as_ref().ok_or(Error::InvalidData)? {
-                StringEncoding::Diff(meta) => self.decode_string_diff(row, column, *meta, decoded),
+                StringEncoding::Diff(meta) => self.decode_string_diff(row, column, meta, decoded),
                 StringEncoding::Prefix(meta) => self.decode_string_prefix(row, column, *meta, decoded),
             },
             COLUMN_EQUAL => {

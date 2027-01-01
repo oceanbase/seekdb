@@ -605,6 +605,7 @@ fn header_checksum(bytes: &[u8], header: &Header) -> u16 {
     checksum
 }
 
+#[inline]
 pub(crate) fn checked_slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8]> {
     let end = offset.checked_add(length).ok_or(Error::SizeOverflow)?;
     bytes.get(offset..end).ok_or(Error::InvalidData)
