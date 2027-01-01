@@ -547,13 +547,13 @@ impl PhysicalExpr {
         // any result. Owned iterator callers also finish within this context.
         if let Some(mut cursor) = self.open_json_table(parameters, context)? {
             let mut rows = Vec::new();
-            let mut steps = 0;
-            while let Some(row) = cursor.next_row(parameters, context, &mut steps)? {
+            cursor.visit_rows(std::num::NonZeroUsize::MAX, parameters, context, &mut |row| {
                 let bytes = size_of_val(row)
                     + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
                 if !reserve(bytes) { return Err(Error::SpillMemory); }
                 rows.push(row.to_vec());
-            }
+                Ok(())
+            })?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
@@ -1349,13 +1349,8 @@ impl SetCursor {
     ) -> Result<bool, Error> {
         let Some(CursorRows::Json(cursor)) = &mut self.0 else { return Ok(false) };
         let JsonRows::Table(rows) = cursor.as_mut() else { return Ok(false) };
-        let mut steps = 0;
-        for _ in 0..limit.get() {
-            let Some(row) = rows.next_row(parameters, context, &mut steps)? else {
-                self.0 = None;
-                break;
-            };
-            visit(row)?;
+        if rows.visit_rows(limit, parameters, context, &mut visit)? {
+            self.0 = None;
         }
         Ok(true)
     }
@@ -1372,8 +1367,11 @@ impl SetCursor {
             Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
             Some(CursorRows::Json(rows)) => match rows.as_mut() {
                 JsonRows::Table(rows) => {
-                    if let Some(row) = rows.next_row(parameters, context, &mut 0)? {
+                    let exhausted = rows.visit_rows(std::num::NonZeroUsize::MIN, parameters, context, &mut |row| {
                         output.extend_from_slice(row);
+                        Ok(())
+                    })?;
+                    if !exhausted {
                         return Ok(true);
                     }
                     None

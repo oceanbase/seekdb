@@ -723,17 +723,22 @@ impl<'a> JsonTableArray<'a> {
 
     #[inline]
     pub fn elements(self) -> Result<JsonDocuments> {
-        Ok(JsonDocuments(Source::Elements(
-            self.0.retain()?,
-            0..self.count(),
-        )))
+        Ok(JsonDocuments(Source::Elements {
+            parent: self.0.retain()?,
+            indices: 0..self.count(),
+            code_len: 0,
+        }))
     }
 }
 
 pub struct JsonDocuments(Source);
 enum Source {
     Scan(Box<scan::Scan>),
-    Elements(JsonTableItem, std::ops::Range<usize>),
+    Elements {
+        parent: JsonTableItem,
+        indices: std::ops::Range<usize>,
+        code_len: usize,
+    },
     Matches {
         rows: std::vec::IntoIter<JsonTableItem>,
         current: Option<JsonTableItem>,
@@ -747,7 +752,7 @@ impl JsonDocuments {
             return Ok(Self::matches(Vec::new()));
         }
         if let Some(scan) = scan::Scan::open(input, strict, true, ctx)? {
-            return Ok(Self(Source::Scan(Box::new(scan))));
+            return scan.into_documents();
         }
         let mut rows = Vec::new();
         let outcome = execute(
@@ -778,6 +783,40 @@ impl JsonDocuments {
         })
     }
 
+    /// The array view borrows the stored image for a whole pull. Advancing
+    /// the range commits one item at a time, so a nested path or LIMIT can
+    /// suspend the scan without consuming the next sibling.
+    #[inline]
+    pub fn batch(&mut self, ctx: FunctionContext<'_>) -> Result<JsonDocumentBatch<'_>> {
+        Ok(JsonDocumentBatch(match &mut self.0 {
+            Source::Elements {
+                parent,
+                indices,
+                code_len,
+            } => {
+                if *code_len > ctx.control.memory_budget_bytes() {
+                    return Err(fail(SqlState::OUT_OF_MEMORY, "query memory limit exceeded"));
+                }
+                Batch::Elements(parent.view()?, indices)
+            }
+            Source::Scan(scan) => Batch::Scan(scan),
+            Source::Matches { rows, current } => Batch::Matches(rows, current),
+        }))
+    }
+}
+
+pub struct JsonDocumentBatch<'a>(Batch<'a>);
+
+enum Batch<'a> {
+    Elements(JsonTableRow<'a>, &'a mut std::ops::Range<usize>),
+    Scan(&'a mut scan::Scan),
+    Matches(
+        &'a mut std::vec::IntoIter<JsonTableItem>,
+        &'a mut Option<JsonTableItem>,
+    ),
+}
+
+impl JsonDocumentBatch<'_> {
     #[inline]
     pub fn next_document(
         &mut self,
@@ -785,21 +824,20 @@ impl JsonDocuments {
         ctx: FunctionContext<'_>,
     ) -> Result<Option<JsonTableRow<'_>>> {
         match &mut self.0 {
-            Source::Matches { rows, current } => {
-                *current = rows.next();
+            Batch::Matches(rows, current) => {
+                **current = rows.next();
                 current.as_ref().map(JsonTableItem::view).transpose()
             }
-            Source::Elements(parent, indices) => {
+            Batch::Elements(array, indices) => {
                 let Some(i) = indices.next() else {
                     return Ok(None);
                 };
-                let array = parent.view()?;
                 Ok(Some(JsonTableRow {
                     doc: array.doc,
                     node: array.node.child(i).map_err(invalid)?,
                 }))
             }
-            Source::Scan(scan) => Ok(scan
+            Batch::Scan(scan) => Ok(scan
                 .next(vars, ctx)?
                 .map(|(doc, node)| JsonTableRow { doc, node })),
         }

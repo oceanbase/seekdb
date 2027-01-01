@@ -226,14 +226,22 @@ impl PhysicalExpr {
 }
 
 impl JsonTableRows {
-    /// Only the cursor owns the current columns. A consumer that finishes
-    /// before the next advance can borrow them, including ancestor values.
-    pub fn next_row(
+    /// Visit at most limit rows, returning true only on exhaustion. A pull
+    /// may suspend at any nesting level. Ancestor slots stay live until
+    /// all their branches finish, including across batch boundaries.
+    pub fn visit_rows(
         &mut self,
+        limit: std::num::NonZeroUsize,
         params: &[ScalarValue],
         ctx: EvalContext<'_>,
-        steps: &mut u32,
-    ) -> Result<Option<&[ScalarValue]>, Error> {
+        visit: &mut dyn FnMut(&[ScalarValue]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let mut remaining = limit.get();
+        let mut emit = |row: &[ScalarValue]| -> Result<bool, Error> {
+            visit(row)?;
+            remaining -= 1;
+            Ok(remaining == 0)
+        };
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let budget = ctx.functions.control.memory_budget_bytes();
@@ -301,13 +309,17 @@ impl JsonTableRows {
             }
             Ok(())
         };
-        // A pull can exhaust several empty branches. Check at entry
-        // and periodically during long runs without output.
-        while let Some(frame) = self.frames.last_mut() {
+        // Count empty branches as well as emitted rows towards cancellation.
+        let mut steps = 0u32;
+        let mut advance = || -> Result<(), Error> {
             if steps.is_multiple_of(64) {
                 ctx.functions.control.check()?;
             }
-            *steps = steps.wrapping_add(1);
+            steps = steps.wrapping_add(1);
+            Ok(())
+        };
+        'frames: while let Some(frame) = self.frames.last_mut() {
+            advance()?;
             let level = &self.levels[frame.level];
             if let Some(doc) = &frame.current {
                 // Pop clears the whole descendant slice before another
@@ -320,59 +332,56 @@ impl JsonTableRows {
                     continue;
                 }
                 frame.current = None;
-                if !frame.matched {
-                    return Ok(Some(&self.row));
-                }
-                continue;
-            }
-            let Some(doc) = frame.items.next_document(&self.vars, ctx.functions)? else {
-                self.row[level.slots.clone()].fill(ScalarValue::NULL);
-                // A filtered branch can be empty even for a nonempty array.
-                // Only suppress the parent fallback after a real match.
-                let matched = frame.ordinal != 0;
-                self.frames.pop();
-                if let Some(parent) = self.frames.last_mut() {
-                    if parent.current.is_some() {
-                        parent.matched |= matched;
-                    } else if !matched {
-                        // The only branch was empty. Its slots are already
-                        // clear, so publish the null-extended parent now.
-                        return Ok(Some(&self.row));
-                    }
-                }
-                continue;
-            };
-            frame.ordinal += 1;
-            frame.matched = false;
-            project(level, doc, frame.ordinal, &mut self.row)?;
-            let Some(branch) = level.branches.first() else {
-                return Ok(Some(&self.row));
-            };
-            let array = branch.array(doc, budget);
-            // The sole branch cannot have pending siblings. Empty arrays
-            // still clear the previous child's slots. A singleton leaf
-            // overwrites all its columns and never needs to resume.
-            if let (1, Some(items)) = (level.branches.len(), array) {
-                let child = &self.levels[branch.level];
-                match items.count() {
-                    0 => {
-                        self.row[child.slots.clone()].fill(ScalarValue::NULL);
-                        return Ok(Some(&self.row));
-                    }
-                    1 if child.branches.is_empty() => {
-                        project(child, items.first()?, 1, &mut self.row)?;
-                        return Ok(Some(&self.row));
-                    }
-                    _ => {}
+                if !frame.matched && emit(&self.row)? {
+                    return Ok(false);
                 }
             }
-            let child = open(branch, doc, array)?;
-            if level.branches.len() > 1 {
-                frame.next_branch = 1;
-                frame.current = Some(doc.retain()?);
+
+            let mut batch = frame.items.batch(ctx.functions)?;
+            while let Some(doc) = batch.next_document(&self.vars, ctx.functions)? {
+                advance()?;
+                frame.ordinal += 1;
+                project(level, doc, frame.ordinal, &mut self.row)?;
+                if let Some(branch) = level.branches.first() {
+                    let array = branch.array(doc, budget);
+                    let child = &self.levels[branch.level];
+                    match (level.branches.len(), array) {
+                        (1, Some(items)) if items.count() == 0 => {
+                            self.row[child.slots.clone()].fill(ScalarValue::NULL);
+                        }
+                        (1, Some(items)) if items.count() == 1 && child.branches.is_empty() => {
+                            project(child, items.first()?, 1, &mut self.row)?;
+                        }
+                        _ => {
+                            let child = open(branch, doc, array)?;
+                            if level.branches.len() > 1 {
+                                frame.matched = false;
+                                frame.next_branch = 1;
+                                frame.current = Some(doc.retain()?);
+                            }
+                            self.frames.push(child);
+                            continue 'frames;
+                        }
+                    }
+                }
+                if emit(&self.row)? {
+                    return Ok(false);
+                }
             }
-            self.frames.push(child);
+
+            self.row[level.slots.clone()].fill(ScalarValue::NULL);
+            // A filtered branch can be empty even for a nonempty array.
+            // Only suppress the parent fallback after a real match.
+            let matched = frame.ordinal != 0;
+            self.frames.pop();
+            if let Some(parent) = self.frames.last_mut() {
+                if parent.current.is_some() {
+                    parent.matched |= matched;
+                } else if !matched && emit(&self.row)? {
+                    return Ok(false);
+                }
+            }
         }
-        Ok(None)
+        Ok(true)
     }
 }

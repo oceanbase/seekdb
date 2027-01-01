@@ -380,6 +380,28 @@ impl Scan {
         }))
     }
 
+    // A table can keep the array position and release the path as soon as
+    // it proves the terminal wildcard. Keep the same path budget on resume.
+    pub(super) fn into_documents(self) -> Result<JsonDocuments> {
+        let State::Elements(position, indices) = self.cursor.state else {
+            return Ok(JsonDocuments(Source::Scan(Box::new(self))));
+        };
+        let code_len = self
+            .path
+            .packed_json(Oid::JSONPATH)
+            .ok_or(Error::InvalidProgram)?
+            .len();
+        let parent = JsonTableItem {
+            doc: self.doc,
+            position: Some(position),
+        };
+        Ok(JsonDocuments(Source::Elements {
+            parent,
+            indices,
+            code_len,
+        }))
+    }
+
     fn streamable(
         mut steps: Steps<'_>,
         lax: bool,
