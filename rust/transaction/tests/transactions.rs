@@ -2243,6 +2243,49 @@ fn abort_passes_held_ddl_but_a_later_commit_waits() {
 }
 
 #[test]
+fn snapshots_never_split_a_commit_across_tablets_or_replay() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let [a, b] = [TabletId(71), TabletId(72)];
+    let write_pair = |value: u8| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        for tablet in [a, b] {
+            write(&engine, &tx, tablet, &[Mutation::put(b"k", &[value])]).unwrap();
+        }
+        tx
+    };
+    let read = |view: &transaction::Snapshot, tablet| {
+        view.reader().read_batch(view, tablet, &[b"k"]).unwrap().pop().unwrap().unwrap()
+    };
+    engine.commit(&write_pair(0)).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let oldest = engine.snapshot(None).unwrap();
+    for value in 1..=32 {
+        let tx = write_pair(value);
+        let receipt = engine.submit_row_commit(&tx).unwrap().unwrap();
+        // This snapshot may precede or follow publication. Its two reads
+        // straddle completion and must agree in either case.
+        let view = engine.snapshot(None).unwrap();
+        let first = read(&view, a);
+        assert!(matches!(receipt.wait().unwrap(), Outcome::Committed { .. }));
+        assert!(first == [value - 1] || first == [value]);
+        assert_eq!(read(&view, b), first);
+        let latest = engine.snapshot(None).unwrap();
+        assert_eq!(read(&latest, a), [value]);
+        assert_eq!(read(&latest, b), [value]);
+    }
+    engine.abort(&write_pair(33)).unwrap();
+    assert_eq!(read(&oldest, a), [0]);
+    assert_eq!(read(&oldest, b), [0]);
+    drop((oldest, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(read(&view, a), [32]);
+    assert_eq!(read(&view, b), [32]);
+}
+
+#[test]
 fn concurrent_spills_publish_only_committed_rows() {
     let (_dir, wal) = new_wal();
     let engine = Arc::new(recover(wal.clone()));
