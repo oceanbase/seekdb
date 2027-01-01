@@ -1551,6 +1551,59 @@ First-hit CPU also fell below PG19 for both classes. Full count CPU was
 and the 1,000-hit nested path_ops queries remain substantially below
 the throughput target.
 
+### Sparse reads with compact block directories
+
+A single JSONB filter with 1,000 hits spread over one million rows
+repeatedly paid to reopen verified macroblock directories. Sampling the
+CPU of a dedicated client on the path_ops fixture showed directory
+parsing, five-cell fence reads and flat block validation among the
+leading costs.
+
+`0de1091921` uses the first and last validated fence keys to find the
+common prefix of each sorted directory. The cache stores that prefix
+once. Each child stores the suffix range and its verified span. The
+bytes between adjacent ranges hold the original Bloom filter. The
+last filter ends at the end of the buffer. Bounds outside the shared
+prefix sort before or after the entire directory. This removes two
+32-bit offsets per child and repeated prefix bytes. Building a directory
+temporarily retains the borrowed key and filter slices and span for
+each child. The 4 MiB index budget, admission and eviction rules,
+filter contents and stored representation are unchanged.
+
+[Directory samples](json-gin-directory.json) compare the Release reader
+against `f20dc3b9f7`. On Linux use the same two-server setup above.
+Run the filter before containment. For each query run eight alternating
+EXPLAIN ANALYZE counts with COSTS, TIMING and SUMMARY off. Check that
+the heap scan produced 1,000 rows and extract the first execution buffer
+counter. Discard the first run. Then use `json_gin_compare.trial` with
+six rounds for that predicate. Restart both servers and repeat with the
+class order reversed. Each CPU column shows medians of 12 samples per
+version in ms, baseline → compact. Median read counts matched across
+both runs. These are engine page counters.
+
+| Class and query | Pages | First CPU | Repeat CPU |
+| --- | ---: | ---: | ---: |
+| path_ops filter | 1,534 → 707 | 43.5 → 22.1 | 45.7 → 24.1 |
+| path_ops containment | 1,756 → 818 | 43.6 → 25.2 | 52.1 → 28.9 |
+| ops filter | 2,481 → 2,314 | 69.4 → 65.5 | 61.3 → 63.6 |
+| ops containment | 4,107 → 3,739 | 89.0 → 80.6 | 89.9 → 87.2 |
+
+The path_ops queries used 42–49% less CPU. The ops filter used
+3.7% more CPU in the repeat. Cold reads can still be expensive.
+The first filter run after restart read 2,166 → 2,167 pages on path_ops.
+
+The same `--postgres-baseline --first` command on the compact reader
+gave these elapsed medians in ms. Both classes passed complete ID and
+multiplicity checks. Host load varied between this run and the earlier
+comparison, so use the paired CPU samples above for the directory effect.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| First status hit | 61.79 | 6.15 | 45.18 | 4.47 |
+| Nested filter | 40.84 | 68.12 | 2.95 | 21.62 |
+| Nested containment | 71.21 | 134.28 | 4.85 | 29.02 |
+| All status hits | 217.66 | 1,653.18 | 289.44 | 1,709.68 |
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
