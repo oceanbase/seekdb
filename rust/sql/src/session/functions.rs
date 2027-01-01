@@ -15,7 +15,7 @@
 use crate::{relation_names::ProcedureLabels, SelectColumn};
 use executor::ExecContext;
 use physical_expr::{EvalContext, ExecControl, ExpressionState};
-use sql_function::{ExecutionServices, FunctionContext, FunctionError};
+use sql_function::{ExecutionControl, ExecutionServices, FunctionContext, FunctionError};
 use sql_types::Oid;
 use std::borrow::Cow;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
@@ -417,6 +417,55 @@ impl<'a> Calls<'a> {
         let value =
             Session::effective_parameter(key, &snapshot.effective, settings, self.access.owner);
         system_view::text(key.show(&value))
+    }
+
+    fn terminate_backend(
+        &self, pid: &ScalarValue, rest: &[ScalarValue], caller_deadline: Option<Instant>,
+        check_execution: impl Fn() -> error::Result<()>,
+    ) -> error::Result<ScalarValue> {
+        let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
+        let timeout = rest.first().and_then(|v| v.as_i64().ok().flatten()).unwrap_or(0);
+        if timeout < 0 {
+            return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                "\"timeout\" must not be negative").into());
+        }
+        let check_caller = || -> error::Result<()> {
+            if self.session.is_terminated() {
+                let mut fatal = Diagnostic::error(SqlState::ADMIN_SHUTDOWN,
+                    "terminating connection due to administrator command");
+                fatal.severity = sql_error::Severity::Fatal;
+                return Err(fatal.into());
+            }
+            check_execution()
+        };
+        check_caller()?;
+        let Some((owner, control)) = self.access.instance.backends.target(pid) else {
+            return Ok(ScalarValue::boolean(false));
+        };
+        // This is an externally visible side effect, not a SQL data read.
+        // Use the latest committed catalog plus the caller's own commands,
+        // without advancing its repeatable-read statement snapshot. Preserve
+        // the execution role's OID rather than resolving a possibly stale name.
+        let engine = self.access.instance.engine();
+        let snapshot = match self.access.owner {
+            Some(tx) => engine.catalog_snapshot(tx)?,
+            None => engine.snapshot(None)?,
+        };
+        self.access.instance.catalog()?.resolver(&snapshot)
+            .check_terminate_backend(self.access.actor()?, owner)?;
+        check_caller()?;
+        // Sessions share a process. Signal only the logical backend handle.
+        control.request_terminate();
+        // In particular, never wait for our own Session::drop.
+        check_caller()?;
+        if timeout > 0 && !control.wait_exit(timeout, caller_deadline, check_caller)? {
+            self.session.notices.borrow_mut().push(super::Notice::new(
+                "WARNING", SqlState::WARNING,
+                format!("PID {pid} did not terminate within {timeout} milliseconds"),
+            ));
+            return Ok(ScalarValue::boolean(false));
+        }
+        Ok(ScalarValue::boolean(true))
     }
 
     pub(super) fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
@@ -1159,17 +1208,11 @@ Ok(self.access.resolver()?.constraint_definition(
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
-                let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
-                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                        "\"timeout\" must not be negative").into());
-                }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
-                    return Ok(ScalarValue::boolean(false));
-                };
-                self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+                // Direct session service calls (e.g. catalog expressions) may
+                // not have the active physical operator's control.
+                let probe = self.session.cancellation_probe();
+                let execution = self.session.read_control(&probe, &self.session.instance.active_workers);
+                self.terminate_backend(pid, rest, execution.deadline(), || execution.check().map_err(Into::into))
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
@@ -1618,6 +1661,17 @@ impl ExecutionServices for Calls<'_> {
 
     fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
+    }
+
+    fn call_controlled(
+        &self, function: SessionFunction, arguments: &[ScalarValue], control: &dyn ExecutionControl,
+    ) -> Result<ScalarValue, FunctionError> {
+        if let (SessionFunction::TerminateBackend, [pid, rest @ ..]) = (function, arguments) {
+            return self.terminate_backend(pid, rest, control.deadline(), || {
+                control.check().map_err(|error| physical_expr::Error::from(error).into())
+            }).map_err(|error| self.service_failure(error));
+        }
+        self.call(function, arguments)
     }
 
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)

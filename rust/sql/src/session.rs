@@ -310,6 +310,7 @@ pub struct Session {
     state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
+    termination: Arc<crate::system_view::BackendControl>,
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
@@ -416,10 +417,13 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let termination = Arc::new(crate::system_view::BackendControl::default());
+        let term_check = Arc::clone(&termination);
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
-            disconnected: Arc::new(disconnected),
+            disconnected: Arc::new(move || disconnected() || term_check.is_terminated()),
+            termination,
             client_id,
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
@@ -479,6 +483,14 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
+    pub fn is_terminated(&self) -> bool {
+        self.termination.is_terminated()
+    }
+
+    pub fn set_termination_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        self.termination.set_waker(Box::new(waker));
+    }
+
     pub fn register_backend(&mut self, pid: i32) {
         // Startup can open the database before pgwire assigns its backend PID.
         // Never publish the temporary session ID as a backend.
@@ -491,7 +503,12 @@ impl Session {
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32,
+                connection,
+                sql_types::postgres::Oid(self.settings.session_role()),
+                self.settings.session_user(),
+                active.clone(),
+                self.termination.clone(),
             );
         }
     }
@@ -2151,9 +2168,6 @@ impl Drop for Session {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
         }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
         }
@@ -2163,6 +2177,13 @@ impl Drop for Session {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
         }
+        // Release the database connection guard before removing the registry
+        // entry and notifying any pg_terminate_backend waiter.
+        self.instance.connection = None;
+        if self.backend_activity.is_some() {
+            self.instance.backends.remove(self.client_id as i32, &self.termination);
+        }
+        self.termination.mark_exited();
     }
 }
 

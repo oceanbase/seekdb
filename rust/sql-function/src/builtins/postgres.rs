@@ -29,6 +29,10 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         return Err(Error::InvalidProgram);
     };
     let function = match function {
+        SessionFunction::TerminateBackend => {
+            let context = call.context();
+            return context.services.call_controlled(function, call.arguments(), context.control);
+        }
         SessionFunction::RangeBound { upper, .. } => {
             SessionFunction::RangeBound { upper, subtype: call.return_type().oid() }
         }

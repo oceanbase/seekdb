@@ -51,6 +51,16 @@ pub trait ExecutionServices {
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    /// Session services that block must observe the active expression's
+    /// original deadline and cancellation, not start a new statement budget.
+    fn call_controlled(
+        &self,
+        function: SessionFunction,
+        arguments: &[ScalarValue],
+        _control: &dyn ExecutionControl,
+    ) -> Result<ScalarValue, FunctionError> {
+        self.call(function, arguments)
+    }
     fn call_set(
         &self,
         _function: SessionFunction,
@@ -145,6 +155,8 @@ pub trait ExecutionControl {
     fn memory_budget_bytes(&self) -> usize {
         DEFAULT_MEMORY_BUDGET_BYTES
     }
+
+    fn deadline(&self) -> Option<std::time::Instant> { None }
 
     fn sleep(&self, duration: std::time::Duration) -> Result<(), FunctionError> {
         let start = std::time::Instant::now();
