@@ -768,6 +768,133 @@ the scan identity and row count checks. The nine core JSON results
 matched PG19 byte for byte. The original upstream schedule still passes
 five of nine with no output changes from the baseline.
 
+### Borrowed JSON_TABLE rows and object filters
+
+At 20b623637b a row borrows its decoded JSONB node until the next pull.
+A child cursor owns its input. Sibling branches retain their parent across
+pulls. Closing the only child produces the outer row if the child was
+empty. An experiment writing leaf columns directly into the output row
+increased median CPU for the 16-document sum from 6.30 to 6.68 ms and was
+removed. Neither the plan cache nor expression compilation changed.
+
+A prepared JSON_TABLE column or nested path uses the single-key lookup
+for one member and checked byte ranges in the path program for longer
+chains. A terminal filter comparing a current object's member with a
+literal can advance through siblings using the existing scalar comparator.
+It emits the original match. An ambiguous result, missing key, implicit
+array expansion or coercion falls back to the evaluator at that sibling.
+
+#### Interleaved Release results
+
+[Raw measurements](json-stream-comparison.json) cover the PG19 reference
+154617c64f and three SeekDB Release binaries. The baseline r162 used
+7489e40060. The intermediate r170 used 79542a8523 and the final r171 used
+20b623637b. Subsequent changes affect only tests and evidence.
+Use dedicated databases on local storage, loopback TCP, the same PG19
+psql, UTF8, and CPU 3 for servers and client. The checked fixtures use
+64 KiB work_mem. No other session may be using any of the SeekDB servers.
+
+```sh
+taskset -c 3 python3 tests/pg_regress/json_stream_compare.py --psql "$PG/psql" \
+  --server r162 "$OLD_PID" "$OLD_DSN" --server r170 "$MID_PID" "$MID_DSN" \
+  --server r171 "$NEW_PID" "$NEW_DSN" --server pg "$POSTMASTER_PID" "$PG_DSN" \
+  --rounds 20 --workloads controls chained projection batch
+```
+
+Restart all four servers, reverse both lists and repeat. For each query
+discard one warmup per server and visit all four servers in forward and
+reverse order in each round. Each measurement checks its result. The
+table reports median elapsed milliseconds across 80 observations per
+build, including psql round trips. Relative speed divides the PG median
+by the final median. These are individual single-session tests on a
+shared host. Scheduling noise was substantial, especially for short
+statements. Results from different runs are not interchangeable.
+
+| Workload | Baseline | Final | PG19 | Relative speed |
+| --- | ---: | ---: | ---: | ---: |
+| 4096 order IDs through two fields | 5.555 | 3.514 | 2.385 | 67.9% |
+| 4096 orders with nested lines and prices | 12.979 | 6.760 | 4.262 | 63.0% |
+| JSONPath half matched, count | 4.318 | 3.446 | 2.493 | 72.4% |
+| JSON_TABLE half matched, sum | 8.693 | 5.572 | 3.720 | 66.8% |
+| JSONPath no matches | 3.987 | 2.896 | 2.138 | 73.8% |
+| JSON_TABLE no matches | 4.082 | 2.793 | 1.682 | 60.2% |
+| 4096 parents, first row | 0.755 | 0.723 | 3.068 | 424.4% |
+| 4096 parents, one child each | 6.339 | 6.255 | 3.656 | 58.5% |
+| Parent column only | 3.515 | 3.269 | 2.148 | 65.7% |
+| One parent with 4096 children | 6.205 | 5.568 | 3.048 | 54.7% |
+| 16 documents of 256 parents | 7.108 | 6.918 | 3.242 | 46.9% |
+| Stored array length | 0.496 | 0.500 | 0.255 | 50.9% |
+| Text cast and array length | 5.554 | 5.526 | 7.444 | 134.7% |
+| Plain sum control | 6.109 | 6.101 | 0.603 | 9.9% |
+
+Nested line extraction reduced median CPU from 12.325 to 6.282 ms
+and P95 elapsed from 21.855 to 10.280 ms. PostgreSQL's P95 was 7.491 ms.
+The 16-document case remains below the 80% target. The ordinary sum
+includes a separate scan and cannot be subtracted from JSON_TABLE.
+The results do not establish an improvement for stored array length or
+a consistent gain for casting. The latter's elapsed P95 increased from
+8.683 to 8.842 ms.
+
+#### Allocations and index maintenance
+
+The numeric writer now shifts the decimal point across two borrowed
+digit slices. For an isolated call to jsonb::encode on an array of 100000
+copies of 1234, a System allocator counter recorded 100053 allocation or
+reallocation calls before and 53 after. Results for -0.00123e+5 were
+identical and for 1234.500 they were 100054 and 54. Construct the input
+before resetting the counter and read it before converting the result to
+text. Separately, 12870 numbers in 258 arrays matched PG19 byte for byte,
+including positive and negative shifts, zero and trailing fractional zeroes.
+
+GIN extraction uses the workspace smallvec library. A token holds up
+to 16 bytes inline and the traversal stack holds three frames inline.
+The witness retains its existing 64-byte bound. All are invocation-local.
+Longer tokens and deeper stacks can allocate. No index layout changed.
+
+For the extraction experiment, pre-encode rows 1 through 1000 from
+json_gin_bench.py, cycle through those images 1000 times, and invoke
+Class::visit with cover enabled. Pass each key's byte slice or hash and
+the optional witness through std::hint::black_box. Check ten million
+ops or five million path_ops entries. Compare 77145a2dbe and 79542a8523
+using optimized builds on CPU 7, four ABBA rounds, with an independent
+allocation-counting run. The two classes together used median process
+user CPU of 1.552 and 1.242 seconds respectively across the two builds.
+The shallow input triggered 13990000 and 3990000 visitor allocation
+calls before and zero in both after. This excludes the row codec,
+posting storage and the remainder of index construction.
+
+For each class copy the stopped, unindexed million-row fixture before
+each build. Use the build, read, write, maintain and concurrent phases
+of json_gin_bench.py. Times below are single observations in milliseconds
+on CPUs 2–5. The last three columns use 1000-row committed operations
+on the final build. See the raw measurements for WAL and the intermediate
+build. These samples do not establish a sustained throughput gain.
+
+| Class | Build before inline storage | Final build | Insert | Update | Delete |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| jsonb_ops | 26472 | 23971 | 24.558 | 38.134 | 23.172 |
+| jsonb_path_ops | 14852 | 12350 | 24.690 | 25.607 | 16.054 |
+
+Reported sizes remained 124466694 and 74602295 bytes. Both classes
+passed complete ID checks after restart, rollback and snapshot visibility
+checks, and four clients with 250 requests each. The same checks ran
+before and after the numeric change.
+
+#### Verification
+
+20b623637b passed 25 internal Rust tests, the focused seven cases,
+169 integration cases, all nine adapted core suites, 480 SQL comparisons
+and both 1542-statement differential seeds 190731 and 194820.
+Clippy completed with existing warnings and the architecture check
+passed. Two mutations were detected, returning a compared field instead
+of its object and retaining the sign of negative zero. Restored sources
+passed the Rust tests. The local Linux seekdb_test replay passed 26 of
+26 JSON scenarios including pg149–154 and pg155. Its only failure in
+31 selected cases was the pre-existing pg024 trigger snapshot case.
+All 31 output files matched the earlier baseline. No downstream JSON
+assertions need changes. External pipeline and maintainer review remain
+pending. This run does not certify the unmodified upstream schedule.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
