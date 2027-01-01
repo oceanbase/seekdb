@@ -49,6 +49,19 @@ impl Publication {
 }
 
 impl SnapshotManager {
+    pub(crate) fn durable_read_floor(&self, latest: u64) -> u64 {
+        self.held_snapshots
+            .values()
+            .copied()
+            .chain(self.retained_history_floor)
+            .fold(latest, u64::min)
+    }
+
+    pub(super) fn read_floor(&self, latest: u64) -> u64 {
+        let durable = self.durable_read_floor(latest);
+        self.oldest().map_or(durable, |live| live.min(durable))
+    }
+
     pub(super) fn current(&self) -> Option<&Arc<SnapshotReservation>> {
         SNAPSHOT_SHARD.with(|shard| self.current[*shard].get())
     }

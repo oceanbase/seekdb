@@ -391,7 +391,7 @@ impl FrozenCheckpoint {
                         Outcome::Committed { version } if root.from_exclusive < version && version <= root.through => Some(version),
                         _ => None,
                     };
-                    if committed.is_none() && !state.published_write(tablet, tx.id(), sequence)
+                    if committed.is_none() && !state.tablets.published_write(tablet, tx.id(), sequence)
                         .is_some_and(|required| root.covers(required)) { return false; }
                     dependencies.insert(tablet, root);
                     if let Some(version) = committed {
@@ -441,7 +441,7 @@ impl FrozenCheckpoint {
                 state.locks.held_object_locks.values().copied().collect()
             } else { Vec::new() },
             retained_history_floor: state.snapshots.retained_history_floor,
-            checkpoint_read_floor: (held_floor < state.durable_read_floor()).then_some(held_floor),
+            checkpoint_read_floor: (held_floor < state.snapshots.durable_read_floor(state.latest_version)).then_some(held_floor),
         };
         Ok(Self { owner, generation, read_floor: held_floor, position, state, transactions_cut, prior })
     }
@@ -785,7 +785,7 @@ impl Checkpoint {
                 state.snapshots.retained_history_floor = Some(floor);
             }
         }
-        let durable_floor = state.durable_read_floor();
+        let durable_floor = state.snapshots.durable_read_floor(state.latest_version);
         state.checkpoints.read_floor = if format >= Format::CheckpointReadFloor {
             let floor = reader.u64()?;
             match floor {

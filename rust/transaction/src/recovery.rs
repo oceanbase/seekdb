@@ -228,7 +228,7 @@ impl Recovery {
 
     pub fn requires_physical_root(&self, tablet: TabletId) -> Result<bool> {
         let state = self.reader.state.read().unwrap();
-        Ok(state.required_root(tablet)?.is_some())
+        Ok(state.tablets.required_root(tablet)?.is_some())
     }
 
     /// Verify coverage against the destination's durably installed tablet roots.
@@ -259,7 +259,7 @@ impl Recovery {
         // already been checked against this WAL by the storage owner.
         for &proof in installed {
             if proof.replay_lsn > self.replay_from && proof.from_exclusive == 0 {
-                let required = state.required_root(proof.tablet)?;
+                let required = state.tablets.required_root(proof.tablet)?;
                 if required.is_some_and(|old| !proof.covers(old)) {
                     return Err(Error::PhysicalMergeRequired);
                 }
@@ -651,13 +651,13 @@ fn needs_checkpoint_rows(state: &Publication, id: TxId, tablet: TabletId) -> Res
     match entry.outcome() {
         Outcome::Aborted => Ok(false),
         Outcome::Active => Ok(true),
-        Outcome::Committed { .. } => Ok(!state.requires_registration(tablet)
+        Outcome::Committed { .. } => Ok(!state.tablets.requires_registration(tablet)
             || state.tablets.live_tablets.contains(&tablet) || state.tablets.pages.contains_live(tablet)?),
     }
 }
 
 fn covered(state: &Publication, tablet: TabletId, start: RedoStart) -> Result<bool> {
-    Ok(state.required_root(tablet)?
+    Ok(state.tablets.required_root(tablet)?
         .is_some_and(|root| start.lsn < root.replay_lsn && start.scn <= root.through))
 }
 

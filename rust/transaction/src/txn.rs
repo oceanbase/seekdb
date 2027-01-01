@@ -839,7 +839,7 @@ impl PhysicalReadLease {
         let state = reader.state.read().unwrap();
         state.running()?;
         let version = self.snapshot.version();
-        let live = !state.tablet_retired_at(self.tablet, version);
+        let live = !state.tablets.tablet_retired_at(self.tablet, version);
         // Future decisions cannot change a published version. The lease
         // prevents finish_retirement from forgetting an existing retirement.
         if version <= state.latest_version {
@@ -920,7 +920,7 @@ impl PhysicalReadLease {
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
-        if state.tablet_retired_at(self.tablet, view.version) {
+        if state.tablets.tablet_retired_at(self.tablet, view.version) {
             return Ok(None);
         }
         if let Some(serial) = self.snapshot.serial() {
@@ -943,7 +943,7 @@ impl PhysicalReadLease {
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
-        if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
+        if state.tablets.tablet_retired_at(self.tablet, self.snapshot.version()) {
             return Ok((0, true));
         }
         if empty_range(&range)? {
@@ -965,7 +965,7 @@ impl PhysicalReadLease {
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
-        if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
+        if state.tablets.tablet_retired_at(self.tablet, self.snapshot.version()) {
             return Ok(Some(0));
         }
         if let Some(serial) = self.snapshot.serial() {
@@ -987,7 +987,7 @@ impl PhysicalReadLease {
         reader.validate_snapshot(&state, &self.snapshot)?;
         let coverage = self.coverage.ok_or(Error::PhysicalMergeRequired)?;
         if coverage.through > self.snapshot.version()
-            || state.tablet_retired_at(self.tablet, self.snapshot.version())
+            || state.tablets.tablet_retired_at(self.tablet, self.snapshot.version())
         {
             return Err(Error::PhysicalMergeRequired);
         }
@@ -1056,7 +1056,7 @@ impl PhysicalReadLease {
         let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
-        if state.tablet_retired_at(self.tablet, self.snapshot.version()) || empty_range(&range)? {
+        if state.tablets.tablet_retired_at(self.tablet, self.snapshot.version()) || empty_range(&range)? {
             return Ok(Vec::new());
         }
         self.observe_range(&range);
@@ -1761,6 +1761,7 @@ pub(crate) struct CatalogVisibility {
 
 #[derive(Default)]
 pub(crate) struct TabletDirectory {
+    installed_page_generation: u64,
     pub(crate) rows: Rows,
     pub(crate) redo: crate::redo::DirtyTablets,
     pub(crate) discarded_versions: BTreeMap<TabletId, u64>,
@@ -1777,6 +1778,16 @@ pub(crate) struct TabletDirectory {
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
 }
 
+impl TabletDirectory {
+    pub(crate) fn requires_registration(&self, tablet: TabletId) -> bool {
+        self.bootstrap_tablet.is_some_and(|bootstrap| tablet != bootstrap)
+    }
+
+    fn tablet_retired_at(&self, tablet: TabletId, version: u64) -> bool {
+        self.retired_tablets.get(&tablet).is_some_and(|&retired| retired <= version)
+    }
+}
+
 // Capturing a cut reserves a generation, but only selecting a durable
 // checkpoint advances the retirement floor. Recovery starts a new sequence
 // with the restored roots and floor. The engine owner fences old receipts.
@@ -1789,7 +1800,6 @@ pub(crate) struct CheckpointProgress {
     selected_generation: u64,
     selected_read_floor: u64,
     selected_tablets: BTreeMap<TabletId, TabletPublication>,
-    installed_page_generation: u64,
 }
 
 impl CheckpointProgress {
@@ -1890,15 +1900,11 @@ impl Publication {
         Ok(())
     }
 
-    pub(crate) fn requires_registration(&self, tablet: TabletId) -> bool {
-        self.tablets.bootstrap_tablet.is_some_and(|bootstrap| tablet != bootstrap)
-    }
-
     fn check_write_target(&self, owner: TxId, tablet: TabletId) -> Result<TabletAccess> {
         if self.tablets.retired_tablets.contains_key(&tablet) {
             return Err(TxFailure::StaleWrite.into());
         }
-        if !self.requires_registration(tablet) || self.tablets.live_tablets.contains(&tablet) {
+        if !self.tablets.requires_registration(tablet) || self.tablets.live_tablets.contains(&tablet) {
             return Ok(TabletAccess::Live);
         }
         let entry = &self.transactions[&owner];
@@ -2021,7 +2027,7 @@ impl Publication {
         }
         self.tablets.rows.freeze_tablet_rows(tablet, lower_exclusive, through,
             include_pending.then(|| crate::mvcc::FrozenWriters::capture(&self.transactions, through, self.latest_version)).as_ref(),
-            self.published_writes(tablet),
+            self.tablets.published_writes(tablet),
             sparse_history,
             false,
         )
@@ -2032,10 +2038,10 @@ impl Publication {
         if through > self.latest_version {
             return Err(Error::InvalidVersion);
         }
-        if (!include_pending && lower_exclusive >= through) || self.tablet_retired_at(tablet, through) {
+        if (!include_pending && lower_exclusive >= through) || self.tablets.tablet_retired_at(tablet, through) {
             return Ok(false);
         }
-        if self.discarded_through(tablet)?.is_some_and(|discarded| lower_exclusive < discarded) {
+        if self.tablets.discarded_through(tablet)?.is_some_and(|discarded| lower_exclusive < discarded) {
             return Err(Error::PhysicalMergeRequired);
         }
         Ok(true)
@@ -2047,29 +2053,16 @@ impl Publication {
         self.cancel_redo_waiters();
     }
 
-    fn tablet_retired_at(&self, tablet: TabletId, version: u64) -> bool {
-        self.tablets.retired_tablets.get(&tablet).is_some_and(|&retired| retired <= version)
-    }
-
-    pub(crate) fn durable_read_floor(&self) -> u64 {
-        self.snapshots.held_snapshots
-            .values()
-            .copied()
-            .chain(self.snapshots.retained_history_floor)
-            .fold(self.latest_version, u64::min)
-    }
-
     fn reclaim_rows(&mut self, budget: usize) -> Vec<crate::mvcc::ResidentImage> {
         let live_floor = self.snapshots.oldest().unwrap_or(self.latest_version);
-        let retired_floor = live_floor.min(self.durable_read_floor());
+        let retired_floor = live_floor.min(self.snapshots.durable_read_floor(self.latest_version));
         self.tablets.rows.reclaim_obsolete(
             &self.tablets.retired_tablets, retired_floor, live_floor, self.tablets.bootstrap_tablet.is_some(), budget,
         )
     }
 
     fn read_floor(&self) -> u64 {
-        let durable = self.durable_read_floor();
-        self.snapshots.oldest().map_or(durable, |live| live.min(durable))
+        self.snapshots.read_floor(self.latest_version)
     }
 
     fn pending_object_locks(&self) -> impl Iterator<Item = (TxId, ObjectLockUpdate<'_>)> {
@@ -2535,10 +2528,10 @@ impl Reader {
     ) -> Result<Vec<Option<Vec<u8>>>> {
         let state = self.state.read().unwrap();
         self.validate_snapshot(&state, snapshot)?;
-        if state.tablet_retired_at(tablet, snapshot.version()) {
+        if state.tablets.tablet_retired_at(tablet, snapshot.version()) {
             return Ok(vec![None; keys.len()]);
         }
-        state.require_physical_coverage(tablet, None)?;
+        state.tablets.require_physical_coverage(tablet, None)?;
         if let Some(serial) = snapshot.serial() {
             serial.points(tablet, keys);
         }
@@ -3246,7 +3239,7 @@ impl Engine {
             return Err(Error::Wal(wal::Error::ApplyPending));
         }
         Ok(state.tablets.rows.tablets().filter(|tablet| {
-            !state.tablet_retired_at(*tablet, state.latest_version)
+            !state.tablets.tablet_retired_at(*tablet, state.latest_version)
         }).collect())
     }
 
@@ -3256,7 +3249,7 @@ impl Engine {
         let state = self.reader.state.read().unwrap();
         state.running()?;
         let floor = state.read_floor();
-        Ok(state.tablets.rows.tablets().filter(|tablet| !state.tablet_retired_at(*tablet, floor)).collect())
+        Ok(state.tablets.rows.tablets().filter(|tablet| !state.tablets.tablet_retired_at(*tablet, floor)).collect())
     }
 
     /// Only outstanding redo can advance a tablet proof without eviction.
@@ -3278,7 +3271,7 @@ impl Engine {
         let end = end.or_else(|| state.tablets.redo.last_tablet());
         let ids = state.tablets.redo.after_tablet(after)
             .take_while(|&id| Some(id) <= end)
-            .filter(|&id| state.tablets.rows.contains_tablet(id) && !state.tablet_retired_at(id, floor))
+            .filter(|&id| state.tablets.rows.contains_tablet(id) && !state.tablets.tablet_retired_at(id, floor))
             .take(limit).collect();
         Ok((ids, end))
     }
@@ -3300,7 +3293,7 @@ impl Engine {
     ) -> (usize, bool) {
         let state = self.reader.state.read().unwrap();
         if limit == 0 || state.fenced
-            || state.tablet_retired_at(tablet, state.latest_version)
+            || state.tablets.tablet_retired_at(tablet, state.latest_version)
         {
             return (0, false);
         }
@@ -3340,7 +3333,7 @@ impl Engine {
         let mut frozen = CommittedTablet::new(
             Arc::clone(&self.reader.owner), tablet, position, lower_exclusive, latest_version, export,
         );
-        frozen.boundary.omitted_retired_history = state.tablet_retired_at(tablet, latest_version);
+        frozen.boundary.omitted_retired_history = state.tablets.tablet_retired_at(tablet, latest_version);
         frozen.boundary.complete_prefix = state.latest_version <= position.prev_scn
             && !state.transactions.active_entries().any(|(_, entry)| entry.checkpoint_sequence() != 0);
         Ok(frozen)
@@ -3435,7 +3428,7 @@ impl Engine {
                 Err(e) => return Err(e),
             };
             let pending = export.as_mut().filter(|_| !writers.is_empty()).map(|cursor|
-                cursor.include_pending(Arc::clone(&writers), state.published_writes(tablet)));
+                cursor.include_pending(Arc::clone(&writers), state.tablets.published_writes(tablet)));
             Ok(Some(crate::FrozenMemtable {
                 boundary: crate::TabletFreezeBoundary {
                     owner: Arc::clone(&self.reader.owner), tablet, position, lower_exclusive: lower,
@@ -3487,7 +3480,7 @@ impl Engine {
             latest_version,
             rows,
         );
-        frozen.boundary.omitted_retired_history = state.tablet_retired_at(tablet, latest_version);
+        frozen.boundary.omitted_retired_history = state.tablets.tablet_retired_at(tablet, latest_version);
         // This legacy export may omit sparse pending writes without their base.
         frozen.boundary.complete_prefix = !state.transactions.active_entries().any(|(_, entry)| entry.checkpoint_sequence() != 0);
         Ok(frozen)
@@ -4391,7 +4384,7 @@ impl Engine {
             };
             if let Some(base) = base {
                 let base_limit = if projection { state.latest_version } else { reserved_version.unwrap_or(state.latest_version) };
-                let (discarded, required) = state.insert_coverage(tablet, entry)?;
+                let (discarded, required) = state.tablets.insert_coverage(tablet, entry)?;
                 // Eviction publishes dependencies under exclusive publication. Check
                 // the probe on every retry, then reserve a writer pin before
                 // releasing Publication so staging cannot lose resident history.
@@ -4683,7 +4676,7 @@ impl Engine {
         if state.transactions.get(&tx.id).is_none_or(|entry| entry.outcome() != Outcome::Active) {
             return Err(Error::Finished);
         }
-        if state.tablet_retired_at(tablet, state.latest_version) {
+        if state.tablets.tablet_retired_at(tablet, state.latest_version) {
             return Err(TxFailure::StaleWrite.into());
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)

@@ -108,12 +108,12 @@ pub(super) struct InsertCoverage {
     required: Option<TabletPublication>,
 }
 
-impl Publication {
+impl super::TabletDirectory {
     fn defer_eviction(
         &mut self, installed: TabletPublication, position: wal::BaseInfo,
         ready_after: u64, published_floor: Option<u64>,
     ) {
-        let entry = self.tablets.deferred_evictions.entry(installed.tablet).or_insert(DeferredEviction {
+        let entry = self.deferred_evictions.entry(installed.tablet).or_insert(DeferredEviction {
             installed, position, ready_after, published_floor: None, full_pass: false,
         });
         if installed.covers(entry.installed) {
@@ -126,15 +126,15 @@ impl Publication {
     }
 
     pub(crate) fn required_root(&self, id: TabletId) -> Result<Option<TabletPublication>> {
-        if let Some(&root) = self.tablets.physical_dependencies.get(&id) { return Ok(Some(root)); }
-        if self.tablets.resident_only.contains(&id) { return Ok(None); }
-        self.tablets.pages.dependency(id)
+        if let Some(&root) = self.physical_dependencies.get(&id) { return Ok(Some(root)); }
+        if self.resident_only.contains(&id) { return Ok(None); }
+        self.pages.dependency(id)
     }
 
     pub(super) fn discarded_through(&self, id: TabletId) -> Result<Option<u64>> {
-        match self.tablets.discarded_versions.get(&id) {
+        match self.discarded_versions.get(&id) {
             Some(&version) => Ok(Some(version)),
-            None => self.tablets.pages.discarded(id),
+            None => self.pages.discarded(id),
         }
     }
 
@@ -144,23 +144,23 @@ impl Publication {
     pub(super) fn insert_coverage(
         &self, tablet: TabletId, entry: &super::TxEntry,
     ) -> Result<(Option<u64>, Option<TabletPublication>)> {
-        if !self.tablets.pages.has_coverage_pages()
-            || self.tablets.physical_dependencies.contains_key(&tablet)
-            || self.tablets.resident_only.contains(&tablet)
-            || self.tablets.discarded_versions.contains_key(&tablet)
+        if !self.pages.has_coverage_pages()
+            || self.physical_dependencies.contains_key(&tablet)
+            || self.resident_only.contains(&tablet)
+            || self.discarded_versions.contains_key(&tablet)
         {
             return Ok((self.discarded_through(tablet)?, self.required_root(tablet)?));
         }
 
-        let generation = self.checkpoints.installed_page_generation;
+        let generation = self.installed_page_generation;
         let writer = &entry.workspace().writer;
         if let Some(hit) = writer.lock().unwrap().insert_coverage.as_ref()
             .filter(|c| c.tablet == tablet && c.generation == generation)
         {
             return Ok((hit.discarded, hit.required));
         }
-        let discarded = self.tablets.pages.discarded(tablet)?;
-        let required = self.tablets.pages.dependency(tablet)?;
+        let discarded = self.pages.discarded(tablet)?;
+        let required = self.pages.dependency(tablet)?;
         let coverage = InsertCoverage { tablet, generation, discarded, required };
         match &mut writer.lock().unwrap().insert_coverage {
             Some(slot) => **slot = coverage,
@@ -178,18 +178,20 @@ impl Publication {
     }
 
     pub(crate) fn published_write(&self, tablet: TabletId, id: TxId, sequence: u64) -> Option<TabletPublication> {
-        let publication = self.tablets.pending_publications.get(&tablet)?;
+        let publication = self.pending_publications.get(&tablet)?;
         (sequence <= *publication.writes.get(&id)?).then_some(publication.coverage)
     }
 
-    pub(crate) fn checkpoint_requires_tablet(&self, tablet: TabletId) -> bool {
-        self.checkpoints.selected_tablets.contains_key(&tablet)
-    }
-
     pub(super) fn published_writes(&self, tablet: TabletId) -> Option<&BTreeMap<TxId, u64>> {
-        self.tablets.pending_publications
+        self.pending_publications
             .get(&tablet)
             .map(|publication| &publication.writes)
+    }
+}
+
+impl Publication {
+    pub(crate) fn checkpoint_requires_tablet(&self, tablet: TabletId) -> bool {
+        self.checkpoints.selected_tablets.contains_key(&tablet)
     }
 }
 
@@ -206,7 +208,7 @@ impl super::Reader {
         for &root in records.required_publications() {
             let id = root.tablet;
             if shards[id.0 as usize % shards.len()].blocks(root) {
-                blocked.push((id, state.required_root(id)?));
+                blocked.push((id, state.tablets.required_root(id)?));
             }
         }
         state.transactions.records.acknowledge(records)?;
@@ -228,7 +230,7 @@ impl super::Reader {
             }
         }
         state.tablets.pages.acknowledge(records);
-        state.checkpoints.installed_page_generation = records.checkpoint().generation;
+        state.tablets.installed_page_generation = records.checkpoint().generation;
         drop(shards);
         for page in records.physical_pages() {
             if state.transactions.records.clean_storage_page(page) {
@@ -519,14 +521,14 @@ impl Engine {
             // Publication and eviction run under different locks. A later
             // publisher may have already reclaimed against a newer root.
             // Only that root can authorize further eviction in this case.
-            let required = state.required_root(installed.tablet)?;
+            let required = state.tablets.required_root(installed.tablet)?;
             if required.is_some_and(|root| root.through > installed.through && root.covers(installed)) {
                 return Ok((0, false));
             }
             require_coverage(required.as_ref(), Some(installed))?;
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
             if pins.blocks(installed) || state.tablets.rows.export_pinned(installed.tablet) {
-                state.defer_eviction(installed, position, through, published_floor);
+                state.tablets.defer_eviction(installed, position, through, published_floor);
                 return Ok((0, false));
             }
             let at_start = !state.tablets.rows.has_pending_committed_reclaim(installed);
@@ -577,9 +579,9 @@ impl Engine {
             result.images.append(&mut pending_images);
             let more = !writing && (more_pending || rows.has_pending_committed_reclaim(installed));
             if writing {
-                state.defer_eviction(installed, position, through, published_floor);
+                state.tablets.defer_eviction(installed, position, through, published_floor);
             } else if result.protected_through > through {
-                state.defer_eviction(installed, position, result.protected_through, published_floor);
+                state.tablets.defer_eviction(installed, position, result.protected_through, published_floor);
             } else if let Some(entry) = state.tablets.deferred_evictions.get_mut(&installed.tablet) {
                 if at_start {
                     entry.full_pass = through >= entry.ready_after && installed.covers(entry.installed);
