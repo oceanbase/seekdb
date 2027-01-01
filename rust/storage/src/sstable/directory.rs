@@ -112,7 +112,7 @@ impl Entries {
                 return Ok(Read::Done);
             }
             if let Some(visit) = visit {
-                visit_point(reader, &child.span, visit)?;
+                visit_point(reader, &child.span, |block| visit(first, block))?;
                 return Ok(Read::Done);
             }
         }
@@ -120,7 +120,7 @@ impl Entries {
             return Ok(Read::Whole);
         }
         let spans = self.children[first..end].iter().map(|child| &child.span);
-        Ok(Read::Children(reader.read_spans(spans)?))
+        Ok(Read::Children { first, spans: reader.read_spans(spans)? })
     }
 }
 
@@ -153,7 +153,7 @@ fn visit_point(
 pub(super) enum Probe<'a> {
     First(
         Option<&'a [u8]>,
-        &'a mut dyn FnMut(&Reader<'_>) -> Result<()>,
+        &'a mut dyn FnMut(usize, &Reader<'_>) -> Result<()>,
     ),
     Through {
         hi: &'a [u8],
@@ -163,7 +163,7 @@ pub(super) enum Probe<'a> {
 
 pub(super) enum Read {
     Whole,
-    Children(crate::io::SpanBatch),
+    Children { first: usize, spans: crate::io::SpanBatch },
     // Point probes consume their only candidate while the cache pin is live.
     Done,
 }

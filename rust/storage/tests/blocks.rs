@@ -231,7 +231,18 @@ fn bounded_scans_skip_only_blocks_that_cannot_contain_the_row() {
             .map(|r| r.unwrap().version)
             .collect::<Vec<_>>()
     };
+    // A partial read of a later child must not establish the table's lower bound.
+    let first = storage::sstable::row_point_bounds(tablet, key, 6).0;
+    let last = storage::sstable::row_point_bounds(tablet, b"d", 7).0;
+    let tail = (Included(last.clone()), Included(last.clone()));
+    assert_eq!(table.rows(tail, true).next().unwrap().unwrap().version, 7);
+    assert!(table.may_overlap(&Included(first.clone()), &Included(first.clone())));
     assert_eq!(versions(key, false), [6, 5, 4, 3, 2, 1]);
+    let all = std::ops::Bound::Unbounded;
+    assert!(table.may_overlap(&all, &Included(first.clone())));
+    assert!(!table.may_overlap(&all, &Excluded(first)));
+    assert!(table.may_overlap(&Included(last.clone()), &all));
+    assert!(!table.may_overlap(&Excluded(last), &all));
     assert_eq!(versions(key, true), [1, 2, 3, 4, 5, 6]);
     assert_eq!(versions(b"a", false), [6, 5, 4, 3, 2, 1]);
 
@@ -269,4 +280,55 @@ fn bounded_scans_skip_only_blocks_that_cannot_contain_the_row() {
             BlockError::ChecksumMismatch
         )))
     ));
+}
+
+#[test]
+fn point_reads_preserve_long_keys_across_macroblocks() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    use storage::sstable::{
+        row_point_bounds, BlockPolicy, Compression, PhysicalRow, Projection, RowWriter, Writer,
+    };
+    use storage_row::{FrozenTabletData, TabletId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = create_blocks(&dir.path().join("blocks")).unwrap();
+    let tablet = TabletId(42);
+    let growth = GrowthPolicy {
+        max_bytes: 1 << 20,
+        next_bytes: 16384,
+    };
+    let writer = Writer::new(&file, tablet, 12288, growth, SpaceBudget::default()).unwrap();
+    let mut writer = RowWriter::new(writer, 2048)
+        .unwrap()
+        .with_policy(BlockPolicy {
+            encoding: None,
+            compression: Compression::Off,
+        });
+    let key = |i: u8| {
+        let mut key = vec![0; 80];
+        key.push(i);
+        key
+    };
+    for i in 1..=24 {
+        writer
+            .append(&PhysicalRow {
+                key: key(i),
+                version: 1,
+                data: FrozenTabletData::Value(vec![i; 1024].into()),
+            })
+            .unwrap();
+    }
+    let table = writer.finish().unwrap().unwrap();
+    assert!(table.macroblock_count() > 1);
+    for i in (1..=24).rev().chain(1..=24) {
+        let (lo, hi) = row_point_bounds(tablet, &key(i), 1);
+        assert!(table.may_overlap(&Included(lo.clone()), &Excluded(hi.clone())));
+        let row = table
+            .first_from(&lo, Excluded(&hi), &Projection::All)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.key, key(i));
+    }
+    let (_, before) = row_point_bounds(tablet, b"", 1);
+    assert!(!table.may_overlap(&Unbounded, &Excluded(before)));
 }

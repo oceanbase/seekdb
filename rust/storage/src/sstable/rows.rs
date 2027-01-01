@@ -429,6 +429,7 @@ pub struct RowScratch {
 #[derive(Default)]
 struct BlockCursor {
     children: Option<Children>,
+    starts_table: bool,
     pending: Range<usize>,
     first: usize,
     end: usize,
@@ -451,7 +452,8 @@ impl BlockCursor {
         self.children.as_ref().unwrap().source(self.position)
     }
 
-    fn start(&mut self, children: Children, range: Range<usize>) {
+    fn start(&mut self, children: Children, range: Range<usize>, starts_table: bool) {
+        self.starts_table = starts_table;
         self.first = range.start;
         self.end = range.end;
         self.pending = range;
@@ -460,6 +462,38 @@ impl BlockCursor {
 }
 
 impl Sstable {
+    // Learn the lower fence only when a read already opened the first microblock.
+    // A prefix is <= the full physical key, even for escaped bytes and MVCC suffixes.
+    fn observe_first(&self, micro: &Reader<'_>, scratch: &mut Scratch) -> Result<()> {
+        const PREFIX_LIMIT: usize = 64;
+        if self.first_prefix.get().is_none() && micro.row_count() != 0 {
+            scratch.reset();
+            let mut row = micro.row(0, scratch)?;
+            let key = row.cell(0)?.bytes()?;
+            self.first_prefix.get_or_init(|| key[..key.len().min(PREFIX_LIMIT)].into());
+        }
+        Ok(())
+    }
+
+    fn before_first(&self, end: Bound<&[u8]>) -> bool {
+        let Some(first) = self.first_prefix.get() else { return false };
+        match end {
+            Bound::Included(key) => key < first.as_ref(),
+            Bound::Excluded(key) => key <= first.as_ref(),
+            Bound::Unbounded => false,
+        }
+    }
+
+    /// Conservative intersection with the physical key range, before opening a stream.
+    pub fn may_overlap(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> bool {
+        let past_last = match start {
+            Bound::Included(key) => key.as_slice() > self.macros.last(),
+            Bound::Excluded(key) => key.as_slice() >= self.macros.last(),
+            Bound::Unbounded => false,
+        };
+        !past_last && !self.before_first(end.as_ref().map(Vec::as_slice))
+    }
+
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<&Self> {
         Rows::new(self, bounds, reverse, Projection::All)
@@ -489,11 +523,17 @@ impl Sstable {
         projection: &Projection,
     ) -> Result<Option<PhysicalRow>> {
         use super::directory::{self, Probe, Read};
+        if self.before_first(end) {
+            return Ok(None);
+        }
         let mut pin = None;
         let Some(index) = self.macros.seek(lo, &mut pin)? else { return Ok(None) };
         let (_, item) = self.macros.entry(index, &mut pin)?;
         let bounds = (Bound::Included(lo), end);
-        let select = |micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
+        let select = |child: usize, micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
+            if index == 0 && child == 0 {
+                self.observe_first(micro, scratch)?;
+            }
             let selection = ReadSelection::new(projection, self);
             let mut first = RowBuffer::<Option<StoredRow>>::default();
             let filter = RowFilter { search: Selection::First(lo), bounds, versions: Versions::All };
@@ -503,17 +543,17 @@ impl Sstable {
         if self.inline.is_none() {
             let point = super::bloom::point_prefix(lo, end);
             let mut result = None;
-            let mut visit = |micro: &Reader<'_>| {
-                result = select(micro, &mut Scratch::default())?;
+            let mut visit = |child, micro: &Reader<'_>| {
+                result = select(child, micro, &mut Scratch::default())?;
                 Ok(())
             };
             match directory::read(&item, lo, Probe::First(point, &mut visit))? {
                 Read::Done => return Ok(result),
-                Read::Children(spans) => {
+                Read::Children { first, spans } => {
                     let mut scratch = Scratch::default();
                     let mut buffer = Vec::new();
                     let micro = Reader::open(spans.get(0), &mut buffer, &mut scratch)?;
-                    return select(&micro, &mut scratch);
+                    return select(first, &micro, &mut scratch);
                 }
                 Read::Whole => {}
             }
@@ -523,7 +563,7 @@ impl Sstable {
         let Some(position) = block.lower_bound(lo)? else { return Ok(None) };
         let mut scratch = Scratch::default();
         let mut buffer = Vec::new();
-        select(&block.reader(position, &mut buffer, &mut scratch)?, &mut scratch)
+        select(position, &block.reader(position, &mut buffer, &mut scratch)?, &mut scratch)
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
@@ -604,6 +644,7 @@ impl ReadPlan {
     fn load(
         &self,
         table: &Sstable,
+        block_index: usize,
         boundary: bool,
         item: &crate::sstable::index::Entry<'_>,
         batch: &mut BlockCursor,
@@ -621,9 +662,9 @@ impl ReadPlan {
             let point = super::bloom::point_prefix(lo, bounds.1);
             match directory::read(item, lo, Probe::Through { hi, point })? {
                 directory::Read::Done => return Ok(()),
-                directory::Read::Children(spans) => {
+                directory::Read::Children { first, spans } => {
                     let count = spans.len();
-                    batch.start(Children::Partial(spans), 0..count);
+                    batch.start(Children::Partial(spans), 0..count, block_index == 0 && first == 0);
                     return Ok(());
                 }
                 directory::Read::Whole => {}
@@ -640,7 +681,7 @@ impl ReadPlan {
             Bound::Unbounded => count,
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
-        batch.start(Children::Whole(data), first..end);
+        batch.start(Children::Whole(data), first..end, block_index == 0 && first == 0);
         Ok(())
     }
 
@@ -673,6 +714,9 @@ impl ReadPlan {
                 )?
             }
         };
+        if batch.starts_table && position == 0 {
+            table.observe_first(&micro, &mut scratch.cells)?;
+        }
         batch.position = position;
         // Each batch borrows one read. Advance the range without moving rows.
         let source = batch.children.as_ref().unwrap().source(position);
@@ -856,7 +900,7 @@ impl RowCursor {
             let mut pin = self.window.take();
             let (_, entry) = table.macros.entry(block, &mut pin)?;
             if !matches!(self.plan.versions, Versions::Pending) || entry.single_through == u64::MAX {
-                self.plan.load(table, boundary, &entry, &mut self.batch)?;
+                self.plan.load(table, block, boundary, &entry, &mut self.batch)?;
             }
             drop(entry);
             self.window = pin;

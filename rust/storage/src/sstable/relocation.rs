@@ -42,6 +42,7 @@ impl Sstable {
                 history: self.history,
                 transactions: self.transactions.clone(),
                 retirement: OnceLock::new(),
+                first_prefix: OnceLock::new(),
                 inline: Some(span.clone()),
                 macros,
                 overflow: Vec::new(),
