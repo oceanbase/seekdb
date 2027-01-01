@@ -2,12 +2,22 @@ transactional
 1
 installed
 0
+original	classes	families
+0.5	0	0
+installed
+0
 extversion
 native-gin-2
 exposed_kernels
 0
 granted_score
 1
+prepared_score
+0.375
+prepared_score
+NULL
+invalid_pairs
+0
 punctuation	digits	separated	short_word
 0	1	1	0.25
 letter_digit	repeated_digit	word_boundary	digit_suffix
@@ -82,6 +92,14 @@ id
 6
 moved_score
 1
+t	rank_score
+Ocean	1
+ocen	0.375
+t	score
+Ocean	0
+abc	1
+ocen	0
+NULL	NULL
 id	score
 2	0.5
 3	0.6666667
@@ -91,7 +109,14 @@ id
 id
 3
 Warnings:
-NOTICE	00000	drop cascades to index test_gin_plain
+NOTICE	00000	drop cascades to 4 other objects
+t
+Ocean
+abc
+ocen
+NULL
+score_indexes
+0
 remaining
 0
 id

@@ -42,14 +42,18 @@ def check_trigram_upgrade(base, binary, root):
         db.execute("CREATE EXTENSION pg_trgm")
         assert db.execute("SELECT similarity('ocean','Ocean')").fetchone() == (1,)
 
-    def check_index(db):
+    original = [(1, "ocean cafe"), (2, "River"), (3, "blue ocean"), (4, None)]
+    added = (5, "Ocean View")
+
+    def check_index(db, *, inserted=False):
         db.execute("SET enable_seqscan=off")
-        query = "SELECT id FROM shops WHERE title LIKE '%ocean%'"
-        assert any("Bitmap Index Scan on shops_gin" in line for line, in db.execute("EXPLAIN (COSTS OFF) " + query))
-        assert db.execute(query + " ORDER BY id").fetchall() == [(1,), (3,)]
-        assert db.execute("SELECT * FROM shops ORDER BY id").fetchall() == [
-            (1, "ocean cafe"), (2, "River"), (3, "blue ocean"), (4, None)
-        ]
+        for op in ("LIKE", "ILIKE"):
+            query = f"SELECT id FROM shops WHERE title {op} '%ocean%'"
+            plan = db.execute("EXPLAIN (COSTS OFF) " + query).fetchall()
+            assert any("Bitmap Index Scan on shops_gin" in line for line, in plan), plan
+            expected = [(1,), (3,), (5,)] if inserted and op == "ILIKE" else [(1,), (3,)]
+            assert db.execute(query + " ORDER BY id").fetchall() == expected
+        assert db.execute("SELECT * FROM shops ORDER BY id").fetchall() == original + ([added] if inserted else [])
         return db.execute("SELECT oid, relfilenode FROM pg_class WHERE relname='shops_gin'").fetchone()
 
     with server(base, directory, "", log, stop=signal.SIGTERM) as port, closing(connect(port, "")) as db:
@@ -81,14 +85,17 @@ def check_trigram_upgrade(base, binary, root):
         assert db.execute("SELECT pkg.similarity('ABC','abc')").fetchone() == (1,)
         db.execute("ROLLBACK")
         assert db.execute(version).fetchone() == (oid, old)
+        assert db.execute("SELECT to_regprocedure('pkg.similarity(text,text)')").fetchone() == (None,)
         db.execute(update)
         db.execute(update)
         assert check_index(db) == index
+        db.execute("INSERT INTO shops VALUES (%s, %s)", added)
+        assert check_index(db, inserted=True) == index
 
     # The committed update and original GIN index must survive WAL replay together.
     with server(binary, directory, "", log) as port, closing(connect(port, "")) as db:
         assert db.execute(version).fetchone() == (oid, "native-gin-2")
-        assert check_index(db) == index
+        assert check_index(db, inserted=True) == index
         assert db.execute("SELECT pkg.similarity(title,'river') FROM shops WHERE id=2").fetchone() == (1,)
     print("pg_trgm upgrade and recovery passed", flush=True)
 

@@ -13,6 +13,14 @@ ROLLBACK;
 --error 42883
 SELECT trig.similarity('abc','abc');
 SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
+CREATE FUNCTION trig.similarity(text,text) RETURNS real LANGUAGE SQL AS 'SELECT 0.5::real';
+--error 42723
+CREATE EXTENSION pg_trgm WITH SCHEMA trig;
+SELECT trig.similarity('abc','abc') AS original,
+       (SELECT count(*) FROM pg_opclass WHERE opcname='gin_trgm_ops') AS classes,
+       (SELECT count(*) FROM pg_opfamily WHERE opfname='gin_trgm_ops') AS families;
+DROP FUNCTION trig.similarity(text,text);
+SELECT count(*) AS installed FROM pg_extension WHERE extname='pg_trgm';
 CREATE TABLE text_items(id int PRIMARY KEY, title text, body text);
 INSERT INTO text_items VALUES (1,'XYZZYxyz','abc'),(2,'Abc def','123'),(3,NULL,'abcabc'),(4,'abc_abc','xyz'),(5,'zzzz','abbc'),(6,'abc123',''),(7,'测试搜索','abc');
 --error 42704
@@ -41,6 +49,14 @@ SET ROLE trgm_reader;
 SELECT trig.similarity('abc','ABC') AS granted_score;
 RESET ROLE;
 SET search_path TO trig, public;
+PREPARE score_pair(text,text) AS SELECT similarity($1,$2) AS prepared_score;
+EXECUTE score_pair('ocean'::varchar(8),'ocen'::char(6));
+EXECUTE score_pair(NULL,'ocean');
+DEALLOCATE score_pair;
+SELECT count(*) AS invalid_pairs FROM (
+    SELECT similarity(a.title,b.body) AS fwd, similarity(b.body,a.title) AS rev
+    FROM text_items a CROSS JOIN text_items b WHERE a.title IS NOT NULL
+) pairs WHERE (fwd BETWEEN 0 AND 1 AND fwd = rev) IS NOT TRUE;
 SELECT similarity('###','-') AS punctuation, similarity('42A','42a') AS digits,
        similarity('x😀y','x y') AS separated, similarity('a','ab') AS short_word;
 SELECT similarity('z','0') AS letter_digit, similarity('999','99') AS repeated_digit,
@@ -83,7 +99,7 @@ DROP INDEX score_idx;
 CREATE TABLE scores(t text, score real GENERATED ALWAYS AS (trig.similarity(t,'abc')) STORED);
 INSERT INTO scores(t) VALUES ('abc'), (NULL);
 SELECT score FROM scores ORDER BY score NULLS LAST;
-DROP TABLE scores;
+CREATE VIEW shop_scores AS SELECT t, trig.similarity(t,'ocean') AS rank_score FROM scores;
 --error 42804
 CREATE INDEX bad ON text_items USING gin (id trig.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY test_gin ON text_items USING gin (lower(title) trig.gin_trgm_ops);
@@ -123,6 +139,15 @@ SELECT public.shop_score('abc','ABC') AS moved_score;
 ALTER FUNCTION public.shop_score(text,text) SET SCHEMA trig;
 ALTER FUNCTION trig.shop_score(text,text) RENAME TO similarity;
 ALTER FUNCTION trig.similarity(text,text) IMMUTABLE;
+CREATE UNIQUE INDEX score_idx ON scores ((trig.similarity(t,'ocean')));
+--kill
+--start
+INSERT INTO scores(t) VALUES ('ocen'), ('Ocean');
+SELECT t, rank_score FROM shop_scores ORDER BY rank_score DESC NULLS LAST, t LIMIT 2;
+SELECT t, score FROM scores ORDER BY t NULLS LAST;
+-- 'abc' and 'xyz' both score zero against 'ocean'. Check the pre-crash index entry.
+--error 23505
+INSERT INTO scores(t) VALUES ('xyz');
 SELECT id, trig.similarity(title,'abc') AS score FROM text_items WHERE id IN (2,3) ORDER BY id;
 SELECT id FROM text_items WHERE lower(title) LIKE '%abc%' ORDER BY id;
 SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
@@ -130,6 +155,11 @@ SELECT id FROM text_items WHERE title LIKE '%abc%' ORDER BY id;
 DROP EXTENSION pg_trgm;
 DROP INDEX test_gin, test_gin_body;
 DROP EXTENSION pg_trgm CASCADE;
+--error 42P01
+SELECT * FROM shop_scores;
+SELECT * FROM scores ORDER BY t NULLS LAST;
+SELECT count(*) AS score_indexes FROM pg_class WHERE relname='score_idx';
+DROP TABLE scores;
 --error 42883
 SELECT trig.similarity('abc','abc');
 --error 42883
