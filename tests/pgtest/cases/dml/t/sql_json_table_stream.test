@@ -91,3 +91,17 @@ SELECT k, i, id + n AS value FROM jt_batches s,
  LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (i FOR ORDINALITY, id int,
  NESTED '$.a[*]' COLUMNS (n int PATH '$'))) jt WHERE k = 1 LIMIT 4 OFFSET 63;
 DROP TABLE jt_batches;
+CREATE TEMP TABLE jt_counts (doc jsonb);
+INSERT INTO jt_counts SELECT jsonb_agg(jsonb_build_object('id', i, 'v', jsonb_build_array(i, i)) ORDER BY i)
+ FROM generate_series(1, 1031) s(i);
+INSERT INTO jt_counts VALUES (NULL), ('[]'), ('[{"id":2,"v":[]},{"id":3,"v":[1,"bad"]}]');
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]?(@.id >= 2)') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS (id int, NESTED '$.v[*]' COLUMNS (n int PATH '$'))) jt;
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]?(@.id > 2000)') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*].missing') p(v);
+SELECT count(*) AS matches FROM jt_counts s, LATERAL jsonb_path_query(s.doc, '$[*]') p(v) WHERE v->>'id' = '2';
+--error 22P02
+SELECT count(*) AS matches FROM jt_counts s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS (id int, NESTED '$.v[*]' COLUMNS (n int PATH '$' ERROR ON ERROR))) jt;
+DROP TABLE jt_counts;
