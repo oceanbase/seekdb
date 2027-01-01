@@ -53,6 +53,8 @@ FETCH FORWARD 5 FROM hits_cursor;
 CLOSE hits_cursor;
 ROLLBACK;
 SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true' UNION ALL SELECT -1 LIMIT 1;
+-- The next qualifying posting is several restart pages away.
+SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' UNION ALL SELECT -1 LIMIT 2;
 DROP INDEX recheck_ops;
 CREATE INDEX recheck_path ON recheck_docs USING gin(doc jsonb_path_ops);
 SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
@@ -66,4 +68,6 @@ FETCH FORWARD 5 FROM hits_cursor;
 CLOSE hits_cursor;
 ROLLBACK;
 SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true' UNION ALL SELECT -1 LIMIT 1;
+-- The next qualifying posting is several restart pages away.
+SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' UNION ALL SELECT -1 LIMIT 2;
 DROP TABLE recheck_docs;

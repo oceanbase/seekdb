@@ -19,6 +19,41 @@ use physical_plan::PostingQuery;
 use row_store::LocatorBitmap;
 use storage_row::RowScan;
 
+// Only one exact term has a constant prefix followed by the signed
+// locator. A range or a compound query may repeat a locator out of order.
+pub(super) fn ordered_term<'q>(
+    leaf: &catalog::Relation,
+    query: &'q PostingQuery,
+) -> Option<&'q values::ScalarValue> {
+    match query {
+        PostingQuery::Term(value) if leaf.codec().compact_primary() => Some(value),
+        _ => None,
+    }
+}
+
+fn entries<R: storage_row::RowRead>(
+    read: &R,
+    target: &row_store::IndexTarget,
+    value: &values::ScalarValue,
+) -> error::Result<R::Rows> {
+    let prefix = Some(std::slice::from_ref(value));
+    Ok(row_store::tuple_range(read, target, prefix, prefix)?)
+}
+
+pub(super) fn signed<R: storage_row::RowRead>(
+    read: &R,
+    target: &row_store::IndexTarget,
+    value: &values::ScalarValue,
+) -> error::Result<impl Iterator<Item = Result<i64, row_store::Error>> + use<R>> {
+    let mut rows = entries(read, target, value)?;
+    Ok(std::iter::from_fn(move || {
+        rows.next_with(|key, value| row_store::RowCodec::signed_index_locator(key, value.bytes()))
+            .map_err(row_store::Error::Engine)
+            .transpose()
+            .map(Result::flatten)
+    }))
+}
+
 struct Hits {
     bitmap: LocatorBitmap,
     charge: Reservation,
@@ -50,13 +85,7 @@ struct Scan<'a, R> {
 impl<R: storage_row::RowRead> Scan<'_, R> {
     fn entries(&mut self, value: &values::ScalarValue) -> error::Result<R::Rows> {
         (self.check)()?;
-        let prefix = Some(std::slice::from_ref(value));
-        Ok(row_store::tuple_range(
-            self.read,
-            self.target,
-            prefix,
-            prefix,
-        )?)
+        entries(self.read, self.target, value)
     }
 
     // Only an exhausted posting list may restrict the candidate bitmap.

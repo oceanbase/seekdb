@@ -568,6 +568,15 @@ impl executor::ResumableReader for Access<'_> {
             (Probe::Secondary(read, _, id, _), IndexSearch::Tuple(physical_plan::TupleSearch {
                 heap: Some(HeapFetch::Inverted { query, .. }), ..
             })) => {
+                if let Some(value) = super::postings::ordered_term(leaf, query) {
+                    check()?;
+                    let target = leaf.index_target(*id)?;
+                    let source = Resumable::new(memory, self, read, target.tablet);
+                    let mut keys = super::postings::signed(&source, target, value)?;
+                    return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
+                        keys.next().map(|id| id.map(|n| row_store::RowKey::from_slice(&row_store::key(n))))
+                    }));
+                }
                 let (bitmap, charge) = super::postings::scan(read, leaf, *id, query, memory, check)?;
                 let mut keys = bitmap.keys();
                 return Ok(resume_locators(table.clone(), *index, extended.clone(), heap, move |_| {
@@ -1140,26 +1149,24 @@ impl<'tx> IndexReader for Access<'tx> {
                 if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
                 finish(row.into_values(), writer)
             };
-            if let (physical_plan::PostingQuery::Term(value), true) = (query.as_ref(), leaf.codec().compact_primary())
-            {
-                use storage_row::RowScan;
+            if let Some(value) = super::postings::ordered_term(leaf, query) {
                 check()?;
-                let prefix = Some(std::slice::from_ref(value));
-                let mut postings = row_store::tuple_range(index, leaf.index_target(*id)?, prefix, prefix)?;
+                let mut postings = super::postings::signed(index, leaf.index_target(*id)?, value)?;
                 let mut charge = self.memory.reserve();
                 charge.grow(row_store::DenseLocators::MASK_BYTES)?;
                 let mut count = bitmap_rows.map(|rows| rows.insert(0));
                 let next = move || {
                     let _keep = &charge;
-                    postings.next_with(|key, value| {
+                    let id = postings.next().transpose()?;
+                    if id.is_some() {
                         if let Some(n) = &mut count { **n += 1; }
-                        row_store::RowCodec::signed_index_locator(key, value.bytes())
-                    }).map_err(row_store::Error::Engine)?.transpose()
+                    }
+                    Ok(id)
                 };
                 let rows = row_store::DenseLocators::scan_ordered(leaf.codec(), read, next, check);
                 return Ok(Box::new(rows.map(finish_hit)));
             }
-            let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
+            let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, self.memory, check)?;
             let (dense, count) = match bitmap.into_dense() {
                 Ok(dense) => dense,
                 Err(sparse) => return fetch_bitmap(sparse, charge, bitmap_rows),
