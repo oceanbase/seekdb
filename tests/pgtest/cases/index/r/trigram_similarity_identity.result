@@ -1,0 +1,19 @@
+after_rename
+1
+rename_restart
+1
+same_oid	proname	nspname	rolname	deptype
+t	sim_renamed	trig_identity	root	e
+owner_restart
+1
+same_oid	proname	nspname	rolname	deptype
+t	sim_renamed	trig_identity	trig_member_owner	e
+schema_restart
+0.5
+same_oid	proname	nspname	rolname	deptype
+t	sim_renamed	trig_moved	trig_member_owner	e
+id
+1
+3
+decoy_survives
+0

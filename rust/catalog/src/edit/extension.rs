@@ -294,13 +294,15 @@ impl Reader<'_> {
                     let family = family.ok_or(Error::InvalidCatalog)?;
                     if !legacy_trigram {
                         let proc = similarity.ok_or(Error::InvalidCatalog)?;
-                        if proc.proname != "similarity"
+                        // The extension dependency identifies the same member OID even when
+                        // ALTER FUNCTION changes its name, owner or schema. Its internal
+                        // routine identity and signature cannot be changed in place.
+                        if proc.prolang != Oid(12)
+                            || proc.prosrc != "similarity"
                             || proc.prokind != sql_types::postgres::routines::ProcedureKind::Function
                             || proc.prorettype != Oid::FLOAT4
                             || proc.proretset != 0
                             || proc.proargtypes != format!("{} {}", Oid::TEXT.0, Oid::TEXT.0)
-                            || proc.pronamespace != row.extnamespace
-                            || proc.proowner != row.extowner
                         {
                             return Err(Error::InvalidCatalog);
                         }
