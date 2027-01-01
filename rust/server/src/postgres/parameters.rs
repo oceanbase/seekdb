@@ -49,6 +49,7 @@ impl Login {
                 _ => session.startup_parameter(key, value).map_err(fatal)?,
             }
         }
+        session.register_backend(client.pid_and_secret_key().0, role).map_err(fatal)?;
         client
             .session_extensions()
             .insert(Arc::clone(&self.session));

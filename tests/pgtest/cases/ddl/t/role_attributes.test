@@ -1,9 +1,43 @@
 --disable_query_log
 CREATE ROLE db_builder CREATEDB CREATEROLE BYPASSRLS NOLOGIN;
---error 0A000
-CREATE ROLE forbidden CONNECTION LIMIT 1;
---error 0A000
-ALTER ROLE db_builder CONNECTION LIMIT 1;
+-- Limits are shared across databases, independent of the current role.
+SELECT rolconnlimit FROM pg_roles WHERE rolname = 'db_builder';
+--error 22023
+CREATE ROLE forbidden CONNECTION LIMIT -2;
+--error 42601
+CREATE ROLE forbidden CONNECTION LIMIT 1 CONNECTION LIMIT 2;
+CREATE ROLE limited LOGIN CONNECTION LIMIT 1 PASSWORD 'pgtest-only';
+ALTER ROLE db_builder CONNECTION LIMIT 0;
+--error 22023
+ALTER ROLE db_builder CONNECTION LIMIT -2;
+BEGIN;
+ALTER ROLE limited CONNECTION LIMIT -1;
+SELECT rolconnlimit FROM pg_authid WHERE rolname = 'limited';
+ROLLBACK;
+GRANT db_builder TO limited;
+--connect (first,,limited,pgtest-only,test)
+SET ROLE db_builder;
+--error 53300
+--connect (excess,,limited,pgtest-only,postgres)
+--switch default
+ALTER ROLE limited CONNECTION LIMIT 2;
+--connect (second,,limited,pgtest-only,postgres)
+--error 42501
+ALTER ROLE limited CONNECTION LIMIT -1;
+--switch default
+ALTER ROLE limited CONNECTION LIMIT 1;
+--switch first
+SELECT session_user, current_user;
+--switch default
+--disconnect first
+--error 53300
+--connect (excess,,limited,pgtest-only,test)
+--disconnect second
+--connect (again,,limited,pgtest-only,test)
+SELECT current_user;
+--switch default
+--disconnect again
+DROP ROLE limited;
 --error 0A000
 ALTER DATABASE test CONNECTION LIMIT 1;
 --error 0A000
@@ -28,6 +62,7 @@ CREATE DATABASE attr_db;
 RESET SESSION AUTHORIZATION;
 --kill
 --start
+SELECT rolconnlimit FROM pg_roles WHERE rolname = 'db_builder';
 SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = 'attr_db';
 --error 2BP01
 DROP ROLE db_builder;

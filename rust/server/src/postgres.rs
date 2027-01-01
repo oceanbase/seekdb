@@ -30,8 +30,8 @@ use async_trait::async_trait;
 use futures_channel::oneshot;
 use futures_util::{SinkExt, StreamExt};
 use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
-use pgwire::api::auth::sasl::SASLAuthStartupHandler;
-use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
+use pgwire::api::auth::mechanism::AuthMechanismFactory;
+use pgwire::api::auth::{self, AuthDriver, AuthOutcome, AuthSource, LoginInfo, Password, StartupHandler};
 use pgwire::api::cancel::DefaultCancelHandler;
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
@@ -132,19 +132,15 @@ impl Server {
     fn startup_handler(&self, session: Arc<ProtocolSession>) -> Arc<Login> {
         let account = Arc::new(Account {
             instance: self.instance.clone(),
-            role: OnceLock::new(),
         });
         Arc::new(Login {
             local_only: self.local_only,
             // Challenges are per login, but both login paths must allocate
             // unique PIDs in the listener's cancellation registry.
             backend_ids: Arc::clone(&self.backend_ids),
-            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-                .with_pid_secret_key_generator(self.backend_ids.clone())
-                .with_scram(ScramAuth::new(account.clone())),
+            driver: AuthDriver::new(parameters::Provider),
             account,
             session,
-            scram_challenge: Default::default(),
         })
     }
 }
@@ -152,7 +148,6 @@ impl Server {
 // Each startup handler owns its challenge. Never share a pending login across sockets.
 struct Account {
     instance: RowStore,
-    role: OnceLock<sql::LoginRole>,
 }
 
 impl std::fmt::Debug for Account {
@@ -169,23 +164,22 @@ impl Account {
 }
 
 #[async_trait]
-impl AuthSource for Account {
+impl AuthSource<sql::LoginRole> for Account {
     async fn get_password(&self, login: &LoginInfo) -> PgWireResult<Password> {
         Err(PgWireError::InvalidPassword(login.user().unwrap_or_default().to_owned()))
     }
 
-    async fn get_scram_secret(&self, login: &LoginInfo) -> PgWireResult<(ScramSecret, Option<()>)> {
+    async fn get_scram_secret(&self, login: &LoginInfo) -> PgWireResult<(ScramSecret, Option<sql::LoginRole>)> {
         let name = login.user().unwrap_or_default();
         let invalid = || PgWireError::InvalidPassword(name.to_owned());
         let role = self.lookup(name)?;
         let verifier = role.scram().ok_or_else(invalid)?;
-        self.role.set(role).map_err(|_| invalid())?;
         Ok((ScramSecret::Verifier {
             salt: verifier.salt,
             iterations: verifier.iterations.get() as usize,
             stored_key: verifier.stored.to_vec(),
             server_key: verifier.server.to_vec(),
-        }, None))
+        }, Some(role)))
     }
 }
 
@@ -198,9 +192,8 @@ struct Login {
     account: Arc<Account>,
     local_only: bool,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
-    handler: SASLAuthStartupHandler<parameters::Provider>,
+    driver: AuthDriver<parameters::Provider, sql::LoginRole>,
     session: Arc<ProtocolSession>,
-    scram_challenge: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -215,31 +208,49 @@ impl StartupHandler for Login {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        // Acquire the database guard before pgwire can send ReadyForQuery.
-        // A failed handshake drops the session along with the connection.
-        if let PgWireFrontendMessage::Startup(startup) = &message {
-            // A new passwordless instance accepts only local bootstrap access.
-            // Once root has a verifier, even loopback clients must prove it.
-            if self.local_only {
-                let user = startup.parameters.get("user").map_or("", String::as_str);
-                let role = self.account.lookup(user)?;
-                if user == "root" && !role.has_password() {
-                    auth::protocol_negotiation(client, startup).await?;
-                    auth::save_startup_parameters_to_metadata(client, startup);
-                    self.admit(client, &role)?;
-                    let (pid, secret) = self.backend_ids.generate(client);
-                    client.set_pid_and_secret_key(pid, secret);
-                    return auth::finish_authentication(client, &parameters::Provider).await;
+        // Authenticate first so invalid credentials never reserve a slot or
+        // expose a role's capacity. Publish the backend before ReadyForQuery.
+        let outcome = match message {
+            PgWireFrontendMessage::Startup(startup) => {
+                auth::protocol_negotiation(client, &startup).await?;
+                auth::save_startup_parameters_to_metadata(client, &startup);
+                if self.local_only {
+                    let user = startup.parameters.get("user").map_or("", String::as_str);
+                    let role = self.account.lookup(user)?;
+                    if user == "root" && !role.has_password() {
+                        return self.finish_login(client, &role).await;
+                    }
                 }
+                let mechanism = ScramAuth::new(self.account.clone()).create();
+                self.driver.begin_authentication(client, mechanism).await?
             }
+            PgWireFrontendMessage::PasswordMessageFamily(message) => {
+                self.driver.advance_authentication(client, message).await?
+            }
+            _ => return Ok(()),
+        };
+        if let AuthOutcome::Authenticated { final_message, identity } = outcome {
+            if let Some(message) = final_message {
+                client.send(PgWireBackendMessage::Authentication(message)).await?;
+            }
+            let role = identity.ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
+            self.finish_login(client, &role).await?;
         }
-        if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
-            && self.scram_challenge.swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            let role = self.account.role.get().ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
-            self.admit(client, role)?;
-        }
-        self.handler.on_startup(client, message).await
+        Ok(())
+    }
+}
+
+impl Login {
+    async fn finish_login<C>(&self, client: &mut C, role: &sql::LoginRole) -> PgWireResult<()>
+    where
+        C: ClientInfo + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        let (pid, secret) = self.backend_ids.generate(client);
+        client.set_pid_and_secret_key(pid, secret);
+        self.admit(client, role)?;
+        auth::finish_authentication(client, &parameters::Provider).await
     }
 }
 
@@ -395,7 +406,6 @@ impl QueryHandler {
     async fn start_query(&self, client: &impl ClientInfo) {
         let (handle, _) = self.registration.get_or_init(|| {
             let (pid, secret) = client.pid_and_secret_key();
-            self.session.lock().register_backend(pid);
             self.cancellations.register(pid, secret)
         });
         let signal = handle.start_query().await;

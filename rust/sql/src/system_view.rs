@@ -131,15 +131,28 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        role: &catalog::LoginRole,
         activity: Arc<BackendActivity>,
-    ) {
-        // The server currently authenticates only the bootstrap role.
-        self.0.lock().unwrap().insert(pid, Backend {
+    ) -> error::Result<()> {
+        let user = Oid(role.id);
+        // Admission and publication share the same lock. Count the original
+        // login across databases, including sessions opened before ALTER ROLE.
+        let mut backends = self.0.lock().unwrap();
+        if !role.superuser && role.connection_limit >= 0 {
+            let active = backends.values().filter(|backend| backend.user.0 == user).count();
+            if active as i64 >= role.connection_limit {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::TOO_MANY_CONNECTIONS,
+                    format!(r#"too many connections for role "{}""#, role.name),
+                ).into());
+            }
+        }
+        backends.insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (user, role.name.clone()),
             activity,
         });
+        Ok(())
     }
 
     pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {

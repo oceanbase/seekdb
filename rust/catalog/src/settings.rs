@@ -61,6 +61,7 @@ pub struct LoginRole {
     pub id: u32,
     pub name: String,
     pub superuser: bool,
+    pub connection_limit: i64,
     pub verifier: Option<String>,
 }
 
@@ -72,6 +73,7 @@ impl ClusterCatalog {
                 id: r.oid.0,
                 name: r.rolname,
                 superuser: r.rolsuper != 0,
+                connection_limit: r.rolconnlimit,
                 verifier: r.rolpassword,
             }))
     }

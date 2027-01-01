@@ -479,21 +479,14 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
-        // Never publish the temporary session ID as a backend.
+    pub fn register_backend(&mut self, pid: i32, role: &LoginRole) -> error::Result<()> {
+        let connection = self.instance.connection.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let activity = Arc::default();
+        self.instance.backends.register(pid, connection, &role.0, Arc::clone(&activity))?;
         self.client_id = pid as u32;
         self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
-    }
-
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
-            );
-        }
+        self.backend_activity = Some(activity);
+        Ok(())
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -563,7 +556,6 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
         }
         Ok(())
     }
