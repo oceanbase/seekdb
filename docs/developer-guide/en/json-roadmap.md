@@ -1985,6 +1985,135 @@ checks that LIMIT 1 reads just one proven posting. A separate two-session
 test changed a scalar into an array at a stable key and confirmed both
 repeatable-read visibility and the new result after commit and restart.
 
+### Intersecting covered JSONB terms
+
+The [compound measurements](json-gin-intersection.json) compare
+`b26163fe9c` with `3a5e25ae26`. This extends the single-term implementation
+described above. The original posting query remains available to scans
+that require heap data. For a covered projection the planner can also
+supply a list of necessary scalar terms and the exact object paths and
+values they must establish.
+
+For one equality, a matching scalar witness also proves all ancestor
+keys. For containment of nonempty objects, every leaf must hold for
+the same visible primary key. JSONB assigns each object key a unique
+value, so these leaf proofs establish the required hierarchy. Empty
+objects, arrays, overlong paths and queries requiring more than eight
+leaves keep the ordinary plan. An ambiguous hash or duplicate token
+still requires verification. The existing projection, row security,
+operator and snapshot checks remain in effect.
+
+The index writer can append short top-level scalar fields to nested
+postings. A byte that cannot occur in UTF-8 separates complete witnesses.
+The combined payload stays within 64 bytes per posting and the extra
+bytes across the entire document stay within 32. Changing a root field
+can now rewrite an otherwise stable nested posting under MVCC. There
+is no additional resident cache.
+
+The reader starts with a nested term when possible. If its payload
+proves the entire predicate, the reader returns the primary key. For
+containment, a different scalar on the same complete path rules out
+that row. Missing evidence is inconclusive. The reader merges nearby
+locators in order and uses snapshot point reads for large gaps.
+Payload mismatches that remain ambiguous use the original heap
+predicate. The statement owns and charges the bounded cursor array,
+key buffers and heap mask. The intersection checks cancellation even
+when it never produces a row.
+
+#### Million-row results
+
+Use the preceding million-row procedure with the same release builds
+and PG19 reference `154617c64f`. Rebuild each operator class separately.
+The nested count and the terminal filter both return 1,000 IDs on this
+fixture. The queries have different semantics on other data.
+
+```sql
+SELECT count(*) FROM gin_docs WHERE doc @> '{"meta":{"n":7},"status":3}';
+SELECT count(*) FROM gin_docs WHERE doc @? '$.meta.n ? (@ == 7)';
+SELECT count(*) FROM gin_docs WHERE doc @> '{"meta":{"n":7},"status":2}';
+```
+
+Run `json_gin_compare.py --rounds 3 --first` with sequential scans
+disabled. For the two SeekDB builds use CPUs 6–7 and two starts with
+opposite class order. For PG19 and SeekDB use CPUs 2–5,
+`--postgres-baseline` and three starts in ops then path_ops order.
+Each pair uses ABBA sampling and verifies the count and plan. The table
+reports pooled median elapsed milliseconds for 12 and 18 samples per
+side respectively. The host was shared and some runs overlapped
+validation on other cores. Compare within each pair of columns.
+
+| Class and query | Before (6–7) | After (6–7) | PG19 (2–5) | After (2–5) |
+| --- | ---: | ---: | ---: | ---: |
+| ops nested containment | 99.701 | 6.096 | 50.466 | 6.783 |
+| path_ops nested containment | 26.215 | 4.313 | 4.474 | 2.959 |
+| ops nested filter | 57.889 | 5.711 | 43.301 | 6.061 |
+| path_ops nested filter | 3.943 | 3.501 | 2.353 | 3.325 |
+| ops status count | 239.745 | 263.088 | 268.071 | 302.935 |
+| path_ops status count | 269.929 | 250.859 | 263.488 | 343.650 |
+
+Both compound counts used 1,000 index entries and zero heap fetches.
+A prototype with independent point reads (`8e79125d48`) took 43–48 ms
+on warm path_ops probes. The third query returns no rows. With shared
+fields, distinguishing a contradiction from missing evidence reduced
+the number of entries read from 4,999 to 2,000 for both classes. The
+raw contradiction arrays contain two passes of the third query followed
+in each pass by containment of (meta.n = 7, id = 997007), (meta.n = 7,
+id = -1) and (id = 997007, status = 3).
+
+With sequential scans enabled, both engines still chose bitmap plans.
+After one warmup, five ABBA rounds gave these elapsed medians in ms.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| Nested containment | 48.995 | 6.155 | 3.961 | 3.667 |
+| Nested filter | 47.876 | 6.834 | 2.845 | 3.458 |
+
+The forced path_ops filter and status count reached 70.8% and 76.7%
+of PG19 throughput. Two-ID and absent-ID probes reached 70.2% and
+66.9%. The ops status count also slowed in the before/after pair.
+These remain open performance issues.
+
+#### Write costs and validation
+
+For the build comparison, copy the same stopped unindexed database,
+run `json_gin_bench.py build`, restart, and run `read --samples 1`.
+Verify every returned ID against the generated sets. Run ops before
+then after, followed by path_ops after then before. Each build time
+below is a single observation.
+
+| Class | Build ms | Index bytes | Build WAL bytes |
+| --- | ---: | ---: | ---: |
+| ops | 20,674 → 19,683 | 120,919,925 → 124,466,694 | 17,852,893 → 19,329,000 |
+| path_ops | 11,511 → 11,392 | 70,441,371 → 74,602,295 | 18,810,665 → 20,650,621 |
+
+Reported index size grew by 2.9% for ops and 5.9% for path_ops.
+WAL during the builds grew by 8.3% and 9.8% respectively.
+
+The standard `maintain` fixture has only root scalars. To measure the
+additional writes, repeat its 1,000-row committed insert, update and
+delete twice per side in ABBA order. Add
+`'nested',jsonb_build_object('x',1)` to each constructed document
+and require `"nested":{"x":1}` alongside the batch field in both
+verification queries. Changing only the batch field increased update
+WAL from 720,117 to 808,117 bytes (+12.2%) in both classes.
+The samples do not establish a sustained write throughput improvement.
+
+The member regression exercises savepoints, extreme signed IDs, empty
+containers, colliding hints, changes to a root field at a stable nested
+key and restart. Two-session checks also swapped two root values while
+a repeatable-read transaction held the original snapshot. Both operator
+classes returned the old rows in that snapshot and the new rows after
+commit and restart. A 120,000-row disjoint case checked cancellation
+and recovery to a savepoint. The matching LIMIT 1 read one posting.
+
+The candidate passed the nine core cases, 3,084 generated statements,
+459 GIN checks and an additional 24,510 rows compared with PG19.
+Local Linux downstream runs passed all 26 JSON cases including pg043,
+pg044, pg115, pg118 and pg121. Existing JSON assertions still apply.
+The broader run passed 30 of 31 cases with the previously observed
+pg024 trigger snapshot failure. External downstream validation remains
+pending.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
