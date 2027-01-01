@@ -1123,6 +1123,7 @@ dependencies = [
  "ryu",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

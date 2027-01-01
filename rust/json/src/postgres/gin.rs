@@ -17,6 +17,12 @@
 //! match. Anything it cannot prove still requires the original predicate.
 use super::jsonpath::program::{Access, Node as Expr, Op, Program};
 use super::{containment::normalized, jsonb::Node, unquote, Error};
+use smallvec::{smallvec, SmallVec};
+
+// Most terms are small field names or numeric tokens. Keep their bytes
+// inline until the row codec appends the locator. Longer terms can spill.
+type Token = SmallVec<[u8; 16]>;
+type Witness = SmallVec<[u8; MAX_WITNESS]>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -26,7 +32,7 @@ pub enum Class {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
-    Token(Vec<u8>),
+    Token(Token),
     Hash(i32),
 }
 
@@ -52,9 +58,9 @@ fn field(path: u32, name: &str) -> u32 {
     hash(hash(path, name.as_bytes()), &[0])
 }
 
-fn token_bytes(tag: u8, text: &str, suffix: &[u8]) -> Vec<u8> {
+fn token_bytes(tag: u8, text: &str, suffix: &[u8]) -> Token {
     let len = if text.len() > 125 { 4 } else { text.len() };
-    let mut bytes = Vec::with_capacity(1 + len + suffix.len());
+    let mut bytes = Token::with_capacity(1 + len + suffix.len());
     if text.len() > 125 {
         bytes.push(tag | HASHED);
         bytes.extend_from_slice(&hash(ROOT, text.as_bytes()).to_be_bytes());
@@ -72,7 +78,7 @@ fn token(tag: u8, text: &str) -> Key {
 
 // The low 16 bits are only a hint. A collision always goes through heap
 // recheck. The delimiter keeps the range for 7 separate from 70.
-fn member_token(value: &str, member: u16) -> Vec<u8> {
+fn member_token(value: &str, member: u16) -> Token {
     let (tag, text) = match value.as_bytes().first() {
         Some(b'n') => (NULL, ""),
         Some(b't' | b'f') => (BOOL, value),
@@ -128,8 +134,8 @@ impl Class {
             emit(self.scalar(ROOT, raw, true)?, None);
             return Ok(false);
         }
-        let mut path = Vec::new();
-        let mut stack = vec![(root, 0, ROOT, cover.then_some(0))];
+        let mut path = Witness::new();
+        let mut stack: SmallVec<[_; 3]> = smallvec![(root, 0, ROOT, cover.then_some(0))];
         while let Some((container, next, prefix, length)) = stack.last_mut() {
             if *next == container.count() {
                 stack.pop();
@@ -274,7 +280,7 @@ pub fn contains_field(payload: &[u8], witness: &[u8]) -> Option<bool> {
     None
 }
 
-fn push_name(path: &mut Vec<u8>, name: &str) -> Option<usize> {
+fn push_name(path: &mut Witness, name: &str) -> Option<usize> {
     if path.len() + name.len() + 1 >= MAX_WITNESS || name.as_bytes().contains(&0) {
         return None;
     }
@@ -283,7 +289,7 @@ fn push_name(path: &mut Vec<u8>, name: &str) -> Option<usize> {
     Some(path.len())
 }
 
-fn finish_path<'a>(path: &'a mut Vec<u8>, raw: &str) -> Option<&'a [u8]> {
+fn finish_path<'a>(path: &'a mut Witness, raw: &str) -> Option<&'a [u8]> {
     let value = normalized(raw);
     if path.is_empty() || path.len() + value.len() > MAX_WITNESS {
         return None;
@@ -321,7 +327,7 @@ impl Class {
         if !matches!(base.read().ok()?, Op::Root) {
             return None;
         }
-        let mut path = Vec::new();
+        let mut path = Witness::new();
         let mut prefix = ROOT;
         while let Some((step, tail)) = steps.split_first().ok()? {
             match step {
@@ -348,7 +354,7 @@ impl Class {
         finish_path(&mut path, raw)?;
         Some(Proof {
             key: self.scalar(prefix, raw, false).ok()?,
-            witness: path.into(),
+            witness: path.into_boxed_slice(),
         })
     }
 }
@@ -357,7 +363,7 @@ impl Class {
 pub enum Query {
     Term(Key),
     // A wildcard can bind any member, including the root array.
-    Range(Vec<u8>, Vec<u8>),
+    Range(Token, Token),
     All(Vec<Self>),
     Any(Vec<Self>),
 }

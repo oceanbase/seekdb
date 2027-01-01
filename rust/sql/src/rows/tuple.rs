@@ -1294,7 +1294,7 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
 fn posting_term(key: json::postgres::gin::Key) -> ScalarValue {
     use json::postgres::gin::Key;
     match key {
-        Key::Token(bytes) => ScalarValue::binary(bytes.into()),
+        Key::Token(bytes) => ScalarValue::binary(bytes.as_slice().into()),
         Key::Hash(hash) => ScalarValue::integer(hash),
     }
 }
@@ -1319,7 +1319,7 @@ impl PathProbe<'_> {
             match query {
                 Query::Term(key) => PostingQuery::Term(posting_term(key)),
                 Query::Range(lo, hi) => PostingQuery::Range(
-                    ScalarValue::binary(lo.into()), ScalarValue::binary(hi.into()),
+                    ScalarValue::binary(lo.as_slice().into()), ScalarValue::binary(hi.as_slice().into()),
                 ),
                 Query::All(items) => PostingQuery::All(items.into_iter().map(lower).collect()),
                 Query::Any(items) => PostingQuery::Any(items.into_iter().map(lower).collect()),
