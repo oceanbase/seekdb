@@ -669,6 +669,10 @@ impl Table {
         }
     }
 
+    pub fn primary_index_oid(&self) -> Option<Oid> {
+        self.primary_index_oid
+    }
+
     pub fn schema(&self) -> &VersionedColumns {
         &self.schema
     }
