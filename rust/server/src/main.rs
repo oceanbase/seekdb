@@ -23,6 +23,7 @@ use std::env;
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -154,6 +155,25 @@ fn listen(address: SocketAddr) -> io::Result<TcpListener> {
     Ok(socket.into())
 }
 
+pub(crate) struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl ConnectionSlot {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_CONNECTIONS).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct WorkerConnection {
     socket: Arc<TcpStream>,
     worker: JoinHandle<()>,
@@ -164,11 +184,12 @@ struct Connections(Vec<WorkerConnection>);
 impl Connections {
     fn accept(&mut self, listener: &TcpListener, server: Arc<postgres::Server>) -> io::Result<()> {
         let mut next_id = 1_u32;
+        let active = Arc::new(AtomicUsize::new(0));
         while !shutdown::requested() {
+            socket_wait::readable(listener, 100)?;
             for connection in self.0.extract_if(.., |item| item.worker.is_finished()) {
                 let _ = connection.worker.join();
             }
-            socket_wait::readable(listener, 100)?;
             if shutdown::requested() {
                 break;
             }
@@ -187,8 +208,8 @@ impl Connections {
             if !server.allows_peer(peer.ip()) {
                 continue;
             }
-            if self.0.len() < MAX_CONNECTIONS {
-                if let Err(error) = self.spawn(stream, Arc::clone(&server), next_id) {
+            if let Some(slot) = ConnectionSlot::try_acquire(&active) {
+                if let Err(error) = self.spawn(stream, Arc::clone(&server), next_id, slot) {
                     tracing::error!(session_id = next_id, %error, "failed to start connection");
                 }
                 next_id = next_id.wrapping_add(1).max(1);
@@ -199,14 +220,20 @@ impl Connections {
         Ok(())
     }
 
-    fn spawn(&mut self, stream: TcpStream, server: Arc<postgres::Server>, id: u32) -> io::Result<()> {
+    fn spawn(
+        &mut self,
+        stream: TcpStream,
+        server: Arc<postgres::Server>,
+        id: u32,
+        slot: ConnectionSlot,
+    ) -> io::Result<()> {
         // The listener can interrupt a worker without waiting for its SQL session.
         let socket = Arc::new(stream);
         let stream = Arc::clone(&socket);
         let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
             let _session = tracing::error_span!("session", session_id = id).entered();
             tracing::debug!("connection opened");
-            let result = server.serve(Arc::clone(&stream), id);
+            let result = server.serve(Arc::clone(&stream), id, slot);
             // The listener may hold its reference until the next accept cycle.
             let _ = stream.shutdown(Shutdown::Both);
             if let Err(error) = result {

@@ -35,6 +35,9 @@ impl Diagnostics for Invocation<'_, '_> {
     }
 
     fn diagnostic(&self, error: error::Error) -> error::Result<Diagnostic> {
+        if self.session.is_terminated() {
+            return Err(Diagnostic::admin_shutdown().into());
+        }
         if engine::transaction_failure(&error).is_some() {
             return Err(error);
         }

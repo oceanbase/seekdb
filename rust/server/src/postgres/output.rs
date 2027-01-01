@@ -13,6 +13,7 @@
 // limitations under the License.
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,7 @@ pub(super) fn row_serializer(
 
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
+    terminated: &'a AtomicBool,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -98,11 +100,13 @@ pub(super) struct Rows<'a> {
 impl<'a> Rows<'a> {
     pub(super) fn new(
         socket: &'a TcpStream,
+        terminated: &'a AtomicBool,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
         Self {
             socket,
+            terminated,
             format,
             expected,
             encoder: None,
@@ -221,23 +225,23 @@ impl<'a> Rows<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let result = write_frame(self.socket, &self.pending);
+        let result = write_frame(self.socket, self.terminated, &self.pending);
         self.pending.clear();
         result.map_err(|error| sql::OutputError(error).into())
     }
 }
 
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
-    write_bytes(socket, frame).inspect_err(|_| {
+pub(super) fn write_frame(socket: &TcpStream, terminated: &AtomicBool, frame: &[u8]) -> io::Result<()> {
+    write_bytes(socket, terminated, frame).inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
         let _ = socket.shutdown(Shutdown::Both);
     })
 }
 
-fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+fn write_bytes(mut socket: &TcpStream, terminated: &AtomicBool, mut frame: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
-        if crate::shutdown::requested() {
+        if crate::shutdown::requested() || terminated.load(Ordering::Acquire) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         match socket.write(frame) {

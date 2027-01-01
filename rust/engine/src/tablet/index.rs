@@ -176,6 +176,7 @@ impl<'a> IndexRuns<'a> {
             return Err(Error::InvalidExport);
         }
         if self.bytes + len > limit {
+            self.tx.0.check_cancelled().map_err(Error::transaction)?;
             self.flush(false)?;
         }
         if unique

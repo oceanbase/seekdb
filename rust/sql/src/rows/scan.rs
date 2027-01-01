@@ -135,7 +135,7 @@ impl Access<'_> {
             VirtualSource::System(SystemView::CopyProgress) => self.instance.backends.copy_rows(settings),
             VirtualSource::System(SystemView::Activity) => {
                 let waiting = self.instance.engine().lock_waiting_clients();
-                self.instance.backends.rows(&waiting, settings)
+                self.instance.backends.rows(&waiting, settings, self.resolver()?)?
             }
             VirtualSource::System(SystemView::Settings) => {
                 self.with_scan_settings(settings, |current| {

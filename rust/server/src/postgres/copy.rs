@@ -132,7 +132,7 @@ impl QueryHandler {
                 }
             };
             let export = session.copy_to(request, &mut file).map_err(errors::query_error)?;
-            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
@@ -154,7 +154,7 @@ impl QueryHandler {
             let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
             let mut file = spool.0.into_inner().map_err(|err| err.into_error())?;
             file.rewind()?;
-            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
@@ -165,7 +165,7 @@ impl QueryHandler {
             loop {
                 let count = file.read(&mut buffer)?;
                 if count == 0 { break; }
-                output::write_frame(&self.output, &buffer[..count])?;
+                output::write_frame(&self.output, &self.terminated, &buffer[..count])?;
             }
             output.send(&CopyDone::new()).map_err(errors::query_error)?;
             return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
@@ -204,7 +204,7 @@ impl QueryHandler {
 
     pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
         let rows = self.finish_input();
-        let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+        let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
         for notice in self.session.lock().drain_notices() {
             output.notice(notice).map_err(errors::query_error)?;
         }

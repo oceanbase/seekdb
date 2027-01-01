@@ -1160,16 +1160,96 @@ Ok(self.access.resolver()?.constraint_definition(
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
                 let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
-                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                        "\"timeout\" must not be negative").into());
+                let timeout = rest.first().and_then(|v| v.as_i64().ok().flatten()).unwrap_or(0);
+                if timeout < 0 {
+                    return Err(Diagnostic::error(
+                        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                        "\"timeout\" must not be negative",
+                    ).into());
                 }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
+                let Some((owner, target)) = self.access.instance.backends.target(pid) else {
+                    self.session.notices.borrow_mut().push(super::Notice::new(
+                        "WARNING",
+                        SqlState::WARNING,
+                        format!("PID {pid} is not a PostgreSQL backend process"),
+                    ));
                     return Ok(ScalarValue::boolean(false));
                 };
-                self.access.resolver()?.check_terminate_backend(owner)?;
+                let actor = {
+                    let pending = self.pending().borrow();
+                    let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
+                    catalog::Oid(settings.current_role())
+                };
+                let snapshot = match self.access.owner {
+                    Some(tx) => self.access.instance.engine().catalog_snapshot(tx)?,
+                    None => self.access.instance.engine().snapshot(None)?,
+                };
+                self.access
+                    .instance
+                    .catalog()?
+                    .resolver(&snapshot)
+                    .check_terminate_backend_by_oid(actor, owner)?;
                 // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+                if !target.request_terminate() {
+                    self.session.notices.borrow_mut().push(super::Notice::new(
+                        "WARNING",
+                        SqlState::WARNING,
+                        format!("PID {pid} is not a PostgreSQL backend process"),
+                    ));
+                    return Ok(ScalarValue::boolean(false));
+                }
+                if self.session.is_same_backend(&target) {
+                    return Err(Diagnostic::admin_shutdown().into());
+                }
+                if timeout == 0 {
+                    return Ok(ScalarValue::boolean(true));
+                }
+                let deadline = Instant::now().checked_add(std::time::Duration::from_millis(timeout as u64));
+                let statement = self.session.statement_deadline.or_else(|| {
+                    self.session
+                        .timeout(Key::StatementTimeout)
+                        .and_then(|limit| Instant::now().checked_add(limit))
+                });
+                let transaction = self.access.owner.and_then(engine::Transaction::deadline);
+                loop {
+                    if self.session.is_terminated() {
+                        return Err(Diagnostic::admin_shutdown().into());
+                    }
+                    if (self.session.disconnected)() {
+                        return Err(executor::ReadInterruption::Cancelled.into());
+                    }
+                    let now = Instant::now();
+                    if transaction.is_some_and(|end| now >= end) {
+                        return Err(Diagnostic::transaction_timeout().into());
+                    }
+                    if statement.is_some_and(|end| now >= end) {
+                        return Err(Diagnostic::error(
+                            SqlState::QUERY_CANCELED,
+                            "canceling statement due to statement timeout",
+                        ).into());
+                    }
+                    if target.has_exited() {
+                        return Ok(ScalarValue::boolean(true));
+                    }
+                    let remaining = match deadline {
+                        Some(end) if now >= end => {
+                            let unit = if timeout == 1 { "millisecond" } else { "milliseconds" };
+                            self.session.notices.borrow_mut().push(super::Notice::new(
+                                "WARNING",
+                                SqlState::WARNING,
+                                format!("backend with PID {pid} did not terminate within {timeout} {unit}"),
+                            ));
+                            return Ok(ScalarValue::boolean(false));
+                        }
+                        Some(end) => end.saturating_duration_since(now),
+                        None => std::time::Duration::from_millis(10),
+                    };
+                    let mut step = remaining.min(std::time::Duration::from_millis(10));
+                    for limit in [transaction, statement].into_iter().flatten() {
+                        step = step.min(limit.saturating_duration_since(now));
+                    }
+                    target.wait_exit_step(step);
+                }
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
@@ -1895,9 +1975,10 @@ impl Session {
             };
             return self.statement_limits(control.with_cancellation_probe(probe), self.execution_settings(), active);
         }
-        let statement = self
-            .timeout(variables::Key::StatementTimeout)
-            .and_then(|timeout| Instant::now().checked_add(timeout));
+        let statement = self.statement_deadline.or_else(|| {
+            self.timeout(variables::Key::StatementTimeout)
+                .and_then(|timeout| Instant::now().checked_add(timeout))
+        });
         let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
         let control = match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {

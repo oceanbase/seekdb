@@ -324,6 +324,10 @@ impl SessionSettings {
         self.report_pending = true;
     }
 
+    pub fn login_role(&self) -> u32 {
+        self.login.0
+    }
+
     pub fn can_authorize(&self, oid: u32) -> bool {
         self.login.2 || self.login.0 == oid
     }

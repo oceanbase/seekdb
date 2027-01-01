@@ -20,7 +20,8 @@ use values::ScalarValue;
 use variables::instance::Configuration;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::Duration;
 
 /// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
@@ -118,12 +119,68 @@ impl Drop for QueryActivity {
 }
 
 #[derive(Default)]
+pub(crate) struct BackendControl {
+    terminated: AtomicBool,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    exited: Mutex<bool>,
+    exit_ready: Condvar,
+}
+
+impl BackendControl {
+    pub(crate) fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self.wake.lock().unwrap() = Some(Arc::clone(&wake));
+        if self.terminated.load(Ordering::Acquire) {
+            wake();
+        }
+    }
+
+    pub(crate) fn is_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_terminate(&self) -> bool {
+        let exited = self.exited.lock().unwrap();
+        if *exited {
+            return false;
+        }
+        self.terminated.store(true, Ordering::Release);
+        drop(exited);
+        let wake = self.wake.lock().unwrap().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+        true
+    }
+
+    pub(crate) fn mark_exited(&self) {
+        let mut done = self.exited.lock().unwrap();
+        *done = true;
+        self.exit_ready.notify_all();
+    }
+
+    pub(crate) fn has_exited(&self) -> bool {
+        *self.exited.lock().unwrap()
+    }
+
+    pub(crate) fn wait_exit_step(&self, duration: Duration) -> bool {
+        let guard = self.exited.lock().unwrap();
+        if *guard {
+            return true;
+        }
+        let (guard, _) = self.exit_ready.wait_timeout(guard, duration).unwrap();
+        *guard
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Backends(Mutex<BTreeMap<i32, Backend>>);
 
+#[derive(Clone)]
 struct Backend {
     database: (sql_types::postgres::Oid, String),
-    user: (sql_types::postgres::Oid, String),
+    user: sql_types::postgres::Oid,
     activity: Arc<BackendActivity>,
+    control: Arc<BackendControl>,
 }
 
 impl Backends {
@@ -131,23 +188,60 @@ impl Backends {
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        user_oid: sql_types::postgres::Oid,
         activity: Arc<BackendActivity>,
+        control: Arc<BackendControl>,
     ) {
-        // The server currently authenticates only the bootstrap role.
         self.0.lock().unwrap().insert(pid, Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: user_oid,
             activity,
+            control,
         });
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    pub(crate) fn try_register(
+        &self,
+        pid: i32,
+        connection: &catalog::Connection,
+        user_oid: sql_types::postgres::Oid,
+        activity: Arc<BackendActivity>,
+        control: Arc<BackendControl>,
+    ) -> bool {
+        if pid <= 0 {
+            return false;
+        }
+        let mut backends = self.0.lock().unwrap();
+        if let Some(existing) = backends.get(&pid) {
+            if !Arc::ptr_eq(&existing.control, &control) {
+                return false;
+            }
+        }
+        backends.insert(pid, Backend {
+            database: (connection.catalog().database_oid(), connection.name().to_owned()),
+            user: user_oid,
+            activity,
+            control,
+        });
+        true
     }
 
-    pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<BackendControl>)> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .map(|backend| (backend.user, Arc::clone(&backend.control)))
+    }
+
+    pub(crate) fn remove(&self, pid: i32, control: &Arc<BackendControl>) {
+        let mut backends = self.0.lock().unwrap();
+        if backends
+            .get(&pid)
+            .is_some_and(|backend| Arc::ptr_eq(&backend.control, control))
+        {
+            backends.remove(&pid);
+        }
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {
@@ -156,7 +250,7 @@ impl Backends {
             let status = activity.as_ref()?;
             let mut row = vec![ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.database.0.into()),
                 text(&backend.database.1)];
-            if settings.superuser() || settings.current_role() == backend.user.0.0 {
+            if settings.superuser() || settings.current_role() == backend.user.0 {
                 row.push(ScalarValue::bigint(status.relation.into()));
                 row.push(text(if status.input { "COPY FROM" } else { "COPY TO" }));
                 row.push(text(if status.file { "FILE" } else { "PIPE" }));
@@ -173,10 +267,19 @@ impl Backends {
         &self,
         waiting: &BTreeMap<u32, engine::LockWaitKind>,
         settings: &variables::SessionSettings,
-    ) -> Vec<Vec<ScalarValue>> {
+        resolver: catalog::Resolver<'_, '_>,
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
         use engine::LockWaitKind;
-        self.0.lock().unwrap().iter().map(|(&pid, backend)| {
-            let visible = settings.superuser() || settings.current_role() == backend.user.0.0;
+        let snapshot: Vec<(i32, Backend)> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(&pid, backend)| (pid, backend.clone()))
+            .collect();
+        snapshot.into_iter().map(|(pid, backend)| {
+            let name = resolver.user_name(backend.user)?;
+            let visible = settings.superuser() || settings.current_role() == backend.user.0;
             let status = backend.activity.status.lock().unwrap();
             let wait = if !visible {
                 None
@@ -191,16 +294,16 @@ impl Backends {
                 }))
             };
             let state = if status.disabled { "disabled" } else if status.active { "active" } else { "idle" };
-            vec![
+            Ok(vec![
                 ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
-                ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
+                ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.into()), text(name),
                 wait.map_or(ScalarValue::NULL, |(kind, _)| text(kind)),
                 wait.map_or(ScalarValue::NULL, |(_, event)| text(event)),
                 if visible { text(state) } else { ScalarValue::NULL },
                 status.query_id.filter(|_| visible).map_or(ScalarValue::NULL, ScalarValue::bigint),
                 if visible { text(&status.query) } else { text("<insufficient privilege>") },
                 text("client backend"),
-            ]
+            ])
         }).collect()
     }
 }
