@@ -63,7 +63,7 @@ impl Level {
                 let (opt, args) = operation(expr)?;
                 let projection = match args.first().map(|path| path.kind()) {
                     Some(PhysicalExprKind::Constant(value)) => {
-                        JsonTablePath::prepare(value, vars, opt.op, expr.result_type())
+                        JsonTablePath::prepare(value, vars, opt, expr.result_type())
                     }
                     _ => None,
                 };
@@ -264,7 +264,7 @@ impl JsonTableRows {
                 if let Some(value) = column
                     .projection
                     .as_ref()
-                    .and_then(|p| p.integer(doc, budget))
+                    .and_then(|p| p.column(doc, budget))
                 {
                     row[index] = value;
                     continue;

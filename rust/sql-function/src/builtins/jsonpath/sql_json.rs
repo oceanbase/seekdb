@@ -522,13 +522,24 @@ impl JsonTableRow<'_> {
     }
 }
 
-/// A constant JSON_TABLE path can be decoded once per scan. Only use the
-/// shortcut on an exact match. Lax unwrapping, missing keys, coercion
-/// failures and response policies stay with the normal evaluator.
+/// Decode the column's path and response policy once per open scan.
+/// Only an exact lookup can bypass SQL/JSON coercion and error handling.
 pub struct JsonTablePath {
     fields: Members,
     code_len: usize,
-    target: Oid,
+    target: Target,
+    missing_is_empty: bool,
+}
+
+enum Target {
+    Array,
+    Exists,
+    Value(Oid),
+}
+
+enum Lookup<'a> {
+    Found(Document<'a>),
+    Empty,
 }
 
 // A root or a single field needs no program lookup on each row.
@@ -545,17 +556,22 @@ impl JsonTablePath {
     pub fn prepare(
         path: &ScalarValue,
         vars: &JsonVariables,
-        op: Operation,
+        opt: Options,
         ty: &SqlType,
     ) -> Option<Self> {
-        let nested = op == Operation::Nested;
-        if !nested
-            && (op != Operation::Value
-                || ty.is_domain()
-                || !matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8))
-        {
+        if ty.is_domain() {
             return None;
         }
+        let target = match (opt.op, ty.oid()) {
+            (Operation::Nested, _) => Target::Array,
+            (Operation::Exists, Oid::BOOL) => Target::Exists,
+            (
+                Operation::Value,
+                oid @ (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::TEXT | Oid::BOOL),
+            ) => Target::Value(oid),
+            _ => return None,
+        };
+        let nested = matches!(target, Target::Array);
         if let Some(object) = &vars.object {
             if Document::root(object.packed_json(Oid::JSONB)?).ok()?.kind() != "object" {
                 return None;
@@ -607,40 +623,66 @@ impl JsonTablePath {
         Some(Self {
             fields,
             code_len: code.len(),
-            target: ty.oid(),
+            target,
+            missing_is_empty: program.lax
+                && matches!(opt.empty, Behavior::Implicit | Behavior::Null),
         })
     }
 
+    // A missing key on an object is an empty sequence in lax mode.
+    // An array at the same step can require unwrapping into many items.
     #[inline]
-    fn project<'a>(&self, item: JsonTableRow<'a>) -> Option<Document<'a>> {
+    fn project<'a>(&self, item: JsonTableRow<'a>) -> Option<Lookup<'a>> {
         let mut node = item.node;
+        let member = |node: Document<'a>, key: &[u8]| match node.member(key).ok()? {
+            Some(value) => Some(Lookup::Found(value)),
+            None if self.missing_is_empty && node.kind() == "object" => Some(Lookup::Empty),
+            None => None,
+        };
         match &self.fields {
             Members::Root => {}
-            Members::Field(key) => return node.member(key.as_bytes()).ok()?,
+            Members::Field(key) => return member(node, key.as_bytes()),
             Members::Chain { path, spans } => {
                 let code = path.packed_json(Oid::JSONPATH)?;
                 for key in spans {
-                    node = node.member(code.get(key.clone())?).ok()??;
+                    match member(node, code.get(key.clone())?)? {
+                        Lookup::Found(value) => node = value,
+                        Lookup::Empty => return Some(Lookup::Empty),
+                    }
                 }
             }
         }
-        Some(node)
+        Some(Lookup::Found(node))
     }
 
     #[inline]
-    pub fn integer(&self, item: JsonTableRow<'_>, budget: usize) -> Option<ScalarValue> {
-        let node = self.project(item)?;
-        if node.kind() != "number" {
-            return None;
+    pub fn column(&self, item: JsonTableRow<'_>, budget: usize) -> Option<ScalarValue> {
+        let remaining = budget.checked_sub(self.code_len)?;
+        let result = self.project(item)?;
+        if matches!(self.target, Target::Exists) {
+            return Some(ScalarValue::boolean(matches!(result, Lookup::Found(_))));
         }
+        let Target::Value(oid) = self.target else {
+            return None;
+        };
+        let Lookup::Found(node) = result else {
+            return Some(ScalarValue::NULL);
+        };
         let raw = node.scalar().ok()??;
-        if self.code_len + raw.len() + size_of::<ScalarValue>() > budget {
+        if raw.len() + size_of::<ScalarValue>() > remaining {
             return None;
         }
-        match self.target {
-            Oid::INT2 => raw.parse().ok().map(ScalarValue::smallint),
-            Oid::INT4 => raw.parse().ok().map(ScalarValue::integer),
-            Oid::INT8 => raw.parse().ok().map(ScalarValue::bigint),
+        match (oid, raw) {
+            (_, "null") => Some(ScalarValue::NULL),
+            (Oid::BOOL, "true") => Some(ScalarValue::boolean(true)),
+            (Oid::BOOL, "false") => Some(ScalarValue::boolean(false)),
+            (Oid::TEXT, _) if raw.starts_with('"') => {
+                let text = pg::unquote(raw).ok()?;
+                ScalarValue::from_bytes(&oid.sql_type(), text.as_bytes()).ok()
+            }
+            (Oid::INT2, _) => raw.parse().ok().map(ScalarValue::smallint),
+            (Oid::INT4, _) => raw.parse().ok().map(ScalarValue::integer),
+            (Oid::INT8, _) => raw.parse().ok().map(ScalarValue::bigint),
             _ => None,
         }
     }
@@ -650,7 +692,9 @@ impl JsonTablePath {
         if self.code_len > budget {
             return None;
         }
-        let node = self.project(item)?;
+        let Lookup::Found(node) = self.project(item)? else {
+            return None;
+        };
         (node.kind() == "array").then_some(JsonTableArray(JsonTableRow {
             doc: item.doc,
             node,
