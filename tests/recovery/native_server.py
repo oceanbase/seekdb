@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +21,7 @@ from uuid import UUID
 import psycopg
 from psycopg.pq import DiagnosticField, ExecStatus, TransactionStatus
 
-from postgres_copy import check_copy_protocol
+from postgres_copy import check_copy_protocol, read, send
 
 
 def wait_for_log(process, log, pattern):
@@ -73,9 +73,9 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, *, options=())
 
 
 def connect(port, password, database=None, **startup):
-    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
-                           dbname=database or "test", sslmode="disable",
-                           autocommit=True, connect_timeout=3, prepare_threshold=None, **startup)
+    startup = {"host": "127.0.0.1", "sslmode": "disable", "connect_timeout": 3, **startup}
+    return psycopg.connect(port=port, user="root", password=password, dbname=database or "test",
+                           autocommit=True, prepare_threshold=None, **startup)
 
 
 def check_named_time_zones(client):
@@ -2622,6 +2622,232 @@ def run_concurrent_clients(binary, work):
             assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
+def create_certificates(directory):
+    """Issue localhost's certificate through an intermediate, plus an unrelated root."""
+    directory.mkdir()
+
+    def openssl(*arguments):
+        subprocess.run(["openssl", *arguments], cwd=directory, check=True, capture_output=True)
+
+    def issue(name, issuer, extensions):
+        (directory / f"{name}.ext").write_text(extensions)
+        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
+                "-keyout", f"{name}.key", "-out", f"{name}.csr")
+        signer = (["-CA", f"{issuer}.crt", "-CAkey", f"{issuer}.key", "-CAcreateserial"]
+                  if issuer else ["-signkey", f"{name}.key"])
+        openssl("x509", "-req", "-in", f"{name}.csr", *signer, "-days", "2", "-sha256",
+                "-extfile", f"{name}.ext", "-out", f"{name}.crt")
+
+    authority = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+    issue("root", None, authority)
+    issue("untrusted", None, authority)
+    issue("intermediate", "root", authority)
+    issue("localhost", "intermediate", "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\n")
+
+
+@contextmanager
+def recording_proxy(port):
+    """Forward one client and record every byte that crosses the network."""
+    recorded = bytearray()
+
+    def forward(source, target):
+        with suppress(OSError):
+            while data := source.recv(65536):
+                recorded.extend(data)
+                target.sendall(data)
+        with suppress(OSError):
+            target.shutdown(socket.SHUT_WR)
+
+    def serve():
+        client, _ = listener.accept()
+        with client, socket.create_connection(("127.0.0.1", port)) as upstream:
+            with ThreadPoolExecutor(max_workers=1) as replies:
+                replies.submit(forward, upstream, client)
+                forward(client, upstream)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.settimeout(10)
+        served = pool.submit(serve)
+        yield listener.getsockname()[1], recorded
+        served.result(timeout=10)
+
+
+def expect_login_error(message, *arguments, **options):
+    try:
+        connect(*arguments, **options).close()
+    except psycopg.OperationalError as error:
+        assert message in str(error), error
+    else:
+        raise AssertionError(f"login succeeded instead of reporting {message!r}")
+
+
+def check_encrypted_results(client):
+    assert client.pgconn.ssl_in_use
+    assert client.execute("SELECT 1").fetchone() == (1,)
+    for binary in (False, True):
+        with client.cursor(binary=binary) as cursor:
+            cursor.execute("SELECT %s::int + 1, %s::text", (41, "加密"), prepare=True)
+            assert cursor.fetchone() == (42, "加密")
+
+    # The reply outgrows both socket buffers before the client starts to read.
+    client.pgconn.send_query(b"SELECT i, repeat(chr(65 + i % 26), 4000) FROM generate_series(1, 5000) t(i)")
+    time.sleep(0.5)
+    result, = client.wait(psycopg.generators.execute(client.pgconn))
+    assert result.status == ExecStatus.TUPLES_OK, result.error_message
+    assert result.ntuples == 5000
+    for row in range(5000):
+        assert result.get_value(row, 0) == str(row + 1).encode()
+        assert result.get_value(row, 1) == bytes([65 + (row + 1) % 26]) * 4000
+
+    client.execute("CREATE TABLE encrypted_copy(id int PRIMARY KEY, note text)")
+    data = b"".join(b"%d\t%s\n" % (i, b"n" * 200) for i in range(20000))
+    assert send(client, "COPY encrypted_copy FROM STDIN", data) == 20000
+    assert read(client, "COPY (SELECT * FROM encrypted_copy ORDER BY id) TO STDOUT", rows=20000) == data
+    expect_error(client, "INSERT INTO encrypted_copy VALUES (1, 'again')", "23505")
+    assert client.execute("SELECT count(*) FROM encrypted_copy").fetchone() == (20000,)
+
+
+def check_encrypted_cancellation(client):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(expect_error, client, "SELECT pg_sleep(10)", "57014")
+        while not pending.done():
+            client.cancel_safe(timeout=5)
+            time.sleep(0.05)
+        pending.result()
+    assert client.execute("SELECT 1").fetchone() == (1,)
+
+
+def check_wire_privacy(port, password, verified):
+    marker = secrets.token_hex(16)
+    for options, visible in ((verified, False), ({}, True)):
+        with recording_proxy(port) as (proxy, recorded):
+            with closing(connect(proxy, password, **options)) as client:
+                assert client.execute(f"SELECT '{marker}'").fetchone() == (marker,)
+                assert read(client, f"COPY (SELECT '{marker}') TO STDOUT") == marker.encode() + b"\n"
+        # Plaintext proves that the recording would expose an unencrypted reply.
+        assert (marker.encode() in recorded) == visible
+        assert (b"SELECT" in recorded) == visible
+
+
+def check_failed_handshake(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+        client.sendall(struct.pack("!II", 8, 80877103))
+        assert client.recv(1) == b"S"
+        startup = struct.pack("!I", 196608) + b"user\0root\0database\0test\0\0"
+        client.sendall(struct.pack("!I", len(startup) + 4) + startup)
+        reply = b""
+        with suppress(ConnectionResetError):
+            while chunk := client.recv(4096):
+                reply += chunk
+    # Only a TLS alert may precede the close, never a PostgreSQL message.
+    assert reply == b"" or reply[0] == 21, reply
+
+
+def check_invalid_tls_startup(binary, directory, certificates):
+    def rejected(message, *options):
+        process = subprocess.run([*server_command(binary, directory), *options], cwd=directory,
+                                 capture_output=True, text=True, timeout=30)
+        assert process.returncode != 0 and message in process.stderr, (options, process.stderr)
+        assert "listening on" not in process.stderr, process.stderr
+
+    rejected("ssl_required needs ssl=on", "--ssl=off", "--ssl-required=on")
+    rejected("ssl_cert_file missing.crt", "--ssl=on", "--ssl-cert-file=missing.crt")
+    rejected("no PEM certificate found", "--ssl=on", "--ssl-cert-file=server.key")
+    rejected("ssl_key_file missing.key", "--ssl=on", "--ssl-key-file=missing.key")
+    rejected("ssl_cert_file and ssl_key_file", "--ssl=on", f"--ssl-key-file={certificates / 'untrusted.key'}")
+    # Losing the line breaks must not make the error quote the key.
+    pem = (certificates / "localhost.key").read_bytes()
+    damaged = directory / "damaged.key"
+    damaged.write_bytes(pem.replace(b"\n", b" "))
+    damaged.chmod(0o600)
+    rejected("ssl_key_file damaged.key: malformed PEM", "--ssl=on", "--ssl-key-file=damaged.key")
+    secret = pem.splitlines()[2]
+    for path in (directory / "log").iterdir():
+        text = path.read_text()
+        assert "ssl_key_file damaged.key" in text, path
+        assert secret.decode() not in text and ", ".join(map(str, secret)) not in text, path
+
+    if os.name != "nt":
+        exposed = directory / "exposed.key"
+        exposed.write_bytes((certificates / "localhost.key").read_bytes())
+        exposed.chmod(0o644)
+        rejected("private key has group or world access", "--ssl=on", "--ssl-key-file=exposed.key")
+        # Nothing ever writes to this FIFO, so a blocking open would time out.
+        os.mkfifo(directory / "fifo.pem", 0o600)
+        rejected("ssl_key_file fifo.pem: not a regular file", "--ssl=on", "--ssl-key-file=fifo.pem")
+        rejected("ssl_cert_file fifo.pem: not a regular file", "--ssl=on", "--ssl-cert-file=fifo.pem")
+        if os.geteuid() == 0:
+            # Only root can give a file to another user.
+            foreign = directory / "foreign.key"
+            foreign.write_bytes((certificates / "localhost.key").read_bytes())
+            foreign.chmod(0o600)
+            os.chown(foreign, 65534, -1)
+            rejected("private key must be owned by", "--ssl=on", "--ssl-key-file=foreign.key")
+
+
+def run_tls(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "tls"
+    log = work / "tls.log"
+    certificates = work / "certificates"
+    create_certificates(certificates)
+    verified = {"host": "localhost", "hostaddr": "127.0.0.1", "sslmode": "verify-full",
+                "sslrootcert": str(certificates / "root.crt")}
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password, sslmode="prefer")) as client:
+            assert not client.pgconn.ssl_in_use
+            assert client.execute("SHOW ssl").fetchone() == ("off",)
+            client.execute("CREATE UNLOGGED TABLE kept(id int)")
+            client.execute("INSERT INTO kept VALUES (1)")
+        expect_login_error("server does not support SSL", port, password, sslmode="require")
+
+    (directory / "server.crt").write_bytes(
+        (certificates / "localhost.crt").read_bytes() + (certificates / "intermediate.crt").read_bytes())
+    key = directory / "server.key"
+    key.write_bytes((certificates / "localhost.key").read_bytes())
+    key.chmod(0o600)
+    check_invalid_tls_startup(binary, directory, certificates)
+
+    config = directory / "etc/seekdb.conf"
+    saved = config.read_text()
+    config.write_text(saved + "ssl = on\n")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as client:
+            assert not client.pgconn.ssl_in_use
+            # The rejected starts must not look like crashes, which empty this table.
+            assert client.execute("SELECT id FROM kept").fetchone() == (1,)
+        check_wire_privacy(port, password, verified)
+        for version in ("TLSv1.2", "TLSv1.3"):
+            with closing(connect(port, password, **verified, ssl_min_protocol_version=version,
+                                 ssl_max_protocol_version=version)) as client:
+                assert client.execute("SELECT 1").fetchone() == (1,)
+
+    config.write_text(saved + "ssl = on\nssl_required = on\n")
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password, **verified)) as client:
+            check_encrypted_results(client)
+            check_encrypted_cancellation(client)
+            check_query_diagnostics(client)
+            check_function_context(client)
+            with closing(connect(port, password, **verified)) as observer:
+                # This client sends its cancel request without TLS.
+                check_trigger_cancellation(client, observer)
+        with closing(connect(port, password, **verified)) as client:
+            check_copy_protocol(client)
+
+        untrusted = {**verified, "sslrootcert": str(certificates / "untrusted.crt")}
+        expect_login_error("certificate verify failed", port, password, **untrusted)
+        expect_login_error('does not match host name "wrong.example"', port, password,
+                           **{**verified, "host": "wrong.example"})
+        for attempt in (password, "wrong-password"):
+            expect_login_error("this server requires TLS connections", port, attempt)
+        expect_login_error("authentication failed", port, "wrong-password", **verified)
+        check_failed_handshake(port)
+        with closing(connect(port, password, **verified)) as client:
+            assert client.execute("SELECT count(*) FROM encrypted_copy").fetchone() == (20000,)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -2647,7 +2873,8 @@ def main():
         run_utf8_collations(binary, Path(directory))
         run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
-    print("Native PostgreSQL login, streamed LOBs, catalog identity, "
+        run_tls(binary, Path(directory))
+    print("Native PostgreSQL login, TLS, streamed LOBs, catalog identity, "
           "row lock waits, prepared statements and concurrent writes passed")
 
 
