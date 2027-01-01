@@ -18,7 +18,7 @@
 Use dedicated instances with no other sessions. Supply database connection
 strings in baseline and candidate order, followed by the two server PIDs.
 The client checks both plans and results. Run the full read benchmark first
-to verify ID lists and multiplicities. This timing pass measures counts.
+to verify ID lists and multiplicities. This timing pass measures counts and optionally the first dense hit.
 """
 
 import argparse
@@ -70,28 +70,33 @@ class Session:
         return {"cpu_ms": cpu / 1e6, "elapsed_ms": wall / 1e6}
 
 
+def trial(sessions, name, sql, answer, rounds):
+    samples = [[], []]
+    for session in sessions:
+        plan = session.send("EXPLAIN (COSTS OFF) " + sql)
+        if not any("Bitmap Index Scan on ix" in line for line in plan):
+            raise ValueError(f"Expected an index scan for {name}, got {plan}")
+        session.measure(sql, answer)
+    for _ in range(rounds):
+        for i in (0, 1, 1, 0):
+            samples[i].append(sessions[i].measure(sql, answer))
+    for session in sessions:
+        if session.thread != session.client_thread():
+            raise ValueError("The SQL client thread changed during measurement")
+    result = {}
+    for version, times in zip(("before", "after"), samples):
+        result[version] = {
+            "median": {field: statistics.median(t[field] for t in times) for field in times[0]},
+            "samples": times,
+        }
+    return result
+
+
 def compare(sessions, rows, rounds):
     results = {}
     for name, ids in expected(rows).items():
         sql = f"SELECT count(*) FROM gin_docs WHERE {PREDICATES[name]};"
-        samples = [[], []]
-        for session in sessions:
-            plan = session.send("EXPLAIN (COSTS OFF) " + sql)
-            if not any("Bitmap Index Scan on ix" in line for line in plan):
-                raise ValueError(f"Expected an index scan for {name}, got {plan}")
-            session.measure(sql, len(ids))
-        for _ in range(rounds):
-            for i in (0, 1, 1, 0):
-                samples[i].append(sessions[i].measure(sql, len(ids)))
-        for session in sessions:
-            if session.thread != session.client_thread():
-                raise ValueError("The SQL client thread changed during measurement")
-        results[name] = {}
-        for version, times in zip(("before", "after"), samples):
-            results[name][version] = {
-                "median": {field: statistics.median(t[field] for t in times) for field in times[0]},
-                "samples": times,
-            }
+        results[name] = trial(sessions, name, sql, len(ids), rounds)
     return results
 
 
@@ -102,6 +107,8 @@ def main():
     parser.add_argument("--pid", nargs=2, type=int, required=True)
     parser.add_argument("--rows", type=int, default=1_000_000)
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--first", action="store_true",
+                        help="also measure LIMIT 1 on the dense status predicate")
     args = parser.parse_args()
     if args.rows < 17 or args.rounds < 1 or args.pid[0] == args.pid[1]:
         parser.error("use distinct servers, at least 17 rows and a positive number of rounds")
@@ -112,8 +119,13 @@ def main():
             process = stack.enter_context(subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
             sessions.append(Session(process, pid))
-        result = compare(sessions, args.rows, args.rounds)
-    print(json.dumps({"rows": args.rows, "rounds": args.rounds, "counts": result}, indent=2))
+        result = {"rows": args.rows, "rounds": args.rounds,
+                  "counts": compare(sessions, args.rows, args.rounds)}
+        if args.first:
+            # Both SeekDB bitmap scans visit this fixture in signed key order.
+            sql = f"SELECT id FROM gin_docs WHERE {PREDICATES['common']} LIMIT 1;"
+            result["first"] = trial(sessions, "first", sql, expected(args.rows)["common"][0], args.rounds)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
