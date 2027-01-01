@@ -1450,6 +1450,107 @@ in the alternating runs. The shared host and small samples limit
 conclusions about elapsed time. Even the faster serial runs remain
 over four times as slow as PG19 for the dense count.
 
+### First hit on ordered JSONB postings
+
+On the million-row fixture, `doc @@ '$.status == 3'` produces 250,000
+candidates. The baseline bitmap consumed every candidate before the
+first heap lookup, even for `LIMIT 1`. In a separate instrumented build,
+the median startup spent 254 ms on postings for ops and 198 ms for
+path_ops. The entire limited query took 256 and 200 ms respectively.
+Full counts also spent 266/270 ms on predicate rechecks and 224/214 ms
+decompressing frames across both index and heap reads. These overlapping
+intervals include timer overhead.
+
+For one exact term the index key has a constant prefix followed by the
+primary key. On a compact signed primary key, read these ordered locators
+into a short initial bitmap of eight 64-bit words. Each subsequent window
+spans at most 256 words (2 KiB of bitmap payload). Look ahead by one
+posting and keep it for the next window. The heap reader probes sparse
+windows individually and scans dense windows with the existing candidate
+filter. Each returned row still passes through visibility checks and SQL
+predicate rechecking. Ranges, combinations of terms and wide keys retain
+the complete bitmap path. No persistent cache is added.
+
+For this fixture, the first window contains 128 hits. EXPLAIN ANALYZE
+counts the lookahead as well, so the bitmap index reports 129 candidates
+for one returned row. A full count still reports 250,000. The regression
+also forces strict-mode rechecking to reject the first 600 candidates
+before accepting two later hits, including through Append.
+
+#### Reproduction and measurements
+
+[First-hit samples](json-gin-first.json) include the initial window
+reader, the resumable reader and the final capacity change. The baseline
+is `1ac737a471`. Run the serial read phase above on separate copies for
+each version, verifying plans, multiplicities and complete ID lists for
+all five predicates. Add `--first` to the two-server comparison command
+above. The comparison uses three rounds on CPUs 6–7, clients on CPUs 0–1,
+one discarded warmup and six timed samples per side. Restart and reverse
+the class order for the repeat. All timings below are medians in ms.
+
+```sql
+SET work_mem = '128MB';
+SET enable_seqscan = off;
+SELECT id FROM gin_docs WHERE doc @@ '$.status == 3' LIMIT 1;
+SELECT count(*) FROM gin_docs WHERE doc @@ '$.status == 3';
+SELECT id FROM gin_docs WHERE doc @@ '$.status == 3' UNION ALL SELECT -1 LIMIT 1;
+```
+
+The two-server comparison of SeekDB builds gave the following elapsed
+times. The final reader is `f20dc3b9f7`.
+
+| Run | LIMIT 1 before → after | Count before → after | Count CPU before → after |
+| --- | ---: | ---: | ---: |
+| First ops | 298.0 → 11.1 | 1,501 → 1,652 | 1,454 → 1,548 |
+| First path_ops | 346.2 → 10.4 | 1,772 → 2,053 | 1,524 → 1,556 |
+| Repeat path_ops | 367.8 → 14.7 | 3,291 → 3,165 | 1,651 → 1,633 |
+| Repeat ops | 363.1 → 10.9 | 2,197 → 1,910 | 1,556 → 1,534 |
+
+The first row arrived about 25–33 times faster. Neither full counts
+nor sparse queries showed consistent gains. In the separate serial
+runs ops counts took 1,253 → 2,031 ms and path_ops 1,768 → 1,352 ms.
+The shared host load changed substantially. Keep the runs separate.
+
+For Append, run the third query with the same alternating schedule
+on CPUs 2–5. The first row took 544.5 → 13.0 ms for ops and
+317.3 → 5.1 ms for path_ops. This path pages the index on the same
+snapshot. A declared SQL cursor still materializes at the first FETCH.
+Both versions returned the same first 71 IDs, but that FETCH took
+1.8–2.3 seconds across the four single observations.
+
+#### Alternating PostgreSQL 19 and SeekDB
+
+Use the same Linux CPUs 2–5 for each dedicated server, disable parallel
+query on PostgreSQL, and pass the PostgreSQL postmaster PID first.
+The script identifies the connected PostgreSQL backend and the single
+SeekDB client thread. Both queries must use the bitmap index. The
+first-hit trial also checks id 3 on this fixture loaded in key order.
+SQL without ORDER BY does not guarantee this order on other tables.
+
+```sh
+taskset -c 0,1 python3 -B tests/pg_regress/json_gin_compare.py \
+  --psql "$PG_BIN/psql" --database "$PG_DSN" "$NEW_DSN" \
+  --pid "$POSTMASTER_PID" "$NEW_PID" --rounds 3 --first --postgres-baseline
+```
+
+The following medians come from the final `pg_matrix` run. The data
+file also retains the earlier dense-only trial and the serial PG19
+reference with one warmup followed by six samples per query.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| First status hit | 100.14 | 13.64 | 27.49 | 3.80 |
+| Two IDs | 76.17 | 3.36 | 1.43 | 1.80 |
+| Nested containment | 63.45 | 96.14 | 6.90 | 73.45 |
+| Nested filter | 40.75 | 78.41 | 3.77 | 58.33 |
+| All status hits | 338.38 | 1,876.59 | 253.24 | 1,844.13 |
+| Missing ID | 5.92 | 9.94 | 0.38 | 0.87 |
+
+First-hit CPU also fell below PG19 for both classes. Full count CPU was
+1,635 vs 278 ms for ops and 1,624 vs 220 ms for path_ops. Dense counts
+and the 1,000-hit nested path_ops queries remain substantially below
+the throughput target.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
