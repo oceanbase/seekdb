@@ -15,14 +15,18 @@
 //! One optional Bloom filter per child, covered by the macro directory checksum.
 //! Hash the escaped row prefix, including its terminator, without MVCC suffixes.
 
+use std::ops::Bound;
+
 fn prefix(key: &[u8]) -> Option<&[u8]> {
     let end = key.get(9..)?.windows(2).position(|pair| pair == [0, 0])?;
     Some(&key[..9 + end + 2])
 }
 
-/// A first-row probe can also be an arbitrary interval (e.g. during merge).
 /// Only a bound within one row and its exclusive row end prove a point lookup.
-pub(super) fn point_prefix<'a>(lo: &'a [u8], end: &[u8]) -> Option<&'a [u8]> {
+pub(super) fn point_prefix<'a>(lo: &'a [u8], end: Bound<&[u8]>) -> Option<&'a [u8]> {
+    let Bound::Excluded(end) = end else {
+        return None;
+    };
     let row = prefix(lo)?;
     let (1, upper) = end.split_last()? else {
         return None;
