@@ -176,3 +176,19 @@ sumk	sumb
 182	12
 suma	maxa
 9	7
+rows_seen	positions	total	bools	chars	vals	found
+70	2228	4364	67	193	66	68
+i	j	a	t	present
+64	1	64	x64	t
+65	1	65	x65	t
+1	NULL	NULL	NULL	NULL
+2	1	NULL	a\b	t
+2	2	NULL	世界	f
+2	3	7	t	t
+2	4	NULL	4	t
+i	a	b	c	d
+1	1	t	t	1
+2	42	NULL	f	NULL
+3	NULL	t	t	NULL
+4	NULL	t	t	NULL
+5	3	NULL	t	3

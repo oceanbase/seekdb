@@ -139,3 +139,20 @@ SELECT sum(k) AS sumk, sum(b) AS sumb FROM jt_forward s,
 SELECT sum(a) AS suma, max(a) AS maxa FROM jt_forward s,
  LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
 DROP TABLE jt_forward;
+CREATE TEMP TABLE jt_cursor (doc jsonb);
+INSERT INTO jt_cursor SELECT jsonb_agg(jsonb_build_object(
+ 'id', i, 'v', jsonb_build_array(jsonb_build_object('a', i, 'b', i % 2 = 0, 't', 'x' || i))) ORDER BY i)
+ FROM generate_series(1, 65) s(i);
+INSERT INTO jt_cursor VALUES ('[{"id":66,"v":[]},{"id":67,"v":[{"a":null,"b":true,"t":"a\\b"},{"b":false,"t":"世界"},{"a":"7","t":true},{"a":[9],"t":4}]}]');
+SELECT count(*) AS rows_seen, sum(i + j) AS positions, sum(id + a) AS total,
+ count(b) AS bools, sum(length(t)) AS chars, count(a) AS vals,
+ count(*) FILTER (WHERE present) AS found
+ FROM jt_cursor s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS(i FOR ORDINALITY, id int,
+ NESTED '$.v[*]' COLUMNS(j FOR ORDINALITY, a int, b boolean, t text, present boolean EXISTS PATH '$.a'))) jt;
+SELECT i, j, a, t, present FROM jt_cursor s, LATERAL JSON_TABLE(s.doc, '$[*]'
+ COLUMNS(i FOR ORDINALITY, NESTED '$.v[*]' COLUMNS(j FOR ORDINALITY, a int,
+ t text, present boolean EXISTS PATH '$.a'))) jt LIMIT 7 OFFSET 63;
+DROP TABLE jt_cursor;
+SELECT * FROM JSON_TABLE('[{"a":1},{"z":2},{"a":null},{"a":[1,2]},[{"a":3}]]', '$[*]'
+ COLUMNS(i FOR ORDINALITY, a int DEFAULT 42 ON EMPTY, b boolean EXISTS PATH 'strict $.a' UNKNOWN ON ERROR,
+ c boolean EXISTS PATH '$.a', d text PATH '$.a')) jt;

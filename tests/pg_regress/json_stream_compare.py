@@ -59,7 +59,7 @@ def main():
     parser.add_argument("--server", nargs=3, action="append", required=True, metavar=("LABEL", "PID", "DSN"))
     parser.add_argument("--rounds", type=int, default=20)
     groups = ("controls", "chained", "projection", "batch")
-    parser.add_argument("--workloads", nargs="+", choices=groups + ("filters", "ranges"), default=groups)
+    parser.add_argument("--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed"), default=groups)
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
     if (args.rounds < 1 or len(labels) < 2 or len(set(labels)) != len(labels)

@@ -26,7 +26,7 @@ import subprocess
 def default_items(workload):
     if workload in ("wide", "batch"):
         return 256
-    if workload in ("projection", "controls", "chained"):
+    if workload in ("projection", "controls", "chained", "typed"):
         return 4096
     return 100000
 
@@ -90,6 +90,28 @@ FROM generate_series(1,{args.items}) s(i);
                 "SELECT sum(id + n) " + nested_scan("json_stream_children"),
                 total + args.items,
             )
+    elif args.workload == "typed":
+        # Exercise several result types and distinguish absence from JSON null.
+        setup = f"""BEGIN;
+CREATE TABLE json_stream_events(doc jsonb);
+INSERT INTO json_stream_events
+SELECT jsonb_agg(jsonb_build_object('id', i, 'ok', i % 2 = 0, 'label', 'event')
+    || CASE WHEN i % 3 = 0 THEN '{{"extra":null}}'::jsonb ELSE '{{}}'::jsonb END ORDER BY i)
+FROM generate_series(1,{args.items}) s(i);
+"""
+        scan = " FROM json_stream_events s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS("
+        queries = {
+            "attributes": (
+                "SELECT sum(id), sum(length(label)), count(*) FILTER (WHERE ok)" + scan
+                + "id bigint, label text, ok boolean)) jt",
+                f"{args.items * (args.items + 1) // 2}|{args.items * 5}|{args.items // 2}",
+            ),
+            "optional": (
+                "SELECT count(extra), count(*) FILTER (WHERE present)" + scan
+                + "extra int, present boolean EXISTS PATH '$.extra')) jt",
+                f"0|{args.items // 3}",
+            ),
+        }
     elif args.workload == "chained":
         setup = f"""BEGIN;
 CREATE TABLE json_stream_orders(doc jsonb);
@@ -220,11 +242,11 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained"),
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained", "typed"),
         default="filters",
     )
     parser.add_argument(
-        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained and controls, 100000 otherwise"
+        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained, typed and controls, 100000 otherwise"
     )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
