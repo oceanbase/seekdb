@@ -44,6 +44,7 @@ pub(in crate::session) fn observed_write(
     query.settings.explain_write = Some(PgExplainOptions {
         verbose: options.verbose,
         memory: options.memory,
+        costs: options.costs,
         analyze: run.is_some(),
         ..Default::default()
     });

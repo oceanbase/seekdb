@@ -10,3 +10,25 @@ QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 application_name
 before_plan
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Filter":"(k = 2)","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plan Rows":2,"Plan Width":4,"Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Sort Key":["k"],"Startup Cost":1.03,"Total Cost":1.03}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Limit","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":5,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}]}}]
+QUERY PLAN
+[{"Plan":{"Alias":"bitmap_src","Node Type":"Bitmap Heap Scan","Plan Rows":1,"Plan Width":8,"Plans":[{"Index Cond":"(k = 1)","Index Name":"bitmap_src_keys","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Plan Rows":1,"Plan Width":0,"Startup Cost":0.0,"Total Cost":1e+307}],"Recheck Cond":"(k = 1)","Relation Name":"bitmap_src","Startup Cost":1e+307,"Total Cost":2e+307}}]
+QUERY PLAN
+[{"Plan":{"Alias":"bitmap_src","Node Type":"Bitmap Heap Scan","Plan Rows":1,"Plan Width":8,"Plans":[{"Index Cond":"(k = 1)","Index Name":"bitmap_src_keys","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Plan Rows":1,"Plan Width":0,"Startup Cost":0.0,"Total Cost":1e+308}],"Recheck Cond":"(k = 1)","Relation Name":"bitmap_src","Startup Cost":1e+308}}]

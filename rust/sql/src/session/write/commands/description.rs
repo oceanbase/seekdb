@@ -182,6 +182,7 @@ pub(in crate::session) fn describe(
     let options = PgExplainOptions {
         verbose: display.verbose,
         memory: display.memory,
+        costs: display.costs,
         ..Default::default()
     };
     query.settings.explain_write = Some(options);
