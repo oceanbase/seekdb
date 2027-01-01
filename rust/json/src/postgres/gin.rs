@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! JSONB GIN terms shared by index maintenance and query extraction.
-//! All terms are necessary conditions. Structure and hash collisions are
-//! resolved by rechecking the original predicate against the heap row.
+//! Terms identify candidates. A separate bounded witness can prove a scalar
+//! match. Anything it cannot prove still requires the original predicate.
 use super::jsonpath::program::{Access, Node as Expr, Op, Program};
 use super::{containment::normalized, jsonb::Node, unquote, Error};
 
@@ -96,43 +96,147 @@ impl Class {
     }
 
     pub fn entries(self, data: &[u8]) -> Result<Vec<Key>, Error> {
-        let root = Node::root(data)?;
-        // A top-level scalar behaves like an element of a virtual array.
-        if let Some(raw) = root.scalar()? {
-            return Ok(vec![self.scalar(ROOT, raw, true)?]);
-        }
         let mut keys = Vec::new();
-        let mut stack = vec![(root, 0, ROOT)];
-        while let Some((container, next, path)) = stack.last_mut() {
+        self.visit(data, false, |key, _| keys.push(key))?;
+        keys.sort_unstable();
+        keys.dedup();
+        Ok(keys)
+    }
+
+    /// Emit terms in document order. Repeated terms may have different
+    /// witnesses. Keeping any one is safe since a mismatch only means recheck.
+    pub fn visit(
+        self,
+        data: &[u8],
+        cover: bool,
+        mut emit: impl FnMut(Key, Option<&[u8]>),
+    ) -> Result<(), Error> {
+        let root = Node::root(data)?;
+        if let Some(raw) = root.scalar()? {
+            emit(self.scalar(ROOT, raw, true)?, None);
+            return Ok(());
+        }
+        let mut path = Vec::new();
+        let mut stack = vec![(root, 0, ROOT, cover.then_some(0))];
+        while let Some((container, next, prefix, length)) = stack.last_mut() {
             if *next == container.count() {
                 stack.pop();
                 continue;
             }
             let index = *next;
             *next += 1;
-            let mut prefix = *path;
+            let mut prefix = *prefix;
             let array = container.kind() == "array";
+            // Array steps, including implicit lax unwrapping, require the
+            // evaluator. Never let a descendant regain a lost path prefix.
+            let mut child_length = None;
             if !array {
                 let name = container.key(index)?;
                 match self {
                     Self::Ops => {
-                        keys.push(token(KEY, name));
+                        emit(token(KEY, name), None);
                         prefix = field(ROOT, name);
                     }
                     Self::Path => prefix = field(prefix, name),
                 }
+                if let Some(n) = *length {
+                    path.truncate(n);
+                    child_length = push_name(&mut path, name);
+                }
             }
             let child = container.child(index)?;
             if let Some(raw) = child.scalar()? {
-                keys.push(self.scalar(prefix, raw, array)?);
+                let witness = child_length.and_then(|_| finish_path(&mut path, raw));
+                emit(self.scalar(prefix, raw, array)?, witness);
             } else {
-                stack.push((child, 0, prefix));
+                stack.push((child, 0, prefix, child_length));
             }
         }
-        keys.sort_unstable();
-        keys.dedup();
-        Ok(keys)
+        Ok(())
     }
+}
+
+// A short exact path followed by a typed JSON scalar. JSONB keys exclude
+// NUL and scalars use JSON escapes, so component boundaries are unambiguous.
+// This limit is a storage policy, independent of the term hashing threshold.
+const MAX_WITNESS: usize = 64;
+
+fn push_name(path: &mut Vec<u8>, name: &str) -> Option<usize> {
+    if path.len() + name.len() + 1 >= MAX_WITNESS || name.as_bytes().contains(&0) {
+        return None;
+    }
+    path.extend_from_slice(name.as_bytes());
+    path.push(0);
+    Some(path.len())
+}
+
+fn finish_path<'a>(path: &'a mut Vec<u8>, raw: &str) -> Option<&'a [u8]> {
+    let value = normalized(raw);
+    if path.is_empty() || path.len() + value.len() > MAX_WITNESS {
+        return None;
+    }
+    path.extend_from_slice(value.as_bytes());
+    Some(path)
+}
+
+fn equality(expr: Expr<'_>) -> Option<(Expr<'_>, &str)> {
+    let Op::Binary("==", a, b) = expr.read().ok()? else {
+        return None;
+    };
+    match (a.read().ok()?, b.read().ok()?) {
+        (Op::Literal(raw), _) => Some((b, raw)),
+        (_, Op::Literal(raw)) => Some((a, raw)),
+        _ => None,
+    }
+}
+
+/// Require the entire expression to follow from one object-only path.
+/// In particular, a bare predicate under @? tests for a boolean item,
+/// even when its value is false.
+pub fn path_witness(program: &[u8], exists: bool) -> Option<Vec<u8>> {
+    let expr = Program::read(program).ok()?.expr;
+    let (chain, mut literal) = if exists {
+        (expr, None)
+    } else {
+        let (chain, value) = equality(expr)?;
+        (chain, Some(value))
+    };
+    let Op::Chain(base, mut steps) = chain.read().ok()? else {
+        return None;
+    };
+    if !matches!(base.read().ok()?, Op::Root) {
+        return None;
+    }
+    let mut path = Vec::new();
+    while let Some((step, tail)) = steps.split_first().ok()? {
+        match step {
+            Access::Field(name) => {
+                push_name(&mut path, name)?;
+            }
+            Access::Filter(test) if exists && tail.split_first().ok()?.is_none() => {
+                let (item, value) = equality(test)?;
+                if !matches!(item.read().ok()?, Op::Current) {
+                    return None;
+                }
+                literal = Some(value);
+            }
+            _ => return None,
+        }
+        steps = tail;
+    }
+    finish_path(&mut path, literal?)?;
+    Some(path)
+}
+
+pub fn containment_witness(data: &[u8]) -> Option<Vec<u8>> {
+    let mut node = Node::root(data).ok()?;
+    let mut path = Vec::new();
+    while node.kind() == "object" && node.count() == 1 {
+        push_name(&mut path, node.key(0).ok()?)?;
+        node = node.child(0).ok()?;
+    }
+    finish_path(&mut path, node.scalar().ok()??)?;
+    Some(path)
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -210,11 +314,10 @@ impl Class {
             }
             Op::Binary("||", a, b) => Query::group(vec![child(a)?, child(b)?], false),
             Op::Unary("exists", path) => self.chain(path, prefix, None, depth + 1),
-            Op::Binary("==", a, b) => match (a.read().ok()?, b.read().ok()?) {
-                (Op::Literal(value), _) => self.chain(b, prefix, Some(value), depth + 1),
-                (_, Op::Literal(value)) => self.chain(a, prefix, Some(value), depth + 1),
-                _ => None,
-            },
+            Op::Binary("==", ..) => {
+                let (chain, value) = equality(expr)?;
+                self.chain(chain, prefix, Some(value), depth + 1)
+            }
             _ => None,
         }
     }

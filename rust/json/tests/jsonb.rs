@@ -148,3 +148,58 @@ fn gin_numeric_candidates_respect_explicit_members_and_wildcards() {
         }
     }
 }
+
+#[test]
+fn gin_witness_proves_a_whole_scalar_predicate_only() {
+    use json::postgres::gin::{containment_witness, path_witness, Class, Key, Query};
+    use json::postgres::jsonpath;
+    let witness = |path: &str, exists| path_witness(&jsonpath::parse(path).unwrap(), exists);
+    let doc =
+        jsonb::encode(r#"{"a":{"b":7.00},"a.b":8,"id":7,"arr":[{"id":7}],"z":false}"#).unwrap();
+    for class in [Class::Ops, Class::Path] {
+        let mut postings = Vec::new();
+        class
+            .visit(&doc, true, |k, w| postings.push((k, w.map(<[u8]>::to_vec))))
+            .unwrap();
+        let proven =
+            |value: Option<Vec<u8>>| value.is_some() && postings.iter().any(|p| p.1 == value);
+        assert!(proven(witness("strict $.a.b == 7", false)));
+        assert!(proven(witness("7 == $.id", false)));
+        assert!(proven(witness("$.z ? (@ == false)", true)));
+        assert!(proven(containment_witness(
+            &jsonb::encode(r#"{"a":{"b":7}}"#).unwrap()
+        )));
+        assert!(!proven(witness("$.arr.id == 7", false)));
+        assert!(!proven(witness(r#"$."a.b" == 7"#, false)));
+        assert!(!proven(witness("$.z == null", false)));
+        let mut keys: Vec<Key> = postings.into_iter().map(|p| p.0).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert!(keys == class.entries(&doc).unwrap());
+    }
+    let term = |path| match Class::Ops
+        .path(&jsonpath::parse(path).unwrap(), false)
+        .unwrap()
+    {
+        Query::Term(k) => k,
+        _ => panic!("expected a single posting"),
+    };
+    assert!(term("$.id == 7") == term("$.f24582 == 7"));
+    assert_ne!(witness("$.id == 7", false), witness("$.f24582 == 7", false));
+    for path in [
+        "$.a[*] == 7",
+        "$.a == 7 && $.b == 8",
+        "$.* == 7",
+        "$.a.abs() == 7",
+    ] {
+        assert!(witness(path, false).is_none());
+    }
+    for path in ["$.a == 7", "$.a ? (@ == 7).b", "$.a ? (@ == 7 && @ == 8)"] {
+        assert!(witness(path, true).is_none());
+    }
+    assert!(witness(&format!("$.{} == 7", "x".repeat(63)), false).is_none());
+    assert!(witness(&format!("$.{} == 7", "x".repeat(62)), false).is_some());
+    for doc in [r#"{"a":1,"b":2}"#, r#"{"a":[]}"#, r#"{"a":[7]}"#, "null"] {
+        assert!(containment_witness(&jsonb::encode(doc).unwrap()).is_none());
+    }
+}
