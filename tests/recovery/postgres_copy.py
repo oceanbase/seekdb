@@ -110,9 +110,34 @@ def check_binary(db):
     assert read(db, "COPY BINARY binary_rows TO STDOUT", 1) == payload
     assert read(db, "COPY (SELECT k,v,b FROM binary_rows) TO STDOUT (FORMAT binary)", 1) == payload
 
+    db.execute("CREATE TEMP TABLE uuid_rows (k int PRIMARY KEY, id uuid)")
+    load_uuid = "COPY uuid_rows FROM STDIN (FORMAT binary)"
+    raw = bytes.fromhex("00112233445566778899aabbccddeeff")
+    first = struct.pack("!hiii16s", 2, 4, 1, 16, raw)
+    missing = struct.pack("!hiii", 2, 4, 2, -1)
+    payload = header + first + missing + b"\xff\xff"
+    assert send(db, load_uuid, payload) == 2
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+    assert read(db, "COPY uuid_rows TO STDOUT", 2) == b"1\t00112233-4455-6677-8899-aabbccddeeff\n2\t\\N\n"
+
+    # A malformed second UUID must roll back the first insert and preserve existing rows.
+    valid = struct.pack("!hiii16s", 2, 4, 3, 16, raw)
+    for size, state in ((0, "08P01"), (15, "08P01"), (17, "22P03")):
+        bad = struct.pack("!hiii", 2, 4, 4, size) + bytes(size)
+        rejected(db, load_uuid, header + valid + bad + b"\xff\xff", state)
+        assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+
+    # A truncated payload is a COPY framing error even if the declared UUID size is wrong.
+    for size in (15, 16, 17):
+        truncated = struct.pack("!hiii", 2, 4, 4, size) + bytes(size - 1)
+        rejected(db, load_uuid, header + valid + truncated, "22P04")
+
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
+    assert read(db, "COPY (SELECT * FROM uuid_rows ORDER BY k) TO STDOUT (FORMAT binary)", 2) == payload
     encoded = header + struct.pack("!hi1si2sih", 3, 1, b"\xe9", 2, b"\0\xff", -1, -1)
     assert send(db, "COPY encoded_rows FROM STDIN (FORMAT binary)", encoded) == 1
     output = "COPY encoded_rows TO STDOUT (FORMAT binary)"
@@ -125,6 +150,19 @@ def check_binary(db):
         read(db, output)
     assert db.execute("SELECT 1").fetchone() == (1,)
     db.execute("RESET client_encoding")
+
+    # A late failure must roll back the entire import, even across buffered reads.
+    count = 10_000
+    rows = b"".join(
+        struct.pack("!hiii16s", 2, 4, k, 16, k.to_bytes(16, "big")) for k in range(3, 3 + count)
+    )
+    bad = struct.pack("!hiii", 2, 4, count + 3, 17) + bytes(17)
+    rejected(db, load_uuid, header + rows + bad + b"\xff\xff", "22P03")
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+    wire = header + rows + b"\xff\xff"
+    assert send(db, load_uuid, *(wire[i:i + 8191] for i in range(0, len(wire), 8191))) == count
+    export = "COPY (SELECT * FROM uuid_rows WHERE k > 2 ORDER BY k) TO STDOUT (FORMAT binary)"
+    assert read(db, export, count) == wire
 
 
 def check_defaults(db):
