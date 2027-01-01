@@ -57,6 +57,10 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_env = "musl")))'.dependencies]
 tikv-jemallocator = { version = "0.7", optional = true, features = ["background_threads"] }
 
+# Route malloc/free from C dependencies through the server's jemalloc too.
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = { version = "0.7", optional = true, features = ["unprefixed_malloc_on_supported_platforms"] }
+
 [features]
 default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
