@@ -1866,6 +1866,125 @@ Only one first-row comparison improved, and all four second-row and
 count comparisons regressed. The production reader retains the initial
 eight-word window. The trial samples are under `first_locator_experiment`.
 
+### Covered JSONB postings
+
+[Measurements](json-gin-covered.json) compare `2102499064` and
+`cf4abeafb8`. In the original million-row status count, four instrumented
+runs gave the following mean elapsed times in ms. The posting and heap
+timers wrap one signed posting read and one heap cursor advance. Both
+are inside the source timer, which also includes other scan work.
+Predicate evaluation is timed around the executor's batch filter.
+These measurements include timer overhead.
+
+| Class | Postings | Heap | Source total | Filter |
+| --- | ---: | ---: | ---: | ---: |
+| jsonb_ops | 198 | 827 | 1,433 | 292 |
+| jsonb_path_ops | 143 | 616 | 1,064 | 218 |
+
+#### Coverage and visibility
+
+A hash or member fingerprint can only identify a candidate. On a compact
+signed primary key the posting now stores up to 64 bytes of evidence in
+its MVCC value. The logical key still ends with the primary key. The
+evidence contains the complete sequence of object names separated by
+zero bytes and the normalized JSON scalar. Arrays and overlong paths
+lose coverage. A repeated term keeps one deterministic witness. Any
+other value under the same hash is still eligible for recheck.
+
+The planner requires a single complete supported predicate on a plain
+column, a single term, and no required output columns beyond the signed
+primary key. This includes direct scalar equality under `@@`, a terminal
+equality filter under `@?` and singleton object containment when they
+lower to one term. Row security, expression indexes, extra filters,
+wide locators and projections needing the document keep the original
+reader. Both scan types still check visibility and cancellation. A
+payload change on a stable key uses the existing index update path.
+
+The executor fuses the adjacent filter and posting reader. Exact hits
+return the key directly. An inconclusive posting starts one ordinary
+heap window, including its original SQL recheck. Coverage resumes at
+the next window boundary. No new resident cache is required.
+
+```sql
+SET work_mem = '128MB';
+SET enable_seqscan = off;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM gin_docs WHERE doc @@ '$.status == 3';
+BEGIN;
+UPDATE gin_docs SET doc = jsonb_set(doc, '{status}', '[3]') WHERE id = 3;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM gin_docs WHERE doc @@ 'strict $.status == 3';
+ROLLBACK;
+```
+
+Both classes reported 250,000 index entries and zero heap fetches on
+the first count. With the first hit changed to an array, both reported
+128 heap fetches and one strict rejection. The strict count and ID sum
+were 249,999 and 125,000,249,997. Lax mode retained all 250,000 hits.
+The intermediate reader in `180a7a3f85` sent the entire remaining list
+to the heap and took 1,664 / 1,316 ms for the strict count. The bounded
+reader took 230 / 240 ms in single observations on separate copies.
+
+#### Query measurements
+
+Load once with `json_gin_bench.py load` using the million-row procedure
+above. Copy the stopped database for each index build. Restart and
+verify all IDs with `read`. Use `json_gin_compare.py --rounds 3 --first`
+on CPUs 6–7, restart and reverse the class order. The first two timing columns
+are pooled elapsed medians in ms over 12 observations per build.
+The last two compare PG19 and the new reader separately on CPUs 2–5
+using `--postgres-baseline`, three server starts with the middle class
+order reversed, and 18 observations per side. Both comparisons disable
+sequential scans. The earlier runs overlapped other verification work
+on separate CPU sets. The host was shared.
+
+| Class and query | Baseline (6–7) | Candidate (6–7) | PG19 (2–5) | Candidate (2–5) |
+| --- | ---: | ---: | ---: | ---: |
+| ops status count | 1,262.09 | 267.65 | 262.65 | 318.54 |
+| path_ops status count | 1,029.84 | 218.89 | 238.58 | 287.00 |
+| ops nested filter | 51.11 | 52.91 | 47.47 | 84.00 |
+| path_ops nested filter | 22.58 | 4.27 | 2.08 | 3.23 |
+| ops nested containment | 78.82 | 83.33 | 53.62 | 112.96 |
+| path_ops nested containment | 27.79 | 25.99 | 3.97 | 27.28 |
+| ops first status hit | 4.87 | 5.45 | 48.33 | 6.06 |
+| path_ops first status hit | 3.27 | 3.02 | 26.74 | 3.59 |
+
+Status count throughput rose about 4.7 times for both classes. Relative
+to PG19 it reached 82.5% and 83.1% by pooled median. Per-start ratios
+ranged from 68% to 105% for ops and 63% to 105% for path_ops. Multi-term
+containment remains well behind the target.
+
+For a separate comparison, enable both scan types, verify each plan, discard one warmup and
+alternate servers for five ABBA rounds per count and ten per first hit.
+Both chose bitmaps for counts. PG19 chose sequential reads for LIMIT 1
+where the third row already matched. SeekDB used the index.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| Status count (ms) | 209.49 | 225.95 | 190.50 | 255.21 |
+| First hit (ms) | 0.235 | 3.648 | 0.383 | 2.411 |
+
+#### Storage and writes
+
+Each build below is a single observation. The first prototype repeated
+the primary key in its payload. Reading the existing key suffix reduced
+the increase in reported index size to 0.3% / 5.7%. Build WAL grew by
+11.7% / 44.3%. The raw file also contains single-batch rollback and
+committed write timings and WAL deltas from `write` and `maintain`.
+They do not establish a sustained write throughput improvement.
+
+| Class | Build ms | Index bytes | Build WAL bytes |
+| --- | ---: | ---: | ---: |
+| ops | 20,159 → 19,516 | 120,567,900 → 120,919,925 | 15,980,028 → 17,852,768 |
+| path_ops | 15,395 → 11,368 | 66,618,066 → 70,441,371 | 13,033,768 → 18,810,665 |
+
+Use [the member regression](../../../tests/pgtest/cases/index/t/jsonb_gin_members.test)
+to exercise collisions, value-only changes, arrays, rollback and the
+return to covered reads. The [posting regression](../../../tests/pgtest/cases/index/t/jsonb_postings.test)
+checks that LIMIT 1 reads just one proven posting. A separate two-session
+test changed a scalar into an array at a stable key and confirmed both
+repeatable-read visibility and the new result after commit and restart.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
