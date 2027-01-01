@@ -16,7 +16,9 @@ use super::{
     result, Behavior, Error, EvalContext, Expr, Operation, PhysicalExpr, PhysicalExprKind, Row,
     ScalarValue, SessionFunction,
 };
-use sql_function::{JsonDocuments, JsonTableItem, JsonTablePath, JsonTableRow, JsonVariables};
+use sql_function::{
+    JsonDocuments, JsonTableArray, JsonTableItem, JsonTablePath, JsonTableRow, JsonVariables,
+};
 use sql_types::postgres::sql_json::Options;
 use std::borrow::Cow;
 
@@ -37,6 +39,12 @@ struct Branch {
     path: Expr,
     projection: Option<JsonTablePath>,
     level: usize,
+}
+
+impl Branch {
+    fn array<'a>(&self, doc: JsonTableRow<'a>, budget: usize) -> Option<JsonTableArray<'a>> {
+        self.projection.as_ref()?.array(doc, budget)
+    }
 }
 
 impl Level {
@@ -229,13 +237,12 @@ impl JsonTableRows {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let budget = ctx.functions.control.memory_budget_bytes();
-        let open = |branch: &Branch, doc: JsonTableRow<'_>| -> Result<Frame, Error> {
-            let items = match branch
-                .projection
-                .as_ref()
-                .and_then(|p| p.elements(doc, budget))
-            {
-                Some(items) => items,
+        let open = |branch: &Branch,
+                    doc: JsonTableRow<'_>,
+                    array: Option<JsonTableArray<'_>>|
+         -> Result<Frame, Error> {
+            let items = match array {
+                Some(array) => array.elements()?,
                 None => JsonDocuments::open(
                     doc.input(&self.vars, path_value(&branch.path, &eval)?.as_ref())?,
                     self.error_on_error,
@@ -243,6 +250,56 @@ impl JsonTableRows {
                 )?,
             };
             Ok(Frame::new(items, branch.level))
+        };
+        let project = |level: &Level,
+                       doc: JsonTableRow<'_>,
+                       ordinal: usize,
+                       row: &mut Row|
+         -> Result<(), Error> {
+            for (slot, column) in level.columns.iter().enumerate() {
+                let index = level.slots.start + slot;
+                if slot != 0 && slot.is_multiple_of(64) {
+                    ctx.functions.control.check()?;
+                }
+                if let Some(value) = column
+                    .projection
+                    .as_ref()
+                    .and_then(|p| p.integer(doc, budget))
+                {
+                    row[index] = value;
+                    continue;
+                }
+                let (opt, args) = operation(&column.expr)?;
+                match opt.op {
+                    Operation::Ordinality => {
+                        let ordinal =
+                            i32::try_from(ordinal).map_err(|_| Error::SignedOutOfRange {
+                                width: sql_types::IntegerWidth::I32,
+                                value: ordinal as i128,
+                            })?;
+                        row[index] = ScalarValue::integer(ordinal);
+                    }
+                    _ => {
+                        let ty = column.expr.result_type();
+                        let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
+                        let (name, _) = self
+                            .layout
+                            .record_fields()
+                            .and_then(|fields| fields.get(index))
+                            .ok_or(Error::InvalidProgram)?;
+                        row[index] = result(
+                            opt,
+                            Some(name),
+                            doc.input(&self.vars, path_value(path, &eval)?.as_ref())?,
+                            defaults,
+                            ty,
+                            ctx,
+                            &eval,
+                        )?;
+                    }
+                }
+            }
+            Ok(())
         };
         // A pull can exhaust several empty branches. Check at entry
         // and periodically during long runs without output.
@@ -256,7 +313,8 @@ impl JsonTableRows {
                 // Pop clears the whole descendant slice before another
                 // sibling starts from this same parent.
                 if let Some(branch) = level.branches.get(frame.next_branch) {
-                    let child = open(branch, doc.view()?)?;
+                    let doc = doc.view()?;
+                    let child = open(branch, doc, branch.array(doc, budget))?;
                     frame.next_branch += 1;
                     self.frames.push(child);
                     continue;
@@ -286,55 +344,29 @@ impl JsonTableRows {
             };
             frame.ordinal += 1;
             frame.matched = false;
-            for (slot, column) in level.columns.iter().enumerate() {
-                let index = level.slots.start + slot;
-                if slot != 0 && slot.is_multiple_of(64) {
-                    ctx.functions.control.check()?;
-                }
-                if let Some(value) = column
-                    .projection
-                    .as_ref()
-                    .and_then(|p| p.integer(doc, budget))
-                {
-                    self.row[index] = value;
-                    continue;
-                }
-                let (opt, args) = operation(&column.expr)?;
-                match opt.op {
-                    Operation::Ordinality => {
-                        let ordinal =
-                            i32::try_from(frame.ordinal).map_err(|_| Error::SignedOutOfRange {
-                                width: sql_types::IntegerWidth::I32,
-                                value: frame.ordinal as i128,
-                            })?;
-                        self.row[index] = ScalarValue::integer(ordinal);
-                    }
-                    _ => {
-                        let ty = column.expr.result_type();
-                        let (path, defaults) = args.split_first().ok_or(Error::InvalidProgram)?;
-                        let (name, _) = self
-                            .layout
-                            .record_fields()
-                            .and_then(|fields| fields.get(index))
-                            .ok_or(Error::InvalidProgram)?;
-                        self.row[index] = result(
-                            opt,
-                            Some(name),
-                            doc.input(&self.vars, path_value(path, &eval)?.as_ref())?,
-                            defaults,
-                            ty,
-                            ctx,
-                            &eval,
-                        )?;
-                    }
-                }
-            }
-            // Only a parent needs its context again. A leaf can publish
-            // its columns into the caller's row immediately.
-            if level.branches.is_empty() {
+            project(level, doc, frame.ordinal, &mut self.row)?;
+            let Some(branch) = level.branches.first() else {
                 return Ok(Some(&self.row));
+            };
+            let array = branch.array(doc, budget);
+            // The sole branch cannot have pending siblings. Empty arrays
+            // still clear the previous child's slots. A singleton leaf
+            // overwrites all its columns and never needs to resume.
+            if let (1, Some(items)) = (level.branches.len(), array) {
+                let child = &self.levels[branch.level];
+                match items.count() {
+                    0 => {
+                        self.row[child.slots.clone()].fill(ScalarValue::NULL);
+                        return Ok(Some(&self.row));
+                    }
+                    1 if child.branches.is_empty() => {
+                        project(child, items.first()?, 1, &mut self.row)?;
+                        return Ok(Some(&self.row));
+                    }
+                    _ => {}
+                }
             }
-            let child = open(&level.branches[0], doc)?;
+            let child = open(branch, doc, array)?;
             if level.branches.len() > 1 {
                 frame.next_branch = 1;
                 frame.current = Some(doc.retain()?);

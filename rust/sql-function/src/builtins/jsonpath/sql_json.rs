@@ -646,16 +646,43 @@ impl JsonTablePath {
     }
 
     #[inline]
-    pub fn elements(&self, item: JsonTableRow<'_>, budget: usize) -> Option<JsonDocuments> {
+    pub fn array<'a>(&self, item: JsonTableRow<'a>, budget: usize) -> Option<JsonTableArray<'a>> {
         if self.code_len > budget {
             return None;
         }
-        let array = self.project(item)?;
-        if array.kind() != "array" {
-            return None;
-        }
-        let parent = JsonTableItem::borrowed(item.doc, array)?;
-        Some(JsonDocuments(Source::Elements(parent, 0..array.count())))
+        let node = self.project(item)?;
+        (node.kind() == "array").then_some(JsonTableArray(JsonTableRow {
+            doc: item.doc,
+            node,
+        }))
+    }
+}
+
+/// The caller can project an only child immediately or keep the array
+/// across subsequent pulls without resolving the member path again.
+#[derive(Clone, Copy)]
+pub struct JsonTableArray<'a>(JsonTableRow<'a>);
+
+impl<'a> JsonTableArray<'a> {
+    #[inline]
+    pub fn count(self) -> usize {
+        self.0.node.count()
+    }
+
+    #[inline]
+    pub fn first(self) -> Result<JsonTableRow<'a>> {
+        Ok(JsonTableRow {
+            doc: self.0.doc,
+            node: self.0.node.child(0).map_err(invalid)?,
+        })
+    }
+
+    #[inline]
+    pub fn elements(self) -> Result<JsonDocuments> {
+        Ok(JsonDocuments(Source::Elements(
+            self.0.retain()?,
+            0..self.count(),
+        )))
     }
 }
 
