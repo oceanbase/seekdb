@@ -1050,6 +1050,109 @@ JSON assertions still apply. External pipeline and maintainer verification
 remain pending. These single-client results do not establish concurrent
 throughput, GIN performance or full upstream compatibility.
 
+### Contiguous projected input for scalar aggregates
+
+At 27876287ee the aggregate consumes up to 64 projected rows per pull
+from one vector of slots. This applies to an ungrouped, non-hashed
+aggregate over a projection of the unqualified JSON join described
+above. Queries requiring row-by-row diagnostics keep the ordinary
+execution path. Projection still finishes the batch before the first
+aggregate transition. The expression workspace writes computed values
+relative to the start of each row. The aggregate uses the existing
+transition and finalization logic, including for empty input.
+
+At the start of each probe the executor compares every projected slot
+with the corresponding function column after the outer tuple. If they
+all match, the scan populates the aggregate buffer directly. Otherwise
+a separate buffer holds the right-hand input during projection. Both
+buffers discard payloads after consumption. A reservation accounts for
+any empty capacity retained across pulls. If the statement has
+insufficient room, the executor frees the buffer. Nothing survives the
+scan. Plan caching and expression compilation are unchanged.
+
+#### Allocation experiment
+
+[Measurements and allocation counters](json-projected-aggregates.json)
+compare c3e746c753 (r181) with 27876287ee (r188). Separate instrumented
+Release binaries wrapped the server's jemalloc allocator. Per-thread
+counters recorded allocation, zeroed allocation and reallocation calls
+and the requested size, including the entire new size for reallocations.
+The byte totals measure allocation traffic, not peak memory.
+
+Create the projection, chained and batch fixtures once per workload,
+commit them, and run each statement from a fresh client connection
+5, 15 and 25 times with 64 KiB work_mem. Verify every answer. The
+table subtracts the 15-execution connection total from the 25-execution
+total and divides by ten to remove connection startup. The shorter
+run is included for comparison. The path count is an unaffected control.
+
+| Query | Calls before | Calls after | Reduction | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `small_sum` | 5277 | 488 | 90.8% | 729326 | 62438 |
+| `parent_sum` | 5082 | 351 | 93.1% | 520354 | 44026 |
+| `children_sum` | 5279 | 490 | 90.7% | 730156 | 63268 |
+| `order_lines` | 5285 | 496 | 90.6% | 730087 | 63199 |
+| `orders_half` | 348 | 348 | 0.0% | 45308 | 45308 |
+| `batch_sum` | 5579 | 790 | 85.8% | 766523 | 99635 |
+
+#### Release timings
+
+Use the first comparison command in the preceding section with r181
+and r188 as the two SeekDB labels and the same PG19 reference. Run all
+six permutations with 20 forward and reverse rounds. Each of the 14
+statements has 240 checked measurements per server after warmup.
+Instrumentation was disabled during timing. The first three numeric
+columns show median round-trip milliseconds. Speed divides the PG19
+median by the new median. The last two columns show the change from
+the SeekDB baseline in median elapsed time and median server CPU time.
+
+| Query | Before | After | PG19 | Speed | Elapsed change | CPU change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `controls-cast` | 5.793 | 5.974 | 8.221 | 137.6% | +3.1% | +2.2% |
+| `controls-sum` | 8.032 | 7.767 | 0.698 | 9.0% | -3.3% | -5.4% |
+| `chained-order_ids` | 3.388 | 3.025 | 3.567 | 117.9% | -10.7% | -11.4% |
+| `chained-order_lines` | 6.627 | 6.244 | 5.264 | 84.3% | -5.8% | -7.6% |
+| `chained-orders_half` | 2.080 | 1.999 | 2.745 | 137.3% | -3.9% | -1.4% |
+| `chained-order_sum_half` | 2.956 | 2.819 | 2.751 | 97.6% | -4.6% | -9.8% |
+| `chained-orders_none` | 1.607 | 1.602 | 1.315 | 82.1% | -0.3% | -0.8% |
+| `chained-order_sum_none` | 1.855 | 1.933 | 1.356 | 70.1% | +4.2% | +5.1% |
+| `projection-small_length` | 0.584 | 0.579 | 0.333 | 57.4% | -0.9% | -0.0% |
+| `projection-small_first` | 0.975 | 0.903 | 4.782 | 529.5% | -7.4% | -7.8% |
+| `projection-small_sum` | 5.800 | 5.542 | 4.626 | 83.5% | -4.4% | -9.3% |
+| `projection-parent_sum` | 2.775 | 2.368 | 3.142 | 132.7% | -14.6% | -21.2% |
+| `projection-children_sum` | 6.195 | 5.495 | 4.295 | 78.2% | -11.3% | -11.7% |
+| `batch-batch_sum` | 5.639 | 5.361 | 3.730 | 69.6% | -4.9% | -5.2% |
+
+The 4096-child sum reduced median elapsed time by 11.3% and reached
+78.2% of PG19. The 16-document sum reduced allocation calls by 85.8%
+but elapsed time by only 4.9%. Its P95 rose from 9.517 to 9.979 ms.
+A separate 997 Hz user CPU profile of 900 executions sampled table
+row generation, memory moves and member lookup at 7.20%, 6.76% and
+5.54% respectively. The flat profile cannot attribute all memory moves
+to JSON code. The empty JSON_TABLE filter regressed by 4.2% and array
+length remains below target. The shared host had substantial scheduling
+noise. These trials only cover the four listed workload groups.
+
+#### Validation
+
+PostgreSQL 19 and SeekDB agreed on column reordering, outer values,
+repeated fields, an empty input and division by zero on row 65. A
+mutation accepting out-of-order forwarding changed the result from
+(12, 9) to (9, 12) and failed the new pgtest. After restoring the
+source, the rebuilt binary passed all nine adapted core suites, the
+seven focused cases and the 480-query comparison. A prepared aggregate
+over 100000 items at 64 KiB work_mem matched PG19 before and after
+a 2 ms timeout, including SQLSTATE 57014, failed transaction status
+25P02 and recovery through a savepoint.
+
+The final code passed 26 Rust tests, the separate 169 and 106 pgtest
+selections, both PG19 differential seeds (3084 statements), 133 mixed
+queries, scan counts and architecture checks. Clippy completed with
+existing warnings. All 31 local Linux seekdb_test outputs matched
+baseline, including the existing pg024 trigger snapshot failure.
+All 26 JSON cases passed without assertion changes. External pipeline
+and maintainer verification remain pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
