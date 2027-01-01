@@ -2740,3 +2740,56 @@ fn read_only_commit_wakes_concurrent_ddl_waiting_for_previous_holders() {
     });
     engine.commit(&ddl).unwrap();
 }
+
+#[test]
+fn checkpoint_selection_retains_prior_pages_for_readers_across_install() {
+    let (_dir, wal) = new_wal();
+    let tablet = TabletId(20);
+    let pages = Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<Vec<u8>, Vec<u8>>::new()));
+    let source = pages.clone();
+    let mut recovery = Recovery::open_paged(
+        wal.clone(), None,
+        Arc::new(move |key| source.lock().unwrap().get(key).cloned().ok_or(Error::InvalidCheckpoint)),
+        tablet,
+    ).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    recovery.seal(wal.applied_tail().unwrap().curr_lsn).unwrap();
+    let engine = Arc::new(recovery.promote().unwrap());
+    // Spread the directory over more pages than the recent-page cache.
+    let ids: Vec<_> = (1..=300).map(|n| TabletId(n << 12)).collect();
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.stage_tablet_creation(&ddl, &ids).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!("expected a durable receipt");
+    };
+    receipt.publish().unwrap();
+
+    let publish = |key: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, tablet, &[Mutation::put(key, b"v")]).unwrap();
+        engine.commit(&tx).unwrap();
+        let tail = wal.applied_tail().unwrap();
+        TabletPublication { tablet, from_exclusive: 0, through: tail.prev_scn, replay_lsn: tail.curr_lsn }
+    };
+    let root = publish(b"a");
+    let initial = engine.capture_checkpoint_records(&[(tablet, root)].into()).unwrap();
+    pages.lock().unwrap().extend(initial.entries().map(|(k, v)| (k.to_vec(), v.to_vec())));
+    assert_eq!(initial.required_publications(), &[root]);
+    engine.acknowledge_checkpoint_records(&initial).unwrap();
+    assert!(matches!(engine.snapshot(None).unwrap().pin_physical(tablet, None), Err(Error::PhysicalMergeRequired)));
+    let lease = engine.snapshot(None).unwrap().pin_physical(tablet, Some(root)).unwrap();
+
+    let newer = publish(b"b");
+    let roots = [(tablet, newer)].into();
+    let next = engine.capture_checkpoint_records(&roots).unwrap();
+    assert_eq!(next.required_publications(), &[newer]);
+    let live = engine.live_tablets().unwrap();
+    assert!(ids.iter().all(|id| live.contains(id)));
+    // Publication can replace the backing pages before acknowledgment.
+    // The captured records must retain enough information for the old lease.
+    pages.lock().unwrap().clear();
+    engine.acknowledge_checkpoint_records(&next).unwrap();
+    assert!(lease.read_changes(&[b"b"]).unwrap()[0].is_none());
+    let latest = engine.snapshot(None).unwrap().pin_physical(tablet, Some(root)).unwrap();
+    assert!(latest.read_changes(&[b"b"]).unwrap()[0].is_some());
+}
