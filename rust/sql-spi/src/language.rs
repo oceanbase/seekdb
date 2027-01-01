@@ -40,6 +40,9 @@ pub struct Assertion {
 /// A language may offer SQL projections for use without a live session
 /// (for example, in index expressions). Fields are in result-column order.
 pub enum Projection {
+    /// Source-free PERFORM statements followed by a scalar RETURN.
+    /// Only index keys may opt into this additional form.
+    IndexKey { performs: Vec<Vec<u8>>, result: Vec<u8> },
     Scalar {
         sql: Vec<u8>,
         assertions: Vec<Assertion>,

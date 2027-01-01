@@ -35,6 +35,7 @@ impl IndexBuild {
             let table = edit.table();
             let definition = table.indexes.iter().find(|index| index.oid == self.id && !index.valid)
                 .ok_or(catalog::Error::IndexNotFound)?;
+            catalog.resolver().require_index_functions(&definition.parts)?;
             let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
             let index = relation.index_target(self.id)?;
             let input = IndexSource {
@@ -81,6 +82,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let table = edit.table();
         let source = table.clone().into_descriptor()?.in_schema(&edit.namespace);
         for &id in ids {
+            let definition = table.indexes.iter().find(|index| index.oid == id)
+                .ok_or(catalog::Error::IndexNotFound)?;
+            catalog.resolver().require_index_functions(&definition.parts)?;
             let index = source.index_target(id)?;
             let target = self.storage.stage_index(index.tablet)?;
             let exclusion = gist_exclusion(&source, index)?;
