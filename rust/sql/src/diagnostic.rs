@@ -628,6 +628,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..)
             | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint
             | Catalog::ReindexPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::InvalidConnectionLimit(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)

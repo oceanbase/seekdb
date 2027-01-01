@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
+    roles: Mutex<HashMap<u32, usize>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -52,7 +53,36 @@ impl AdmissionGuard {
     }
 }
 
+pub struct RoleConnectionGuard {
+    directory: Arc<Directory>,
+    role_id: u32,
+}
+
 impl Directory {
+    /// Atomically check and reserve one connection slot for a login role OID.
+    /// Superusers are exempt from enforcement but still counted so a later
+    /// demotion sees active sessions.
+    pub fn reserve_role_connection(
+        self: &Arc<Self>,
+        role_id: u32,
+        limit: i32,
+        exempt: bool,
+    ) -> Option<RoleConnectionGuard> {
+        let mut roles = self.roles.lock().unwrap();
+        let count = roles.entry(role_id).or_insert(0);
+        if !exempt && limit >= 0 && *count >= limit as usize {
+            if *count == 0 {
+                roles.remove(&role_id);
+            }
+            return None;
+        }
+        *count += 1;
+        Some(RoleConnectionGuard {
+            directory: self.clone(),
+            role_id,
+        })
+    }
+
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {
             let mut states = self.state.lock().unwrap();
@@ -105,5 +135,17 @@ impl Drop for AdmissionGuard {
         }
         states.remove(&self.name);
         self.directory.disconnected.notify_all();
+    }
+}
+
+impl Drop for RoleConnectionGuard {
+    fn drop(&mut self) {
+        let mut roles = self.directory.roles.lock().unwrap();
+        if let Some(count) = roles.get_mut(&self.role_id) {
+            *count -= 1;
+            if *count == 0 {
+                roles.remove(&self.role_id);
+            }
+        }
     }
 }

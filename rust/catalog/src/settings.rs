@@ -61,7 +61,19 @@ pub struct LoginRole {
     pub id: u32,
     pub name: String,
     pub superuser: bool,
+    pub connection_limit: i32,
     pub verifier: Option<String>,
+}
+
+impl LoginRole {
+    /// Compare authentication identity independently of attributes such as
+    /// connection limit so concurrent limit changes do not reject valid logins.
+    pub fn same_auth_identity(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.name == other.name
+            && self.superuser == other.superuser
+            && self.verifier == other.verifier
+    }
 }
 
 impl ClusterCatalog {
@@ -72,6 +84,7 @@ impl ClusterCatalog {
                 id: r.oid.0,
                 name: r.rolname,
                 superuser: r.rolsuper != 0,
+                connection_limit: r.rolconnlimit as i32,
                 verifier: r.rolpassword,
             }))
     }
