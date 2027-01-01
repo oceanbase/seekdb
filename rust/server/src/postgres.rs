@@ -112,11 +112,19 @@ impl Server {
             id,
         )
         .with_row_serializer(output::row_serializer);
+        let (term_tx, term_rx) = oneshot::channel::<()>();
+        let term_tx = Arc::new(Mutex::new(Some(term_tx)));
+        session.set_termination_waker(move || {
+            if let Some(tx) = term_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        });
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
+            term_rx: Mutex::new(Some(term_rx)),
             session: Arc::new(ProtocolSession::new(session)),
             output: stream,
         });
@@ -248,8 +256,19 @@ struct QueryHandler {
     cancellations: Arc<ConnectionManager>,
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
+    term_rx: Mutex<Option<oneshot::Receiver<()>>>,
     session: Arc<ProtocolSession>,
     output: Arc<TcpStream>,
+}
+
+fn terminated_error() -> PgWireError {
+    let mut info = pgwire::error::ErrorInfo::new(
+        "FATAL".into(),
+        SqlState::ADMIN_SHUTDOWN.code().into(),
+        "terminating connection due to administrator command".into(),
+    );
+    info.severity_nonlocalized = Some("FATAL".into());
+    PgWireError::UserError(Box::new(info))
 }
 
 impl QueryHandler {
@@ -269,7 +288,15 @@ impl QueryHandler {
         };
         let startup = server.startup_handler(Arc::clone(&self.session));
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
+        let mut term_rx = self.term_rx.lock().unwrap().take().expect("term_rx taken once");
         loop {
+            if matches!(socket.state(), State::ReadyForQuery) {
+                self.ensure_registered(&socket);
+            }
+            if self.session.lock().is_terminated() {
+                let _ = process_error(&mut socket, terminated_error(), true).await;
+                break;
+            }
             let next = match socket.state() {
                 State::AwaitingStartup | State::AuthenticationInProgress => {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
@@ -289,7 +316,14 @@ impl QueryHandler {
                         (session.transaction_deadline(), idle)
                     };
                     if let Some(end) = transaction.into_iter().chain(idle).min() {
-                        let next = timeout_at(Instant::from_std(end), socket.next()).await;
+                        let next = tokio::select! {
+                            biased;
+                            _ = &mut term_rx => {
+                                let _ = process_error(&mut socket, terminated_error(), true).await;
+                                break;
+                            }
+                            result = timeout_at(Instant::from_std(end), socket.next()) => result,
+                        };
                         // A buffered command can win the poll even after expiry.
                         match next {
                             Ok(message) if std::time::Instant::now() < end => message,
@@ -305,10 +339,21 @@ impl QueryHandler {
                             }
                         }
                     } else {
-                        socket.next().await
+                        tokio::select! {
+                            biased;
+                            _ = &mut term_rx => {
+                                let _ = process_error(&mut socket, terminated_error(), true).await;
+                                break;
+                            }
+                            message = socket.next() => message,
+                        }
                     }
                 }
             };
+            if self.session.lock().is_terminated() {
+                let _ = process_error(&mut socket, terminated_error(), true).await;
+                break;
+            }
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
@@ -359,6 +404,10 @@ impl QueryHandler {
                 process_error(&mut socket, error, extended || fatal).await?;
                 if fatal { break; }
             }
+            if self.session.lock().is_terminated() {
+                let _ = process_error(&mut socket, terminated_error(), true).await;
+                break;
+            }
             if cancelling { break; }
         }
         Ok(())
@@ -371,6 +420,11 @@ fn portal_name(name: &str) -> &str {
 
 impl ErrorHandler for QueryHandler {
     fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
+        if self.session.lock().is_terminated() {
+            *error = terminated_error();
+            errors::ProtocolErrors.on_error(client, error);
+            return;
+        }
         if client.transaction_status() == TransactionStatus::Idle {
             if let Err(failure) = self.session.lock().finish_extended_block(false) {
                 *error = errors::query_error(failure);
@@ -390,14 +444,18 @@ impl ErrorHandler for QueryHandler {
 }
 
 impl QueryHandler {
-    // A dedicated connection delivers the cancel while the session worker
-    // waits synchronously. Replace the signal before each frontend operation.
-    async fn start_query(&self, client: &impl ClientInfo) {
-        let (handle, _) = self.registration.get_or_init(|| {
+    fn ensure_registered(&self, client: &impl ClientInfo) -> &(Arc<ConnectionHandle>, ConnectionGuard) {
+        self.registration.get_or_init(|| {
             let (pid, secret) = client.pid_and_secret_key();
             self.session.lock().register_backend(pid);
             self.cancellations.register(pid, secret)
-        });
+        })
+    }
+
+    // A dedicated connection delivers the cancel while the session worker
+    // waits synchronously. Replace the signal before each frontend operation.
+    async fn start_query(&self, client: &impl ClientInfo) {
+        let (handle, _) = self.ensure_registered(client);
         let signal = handle.start_query().await;
         *self.signal.lock().unwrap() = Some(signal);
     }

@@ -1160,16 +1160,34 @@ Ok(self.access.resolver()?.constraint_definition(
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
                 let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
+                let timeout = rest.first().and_then(|v| v.as_i64().ok().flatten()).unwrap_or(0);
+                if timeout < 0 {
                     return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
                         "\"timeout\" must not be negative").into());
                 }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
+                let Some((owner, control)) = self.access.instance.backends.target(pid) else {
                     return Ok(ScalarValue::boolean(false));
                 };
                 self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
+                // Sessions share a process. Signal only the logical backend handle.
+                control.request_terminate();
+                if Arc::ptr_eq(&control, &self.session.termination) {
+                    let mut fatal = Diagnostic::error(
+                        SqlState::ADMIN_SHUTDOWN,
+                        "terminating connection due to administrator command",
+                    );
+                    fatal.severity = sql_error::Severity::Fatal;
+                    return Err(fatal.into());
+                }
+                if timeout > 0 && !control.wait_exit(timeout) {
+                    self.session.notices.borrow_mut().push(super::Notice::new(
+                        "WARNING",
+                        SqlState::WARNING,
+                        format!("PID {pid} did not terminate within {timeout} milliseconds"),
+                    ));
+                    return Ok(ScalarValue::boolean(false));
+                }
+                Ok(ScalarValue::boolean(true))
             }
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {

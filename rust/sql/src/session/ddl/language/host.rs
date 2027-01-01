@@ -35,7 +35,7 @@ impl Diagnostics for Invocation<'_, '_> {
     }
 
     fn diagnostic(&self, error: error::Error) -> error::Result<Diagnostic> {
-        if engine::transaction_failure(&error).is_some() {
+        if engine::transaction_failure(&error).is_some() || self.session.is_terminated() {
             return Err(error);
         }
         Ok(crate::into_diagnostic(error).map_err(crate::OutputError)?)
