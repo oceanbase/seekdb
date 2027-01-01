@@ -225,7 +225,7 @@ fn point_views_retry_when_publication_moves_a_key_or_the_tablet_is_removed() {
         .write_active()
         .reserve_prepared(key.as_slice().into(), Arc::new(Mutex::new(42)));
     let view = tablet.point_view().unwrap();
-    tablet.publish_prefix(key, 1, |target, source| {
+    tablet.publish_prefix(key, 1, std::convert::identity, |target, source| {
         *target.lock().unwrap() = *source.lock().unwrap();
     });
     assert_eq!(view.lookup(key, |v| v.is_some()), None);
@@ -678,4 +678,48 @@ fn point_reads_can_finish_while_an_older_partition_is_being_reclaimed() {
         drop(busy);
         assert_eq!(result.unwrap(), (Some(2), 3, [Some(1), Some(1), Some(2)]));
     });
+}
+
+#[test]
+fn published_history_survives_rotation_and_paged_reclamation() {
+    use std::ops::Bound::{Included, Unbounded};
+
+    let mut tablet = Tablet::<usize>::default();
+    for n in 0..1024usize {
+        tablet.write_active().reserve_prepared(n.to_be_bytes().into(), n);
+    }
+    drop(tablet.freeze(|| None).unwrap());
+    for n in 0..1024usize {
+        tablet.publish_prefix(&n.to_be_bytes(), 1, std::convert::identity, |target, source| *target = source);
+    }
+    tablet.prune();
+    assert_eq!(tablet.frozen_count(), 0);
+    {
+        let read = tablet.read();
+        let first = 512usize.to_be_bytes();
+        assert!(read.range((Included(&first), Unbounded), true)
+            .map(|(_, versions)| *versions[0]).eq((512..1024).rev()));
+    }
+    let key = 511usize.to_be_bytes();
+    tablet.write_active().reserve_prepared(key.into(), 2048);
+    let mut export = tablet.freeze(|| None).unwrap().unwrap();
+    let page = export.page(10).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(&page[0].1[..], &[511, 2048]);
+    drop(export);
+    let mut cursor = tablet.reclaim_cursor().unwrap();
+    let mut seen = vec![false; 1024];
+    while !cursor.is_done() {
+        let mut batch = memtable::ReclaimBatch::default();
+        let _guard = cursor.visit(&mut batch, 23.try_into().unwrap(), |key, value| {
+            if *value != 2048 {
+                assert_eq!(key, value.to_be_bytes());
+                assert!(!std::mem::replace(&mut seen[*value], true));
+            }
+            (1, *value % 2 == 0)
+        });
+    }
+    assert!(seen.iter().all(|&v| v));
+    assert!(tablet.read().range((Unbounded, Unbounded), false)
+        .map(|(_, versions)| *versions[0]).eq((1..1024).step_by(2)));
 }

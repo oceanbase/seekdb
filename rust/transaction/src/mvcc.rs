@@ -516,14 +516,15 @@ impl RetiredTables {
             // Stop counting logical rows now. Their bytes remain charged
             // until the last writer using this view releases its partition.
             let rows = table.read().unwrap();
-            for (key, chain) in rows.slots() {
-                bytes += resident_key_bytes(key) - chain.discount();
+            for (key, chain) in rows.range((Unbounded, Unbounded)) {
+                bytes += resident_key_bytes(key);
                 for row in chain.read().iter() {
                     debug_assert_ne!(row.visibility.outcome(), Outcome::Active);
                     row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                     bytes += version_bytes(&row.data);
                     count += 1;
                 }
+                bytes -= chain.discount();
             }
             table.retire_bytes(self.bytes.clone(), bytes);
         }
@@ -633,7 +634,7 @@ impl TabletExport {
     ) -> Result<Option<TabletRowsExport>> {
         let Some(batch) = self.cursor.page(max_keys) else { return Ok(None) };
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
-        Rows::freeze_row_chains(batch.iter().map(|(key, chains)| (key, chains.iter().collect())), lower, through,
+        Rows::freeze_row_chains(batch.iter().map(|(key, chains)| (key.as_ref(), chains.iter().collect())), lower, through,
             self.pending.as_ref().map(|p| p.writers.as_ref()),
             self.pending.as_ref().map(|p| &p.installed), sparse, true, &mut export)?;
         if let Some(pending) = &self.pending {
@@ -692,6 +693,7 @@ pub(crate) struct FrozenRow {
 #[derive(Clone)]
 pub(crate) enum VersionChain {
     Shared(Arc<Mutex<Row>>),
+    PublishedHistory(Arc<Mutex<Row>>),
     Published {
         visibility: Arc<TxVisibility>,
         sequence: u64,
@@ -723,18 +725,25 @@ impl Deref for HistoryRow<'_> {
 impl VersionChain {
     const SHARED_BYTES: usize = size_of::<Mutex<Row>>() + 2 * size_of::<AtomicUsize>();
 
+    const INDEX_SAVING: usize = TabletRows::ENTRY_BYTES + 2 * size_of::<AtomicUsize>()
+        - TabletRows::PUBLISHED_ENTRY_BYTES;
+
     fn discount(&self) -> usize {
-        if matches!(self, Self::Published { .. }) { Self::SHARED_BYTES } else { 0 }
+        match self {
+            Self::Shared(_) => 0,
+            Self::PublishedHistory(_) => Self::INDEX_SAVING,
+            Self::Published { .. } => Self::INDEX_SAVING + Self::SHARED_BYTES,
+        }
     }
 
     pub(crate) fn active(&self) -> &Arc<Mutex<Row>> {
-        let Self::Shared(chain) = self else { unreachable!("published row in active generation") };
+        let (Self::Shared(chain) | Self::PublishedHistory(chain)) = self else { unreachable!("published row in active generation") };
         chain
     }
 
     fn read(&self) -> HistoryRow<'_> {
         match self {
-            Self::Shared(chain) => HistoryRow::Shared(chain.lock().unwrap()),
+            Self::Shared(chain) | Self::PublishedHistory(chain) => HistoryRow::Shared(chain.lock().unwrap()),
             Self::Published { visibility, sequence, was_present, present } => {
                 HistoryRow::Published(Row::Inline(Some(Version {
                     visibility: Arc::clone(visibility),
@@ -747,11 +756,28 @@ impl VersionChain {
         }
     }
 
+    fn into_published(self, retained: &AtomicUsize) -> Self {
+        let Self::Shared(chain) = self else { unreachable!() };
+        let mut rows = chain.lock().unwrap();
+        if let Row::Inline(Some(row)) = &mut *rows {
+            retained.fetch_sub(Self::INDEX_SAVING + Self::SHARED_BYTES, Ordering::Relaxed);
+            return Self::Published {
+                visibility: Arc::clone(&row.visibility),
+                sequence: row.sequence,
+                was_present: row.was_present,
+                present: row.published_presence.unwrap(),
+            };
+        }
+        drop(rows);
+        retained.fetch_sub(Self::INDEX_SAVING, Ordering::Relaxed);
+        Self::PublishedHistory(chain)
+    }
+
     fn append_published(&mut self, source: Self, retained: &AtomicUsize) {
         let mut rows = source.active().lock().unwrap();
         if let Self::Published { .. } = self {
             let HistoryRow::Published(previous) = self.read() else { unreachable!() };
-            *self = Self::Shared(Arc::new(Mutex::new(previous)));
+            *self = Self::PublishedHistory(Arc::new(Mutex::new(previous)));
             retained.fetch_add(Self::SHARED_BYTES, Ordering::Relaxed);
         }
         let mut target = self.active().lock().unwrap();
@@ -1225,7 +1251,7 @@ impl Rows {
             Some(pass) => (Some(pass.after), pass.through),
             None => {
                 let Some((tablet, key)) = tablets.iter().rev().find_map(|(&tablet, rows)| {
-                    rows.sources().filter_map(|m| m.read().unwrap().last_key().cloned()).max().map(|key| (tablet, key))
+                    rows.sources().filter_map(|m| m.read().unwrap().last_key().map(Arc::<[u8]>::from)).max().map(|key| (tablet, key))
                 }) else {
                     return Vec::new();
                 };
@@ -1269,12 +1295,12 @@ impl Rows {
                 // The budget counts every version. Only keys with work to do
                 // need another tree lookup and exclusive generation latches.
                 if is_retired || history.needs_reclaim(obsolete) {
-                    candidates.push((tablet, Arc::clone(key)));
+                    candidates.push((tablet, Arc::from(key)));
                 }
                 if examined >= version_budget {
-                    if tablet != through.0 || key != &through.1 {
+                    if tablet != through.0 || key != through.1.as_ref() {
                         self.reclaim_pass = Some(ReclaimPass {
-                            after: (tablet, Arc::clone(key)),
+                            after: (tablet, Arc::from(key)),
                             through: through.clone(),
                         });
                     }
@@ -1284,6 +1310,8 @@ impl Rows {
         }
 
         let mut reclaimed = Vec::new();
+        let mut released_keys = 0;
+        let mut discounts = 0;
         for (tablet, key) in candidates {
             let table = tablets.get_mut(&tablet).unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
@@ -1305,13 +1333,14 @@ impl Rows {
                 });
                 if chain.vacant() {
                     drop(chain);
-                    self.retained_bytes.fetch_sub(resident_key_bytes(&key) - discount, Ordering::Relaxed);
+                    released_keys += resident_key_bytes(&key);
+                    discounts += discount;
                     rows.remove(&key);
                 }
             }
             if table.prune() { tablets.remove(&tablet); }
         }
-        self.retained_bytes.fetch_sub(reclaimed.iter().map(version_bytes).sum::<usize>(), Ordering::Relaxed);
+        self.retained_bytes.fetch_sub(released_keys + reclaimed.iter().map(version_bytes).sum::<usize>() - discounts, Ordering::Relaxed);
         reclaimed
     }
 
@@ -1375,9 +1404,9 @@ impl Rows {
                         prefix += 1;
                     }
                 }
-                if prefix != 0 { prefixes.push((key.clone(), prefix)); }
+                if prefix != 0 { prefixes.push((Arc::<[u8]>::from(key), prefix)); }
                 if remaining == 0 {
-                    if keys.peek().is_some() { *resume_after = Some(Arc::clone(key)); }
+                    if keys.peek().is_some() { *resume_after = Some(Arc::from(key)); }
                     break;
                 }
             }
@@ -1385,7 +1414,7 @@ impl Rows {
         // Preserve exact sequence numbers, including older writes that may
         // become visible again after a rollback to savepoint.
         for (key, count) in prefixes {
-            let redundant = table.publish_prefix(&key, count, |target, source| {
+            let redundant = table.publish_prefix(&key, count, |source| source.into_published(&self.retained_bytes), |target, source| {
                 target.append_published(source, &self.retained_bytes);
             });
             self.retained_bytes.fetch_sub(redundant * resident_key_bytes(&key), Ordering::Relaxed);
@@ -1456,18 +1485,20 @@ impl Rows {
             // A sole index owner excludes writers that already reserved this chain.
             // Keep a single retired version in place and destroy it with the slot
             // after releasing the tablet latch.
-            let VersionChain::Shared(chain) = chain else {
+            let discount = chain.discount();
+            let (VersionChain::Shared(chain) | VersionChain::PublishedHistory(chain)) = chain else {
                 if remove(&chain.read()[0]) {
-                    released_bytes += resident_key_bytes(key) + size_of::<Version>() - chain.discount();
+                    released_bytes += resident_key_bytes(key) + size_of::<Version>() - discount;
                     result.detached_versions += 1;
                     return (1, true);
                 }
                 return (1, false);
             };
+            let key_charge = resident_key_bytes(key) - discount;
             if let Some(versions) = Arc::get_mut(chain) {
                 if let Row::Inline(Some(row)) = versions.get_mut().unwrap() {
                     if remove(row) {
-                        released_bytes += resident_key_bytes(key) + version_bytes(&row.data);
+                        released_bytes += key_charge + version_bytes(&row.data);
                         result.detached_versions += 1;
                         return (1, true);
                     }
@@ -1478,7 +1509,7 @@ impl Rows {
             let work = chain.len().max(1);
             chain.reclaim(images, remove);
             if chain.vacant() {
-                released_bytes += resident_key_bytes(key);
+                released_bytes += key_charge;
             }
             (work, chain.vacant())
         }));
@@ -1554,7 +1585,7 @@ impl Rows {
     }
 
     fn freeze_row_chains<'a>(
-        chains: impl Iterator<Item = (&'a Arc<[u8]>, memtable::Chains<'a, VersionChain>)>,
+        chains: impl Iterator<Item = (&'a [u8], memtable::Chains<'a, VersionChain>)>,
         lower_exclusive: u64,
         through: u64,
         pending: Option<&FrozenWriters>,
@@ -1615,7 +1646,7 @@ impl Rows {
                         }).map(|base| (base.visibility.id(), base.sequence))
                     } else { None };
                     export.rows.push(FrozenTabletRow {
-                        key: Arc::clone(key),
+                        key: Arc::from(key),
                         data,
                         shadow: None,
                         physical_base,
@@ -1656,7 +1687,7 @@ impl Rows {
                 let shadow = (position == 0 && matches!(data, FrozenTabletData::Sparse(_)))
                     .then(|| frozen_data(index, Some(version), false)).transpose()?;
                 export.rows.push(FrozenTabletRow {
-                    key: Arc::clone(key),
+                    key: Arc::from(key),
                     data,
                     shadow,
                     version: FrozenRowVersion::Committed { version },
@@ -1695,7 +1726,7 @@ impl Rows {
                             return Err(Error::CheckpointRowsPending);
                         }
                         frozen.push(FrozenRow { tablet, tx: row.visibility.id(), sequence: row.sequence,
-                            key: Arc::clone(key), data: row.data.export(), was_present: row.was_present });
+                            key: Arc::from(key), data: row.data.export(), was_present: row.was_present });
                     }
                 }
             }
@@ -1940,7 +1971,7 @@ impl Rows {
         view: ReadView,
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
-        mut project: impl FnMut(&Arc<[u8]>, Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
+        mut project: impl FnMut(&[u8], Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
     ) -> Result<Vec<T>> {
         self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
             let image = &row.data;
@@ -1979,7 +2010,7 @@ impl Rows {
         view: ReadView,
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
-        mut project: impl for<'a> FnMut(&Arc<[u8]>, &'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
+        mut project: impl for<'a> FnMut(&[u8], &'a Version, &mut dyn Iterator<Item=&'a Version>, VisibleVersion) -> Result<Option<T>>,
     ) -> Result<Vec<T>> {
         let Some(table) = self.tablets.get(&tablet) else {
             return Ok(Vec::new());

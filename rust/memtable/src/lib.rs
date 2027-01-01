@@ -31,6 +31,9 @@ type Slot<C> = (Arc<[u8]>, C);
 #[derive(Default)]
 pub struct MemTable<C> {
     rows: RwLock<Rows<C>>,
+    // A sealed partition can only lose keys. Appends beyond its high key
+    // need neither the partition latch nor a lookup in the older index.
+    sealed_last: OnceLock<Arc<[u8]>>,
     writers: AtomicUsize,
     exports: AtomicUsize,
     reclaimers: AtomicUsize,
@@ -294,7 +297,7 @@ impl<C> Generation<C> {
     }
 
     fn is_empty(&self) -> bool {
-        self.parts().all(|m| m.read().unwrap().slots.is_empty())
+        self.parts().all(|m| m.read().unwrap().is_empty())
     }
 }
 
@@ -387,7 +390,8 @@ impl<C, Cut> Tablet<C, Cut> {
     ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C, Cut> {
         self.published
             .iter()
-            .chain(self.generations().map(move |g| g.for_key(key)))
+            .chain(self.generations().map(move |g| g.for_key(key))
+                .filter(move |part| part.sealed_last.get().is_none_or(|last| last.as_ref() >= key)))
     }
 
     pub fn unpublished(&self) -> Read<'_, C> {
@@ -582,7 +586,7 @@ impl<C, Cut> Tablet<C, Cut> {
 
     pub fn prune(&mut self) -> bool {
         self.published
-            .take_if(|m| m.read().unwrap().slots.is_empty());
+            .take_if(|m| m.read().unwrap().is_empty());
         self.frozen.retain(|(m, _)| !m.is_empty());
         self.published.is_none()
             && self.frozen.is_empty()
@@ -600,13 +604,13 @@ impl<C, Cut> Tablet<C, Cut> {
         let sources: Vec<_> = self
             .sources()
             .rev()
-            .filter(|m| !m.read().unwrap().slots.is_empty())
+            .filter(|m| !m.read().unwrap().is_empty())
             .map(|m| {
                 m.reclaimers.fetch_add(1, Ordering::Relaxed);
                 ReclaimSource(m.clone())
             })
             .collect();
-        (!sources.is_empty()).then_some(ReclaimCursor { sources, end: None })
+        (!sources.is_empty()).then_some(ReclaimCursor { sources, end: None, before: None })
     }
 
     pub fn pin(&self) -> Option<Cursor<C>> {
@@ -662,6 +666,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
         &mut self,
         key: &[u8],
         mut count: usize,
+        mut first: impl FnMut(C) -> C,
         mut join: impl FnMut(&mut C, C),
     ) -> usize
     where
@@ -675,18 +680,8 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             .rows
             .write()
             .unwrap();
-        let published = &mut *published;
-        *published.writes_since_sample.get_mut() = true;
-        let (slot, new_key) = match published.by_key.entry(IndexKey::new(Arc::from(key))) {
-            Entry::Occupied(entry) => (*entry.get(), false),
-            Entry::Vacant(entry) => {
-                let slot = published.slots.len();
-                published.slots.push((Arc::clone(&entry.key().bytes), C::default()));
-                entry.insert(slot);
-                (slot, true)
-            }
-        };
-        let target = &mut published.slots[slot].1;
+        let mut entry = published.published.entry(key.into());
+        let new_key = matches!(entry, Entry::Vacant(_));
         let mut removed = 0;
         for generation in self
             .frozen
@@ -698,9 +693,14 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             if count == 0 {
                 break;
             }
+            if m.sealed_last.get().is_some_and(|last| last.as_ref() < key) { continue; }
             let mut rows = m.rows.write().unwrap();
-            if rows.get(key).is_some() {
-                join(target, rows.remove(key).1);
+            if let Some(slot) = rows.by_key.remove(key) {
+                let source = rows.remove_slot(slot).1;
+                match entry {
+                    Entry::Occupied(ref mut occupied) => join(occupied.get_mut(), source),
+                    Entry::Vacant(vacant) => entry = Entry::Occupied(vacant.insert_entry(first(source))),
+                }
                 count -= 1;
                 removed += 1;
             }
@@ -716,6 +716,11 @@ impl<C: Default, Cut> Tablet<C, Cut> {
         }
         if !self.active.is_empty() {
             self.invalidate_points();
+            for part in self.active.parts() {
+                if let Some(last) = part.read().unwrap().last_key() {
+                    let _ = part.sealed_last.set(Arc::from(last));
+                }
+            }
             self.frozen.push((std::mem::take(&mut self.active), cut()));
         }
         // Published-only keys cannot produce a new image. Preserve the
@@ -760,7 +765,7 @@ impl<C> ActiveRead<'_, C> {
     pub fn range<'b>(
         &'b self,
         bounds: (Bound<&'b [u8]>, Bound<&'b [u8]>),
-    ) -> impl DoubleEndedIterator<Item = (&'b Arc<[u8]>, &'b C)> {
+    ) -> impl DoubleEndedIterator<Item = (&'b [u8], &'b C)> {
         self.0.iter().flat_map(move |part| part.range(bounds))
     }
 }
@@ -828,6 +833,7 @@ pub struct OrderedLookup<'a, 'table, C> {
 impl<'a, C> OrderedLookup<'a, '_, C> {
     pub fn probe(&mut self, key: &[u8]) -> Option<&'a C> {
         let rows = self.source.rows();
+        if !rows.published.is_empty() { return rows.get(key); }
         let seek = || {
             rows.by_key
                 .range::<[u8], _>((Bound::Included(key), Bound::Unbounded))
@@ -854,7 +860,7 @@ impl<'a, C> OrderedLookup<'a, '_, C> {
 // either direction, so callers can always walk a history newest first.
 #[derive(PartialEq, Eq)]
 struct Head<'a> {
-    key: &'a Arc<[u8]>,
+    key: &'a [u8],
     source: usize,
     reverse: bool,
 }
@@ -891,7 +897,7 @@ impl<'a, C> Read<'a, C> {
         &'b self,
         bounds: (Bound<&'b [u8]>, Bound<&'b [u8]>),
         reverse: bool,
-    ) -> impl Iterator<Item = (&'b Arc<[u8]>, Chains<'b, C>)> + use<'a, 'b, C> {
+    ) -> impl Iterator<Item = (&'b [u8], Chains<'b, C>)> + use<'a, 'b, C> {
         let mut inputs: SmallVec<[_; 1]> = self
             .0
             .iter()
@@ -965,6 +971,7 @@ impl<C> Drop for ReclaimSource<C> {
 pub struct ReclaimCursor<C> {
     sources: Vec<ReclaimSource<C>>,
     end: Option<usize>,
+    before: Option<Box<[u8]>>,
 }
 
 impl<C> ReclaimCursor<C> {
@@ -986,6 +993,27 @@ impl<C> ReclaimCursor<C> {
         let mut rows = index.reclaim();
         let mut empty = Vec::new();
         let mut remaining = budget.get();
+        if !rows.published.is_empty() {
+            let before = self.before.take();
+            let end = before.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+            let mut keys = rows.published.range_mut::<[u8], _>((Bound::Unbounded, end)).rev().peekable();
+            let mut removed = Vec::new();
+            while let Some((key, chain)) = keys.next() {
+                let (work, remove) = visit(key, chain);
+                if remove { removed.push(key.clone()); }
+                remaining = remaining.saturating_sub(work.max(1));
+                if remaining == 0 {
+                    if keys.peek().is_some() { self.before = Some(key.clone()); }
+                    break;
+                }
+            }
+            if self.before.is_none() { self.sources.pop(); }
+            for key in removed {
+                batch.published.push(rows.published.remove_entry(&key).unwrap());
+            }
+            batch.emptied = rows.published.is_empty();
+            return ReclaimGuard { rows, empty, detached: &mut batch.detached };
+        }
         let len = rows.slots.len();
         let mut end = self.end.unwrap_or(len).min(len);
         while end > 0 && remaining > 0 {
@@ -1017,6 +1045,7 @@ impl<C> ReclaimCursor<C> {
 #[derive(Default)]
 pub struct ReclaimBatch<C> {
     source: Option<Arc<MemTable<C>>>,
+    published: Vec<(Box<[u8]>, C)>,
     detached: Vec<Slot<C>>,
     emptied: bool,
 }
@@ -1074,10 +1103,9 @@ impl<C> Cursor<C> {
         let first = rows
             .0
             .iter()
-            .filter_map(|r| r.by_key.first_key_value().map(|(k, _)| &k.bytes))
-            .min()?
-            .clone();
-        let last = rows.0.iter().filter_map(|r| r.last_key()).max()?.clone();
+            .filter_map(|r| r.first_key())
+            .min()?.into();
+        let last = rows.0.iter().filter_map(|r| r.last_key()).max()?.into();
         for m in &sources {
             m.exports.fetch_add(1, Ordering::Relaxed);
         }
@@ -1107,10 +1135,10 @@ impl<C> Cursor<C> {
             .take(max_keys)
             .map(|(k, c)| {
                 let older = prefix.as_ref().and_then(|rows| rows.get(k));
-                (k.clone(), older.into_iter().chain(c).cloned().collect())
+                (Arc::from(k), older.into_iter().chain(c).cloned().collect())
             })
             .collect();
-        self.next = keys.next().map(|(key, _)| key.clone());
+        self.next = keys.next().map(|(key, _)| Arc::from(key));
         Some(batch)
     }
 }
@@ -1146,6 +1174,9 @@ impl std::borrow::Borrow<[u8]> for IndexKey {
 #[repr(align(64))]
 pub struct Rows<C> {
     writes_since_sample: AtomicBool,
+    // Published histories no longer need stable reservation slots or
+    // independently owned keys. Only the published partition uses this map.
+    published: BTreeMap<Box<[u8]>, C>,
     by_key: BTreeMap<IndexKey, usize>,
     slots: Vec<Slot<C>>,
 }
@@ -1154,16 +1185,28 @@ impl<C> Rows<C> {
     /// Per-row entries in both indexes, excluding their shared key and chain allocations.
     pub const ENTRY_BYTES: usize = size_of::<(IndexKey, usize)>() + size_of::<Slot<C>>();
 
+    pub const PUBLISHED_ENTRY_BYTES: usize = size_of::<(Box<[u8]>, C)>();
+
+    fn is_empty(&self) -> bool { self.slots.is_empty() && self.published.is_empty() }
+
+    fn first_key(&self) -> Option<&[u8]> {
+        self.by_key.first_key_value().map(|(k, _)| k.bytes.as_ref())
+            .or_else(|| self.published.first_key_value().map(|(k, _)| k.as_ref()))
+    }
+
     pub fn slots(&self) -> &[Slot<C>] {
         &self.slots
     }
     pub fn take_activity(&self) -> bool {
         self.writes_since_sample.swap(false, Ordering::Relaxed)
     }
-    pub fn last_key(&self) -> Option<&Arc<[u8]>> {
-        self.by_key.last_key_value().map(|(key, _)| &key.bytes)
+    pub fn last_key(&self) -> Option<&[u8]> {
+        self.by_key.last_key_value().map(|(k, _)| k.bytes.as_ref())
+            .or_else(|| self.published.last_key_value().map(|(k, _)| k.as_ref()))
     }
     pub fn get(&self, key: &[u8]) -> Option<&C> {
+        if self.last_key()? < key { return None; }
+        if !self.published.is_empty() { return self.published.get(key); }
         Some(&self.slots[*self.by_key.get(key)?].1)
     }
 
@@ -1199,6 +1242,7 @@ impl<C> Rows<C> {
     }
 
     pub fn remove(&mut self, key: &[u8]) -> Slot<C> {
+        if let Some(chain) = self.published.remove(key) { return (Arc::from(key), chain); }
         let slot = self.by_key.remove(key).unwrap();
         self.remove_slot(slot)
     }
@@ -1239,9 +1283,10 @@ impl<C> Rows<C> {
     pub fn range<R: RangeBounds<[u8]>>(
         &self,
         bounds: R,
-    ) -> impl DoubleEndedIterator<Item = (&Arc<[u8]>, &C)> {
-        self.by_key
-            .range::<[u8], _>(bounds)
-            .map(|(key, &slot)| (&key.bytes, &self.slots[slot].1))
+    ) -> impl DoubleEndedIterator<Item = (&[u8], &C)> {
+        let bounds = (bounds.start_bound(), bounds.end_bound());
+        self.by_key.range::<[u8], _>(bounds)
+            .map(|(key, &slot)| (key.bytes.as_ref(), &self.slots[slot].1))
+            .chain(self.published.range::<[u8], _>(bounds).map(|(k, v)| (k.as_ref(), v)))
     }
 }

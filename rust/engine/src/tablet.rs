@@ -1152,13 +1152,21 @@ impl TabletStore {
                 let base = view.insert_base(version, &rows);
                 match engine.insert_statement_batch(tx, statement, target, mutations, base) {
                     Err(transaction::Error::PhysicalMergeRequired) => {}
+                    Err(transaction::Error::WriteBacklog) => self.publish_insert_backlog(engine, tx, target.tablet)?,
                     result => return result.map_err(Error::transaction),
                 }
             }
         }
-        self.with_insert_base(snapshot, target.tablet, mutations, |base| {
+        let probe = || self.with_insert_base(snapshot, target.tablet, mutations, |base| {
             engine.insert_statement_batch(tx, statement, target, mutations, base)
-        })?.map_err(Error::transaction)
+        });
+        match probe()? {
+            Err(transaction::Error::WriteBacklog) => {
+                self.publish_insert_backlog(engine, tx, target.tablet)?;
+                probe()?.map_err(Error::transaction)
+            }
+            result => result.map_err(Error::transaction),
+        }
     }
 
     /// Keep the physical lease alive through admission, including private

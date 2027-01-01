@@ -79,12 +79,20 @@ exports still prevent reclamation. A published singleton retains its shared
 transaction visibility, sequence and row presence in the index. A later
 version of the same key expands that history again, so a savepoint can
 restore the earlier version. A freeze walks the unpublished keys and looks
-up their published prefixes when it needs the older versions.
+up their published prefixes when it needs the older versions. Published
+keys use a separate ordered map. They no longer need the stable slots used
+by active reservations. Once a partition freezes its maximum key can only
+decrease, so later point probes can skip it above the original maximum.
 
 Near the resident write limit, insert probes periodically help reclaim
 installed rows before acquiring a new physical lease. At the limit they
-check on every probe. The wait for a frozen backlog is bounded by the
-transaction and statement deadlines and a per-attempt budget. A reader
+check on every probe. A concurrent writer can reach the stop between a
+probe and admission. Before reserving any key, an existing insert writer
+can hand its buffered redo to the WAL and signal the caller to release the
+probe. The caller can then publish a frozen cut and retry with fresh
+coverage. The admission loop checks the transaction and statement deadlines
+and an eight-second budget between attempts. A single publication can run
+past that budget. A reader
 holding an older root or a large set of live keys can still exhaust the
 budget. This path changes neither the write limit nor the commit boundary.
 

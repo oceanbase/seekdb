@@ -212,6 +212,8 @@ pub enum Error {
     EffectsPending,
     #[error("transaction admission closed")]
     AdmissionClosed,
+    #[error("release the insert probe before retrying write admission")]
+    WriteBacklog,
     #[error("physical merge required")]
     PhysicalMergeRequired,
     #[error("transaction finished")]
@@ -1101,7 +1103,7 @@ impl PhysicalReadLease {
         let owned = self.with_scan_view(range, |rows, view, range| {
             rows.scan(self.tablet, view, range, self.coverage, |key, value, version| {
                 Some(OwnedScanRow {
-                    key: Arc::clone(key),
+                    key: Arc::from(key),
                     value: value.map(Arc::clone),
                     version,
                 })
@@ -3572,7 +3574,7 @@ impl Engine {
     }
 
     fn start_write<'a, 't>(
-        &'a self, tx: &'t Transaction, tablet: TabletId, parallel: Option<&Arc<ParallelScope>>,
+        &'a self, tx: &'t Transaction, tablet: TabletId, parallel: Option<&Arc<ParallelScope>>, insert: bool,
     ) -> Result<(MutexGuard<'t, TransactionOperation>, StateRead<'a>)> {
         let watermark = self.pressure.threshold();
         let pressure = |state: &State| {
@@ -3604,6 +3606,15 @@ impl Engine {
         thread::sleep(Duration::from_micros(1 << (6 + multiple.min(STOP_MULTIPLE) / 2)));
         let guards = acquire()?;
         if multiple >= STOP_MULTIPLE && pressure(&guards.1) >= STOP_MULTIPLE {
+            // An insert may hold the very root that blocks reclamation.
+            // Signal the caller before reserving a key or staging any redo.
+            if insert && guards.1.transactions.get(&tx.id).is_some_and(|entry| entry.current_sequence() != 0) {
+                // Make the private tail eligible for the next frozen cut.
+                // Keep the transaction operation serialized across the WAL handoff.
+                drop(guards.1);
+                self.flush_buffered_redo(tx.id)?;
+                return Err(Error::WriteBacklog);
+            }
             return Err(Error::Exhausted);
         }
         Ok(guards)
@@ -4369,7 +4380,7 @@ impl Engine {
             return Err(Error::InvalidBatch);
         }
         statement.check_write(tx, tablet)?;
-        let (_operation, initial) = self.start_write(tx, tablet, parallel)?;
+        let (_operation, initial) = self.start_write(tx, tablet, parallel, matches!(mode, WriteMode::Insert(_)))?;
         let (part, first, through, statement_version, buffered) = {
             let state = initial;
             state.running()?;

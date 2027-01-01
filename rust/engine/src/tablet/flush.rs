@@ -240,11 +240,39 @@ impl TabletStore {
         }
     }
 
+    pub(super) fn publish_insert_backlog(
+        &self, engine: &Engine, tx: &transaction::Transaction, tablet: TabletId,
+    ) -> Result<(), Error> {
+        // A stalled writer may own the last WAL record needed for another
+        // publication. Its private tail has now been handed to the WAL.
+        let mut deadline = Instant::now() + Duration::from_secs(8);
+        for limit in [tx.deadline(), tx.statement_deadline()].into_iter().flatten() {
+            deadline = deadline.min(limit);
+        }
+        self.assist_insert(engine, tx, tablet);
+        while engine.resident_pressure().at_write_stop() && engine.has_frozen_backlog(tablet) {
+            check_deadline(Some(deadline))?;
+            match self.flush(engine, tablet) {
+                Ok(Some(receipt)) => {
+                    // Register the installed cut even if encoding consumed
+                    // the remaining wait budget.
+                    receipt.evict(engine, EVICTION_BATCH)?;
+                }
+                Ok(None) => {}
+                Err(error) if error.is_publication_conflict() => {}
+                Err(Error::Transaction(error)) if error.internal().is_some_and(|e| e.is_apply_pending()) => {}
+                Err(error) => return Err(error),
+            }
+            self.assist_insert(engine, tx, tablet);
+        }
+        Ok(())
+    }
+
     // At a generation boundary the export may still pin the previous
     // publication. Wait only between leases, bounded by the query deadline.
     pub(super) fn assist_insert(&self, engine: &Engine, tx: &transaction::Transaction, tablet: TabletId) {
         let pressure = engine.resident_pressure();
-        let budget = if pressure.at_write_stop() { 1500 } else { 100 };
+        let budget = if pressure.at_write_stop() { 250 } else { 5 };
         let mut deadline = Instant::now() + Duration::from_millis(budget);
         for limit in [tx.deadline(), tx.statement_deadline()].into_iter().flatten() {
             deadline = deadline.min(limit);
@@ -255,6 +283,7 @@ impl TabletStore {
             {
                 break;
             }
+            if !pressure.at_write_stop() { break; }
             std::thread::sleep(Duration::from_millis(1));
         }
     }
