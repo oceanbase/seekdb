@@ -121,11 +121,34 @@ pub(super) fn project_slots<'v>(
     eval: EvalContext<'_>,
     workspace: &ExpressionWorkspace,
 ) -> Result<Vec<ScalarValue>, Error> {
+    let mut row = Vec::new();
+    append_projection(projection, get, params, eval, workspace, &mut row)?;
+    Ok(row)
+}
+
+/// Destinations in the expression workspace are relative to one row, even
+/// when the consumer collects multiple rows in the same allocation.
+pub(super) fn append_projection<'v>(
+    projection: &Projection,
+    get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+    params: &[ScalarValue],
+    eval: EvalContext<'_>,
+    workspace: &ExpressionWorkspace,
+    result: &mut Vec<ScalarValue>,
+) -> Result<(), Error> {
+    let start = result.len();
     let items = match projection {
-        Projection::Prefix(width) => return (0..*width).map(|i| get(i).cloned()).collect(),
+        Projection::Prefix(width) => {
+            for slot in 0..*width {
+                result.push(get(slot)?.clone());
+            }
+            return Ok(());
+        }
         Projection::Expressions { items, .. } => items,
     };
-    let mut result = Vec::with_capacity(items.len());
+    if start == 0 && result.capacity() == 0 {
+        result.reserve_exact(items.len());
+    }
     for item in items {
         result.push(match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
@@ -146,11 +169,10 @@ pub(super) fn project_slots<'v>(
                 return Err(Error::InvalidProgram);
             };
             validate_projection_result(&value, expr.result_type(), result_type)?;
-            result[slot] = value;
+            result[start + slot] = value;
             Ok(())
         },
-    )?;
-    Ok(result)
+    )
 }
 
 pub(super) fn filter(

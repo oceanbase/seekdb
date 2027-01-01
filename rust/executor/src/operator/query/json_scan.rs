@@ -17,9 +17,17 @@
 
 use super::function_scan::{LateralFunctions, Probe};
 use super::{batch, instantiate, Context, Error, Invocation, Operator, Row, StatementReader};
-use crate::operator::projection::{project_slots, ProjectionExt};
+use crate::operator::projection::{append_projection, project_slots, ProjectionExt};
 use physical_plan::{Inner, InnerReuse, JoinMethod, JoinOutput, Projection, RangeFunction};
 use std::num::NonZeroUsize;
+
+enum Output<'a> {
+    Count,
+    Rows(&'a mut Vec<Row>),
+    Slots(&'a mut Row),
+}
+
+type Pull<'a, E> = dyn FnMut(NonZeroUsize, Output<'_>) -> Result<Option<NonZeroUsize>, E> + 'a;
 
 /// An unqualified cross join emits exactly one row per function result.
 /// No ON test, outer padding or zipped member may change its cardinality.
@@ -69,6 +77,53 @@ impl<'a, T, I> Source<'a, T, I> {
         })
     }
 
+    pub(super) fn count<R: StatementReader<Table = T, Index = I>>(
+        self,
+        ctx: Context<'_, R>,
+        consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>) -> Result<(), R::Error>,
+    ) -> Result<(), R::Error> {
+        self.open(ctx, None, &mut |stream| {
+            consume(&mut |max, _| stream(max, Output::Count))
+        })
+    }
+
+    pub(super) fn aggregate<R: StatementReader<Table = T, Index = I>>(
+        self,
+        ctx: Context<'_, R>,
+        node: &Operator<T, I>,
+        project: &Projection,
+        layout: &super::RowLayout,
+        expressions: &[physical_plan::AggregateExpr],
+        run: &mut super::Run<'_, R::Error>,
+    ) -> Result<(), R::Error> {
+        let Context {
+            inputs,
+            control,
+            eval,
+            memory,
+            ..
+        } = ctx;
+        let mut sample = control.metrics.map(|m| Invocation::new(m, node));
+        self.open(ctx, Some(project), &mut |stream| {
+            crate::operator::groups::aggregate_flat(
+                |slots| {
+                    let mut next = || stream(super::INPUT_BATCH, Output::Slots(slots));
+                    match &mut sample {
+                        Some(sample) => sample.pull(next, |n| n.get()),
+                        None => next(),
+                    }
+                },
+                layout,
+                expressions,
+                inputs.parameters,
+                eval,
+                &|| control.check().map_err(R::Error::from),
+                memory,
+                run,
+            )
+        })
+    }
+
     pub(super) fn project<R: StatementReader<Table = T, Index = I>>(
         self,
         ctx: Context<'_, R>,
@@ -80,7 +135,7 @@ impl<'a, T, I> Source<'a, T, I> {
         self.open(ctx, Some(expressions), &mut |stream| {
             let mut next = |max| {
                 let mut rows = Vec::new();
-                Ok(stream(max, Some(&mut rows))?.map(|_| rows))
+                Ok(stream(max, Output::Rows(&mut rows))?.map(|_| rows))
             };
             match metrics {
                 Some(metrics) => super::measure(node, metrics, &mut next, run),
@@ -89,11 +144,11 @@ impl<'a, T, I> Source<'a, T, I> {
         })
     }
 
-    pub(super) fn open<R: StatementReader<Table = T, Index = I>>(
+    fn open<R: StatementReader<Table = T, Index = I>>(
         self,
         ctx: Context<'_, R>,
         projection: Option<&Projection>,
-        consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>) -> Result<(), R::Error>,
+        consume: &mut impl FnMut(&mut Pull<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error> {
         let Context {
             inputs,
@@ -120,11 +175,10 @@ impl<'a, T, I> Source<'a, T, I> {
                 let mut sample = control
                     .metrics
                     .map(|metrics| Invocation::new(metrics, self.join));
-                let result = consume(&mut |limit, output| {
-                    // Scratch slots are transient like a normal input batch.
-                    // Never retain payloads or peak capacity between pulls.
-                    let mut slots = Row::new();
-                    let limit = if output.is_some() {
+                let mut slots = Row::new();
+                let result = consume(&mut |limit, mut output| {
+                    let project_rows = !matches!(output, Output::Count);
+                    let limit = if project_rows {
                         limit.min(super::INPUT_BATCH)
                     } else {
                         limit
@@ -138,7 +192,7 @@ impl<'a, T, I> Source<'a, T, I> {
                                 params,
                                 eval,
                                 limit,
-                                output.is_some().then_some(&mut slots),
+                                project_rows.then_some(&mut slots),
                             )?;
                             if let Some(size) = NonZeroUsize::new(count) {
                                 stats.rows += count as u64;
@@ -165,7 +219,7 @@ impl<'a, T, I> Source<'a, T, I> {
                     }?;
                     // Keep producer diagnostics ahead of projection diagnostics
                     // for this batch, including when a column can fail.
-                    if let (Some(_), Some(out)) = (size, output) {
+                    if size.is_some() && project_rows {
                         let (Some((left, _)), Some(project), Some(workspace)) =
                             (&current, projection, &workspace)
                         else {
@@ -173,18 +227,22 @@ impl<'a, T, I> Source<'a, T, I> {
                         };
                         for (index, right) in slots.chunks_exact(self.layout.len()).enumerate() {
                             eval.check_iteration(index)?;
-                            out.push(project_slots(
-                                project,
-                                |slot| {
-                                    left.get(slot)
-                                        .or_else(|| right.get(slot - left.len()))
-                                        .ok_or(Error::MissingInput)
-                                },
-                                params,
-                                eval,
-                                workspace,
-                            )?);
+                            let get = |slot: usize| {
+                                left.get(slot)
+                                    .or_else(|| right.get(slot - left.len()))
+                                    .ok_or(Error::MissingInput)
+                            };
+                            match &mut output {
+                                Output::Slots(out) => {
+                                    append_projection(project, get, params, eval, workspace, out)?
+                                }
+                                Output::Rows(out) => {
+                                    out.push(project_slots(project, get, params, eval, workspace)?)
+                                }
+                                Output::Count => return Err(Error::InvalidProgram.into()),
+                            }
                         }
+                        slots.clear();
                     }
                     Ok(size)
                 });

@@ -1252,6 +1252,47 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
+/// A scalar aggregate consumes its entire input before yielding its only
+/// result. The producer can reuse the same contiguous slots after each pull.
+pub(super) fn aggregate_flat<E: From<Error> + From<MemoryLimit>>(
+    mut pull: impl FnMut(&mut Vec<ScalarValue>) -> Result<Option<std::num::NonZeroUsize>, E>,
+    layout: &RowLayout,
+    exprs: &[AggregateExpr],
+    params: &[ScalarValue],
+    eval: physical_expr::EvalContext<'_>,
+    check: &dyn Fn() -> Result<(), E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut pending = true;
+    run(&mut |_| {
+        if !std::mem::take(&mut pending) {
+            return Ok(None);
+        }
+        let mut memory = budget.reserve();
+        let mut group = Group::new(&[], &[], exprs)?;
+        let mut slots = Vec::new();
+        let mut first = true;
+        loop {
+            check()?;
+            let Some(count) = pull(&mut slots)? else { break };
+            if layout.is_empty() || count.get().checked_mul(layout.len()) != Some(slots.len()) {
+                return Err(Error::InvalidRow.into());
+            }
+            if first {
+                memory.resize(group.bytes())?;
+                first = false;
+            }
+            for row in slots.chunks_exact(layout.len()) {
+                group.accumulate::<E>(row, exprs, layout, eval, &mut memory)?;
+            }
+            slots.clear();
+        }
+        let row = group.finish(&mut memory, params, eval, &[], exprs, layout, check)?;
+        Ok(Some(vec![row]))
+    })
+}
+
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],

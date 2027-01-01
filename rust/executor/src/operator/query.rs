@@ -409,7 +409,7 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
+    if let Operator::Aggregate { input, input_layout, keys, sets, expressions, hashed: false } = node {
         let count_rows = match expressions.as_slice() {
             [physical_plan::AggregateExpr::CountAll] => true,
             [physical_plan::AggregateExpr::Call(call)] => call.is_row_count() && !call.is_partial(),
@@ -436,10 +436,20 @@ fn instantiate_node<R: StatementReader>(
                 return posting.open(scan, ctx, &mut count);
             }
             if let Some(source) = json_scan::Source::bind(scan) {
-                return source.open(ctx, None, &mut count);
+                return source.count(ctx, &mut count);
             }
             if let Some(product) = product::Product::bind(input) {
                 return product.open(ctx, &mut |source, _| batch::count(source, run));
+            }
+        }
+        if keys.is_empty() && sets.is_empty() && !input_layout.is_empty() {
+            if let Operator::Projection { input: join, expressions: project } = input.as_ref() {
+                if let Some(source) = json_scan::Source::bind(join) {
+                    if !crate::operator::projection::needs_row_order(input) {
+                        let ctx = Context { inputs, reader, control, eval, memory };
+                        return source.aggregate(ctx, input, project, input_layout, expressions, run);
+                    }
+                }
             }
         }
     }
