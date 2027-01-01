@@ -82,11 +82,31 @@ CREATE TABLE sec_secret(val int);
 INSERT INTO sec_secret VALUES (42);
 CREATE FUNCTION sec_who() RETURNS text LANGUAGE sql RETURN current_user::text;
 CREATE FUNCTION sec_read() RETURNS int LANGUAGE sql RETURN (SELECT val FROM sec_secret);
+CREATE VIEW sec_calls AS SELECT sec_read() AS n;
+--delimiter //
+CREATE FUNCTION sec_atomic(v int) RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT val + v FROM sec_secret;
+END//
+--delimiter ;
 CREATE FUNCTION sec_div(d int) RETURNS int LANGUAGE sql RETURN 10 / d;
 CREATE FUNCTION sec_add(v int) RETURNS int LANGUAGE sql RETURN v + 1;
 CREATE FUNCTION sec_upper(t text) RETURNS text LANGUAGE sql IMMUTABLE RETURN upper(t);
 RESET ROLE;
-SELECT count(*) AS sec_deps_before FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+-- Compare both directions, including column numbers and dependency types.
+CREATE TEMP VIEW sec_deps AS
+  SELECT p.oid AS routine, p.proargtypes::text AS args, p.proargnames::text AS names,
+         p.prorettype, p.prosqlbody::text AS body,
+         d.classid, d.objid, d.objsubid, d.refclassid, d.refobjid, d.refobjsubid, d.deptype
+    FROM pg_proc p JOIN pg_depend d
+      ON (d.classid = 'pg_proc'::regclass AND d.objid = p.oid)
+      OR (d.refclassid = 'pg_proc'::regclass AND d.refobjid = p.oid)
+   WHERE p.oid IN ('sec_read()'::regprocedure, 'sec_atomic(int)'::regprocedure, 'sec_add(int)'::regprocedure);
+CREATE TEMP TABLE sec_before AS SELECT * FROM sec_deps;
+SELECT count(*) AS sec_deps_before FROM sec_before;
+CREATE TEMP VIEW sec_changes AS
+  (SELECT * FROM sec_deps EXCEPT ALL SELECT * FROM sec_before)
+  UNION ALL
+  (SELECT * FROM sec_before EXCEPT ALL SELECT * FROM sec_deps);
 SET ROLE sec_caller;
 SELECT sec_who() AS invoker_who;
 --error 42501
@@ -100,14 +120,15 @@ RESET ROLE;
 SET ROLE sec_owner;
 ALTER FUNCTION sec_who() SECURITY DEFINER;
 ALTER FUNCTION sec_read() SECURITY DEFINER;
+ALTER FUNCTION sec_atomic(int) SECURITY DEFINER;
 ALTER FUNCTION sec_div(int) SECURITY DEFINER;
 ALTER FUNCTION sec_add(int) SECURITY DEFINER;
 ALTER FUNCTION sec_upper(text) SECURITY DEFINER;
 RESET ROLE;
-SELECT count(*) AS sec_deps_definer FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+SELECT count(*) AS sec_changes_definer FROM sec_changes;
 SET ROLE sec_caller;
 SELECT sec_who() AS definer_who, current_user AS caller_after_who;
-SELECT sec_read() AS definer_read;
+SELECT sec_read() AS definer_read, sec_atomic(1) AS definer_atomic;
 SELECT sec_div(2) AS definer_div, current_user AS caller_after_div;
 --error 22012
 SELECT sec_div(0);
@@ -144,21 +165,57 @@ RESET ROLE;
 SET ROLE sec_owner;
 ALTER FUNCTION sec_who() SECURITY INVOKER;
 ALTER FUNCTION sec_read() SECURITY INVOKER;
+ALTER FUNCTION sec_atomic(int) SECURITY INVOKER;
 ALTER FUNCTION sec_div(int) SECURITY INVOKER;
 ALTER FUNCTION sec_add(int) SECURITY INVOKER;
 ALTER FUNCTION sec_upper(text) SECURITY INVOKER;
 GRANT EXECUTE ON FUNCTION sec_read() TO PUBLIC;
 RESET ROLE;
-SELECT count(*) AS sec_deps_invoker FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+SELECT count(*) AS sec_changes_invoker FROM sec_changes;
 SET ROLE sec_caller;
 SELECT sec_who() AS back_invoker_who;
 --error 42501
 SELECT sec_read();
 RESET ROLE;
-DROP FUNCTION sec_who(), sec_read(), sec_div(int), sec_add(int), sec_upper(text);
+DROP VIEW sec_changes, sec_deps, sec_calls;
+DROP TABLE sec_before;
+DROP FUNCTION sec_who(), sec_read(), sec_atomic(int), sec_div(int), sec_add(int), sec_upper(text);
 DROP TABLE sec_secret;
 REVOKE CREATE ON SCHEMA public FROM sec_owner;
 DROP ROLE sec_caller, sec_owner;
+
+-- CHECKs, generated columns and index expressions must remain usable without a session.
+CREATE FUNCTION sec_inc(v int) RETURNS int LANGUAGE sql IMMUTABLE RETURN v + 1;
+CREATE TABLE sec_check(i int CHECK (sec_inc(i) > 0));
+--error 0A000
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+INSERT INTO sec_check VALUES (1);
+SELECT i AS checked_i FROM sec_check;
+DROP TABLE sec_check;
+
+CREATE TABLE sec_generated(i int, j int GENERATED ALWAYS AS (sec_inc(i)) STORED);
+--error 0A000
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+INSERT INTO sec_generated VALUES (2);
+SELECT j AS generated_j FROM sec_generated;
+DROP TABLE sec_generated;
+
+-- Ordinary defaults can invoke session-bound functions once the index is gone.
+CREATE TABLE sec_default(i int DEFAULT sec_inc(3));
+CREATE INDEX sec_idx ON sec_default(sec_inc(i));
+--error 0A000
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+DROP INDEX sec_idx;
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+INSERT INTO sec_default DEFAULT VALUES;
+SELECT i AS default_i FROM sec_default;
+--error 0A000
+CREATE TABLE sec_no_check(i int CHECK (sec_inc(i) > 0));
+--error 0A000
+CREATE INDEX sec_no_idx ON sec_default(sec_inc(i));
+ALTER FUNCTION sec_inc(int) SECURITY INVOKER;
+DROP TABLE sec_default;
+DROP FUNCTION sec_inc(int);
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

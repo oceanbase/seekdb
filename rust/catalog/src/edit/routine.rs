@@ -267,7 +267,7 @@ impl CatalogEdit<'_> {
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
             if needs_session {
-                self.check_session_dependencies(oid, row.prolang)?;
+                self.check_session_dependencies(oid, row.prolang, false)?;
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views
@@ -277,12 +277,8 @@ impl CatalogEdit<'_> {
                     if indexes.include_index(w.read, &dep, None)? {
                         continue;
                     }
-                    if dep.classid == DefaultExpr::DEF.oid {
-                        let expr = w.read.require::<DefaultExpr>(dep.objid)?;
-                        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
-                        if w.read.require::<Attribute>(key)?.attgenerated.is_empty() {
-                            continue;
-                        }
+                    if dep.classid == DefaultExpr::DEF.oid && self.is_column_default(dep.objid)? {
+                        continue;
                     }
                     if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid].contains(&dep.classid) {
                         return Err(Error::DependentObjects);
@@ -370,7 +366,14 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
+    fn is_column_default(&self, oid: Oid) -> Result<bool, Error> {
+        let read = self.writer().read;
+        let expr = read.require::<DefaultExpr>(oid)?;
+        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
+        Ok(read.require::<Attribute>(key)?.attgenerated.is_empty())
+    }
+
+    fn check_session_dependencies(&self, oid: Oid, language: Oid, allow_defaults: bool) -> Result<(), Error> {
         let w = self.writer();
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
             // Domain CHECKs rebind SQL functions through the row-call
@@ -378,6 +381,9 @@ impl CatalogEdit<'_> {
             if dep.classid == Constraint::DEF.oid && language == Proc::SQL
                 && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
             {
+                continue;
+            }
+            if allow_defaults && dep.classid == DefaultExpr::DEF.oid && self.is_column_default(dep.objid)? {
                 continue;
             }
             if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
@@ -500,7 +506,7 @@ impl CatalogEdit<'_> {
                     {
                         return Err(Error::UnsupportedConstraint);
                     }
-                    self.check_session_dependencies(oid, old.prolang)?;
+                    self.check_session_dependencies(oid, old.prolang, false)?;
                 }
                 let mut config = old.function_settings()?;
                 config.retain(|item| !item.split_once('=').is_some_and(|(key, _)| key == name));
@@ -518,6 +524,11 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
+                // SQL-standard definer bodies require a session. Ordinary column
+                // defaults have one, but generated columns, table checks and indexes do not.
+                if definer && old.prolang == Proc::SQL && old.prosqlbody.is_some() {
+                    self.check_session_dependencies(oid, old.prolang, true)?;
+                }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }
