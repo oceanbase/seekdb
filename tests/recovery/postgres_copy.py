@@ -110,9 +110,27 @@ def check_binary(db):
     assert read(db, "COPY BINARY binary_rows TO STDOUT", 1) == payload
     assert read(db, "COPY (SELECT k,v,b FROM binary_rows) TO STDOUT (FORMAT binary)", 1) == payload
 
+    db.execute("CREATE TEMP TABLE uuid_rows (k int PRIMARY KEY, id uuid)")
+    load_uuid = "COPY uuid_rows FROM STDIN (FORMAT binary)"
+    raw = bytes.fromhex("00112233445566778899aabbccddeeff")
+    first = struct.pack("!hiii16s", 2, 4, 1, 16, raw)
+    missing = struct.pack("!hiii", 2, 4, 2, -1)
+    payload = header + first + missing + b"\xff\xff"
+    assert send(db, load_uuid, payload) == 2
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+    assert read(db, "COPY uuid_rows TO STDOUT", 2) == b"1\t00112233-4455-6677-8899-aabbccddeeff\n2\t\\N\n"
+
+    # A malformed second UUID must roll back the first insert and preserve existing rows.
+    valid = struct.pack("!hiii16s", 2, 4, 3, 16, raw)
+    for size, state in ((0, "08P01"), (15, "08P01"), (17, "22P03")):
+        bad = struct.pack("!hiii", 2, 4, 4, size) + bytes(size)
+        rejected(db, load_uuid, header + valid + bad + b"\xff\xff", state)
+        assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
+    assert read(db, "COPY (SELECT * FROM uuid_rows ORDER BY k) TO STDOUT (FORMAT binary)", 2) == payload
     encoded = header + struct.pack("!hi1si2sih", 3, 1, b"\xe9", 2, b"\0\xff", -1, -1)
     assert send(db, "COPY encoded_rows FROM STDIN (FORMAT binary)", encoded) == 1
     output = "COPY encoded_rows TO STDOUT (FORMAT binary)"
