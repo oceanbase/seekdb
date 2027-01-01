@@ -8,6 +8,12 @@ json_null	missing
 f	t
 has_item	matched
 t	f
+flag	json_null	unknown_cmp	unknown_item
+t	NULL	NULL	[null]
+empty_seq	multiple	non_boolean	singleton
+NULL	NULL	NULL	f
+partial
+t
 jsonb_path_exists	jsonb_path_exists
 t	NULL
 jsonb_path_query

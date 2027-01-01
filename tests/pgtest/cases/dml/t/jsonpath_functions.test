@@ -6,6 +6,21 @@ SELECT jsonb_path_query_array('[1,2.00,3]', '$[last,0,0,1]');
 SELECT jsonb_path_query_first('{"x":null}', '$.x') IS NULL AS json_null,
        jsonb_path_query_first('{}', '$.x') IS NULL AS missing;
 SELECT '1'::jsonb @? '$ == 2' AS has_item, '1'::jsonb @@ '$ == 2' AS matched;
+SELECT jsonb_path_match('{"v":true}', '$.v') AS flag,
+       jsonb_path_match('{"v":null}', '$.v') AS json_null,
+       '1'::jsonb @@ '$ == "1"' AS unknown_cmp,
+       jsonb_path_query_array('1', '$ == "1"') AS unknown_item;
+SELECT '[]'::jsonb @@ '$[*]' AS empty_seq, '[true,false]'::jsonb @@ '$[*]' AS multiple,
+       '"true"'::jsonb @@ '$' AS non_boolean, '[false]'::jsonb @@ '$[*]' AS singleton;
+SELECT jsonb_path_match('[{"v":true},{}]', 'strict $[*].v', silent => true) AS partial;
+--error 2203A
+SELECT jsonb_path_match('[{"v":true},{}]', 'strict $[*].v');
+--error 22038
+SELECT jsonb_path_match('[true,false]', '$[*]');
+--error 22038
+SELECT jsonb_path_match('"true"', '$');
+--error 22038
+SELECT jsonb_path_match('[]', '$[*]');
 SELECT jsonb_path_exists('[{"n":3},{}]', '$[*].n'),
        jsonb_path_exists('[{"n":3},{}]', 'strict $[*].n', silent => true);
 --error 2203A
