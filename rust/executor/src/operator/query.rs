@@ -435,8 +435,8 @@ fn instantiate_node<R: StatementReader>(
             if let Some(posting) = posting::Source::bind(scan) {
                 return posting.open(scan, ctx, &mut count);
             }
-            if let Some(source) = function_scan::JsonSource::bind(scan) {
-                return source.count(ctx, &mut count);
+            if let Some(source) = json_scan::Source::bind(scan) {
+                return source.open(ctx, None, &mut count);
             }
             if let Some(product) = product::Product::bind(input) {
                 return product.open(ctx, &mut |source, _| batch::count(source, run));
@@ -1143,6 +1143,14 @@ fn instantiate_node<R: StatementReader>(
                 let child_control = if matches!(node, Operator::Sort { .. }) {
                     control.with_sort_bound(None)
                 } else {control};
+                if let (Operator::Aggregate { .. }, Operator::Projection { input: join, expressions }) =
+                    (node, input.as_ref())
+                {
+                    if let Some(source) = json_scan::Source::bind(join) {
+                        let ctx = Context { inputs, reader, control, eval, memory };
+                        return source.project(ctx, input, expressions, child);
+                    }
+                }
                 instantiate(input, inputs, reader, child_control, eval, memory, child)
             }, run),
 
@@ -1920,6 +1928,7 @@ fn execute_probe<R: StatementReader>(
 }
 
 mod function_scan;
+mod json_scan;
 use function_scan::FunctionRows;
 
 mod apply;
