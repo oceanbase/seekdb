@@ -397,3 +397,37 @@ fn compressed_bytes_preserve_null_markers_and_row_local_offsets() {
         assert_eq!(result.get(slot, 1).unwrap(), if id == 0 { Cell::Null } else { expected });
     }
 }
+
+#[test]
+fn binary_keys_keep_shared_bytes_and_charge_each_projected_copy() {
+    use storage::sstable::micro_block::{Block, BlockWriter, BorrowedDatum, ColumnSpec, Error, WriterConfig};
+
+    let mut writer = BlockWriter::new(WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1)).unwrap();
+    let rows: Vec<_> = (0u8..96).map(|i| {
+        let mut key = [0xff; 32];
+        key[..9].fill(0);
+        key[15] = i;
+        key[16] = 95 - i;
+        let mut left = [0x42; 17];
+        left[0] = 2 * i;
+        let mut right = [0x99; 23];
+        right[22] = i ^ 0x55;
+        [key.to_vec(), left.to_vec(), right.to_vec()]
+    }).collect();
+    for row in &rows {
+        let cells = row.each_ref().map(|v| BorrowedDatum::Bytes(v));
+        assert!(!writer.append_borrowed_row(&cells).unwrap().is_full);
+    }
+    let bytes = writer.finish().unwrap();
+    let ids = [95, 1, 0, 64, 1];
+    let columns = [2, 0, 1, 0];
+    let size = ids.len() * (23 + 32 + 17 + 32);
+    let block = Block::new(&bytes).unwrap().with_decode_limit(size);
+    let projection = block.project(&ids, &columns).unwrap();
+    for (r, id) in ids.into_iter().enumerate() {
+        for (c, col) in columns.into_iter().enumerate() {
+            assert_eq!(projection.get(r, c).unwrap().bytes().unwrap(), rows[id as usize][col as usize]);
+        }
+    }
+    assert!(matches!(block.with_decode_limit(size - 1).project(&ids, &columns), Err(Error::SizeOverflow)));
+}
