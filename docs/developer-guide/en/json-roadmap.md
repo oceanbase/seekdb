@@ -1074,11 +1074,76 @@ Build speed reached 64.7% of PG19 for ops and 56.2% for path_ops,
 using the reference time divided by the measured product time. The
 approximate 80% speed target remains open. A two-ID improvement
 does not resolve the gap for nested queries, common matches, negative
-probes, maintenance or concurrent reads. The next measurements should
-separate the number of sorted runs visited from the cost of decoding
-and comparing heap rows. The broad scan profile includes row collection,
-cell projection, comparisons and memory moves.
+probes, maintenance or concurrent reads.
 
+### Sorted runs and bitmap startup
+
+[Paired samples and PG19 controls](json-gin-probes.json) use the same
+million documents and CPU settings. At ecb00c0b43 each sorted backfill
+run can store a Bloom filter up to 64 KiB for distinct nine-byte logical
+key prefixes. A snapshot skips the run only when both range bounds
+prove a single prefix and the filter excludes it. Missing filters, short
+prefixes and wider ranges use the ordinary cursor. A positive still goes
+through visibility checks and heap rechecks.
+
+On fresh builds, ops and path_ops took 24.242 s and 12.465 s, up from
+20.152 s and 10.937 s in the preceding run on the shared host. Reported
+index sizes grew 2.17% and 4.04% to 120,744,207 and 66,686,011 bytes.
+The build times are independent runs. The following read comparison
+isolates pruning on copies of the same stopped database after writes.
+
+```sql
+SET work_mem = '128MB';
+SET enable_seqscan = off;
+SELECT count(*) FROM gin_docs WHERE doc @@ '$.id == 8 || $.id == 17';
+SELECT count(*) FROM gin_docs WHERE doc @> '{"id":-1}';
+SELECT id FROM gin_docs WHERE doc @@ '$.status == 3' LIMIT 1;
+```
+
+For each class, run the first two queries with EXPLAIN ANALYZE, then
+alternate the counts for one warmup pair and 100 measured pairs using
+psql timing. Check every result for 2 and 0 respectively. Use four
+copies in disabled, enabled, enabled, disabled order. Disable only the
+snapshot prefix test in disk_rows.rs by returning true for every table.
+Each cell below gives the two medians. Reads come from the initial plan.
+
+| Class and query | Disabled ms | Enabled ms | Shared reads before / after |
+| --- | ---: | ---: | ---: |
+| ops two IDs | 14.048 / 12.803 | 0.839 / 0.806 | 779 / 31 |
+| ops absent | 9.380 / 8.888 | 0.636 / 0.610 | 385 / 5 |
+| path_ops two IDs | 3.400 / 3.500 | 0.970 / 0.756 | 374 / 28 |
+| path_ops absent | 2.122 / 1.931 | 0.726 / 0.553 | 45 / 4 |
+
+A separate instrumented run opened two streams per matching term and
+one for the absent term out of 77 ops or 38 path_ops streams. At
+6932503eee the merge can also reuse a buffered batch whose last key
+strictly precedes all competing heads. A tie or refill forces another
+comparison. On four ops copies in the same trial order, LIMIT 1 over
+250,000 bitmap candidates took 581.919 / 584.449 ms before and
+195.534 / 206.625 ms after, with one warmup and seven timed executions
+per copy. The exploratory full counts in `dense_scans` used an interim
+merge build and showed no consistent gain.
+
+For the PG19 control, rebuild ix with REINDEX, check the five ID lists
+and counts, run concurrent and maintain, exercise snapshot visibility,
+then restart both servers. The full count below uses three warm samples
+just after REINDEX. The other columns use the post-restart procedure
+above with 1,000 checked single-ID requests from four persistent clients
+between the count pairs and LIMIT. Each pair is **SeekDB / PG19**.
+
+| Class | Two IDs ms | Absent ms | Queries/s | LIMIT 1 ms | 250k count ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ops | 0.725 / 46.923 | 0.536 / 0.943 | 4445 / 2505 | 212.201 / 38.734 | 2800.616 / 179.279 |
+| path_ops | 0.633 / 0.295 | 0.454 / 0.210 | 5234 / 6374 | 197.323 / 31.611 | 2559.527 / 225.306 |
+
+The ops two-ID result depends on repeated numbers in unrelated fields.
+PG19 rechecked 20,000 candidates and removed 19,998. SeekDB produced
+two candidates. Throughput varied considerably. The preliminary control
+omitted post-rebuild writes on PG19 and is recorded separately. On the
+matched runs, the path_ops nested and filtered counts took 61.378 and
+72.197 ms versus 4.069 and 2.266 ms. Fully consuming common terms still
+costs 11–16 times as much as PG19. Further work should measure posting
+decoding, heap access and document rechecks separately.
 
 ## JSON input
 
