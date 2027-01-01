@@ -125,3 +125,14 @@ i	id	j	price
 3	11	1	15
 4	12	1	16
 5	NULL	NULL	NULL
+rows_seen	numbers	total	ords
+133	131	4436	4492
+k	rows_seen	ids	numbers
+1	33	1617	1617
+2	1	NULL	NULL
+3	1	NULL	NULL
+k	i	value
+1	32	0
+1	33	66
+1	33	0
+1	34	68

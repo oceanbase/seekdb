@@ -77,3 +77,17 @@ SELECT * FROM JSON_TABLE(
    {"订单":{"":{"id":12,"行":{"单价":{"n":16}}}}}, {}]',
  '$[*]' COLUMNS (i FOR ORDINALITY, id int PATH '$."订单"."".id',
     NESTED '$."订单".""."行"[*]' COLUMNS (j FOR ORDINALITY, price int PATH 'strict $."单价".n'))) jt;
+CREATE TEMP TABLE jt_batches (k int, doc jsonb);
+INSERT INTO jt_batches SELECT 1, jsonb_agg(jsonb_build_object('id', i, 'a', jsonb_build_array(i, -i)) ORDER BY i)
+FROM generate_series(1, 65) s(i);
+INSERT INTO jt_batches VALUES (2, '[]'), (3, '[{"id":4,"a":[]},{"id":5,"a":["x",8]}]');
+SELECT count(*) AS rows_seen, count(n) AS numbers, sum(k + id + n) AS total, sum(i + j) AS ords
+FROM jt_batches s, LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (i FOR ORDINALITY, id int,
+ NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY, n int PATH '$'))) jt;
+SELECT k, count(*) AS rows_seen, sum(id) AS ids, sum(n) AS numbers
+FROM jt_batches s LEFT JOIN LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (id int,
+ NESTED '$.a[*]' COLUMNS (n int PATH '$'))) jt ON n > 32 GROUP BY k ORDER BY k;
+SELECT k, i, id + n AS value FROM jt_batches s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (i FOR ORDINALITY, id int,
+ NESTED '$.a[*]' COLUMNS (n int PATH '$'))) jt WHERE k = 1 LIMIT 4 OFFSET 63;
+DROP TABLE jt_batches;
