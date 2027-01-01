@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
+use std::{collections::BTreeMap, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
+use storage::sstable::{RowScratch, RowStream};
 use transaction::{FrozenRowVersion, Outcome, TxId, VisibleVersion};
 
 use super::{PinnedTable, Error, PhysicalRow, ReadPin, ScanVersion, TabletView};
@@ -36,7 +37,8 @@ impl AsRef<storage::sstable::Sstable> for StreamTable {
 }
 
 pub(crate) struct CommittedRows {
-    streams: Vec<storage::sstable::Rows<StreamTable>>,
+    streams: Vec<RowStream<StreamTable>>,
+    scratch: RowScratch,
     reverse: bool,
     snapshot: bool,
 }
@@ -124,10 +126,10 @@ impl TabletView {
                 _ => None,
             };
             return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
-                (table.clone(), rows.peekable())
+                let rows = RowStream::new(table.clone(), raw.clone(), reverse, projection.clone());
+                (table.clone(), VersionStream { rows, head: None })
             }).collect(),
-                range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
+                scratch: RowScratch::default(), range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
         }
         Rows::Committed(CommittedRows {
             streams: self
@@ -135,20 +137,20 @@ impl TabletView {
                 .iter()
                 .enumerate()
                 .map(|(index, table)| {
-                    use storage::sstable::Rows;
                     let table = match lease {
                         Some(pin) => StreamTable::Snapshot(pin.clone(), index),
                         None => StreamTable::Independent(table.clone()),
                     };
                     match versions {
-                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                        VersionSelection::Snapshot(window) => RowStream::for_snapshot(
                             table, range.clone(), reverse, projection.clone(), window.after, window.through,
                         ),
-                        _ => Rows::new(table, range.clone(), reverse, projection.clone()),
+                        _ => RowStream::new(table, range.clone(), reverse, projection.clone()),
                     }
                 })
                 .collect(),
             reverse,
+            scratch: RowScratch::default(),
             snapshot: matches!(versions, VersionSelection::Snapshot(_)),
         })
     }
@@ -192,7 +194,7 @@ impl CommittedRows {
     pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
         for stream in &mut self.streams {
-            let mut batch = stream.batch().map_err(Error::sstable)?;
+            let mut batch = stream.batch(&mut self.scratch).map_err(Error::sstable)?;
             let Some((key, version)) = batch.head() else { continue };
             let version = match version {
                 FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
@@ -239,8 +241,28 @@ impl Iterator for Rows {
     }
 }
 
+type VersionRow = Result<PhysicalRow<FrozenRowVersion>, storage::sstable::Error>;
+
+struct VersionStream {
+    rows: RowStream<PinnedTable>,
+    // Like Peekable, remember EOF and defer errors until the head is consumed.
+    // Only pulling a new head needs the shared scratch.
+    head: Option<Option<VersionRow>>,
+}
+
+impl VersionStream {
+    fn peek(&mut self, scratch: &mut RowScratch) -> Option<&VersionRow> {
+        self.head.get_or_insert_with(|| self.rows.next_version(scratch)).as_ref()
+    }
+
+    fn take_head(&mut self) -> VersionRow {
+        self.head.take().flatten().expect("peeked a version")
+    }
+}
+
 pub(crate) struct MixedRows {
-    streams: Vec<(PinnedTable, Peekable<storage::sstable::VersionRows<PinnedTable>>)>,
+    streams: Vec<(PinnedTable, VersionStream)>,
+    scratch: RowScratch,
     reverse: bool,
     range: crate::kv::Range,
     lease: Option<Arc<ReadPin>>,
@@ -277,8 +299,8 @@ impl MixedRows {
             }
             let mut key: Option<&Vec<u8>> = None;
             for (_, stream) in &mut self.streams {
-                if let Some(row) = stream.peek() {
-                    let Ok(row) = row else { return Err(Error::sstable(stream.next().unwrap().unwrap_err())) };
+                if let Some(row) = stream.peek(&mut self.scratch) {
+                    let Ok(row) = row else { return Err(Error::sstable(stream.take_head().unwrap_err())) };
                     if key.is_none_or(|old| if self.reverse { row.key > *old } else { row.key < *old }) {
                         key = Some(&row.key);
                     }
@@ -288,8 +310,8 @@ impl MixedRows {
             let mut versions = BTreeMap::new();
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
-                while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
-                    let row = stream.next().unwrap().map_err(Error::sstable)?;
+                while stream.peek(&mut self.scratch).is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
+                    let row = stream.take_head().map_err(Error::sstable)?;
                     let (version, sequence) = match row.version {
                         FrozenRowVersion::Committed { version } => (version, u64::MAX),
                         FrozenRowVersion::Resolved { version, sequence } => (version, sequence),
