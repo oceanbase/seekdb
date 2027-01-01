@@ -1153,6 +1153,93 @@ baseline, including the existing pg024 trigger snapshot failure.
 All 26 JSON cases passed without assertion changes. External pipeline
 and maintainer verification remain pending.
 
+### JSON_TABLE array scans and mixed columns
+
+At a722a747a8 a terminal wildcard over an actual JSONB array leaves the
+scan with the document owner, array position, remaining range and path
+budget. A pull borrows the array once. Each child advances the range
+only when needed. Descending into another array, switching siblings
+and stopping at a batch limit all preserve the next position. Streaming,
+single-row and complete evaluation share the same row visitor. Explicit
+error policies still finish evaluation before exposing results where
+required. Cancellation covers empty branches as well as returned rows.
+
+An exact path can project an integer, boolean, string or JSON null
+directly. Boolean EXISTS returns true even for JSON null. Only a missing
+object member in lax mode with an applicable empty policy can take the
+empty shortcut. Strict errors, defaults on missing values, domains,
+coercions and array unwrapping use the SQL/JSON evaluator. JSONB looks
+up members sequentially in objects of up to four keys and by binary
+search in larger objects. The scan has no persistent cache.
+
+#### Release comparison
+
+[All CPU and elapsed samples](json-table-array-batches.json) compare
+27876287ee, a722a747a8 and PG19 154617c64f on a shared Linux host.
+Use the earlier json_stream_compare.py command with
+`--workloads controls chained projection batch typed --rounds 20`.
+Bind all three servers and their clients to the same logical CPU
+with taskset. Run all six permutations of the server order, reversing
+workload order on even runs. Each query has 240 checked samples per
+server after warmup, with 64 KiB work_mem and a single client per server.
+The typed fixture contains 4096 events, each with an integer ID, text
+label and boolean flag. Every third event includes an extra field set
+to JSON null. The other events omit that field.
+
+Medians and P95 are round-trip milliseconds. Speed is PG19 median
+divided by the new median. The two change columns compare elapsed and
+server CPU medians with the old SeekDB build. Other jobs ran on this
+machine, including validation on other CPUs. Compare within this table.
+
+| Query | Before | After | PG19 | Speed | Elapsed change | CPU change | P95 before | P95 after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `controls-cast` | 7.346 | 7.032 | 8.806 | 125.2% | -4.3% | +0.8% | 15.505 | 15.659 |
+| `controls-sum` | 6.982 | 6.756 | 0.682 | 10.1% | -3.2% | -1.3% | 17.146 | 15.642 |
+| `chained-order_ids` | 3.203 | 2.771 | 3.893 | 140.5% | -13.5% | -14.7% | 10.955 | 8.138 |
+| `chained-order_lines` | 8.336 | 7.641 | 7.048 | 92.2% | -8.3% | -9.0% | 14.350 | 13.294 |
+| `chained-orders_half` | 2.627 | 2.446 | 3.482 | 142.4% | -6.9% | -7.8% | 3.923 | 4.320 |
+| `chained-order_sum_half` | 3.380 | 3.246 | 3.472 | 107.0% | -4.0% | -3.7% | 6.410 | 6.103 |
+| `chained-orders_none` | 1.901 | 1.778 | 1.722 | 96.8% | -6.4% | -5.4% | 3.891 | 3.703 |
+| `chained-order_sum_none` | 2.100 | 2.042 | 1.581 | 77.4% | -2.8% | -2.8% | 4.361 | 4.200 |
+| `projection-small_length` | 0.629 | 0.621 | 0.379 | 61.1% | -1.4% | -1.8% | 1.276 | 1.121 |
+| `projection-small_first` | 1.006 | 0.919 | 4.480 | 487.3% | -8.6% | -12.4% | 2.492 | 1.658 |
+| `projection-small_sum` | 6.893 | 6.309 | 5.759 | 91.3% | -8.5% | -8.7% | 9.502 | 7.824 |
+| `projection-parent_sum` | 2.721 | 2.326 | 3.360 | 144.5% | -14.5% | -14.7% | 3.492 | 2.894 |
+| `projection-children_sum` | 6.090 | 5.809 | 4.612 | 79.4% | -4.6% | -5.5% | 8.012 | 7.225 |
+| `batch-batch_sum` | 5.451 | 4.979 | 3.914 | 78.6% | -8.7% | -9.2% | 8.750 | 9.372 |
+| `typed-attributes` | 14.757 | 7.378 | 4.837 | 65.6% | -50.0% | -51.5% | 77.329 | 43.646 |
+| `typed-optional` | 11.614 | 4.595 | 3.574 | 77.8% | -60.4% | -60.6% | 17.164 | 6.888 |
+
+The mixed-column median fell 50.0% and the optional-field median fell
+60.4%. Both still trail the 80% goal. Large child arrays and the
+16-document sum reached 79.4% and 78.6% of PG19 respectively. The
+multi-document P95 rose 7.1%. The half-match path count and cast
+control also had higher P95. The two controls and array length do
+not use the new table visitor. The plain SQL sum remains a separate
+performance gap. Plan caching and general expression compilation
+were outside this change.
+
+#### Validation
+
+The [streaming case](../../../tests/pgtest/cases/dml/t/sql_json_table_stream.test)
+covers batch boundaries, null extension, Unicode, escaped strings,
+strict EXISTS and an empty default. A further 90 generated SQL
+statements (seed 20270102) compared 5286 rows of mixed typed values
+and presence flags with PG19. The 100000-item prepared aggregate
+matched PG19 across cancellation (57014), failed transaction state
+(25P02) and savepoint recovery. Replacing the short object equality
+test with a length-only comparison in an isolated copy failed the new
+member lookup test.
+
+The Release build passed all nine adapted core suites, the 7, 169 and
+106 case pgtest selections, 480 matrix queries, 133 mixed nested queries
+and 3084 PG19 differential statements. All 27 Rust tests passed.
+Architecture checks passed and Clippy completed with existing warnings.
+All 26 local Linux seekdb_test JSON cases passed. The complete 31-case
+selection matched previous outputs, including the pg024 trigger
+snapshot failure. The JSON assertions still apply unchanged. External
+pipeline and maintainer verification remain pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
