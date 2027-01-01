@@ -1039,10 +1039,19 @@ pub(super) fn choose(
             for index in relation.indexes().iter().filter(|i| !i.partial) {
                 let encoding = relation.index_target(index.oid)?.encoding;
                 if let Some((slot, query)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
+                    let codec = relation.codec();
+                    let witness = if covering && index.column != 0 && codec.compact_primary()
+                        && matches!(query, physical_plan::PostingQuery::Term(_))
+                        && filter.len() == 1 && output.is_some_and(|columns| {
+                            columns.iter().all(|id| *id == codec.columns()[codec.primary_slot()].id)
+                        })
+                    {
+                        path_probe(&filter[slot]).and_then(|probe| probe.witness())
+                    } else { None };
                     // Recheck lossy hits before residual filters, regardless of SQL order.
                     filter[..=slot].rotate_right(1);
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(physical_plan::HeapFetch::Inverted { predicate: 0, query: Box::new(query) }),
+                        heap: Some(physical_plan::HeapFetch::Inverted { predicate: 0, query: Box::new(query), witness }),
                         bound: Vec::new(),
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -1284,6 +1293,15 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
 }
 
 impl PathProbe<'_> {
+    fn witness(&self) -> Option<Box<[u8]>> {
+        use json::postgres::gin;
+        match self.operator {
+            "@@" | "@?" => gin::path_witness(&self.query.json_storage(Oid::JSONPATH).ok()?, self.operator == "@?"),
+            "@>" => gin::containment_witness(&self.query.json_storage(Oid::JSONB).ok()?),
+            _ => None,
+        }.map(Vec::into_boxed_slice)
+    }
+
     fn postings(&self, class: json::postgres::gin::Class) -> Option<physical_plan::PostingQuery> {
         use json::postgres::gin::{Key, Query};
         use physical_plan::PostingQuery;

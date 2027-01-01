@@ -32,3 +32,34 @@ SELECT id FROM field_docs WHERE doc @@ '$.* == 19' ORDER BY id;
 SELECT id FROM field_docs WHERE doc @@ '$.id == 19' ORDER BY id;
 SELECT id FROM field_docs WHERE doc @> '{"id":19}' ORDER BY id;
 DROP TABLE field_docs;
+-- A stable posting key can change from an exact object match to a
+-- fingerprint collision or array match, including across a savepoint.
+CREATE TABLE covered_docs(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO covered_docs VALUES
+ (-1, '{"id":19.00,"keep":42}'), (0, '{"f24582":19}'),
+ (1, '{"id":19,"f24582":19}'), (2, '{"nested":{"id":19}}'),
+ (3, '{"id":[19]}'), (4, '{"id":19,"keep":23}'), (5, NULL);
+CREATE INDEX covered_ops ON covered_docs USING gin(doc jsonb_ops);
+SET enable_seqscan=off;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+SELECT id,doc->>'keep' AS kept FROM covered_docs WHERE doc @@ '$.id == 19' AND doc ? 'keep' ORDER BY id;
+BEGIN;
+SAVEPOINT s;
+UPDATE covered_docs SET doc='{"f24582":19}' WHERE id=-1;
+UPDATE covered_docs SET doc='{"id":19}' WHERE id=0;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+ROLLBACK TO s;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+COMMIT;
+DROP INDEX covered_ops;
+CREATE INDEX covered_paths ON covered_docs USING gin(doc jsonb_path_ops);
+SELECT id FROM covered_docs WHERE doc @? '$.id ? (@ == 19)' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @> '{"id":19}' ORDER BY id;
+UPDATE covered_docs SET doc='{"id":[19]}' WHERE id=-1;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
+SET enable_indexonlyscan=off;
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
+RESET enable_indexonlyscan;
+DROP TABLE covered_docs;

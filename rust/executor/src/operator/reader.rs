@@ -635,6 +635,13 @@ pub trait ScanReader: ReadTypes {
 
 /// Lookup returns candidate primary keys. SQL fetches base rows from the
 /// same snapshot and rechecks the index predicate or join conditions.
+pub enum PostingHit {
+    /// The complete predicate is proven. Only the projected key is needed.
+    Covered(Vec<ScalarValue>),
+    /// The ordinary filter must check this heap row.
+    Candidate(Vec<ScalarValue>),
+}
+
 pub trait IndexReader: ScanReader {
     type Index;
     type Probe;
@@ -656,6 +663,12 @@ pub trait IndexReader: ScanReader {
         -> Result<Option<i64>, Self::Error> {
         Err(Self::invalid_row())
     }
+
+    fn covered_postings<'a>(
+        &'a self, base: &'a Self::Storage, probe: &'a Self::Probe, term: &ScalarValue,
+        witness: &'a [u8], count: &'a mut u64,
+        check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
+    ) -> Result<Box<dyn Iterator<Item = Result<PostingHit, Self::Error>> + 'a>, Self::Error>;
 
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],

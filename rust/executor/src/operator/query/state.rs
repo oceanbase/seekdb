@@ -308,6 +308,7 @@ impl<
             N::Projection { input, expressions } => {
                 Self::Project(child(input, ctx)?, expressions.workspace())
             }
+            N::Filter { .. } if posting::Source::bind(node).is_some() => return Ok(None),
             N::Filter { input, .. } => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 let filter =

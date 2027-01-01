@@ -31,7 +31,7 @@ pub(super) fn ordered_term<'q>(
     }
 }
 
-fn entries<R: storage_row::RowRead>(
+pub(super) fn entries<R: storage_row::RowRead>(
     read: &R,
     target: &row_store::IndexTarget,
     value: &values::ScalarValue,
@@ -243,4 +243,62 @@ pub(super) fn scan<R: storage_row::RowRead>(
     let mut hits = Hits::new(memory);
     scan.add(query, &mut hits)?;
     Ok((hits.bitmap, hits.charge))
+}
+
+/// A compact posting is already MVCC-visible on the statement snapshot.
+/// Stream proven keys until the first inconclusive entry. Hand that entry
+/// and the unread suffix to the normal bounded heap reader, so a run of
+/// lossy postings never degenerates into one random lookup per document.
+pub(super) fn covered<'a>(
+    mut entries: impl RowScan + 'a,
+    heap: &'a engine::TabletRead,
+    codec: &'a row_store::RowCodec,
+    width: usize,
+    witness: &'a [u8],
+    count: &'a mut u64,
+    memory: &'a MemoryBudget,
+    check: &'a mut dyn FnMut() -> error::Result<()>,
+) -> error::Result<Box<dyn Iterator<Item = error::Result<executor::PostingHit>> + 'a>> {
+    use executor::PostingHit;
+    use row_store::{DenseLocators, RowCodec};
+    let mut charge = memory.reserve();
+    let postings = std::iter::from_fn(move || {
+        entries
+            .next_with(|key, value| {
+                let payload = value.bytes();
+                let id = RowCodec::signed_index_locator(key, payload)?;
+                *count += 1;
+                Ok((id, payload.get(8..) == Some(witness)))
+            })
+            .map_err(row_store::Error::Engine)
+            .transpose()
+            .map(Result::flatten)
+    });
+    let mut prefix = Some((postings, check));
+    let mut suffix = None;
+    Ok(Box::new(std::iter::from_fn(move || {
+        if let Some((postings, _)) = &mut prefix {
+            let (id, proven) = match postings.next()? {
+                Ok(pair) => pair,
+                Err(error) => return Some(Err(error.into())),
+            };
+            if proven {
+                let mut values = vec![values::ScalarValue::NULL; width];
+                values[codec.primary_slot()] = values::ScalarValue::bigint(id);
+                return Some(Ok(PostingHit::Covered(values)));
+            }
+            if let Err(error) = charge.grow(DenseLocators::MASK_BYTES) {
+                return Some(Err(error.into()));
+            }
+            let (postings, check) = prefix.take().unwrap();
+            let ids = std::iter::once(Ok(id)).chain(postings.map(|entry| entry.map(|(id, _)| id)));
+            suffix = Some(DenseLocators::scan_ordered(codec, heap, ids, check));
+        }
+        suffix.as_mut()?.next().map(|row| {
+            let (row, _) = row?;
+            let mut values = row.into_values();
+            values.resize(width, values::ScalarValue::NULL);
+            Ok(PostingHit::Candidate(values))
+        })
+    })))
 }

@@ -243,6 +243,7 @@ pub(super) fn send_rows<E>(
 
 mod batch;
 mod product;
+mod posting;
 pub use batch::{QueryBatches, RowBatch};
 
 pub fn execute<R: StatementReader>(
@@ -404,6 +405,9 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
+    if let Some(source) = posting::Source::bind(node) {
+        return source.open(node, Context { inputs, reader, control, eval, memory }, run);
+    }
     if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
         let count_rows = match expressions.as_slice() {
             [physical_plan::AggregateExpr::CountAll] => true,

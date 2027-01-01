@@ -64,7 +64,13 @@ pub enum PostingQuery {
 
 #[derive(Clone)]
 pub enum HeapFetch {
-    Inverted { predicate: usize, query: Box<PostingQuery> },
+    Inverted {
+        predicate: usize,
+        query: Box<PostingQuery>,
+        /// Only a complete predicate on an otherwise covered scan may
+        /// accept a matching posting payload without fetching the heap.
+        witness: Option<Box<[u8]>>,
+    },
     Condition(usize),
     /// The two bounds are inclusive endpoints of the same signed tuple key.
     BoundedRange,

@@ -9,7 +9,7 @@ QUERY PLAN
 Limit (actual rows=1.00 loops=1)
   ->  Bitmap Heap Scan on jdocs (actual rows=1.00 loops=1)
         Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
-        ->  Bitmap Index Scan on gin_docs (actual rows=2.00 loops=1)
+        ->  Bitmap Index Scan on gin_docs (actual rows=1.00 loops=1)
               Index Cond: (j @@ '($."v" == null)'::jsonpath)
 QUERY PLAN
 Index Scan using jdocs_pkey on jdocs (actual rows=1.00 loops=1)

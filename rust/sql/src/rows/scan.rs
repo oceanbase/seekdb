@@ -1058,6 +1058,23 @@ impl<'tx> IndexReader for Access<'tx> {
             })?)
     }
 
+    fn covered_postings<'a>(
+        &'a self, base: &'a BaseRead, probe: &'a Probe, term: &ScalarValue,
+        witness: &'a [u8], count: &'a mut u64,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+    ) -> error::Result<Box<dyn Iterator<Item = error::Result<executor::PostingHit>> + 'a>> {
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let Probe::Secondary(index, IndexEncoding::JsonbOps | IndexEncoding::JsonbPath, id, _) = probe
+            else { return Err(sql_error::invalid_row()) };
+        if table.has_row_security() || !leaf.codec().compact_primary() || witness.is_empty() {
+            return Err(sql_error::invalid_row());
+        }
+        let width = extended.as_ref().unwrap_or_else(|| table.codec().layout()).len();
+        let entries = super::postings::entries(index, leaf.index_target(*id)?, term)?;
+        super::postings::covered(entries, &reads[0].1, leaf.codec(), width, witness, count, self.memory, check)
+    }
+
     fn tuple_rows<'a>(
         &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &physical_plan::TupleSearch)],
         bitmap_rows: Option<&'a mut Option<u64>>,
