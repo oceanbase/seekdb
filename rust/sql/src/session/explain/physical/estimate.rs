@@ -353,14 +353,23 @@ impl Description<'_> {
             step.estimate = step.estimate(access, evidence, prior, output, consumer);
         }
         // Preserve full precision while accumulating ancestor costs.
-        // TEXT and JSON expose the same two decimal places.
+        // TEXT and JSON expose the same two decimal places without overflowing large finite costs.
         for estimate in self
             .steps
             .iter_mut()
             .filter_map(|step| step.estimate.as_mut())
         {
-            estimate.startup = (estimate.startup * 100.0).round() / 100.0;
-            estimate.total = (estimate.total * 100.0).round() / 100.0;
+            estimate.startup = round_cost(estimate.startup);
+            estimate.total = round_cost(estimate.total);
         }
+    }
+}
+
+fn round_cost(cost: f64) -> f64 {
+    let scaled = cost * 100.0;
+    if scaled.is_finite() {
+        scaled.round() / 100.0
+    } else {
+        cost
     }
 }
