@@ -40,6 +40,7 @@ pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
 mod plans;
 mod point_reads;
+pub(super) mod literal_reads;
 pub(crate) mod prepared;
 mod record;
 pub use prepared::PreparedStatement;
@@ -1573,6 +1574,7 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
+        let literals = prepared.is_none() && !custom && self.can_reuse_read();
         let reusable = prepared.filter(|_| generic && self.can_reuse_read())
             .map(|(metadata, _)| (metadata, self.plans.read_budget()));
         self.execute_read(emit, |access, cache| {
@@ -1583,6 +1585,11 @@ impl Session {
             }
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
+            }
+            if literals {
+                if let Some(execution) = access.instance.literal_reads.lookup(access, query)? {
+                    return Ok(execution);
+                }
             }
             if let Some((metadata, [value])) = prepared {
                 if generic && matches!(metadata.parameters.as_slice(), [Some(ty)]

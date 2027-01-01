@@ -39,7 +39,7 @@ impl Source {
 
 // The name and OID must move together. A local RESET masks a session
 // assignment until transaction end, including after a savepoint rollback.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct RoleSetting {
     session: Option<(u32, Value, bool)>,
     local: Option<Option<(u32, Value, bool)>>,
@@ -62,13 +62,13 @@ impl RoleSetting {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct FunctionScope {
     saved: BTreeMap<Key, Option<Value>>,
     role: RoleSetting,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Overrides {
     custom: BTreeMap<String, String>,
     custom_local: BTreeMap<String, String>,
@@ -82,7 +82,7 @@ struct Overrides {
 /// Login identity and per-connection defaults outlive transaction overrides.
 /// Keep them in one snapshot so a cached plan never needs to copy the map
 /// or compare each key on every call.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct LoginSettings {
     identity: (u32, Value, bool),
     defaults: BTreeMap<Key, (Source, Value)>,
@@ -115,6 +115,16 @@ pub struct PlanSettings {
 }
 
 impl PlanSettings {
+    /// Shared plans may come from another connection. Compare the full
+    /// login and overrides only when the inherited configuration is the
+    /// same snapshot. Expired weak references simply cause a miss.
+    pub fn equivalent(&self, current: &SessionSettings) -> bool {
+        self.matches(current)
+            || (self.inherited.as_ptr() == Arc::as_ptr(&current.inherited)
+                && self.login.upgrade().as_deref() == Some(current.login.as_ref())
+                && self.overrides.upgrade().as_deref() == Some(current.values.as_ref()))
+    }
+
     #[inline]
     pub fn matches(&self, current: &SessionSettings) -> bool {
         self.overrides.as_ptr() == Arc::as_ptr(&current.values)

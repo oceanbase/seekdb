@@ -88,7 +88,25 @@ impl ReadScope {
     /// Reacquire locks and grants. A miss precedes all row and function
     /// evaluation, so normal planning can still provide its own diagnostics.
     pub(in crate::session) fn reopen(&self, access: &Access<'_>) -> error::Result<bool> {
-        if !self.current(access) || !access.bindings.borrow().is_empty() {
+        if !self.current(access) {
+            return Ok(false);
+        }
+        self.bind_relation(access)
+    }
+
+    pub(in crate::session) fn reopen_shared(&self, access: &Access<'_>) -> error::Result<bool> {
+        if access.snapshot.catalog_generation() != Some(self.generation)
+            || !access.settings.is_some_and(|(_, settings)| {
+                self.actor.0 == settings.current_role() && self.settings.equivalent(settings)
+            })
+        {
+            return Ok(false);
+        }
+        self.bind_relation(access)
+    }
+
+    fn bind_relation(&self, access: &Access<'_>) -> error::Result<bool> {
+        if !access.bindings.borrow().is_empty() {
             return Ok(false);
         }
         let Some(relation) = &self.relation else {

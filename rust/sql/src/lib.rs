@@ -72,6 +72,7 @@ pub struct RowStore {
     languages: LanguageRegistry,
     engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,
+    literal_reads: std::sync::Arc<session::literal_reads::Templates>,
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
     active_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,

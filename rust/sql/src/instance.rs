@@ -47,6 +47,7 @@ impl RowStore {
             wasm: Default::default(),
             languages,
             cache: Default::default(),
+            literal_reads: Default::default(),
             engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),
             directory: Default::default(),
             backends: Default::default(),
