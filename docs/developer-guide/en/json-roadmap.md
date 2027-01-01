@@ -2114,6 +2114,132 @@ The broader run passed 30 of 31 cases with the previously observed
 pg024 trigger snapshot failure. External downstream validation remains
 pending.
 
+### Batch counting and compressed posting reads
+
+[Raw samples](json-gin-batches.json) cover baseline `9f800d130f`,
+counting change `8437822d22` and candidate `7489e40060` including
+the flat row change in `2a7289a3d6`. All three read copies of the same
+stopped million-row databases. Index contents, evidence limits and
+cache policy stayed unchanged.
+
+#### Execution and ownership
+
+A scalar row count can ask the existing batch stream for cardinality
+alone. The posting source can now supply it. It accepts either the
+original filter or that filter under an empty projection. Computed
+projections, grouping sets, filtered counts and partial aggregates keep
+their ordinary execution. A count request consumes at most 1,024
+matches at a time. Projecting callers supply a destination for proven
+keys. The SQL reader stops each run at the first candidate, allowing
+the executor to recheck that row before requesting more. Visibility,
+cancellation and LIMIT still apply. Scan and filter metrics measure
+their own batches.
+
+Flat SSTable scans now search the edge blocks for the requested bounds
+using the complete binary key. Narrow rows share one projection of the
+key, tag and value. A compressed value can be borrowed from the expanded
+envelope owned by the current block cursor until refill. Previously its
+address fell outside the original disk read, forcing a separate owned
+copy. Uncompressed spans still refer to the pinned read. Short-lived
+point callbacks retain the owned fallback. There is no new resident
+cache or change to the on-disk format.
+
+#### Allocation experiment
+
+A temporary wrapper around the release server's Rust global allocator
+counted allocation, zeroed allocation and reallocation calls and their
+requested sizes per thread. For each warmed ops count, run one and
+five copies of the query on separate fresh connections with identical
+settings. Subtract the one-query totals from the five-query totals,
+divide by four and average two pairs. The raw triples contain total
+calls, included reallocations and requested bytes. This measures client
+thread allocation traffic. It excludes other threads and does not
+measure peak memory. Timing runs used uninstrumented binaries.
+
+| Status count, 250,000 hits | Calls per query | Requested bytes |
+| --- | ---: | ---: |
+| Baseline | 521,813 | 33,790,374 |
+| Batch delivery alone | 521,813 | 33,790,374 |
+| Count through empty projection | 252,277 | 10,165,022 |
+| Including storage changes | 2,277 | 4,167,070 |
+
+A CPU profile of path_ops used `perf record -e cpu-clock:u -F 997`
+on the SQL client thread. Run each query repeatedly in one connection
+for a four-second sample. Check all 32 common counts, 3,000 filter
+counts and 18,000 misses. The baseline showed both aggregate advancement
+and block decoding. The final dense scan still spends substantial CPU
+collecting rows, advancing the storage cursor and decoding flat cells.
+
+#### Release measurements
+
+Use the million-row procedure above. Check the complete ID sets with
+`json_gin_bench.py read`. Run `json_gin_compare.py --rounds 3 --first`
+with sequential scans disabled. For each SeekDB pair use CPUs 6–7,
+restart and reverse class order. For PG19 and SeekDB use CPUs 2–5,
+`--postgres-baseline` and three starts with reversed middle class order.
+Median elapsed times below use 12 and 18 observations per side
+respectively. The shared host had scheduling variability and concurrent
+validation on other cores. Only compare within a pair of columns.
+
+| Class and count | Before (6–7) | After (6–7) | PG19 (2–5) | After (2–5) |
+| --- | ---: | ---: | ---: | ---: |
+| ops status | 240.839 | 164.567 | 287.957 | 227.924 |
+| path_ops status | 264.241 | 176.354 | 266.848 | 216.516 |
+| ops nested filter | 3.944 | 3.296 | 53.669 | 5.927 |
+| path_ops nested filter | 3.856 | 2.679 | 3.577 | 3.549 |
+| ops nested containment | 4.399 | 3.926 | 58.620 | 6.622 |
+| path_ops nested containment | 4.600 | 2.845 | 5.813 | 4.266 |
+
+Separate paired comparisons isolate each step. Count-only delivery
+reduced median status CPU from 263.76 to 185.90 ms for ops and
+241.88 to 172.09 ms for path_ops. In the storage comparison the
+respective medians fell from 236.19 to 211.56 ms and from 231.30
+to 187.07 ms. The ops miss regressed from 0.741 to 0.876 ms in
+the overall before/after run, with nearly unchanged CPU.
+
+With sequential scans enabled both engines chose bitmaps. After one
+warmup, five ABBA rounds gave the following elapsed medians in ms.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| Status count | 288.244 | 198.364 | 244.935 | 179.535 |
+| Nested filter | 48.674 | 3.840 | 3.399 | 3.429 |
+| Nested containment | 41.203 | 3.683 | 7.324 | 5.319 |
+| Two IDs | 65.399 | 1.914 | 0.615 | 0.771 |
+| Missing ID | 0.911 | 0.807 | 0.455 | 0.663 |
+
+Short path_ops queries still need work. Throughput was 79.7% for two
+IDs and 68.7% for a miss. The forced runs gave 65.7% and 83.6%.
+A separate 30-round diagnostic alternated ordinary statements and SQL
+PREPARE/EXECUTE, verified both plans, and recorded planning and execution
+with EXPLAIN ANALYZE, TIMING OFF. For a miss, SeekDB reported 0.325 ms
+planning and 0.054 ms execution. For two IDs these values were 0.334
+and 0.183 ms. Prepared statements alone saved little. Reported phase
+boundaries can differ between engines. Investigate planning and binding
+before considering a new posting layout for these queries.
+
+#### Verification
+
+The [dense regression](../../../tests/pgtest/cases/index/t/jsonb_gin_dense.test)
+checks strict, lax, filtered and empty counts with lossy hits. Skipping
+the recheck changed a strict count from 427 to 1,027 and failed the
+test. The [block tests](../../../rust/storage/tests/blocks.rs) cover
+both scan directions, inclusive and exclusive endpoints, compression
+off, Zstd and Zlib. Reversing either bound or using the wrong backing
+buffer failed the tests. Disabling borrowing on both sides preserved
+results by restoring the old copy fallback.
+
+The candidate passed 22 Rust tests, seven focused GIN and product cases,
+the 41, 7 and 169 case integration groups, nine core cases, 3,084 PG19
+differential statements, 459 GIN checks and 24,510 additional compared
+rows. The workload also checked repeatable reads, cancellation, recovery,
+write maintenance, four concurrent clients and reopen. Clippy completed
+with existing warnings and the architecture check passed. Linux local
+downstream JSON cases passed 26/26, including pg043, pg044, pg115,
+pg118 and pg121. The full selection matched prior outputs with the
+existing pg024 trigger snapshot failure (30/31). No downstream assertion
+changes are needed. External pipeline verification remains pending.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
