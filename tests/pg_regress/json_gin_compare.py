@@ -18,7 +18,9 @@
 Use dedicated instances with no other sessions. Supply database connection
 strings in baseline and candidate order, followed by the two server PIDs.
 The client checks both plans and results. Run the full read benchmark first
-to verify ID lists and multiplicities. This timing pass measures counts and optionally the first dense hit.
+to verify ID lists and multiplicities. This timing pass measures counts
+and optionally the first dense hit. With --postgres-baseline, pass the
+PostgreSQL postmaster PID first and the SeekDB PID second.
 """
 
 import argparse
@@ -70,6 +72,18 @@ class Session:
         return {"cpu_ms": cpu / 1e6, "elapsed_ms": wall / 1e6}
 
 
+class PostgresSession(Session):
+    def client_thread(self):
+        # PostgreSQL serves the connection in a dedicated backend process.
+        pid, = self.send("SELECT pg_backend_pid();")
+        backend = Path("/proc") / str(int(pid))
+        status = (backend / "status").read_text().splitlines()
+        parent = next(line.split()[1] for line in status if line.startswith("PPid:"))
+        if parent != self.tasks.parent.name:
+            raise ValueError("The backend does not belong to the supplied postmaster")
+        return backend
+
+
 def trial(sessions, name, sql, answer, rounds):
     samples = [[], []]
     for session in sessions:
@@ -109,6 +123,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--first", action="store_true",
                         help="also measure LIMIT 1 on the dense status predicate")
+    parser.add_argument("--postgres-baseline", action="store_true",
+                        help="measure the first connection using a PostgreSQL backend")
     args = parser.parse_args()
     if args.rows < 17 or args.rounds < 1 or args.pid[0] == args.pid[1]:
         parser.error("use distinct servers, at least 17 rows and a positive number of rounds")
@@ -118,11 +134,13 @@ def main():
             command = [args.psql, "-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", dsn, "-f", "-"]
             process = stack.enter_context(subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
-            sessions.append(Session(process, pid))
+            session = PostgresSession if args.postgres_baseline and not sessions else Session
+            sessions.append(session(process, pid))
         result = {"rows": args.rows, "rounds": args.rounds,
                   "counts": compare(sessions, args.rows, args.rounds)}
         if args.first:
-            # Both SeekDB bitmap scans visit this fixture in signed key order.
+            # The fixture is loaded in signed key order. Verify the first
+            # physical hit as well as checking all matching IDs in the read phase.
             sql = f"SELECT id FROM gin_docs WHERE {PREDICATES['common']} LIMIT 1;"
             result["first"] = trial(sessions, "first", sql, expected(args.rows)["common"][0], args.rounds)
     print(json.dumps(result, indent=2))
