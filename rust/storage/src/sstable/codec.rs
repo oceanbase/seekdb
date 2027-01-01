@@ -18,7 +18,7 @@ use compression::{zlib, zstd};
 pub use crate::sstable::micro_block::RowStoreType;
 use crate::sstable::micro_block::{
     Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, Error, FlatBlock, FlatRow,
-    Projection, Result, RowRange, RowRef, WriterConfig,
+    Projection, ProjectionCell, Result, RowRange, RowRef, WriterConfig,
 };
 use std::{borrow::Cow, ops::Bound};
 use storage_row::{Layout, StorageType};
@@ -173,6 +173,10 @@ pub(super) struct Scratch {
 }
 
 impl Scratch {
+    pub(super) fn decoded(&self) -> &[u8] {
+        &self.decoded
+    }
+
     pub(super) fn reset(&mut self) {
         self.decoded.clear();
         self.visiting.clear();
@@ -184,18 +188,24 @@ pub(super) enum Row<'b, 'a> {
     Encoded(&'b Block<'a>, RowRef<'a>, &'b mut Scratch),
 }
 
-impl Row<'_, '_> {
+impl<'a> Row<'_, 'a> {
+    #[inline(always)]
+    pub(super) fn project(&mut self, column: usize) -> Result<ProjectionCell<'a>> {
+        match self {
+            Self::Flat(row) => row.cell(column).map(ProjectionCell::Borrowed),
+            Self::Encoded(block, row, scratch) => block.project_cell_with_scratch(
+                *row, column, &mut scratch.decoded, &mut scratch.visiting,
+            ),
+        }
+    }
+
     #[inline(always)]
     pub(super) fn cell(&mut self, column: usize) -> Result<Cell<'_>> {
-        match self {
-            Self::Flat(row) => row.cell(column),
-            Self::Encoded(block, row, scratch) => {
-                let cell = block.project_cell_with_scratch(
-                    *row, column, &mut scratch.decoded, &mut scratch.visiting,
-                )?;
-                cell.resolve(&scratch.decoded)
-            }
-        }
+        let cell = self.project(column)?;
+        cell.resolve(match self {
+            Self::Flat(_) => &[],
+            Self::Encoded(_, _, scratch) => scratch.decoded(),
+        })
     }
 }
 

@@ -15,7 +15,7 @@
 use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
-use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter};
+use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter, ProjectionCell};
 use storage_row::{Encoder, Fields, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
@@ -276,6 +276,7 @@ impl<'a> RowWriter<'a> {
 #[derive(Default)]
 struct RowBuffer<R> {
     keys: Vec<u8>,
+    fields: Vec<Field>,
     rows: R,
 }
 
@@ -286,26 +287,38 @@ struct StoredRow {
     payload: StoredValue,
 }
 
-/// Spans borrow the enclosing read, never decoder scratch that can move as
-/// later cells are reconstructed. Overflow ordinals borrow the batch's table.
-/// Keep the larger, uncommon descriptors outside the row array.
+type Field = (u32, Option<StoredValue>);
+
+/// All three slices remain valid until the cursor refills the batch.
+/// Keep offsets while collecting rows because the decoder and field
+/// vectors may grow as later rows are reconstructed.
+#[derive(Clone, Copy)]
+struct RowSource<'a> {
+    block: &'a [u8],
+    decoded: &'a [u8],
+    fields: &'a [Field],
+}
+
 enum StoredValue {
     Span(std::range::Range<usize>),
+    Decoded(Range<usize>),
     Inline(Arc<[u8]>),
     Number([u8; 8]),
     Overflow(usize),
-    Columns(Box<Columns>),
-}
-
-struct Columns {
-    generation: u32,
-    writer: Option<[u8; 4]>,
-    fields: Vec<(u32, Option<StoredValue>)>,
+    Columns {
+        generation: u32,
+        writer: Option<[u8; 4]>,
+        fields: Range<u32>,
+    },
 }
 
 impl StoredValue {
     #[inline]
-    fn cell(table: &Sstable, cell: Cell<'_>, source: &[u8]) -> Result<Self> {
+    fn cell(table: &Sstable, cell: ProjectionCell<'_>, source: &[u8]) -> Result<Self> {
+        let cell = match cell {
+            ProjectionCell::Decoded { offset, length } => return Ok(Self::Decoded(offset..offset + length)),
+            ProjectionCell::Borrowed(cell) => cell,
+        };
         Ok(match cell {
             Cell::Bytes(bytes) => match source.subslice_range(bytes) {
                 Some(span) => Self::Span(span),
@@ -323,24 +336,38 @@ impl StoredValue {
     }
 
     #[inline]
-    fn read(&self, table: &Sstable, source: &[u8]) -> Result<Arc<[u8]>> {
+    fn bytes<'a>(&'a self, source: RowSource<'a>) -> Option<&'a [u8]> {
         match self {
-            StoredValue::Columns(columns) => {
-                let Columns { generation, writer, fields } = columns.as_ref();
-                let mut row = Encoder::with_capacity(20 + fields.len() * 16);
+            Self::Span(span) => source.block.get(*span),
+            Self::Decoded(span) => source.decoded.get(span.clone()),
+            Self::Number(number) => Some(number),
+            Self::Inline(bytes) => Some(bytes),
+            Self::Overflow(_) | Self::Columns { .. } => None,
+        }
+    }
+
+    #[inline]
+    fn read(&self, table: &Sstable, source: RowSource<'_>) -> Result<Arc<[u8]>> {
+        match self {
+            Self::Columns { generation, writer, fields } => {
+                let fields = &source.fields[fields.start as usize..fields.end as usize];
                 let mut size = storage_row::IMAGE_HEADER_BYTES
                     + writer.as_ref().map_or(0, |id| storage_row::field_size(Some(id)));
+                // Size inline fields without fetching out-of-line values.
+                let inline = fields.iter().map(|(_, value)| {
+                    storage_row::field_size(value.as_ref().and_then(|v| v.bytes(source)))
+                }).sum::<usize>();
+                if size + inline > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
+                let mut row = Encoder::with_capacity(size + inline);
                 for (id, value) in fields {
                     let owned;
                     let bytes = match value {
                         None => None,
-                        Some(Self::Span(span)) => Some(&source[*span]),
-                        Some(Self::Number(number)) => Some(number.as_slice()),
-                        Some(Self::Inline(bytes)) => Some(bytes.as_ref()),
-                        Some(other) => {
-                            owned = other.read(table, source)?;
-                            Some(owned.as_ref())
+                        Some(Self::Overflow(ordinal)) => {
+                            owned = super::read_object(&table.overflow[*ordinal])?;
+                            Some(owned.as_slice())
                         }
+                        Some(value) => Some(value.bytes(source).ok_or(InvalidData)?),
                     };
                     size += storage_row::field_size(bytes);
                     if size > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
@@ -351,22 +378,21 @@ impl StoredValue {
                 }
                 Ok(Arc::from(row.finish_image(*generation).ok_or(InvalidData)?))
             }
-            StoredValue::Span(span) => Ok(Arc::from(&source[*span])),
-            StoredValue::Number(bytes) => Ok(Arc::from(*bytes)),
-            StoredValue::Inline(bytes) => Ok(bytes.clone()),
-            StoredValue::Overflow(ordinal) => Ok(Arc::from(super::read_object(&table.overflow[*ordinal])?)),
+            Self::Inline(bytes) => Ok(bytes.clone()),
+            Self::Overflow(ordinal) => Ok(Arc::from(super::read_object(&table.overflow[*ordinal])?)),
+            _ => Ok(Arc::from(self.bytes(source).ok_or(InvalidData)?)),
         }
     }
 }
 
 impl StoredRow {
     #[inline]
-    fn decode(&self, table: &Sstable, key: Vec<u8>, source: &[u8], projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
+    fn decode(&self, table: &Sstable, key: Vec<u8>, source: RowSource<'_>, projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
         Ok(PhysicalRow { key, version: self.version, data: self.data(table, source, projection)? })
     }
 
     #[inline]
-    fn data(&self, table: &Sstable, source: &[u8], opaque_projection: Option<&[u32]>) -> Result<FrozenTabletData> {
+    fn data(&self, table: &Sstable, source: RowSource<'_>, opaque_projection: Option<&[u32]>) -> Result<FrozenTabletData> {
         let payload = self.payload.read(table, source)?;
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
@@ -465,10 +491,14 @@ impl Children {
 }
 
 impl BlockCursor {
-    fn source(&self) -> &[u8] {
+    fn source(&self) -> RowSource<'_> {
         // A point callback materializes the batch before releasing the
         // cache pin. Those rows have no spans into the containing read.
-        self.children.as_ref().map_or(&[], |children| children.source(self.position))
+        RowSource {
+            block: self.children.as_ref().map_or(&[], |children| children.source(self.position)),
+            decoded: self.scratch.decoded(),
+            fields: &self.output.fields,
+        }
     }
 
     fn start(&mut self, children: Children, range: Range<usize>) {
@@ -518,7 +548,8 @@ impl Sstable {
             let mut first = RowBuffer::<Option<StoredRow>>::default();
             let filter = RowFilter { candidates: None, search: Selection::First(lo), bounds, versions: Versions::All };
             selection.collect(self, micro, scratch, filter, &[], &mut first)?;
-            first.rows.map(|row| row.decode(self, first.keys, &[], selection.framed())?.committed()).transpose()
+            let source = RowSource { block: &[], decoded: scratch.decoded(), fields: &first.fields };
+            first.rows.map(|row| row.decode(self, first.keys, source, selection.framed())?.committed()).transpose()
         };
         if self.inline.is_none() {
             let point = match end {
@@ -783,7 +814,8 @@ impl ReadSelection {
             _ => None,
         };
         scratch.reset();
-        let RowBuffer { keys, rows } = output;
+        let RowBuffer { keys, fields, rows } = output;
+        fields.clear();
         keys.clear();
         let mut previous = None;
         let positions = micro.positions(filter.search)?;
@@ -847,22 +879,23 @@ impl ReadSelection {
                     return Err(InvalidData.into());
                 }
                 let count = columns.map_or(layout.columns().len() - 1, <[u32]>::len);
-                let mut fields = Vec::with_capacity(count);
+                let start = u32::try_from(fields.len()).map_err(|_| InvalidData)?;
                 for index in 0..count {
                     let ordinal = columns.map_or(index + 2, |ids| ids[index] as usize);
                     let col = &layout.columns()[ordinal - 1];
                     if !col.present(generation) {
                         continue;
                     }
-                    let value = match row.cell(ordinal)? {
-                        Cell::Null if col.nullable => None,
+                    let value = match row.project(ordinal)? {
+                        ProjectionCell::Borrowed(Cell::Null) if col.nullable => None,
                         cell => Some(StoredValue::cell(table, cell, source)?),
                     };
                     fields.push((col.id, value));
                 }
-                StoredValue::Columns(Box::new(Columns { generation, writer, fields }))
+                let end = u32::try_from(fields.len()).map_err(|_| InvalidData)?;
+                StoredValue::Columns { generation, writer, fields: start..end }
             } else {
-                StoredValue::cell(table, row.cell(2)?, source)?
+                StoredValue::cell(table, row.project(2)?, source)?
             };
             if !rows.push(StoredRow { key, version, deleted, payload }) {
                 break;
@@ -967,11 +1000,8 @@ impl RowBatch<'_> {
             let source = self.cursor.batch.source();
             let framed = self.cursor.plan.selection.framed();
             if framed.is_none() {
-                match &row.payload {
-                    StoredValue::Span(span) => return Ok(visit(key, version, Some(&source[*span]))),
-                    StoredValue::Inline(bytes) => return Ok(visit(key, version, Some(bytes))),
-                    StoredValue::Number(bytes) => return Ok(visit(key, version, Some(bytes))),
-                    _ => {}
+                if let Some(bytes) = row.payload.bytes(source) {
+                    return Ok(visit(key, version, Some(bytes)));
                 }
             }
             let FrozenTabletData::Value(value) = row.data(self.table, source, framed)? else { unreachable!() };
