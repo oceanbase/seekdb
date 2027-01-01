@@ -243,6 +243,8 @@ pub trait SchemaChange: Edit {
         stage: impl FnOnce(&dyn StatementWrite) -> error::Result<T>,
     ) -> error::Result<T>;
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
+    /// Verify the locked source still matches the builder's fixed SQL snapshot.
+    fn validate_rebuild_source(&self, tablet: TabletId) -> error::Result<()>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     /// Create a write-only root in the registration transaction.
     fn register_index(&self, tablet: TabletId) -> error::Result<()>;

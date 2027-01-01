@@ -82,6 +82,7 @@ pub struct RelationDescriptor {
     pub name: String,
     pub primary_name: Option<String>,
     primary_index_oid: Option<Oid>,
+    primary_rebuilds: i64,
     oid: Oid,
     revision: NonZeroU64,
     prepared_revision: NonZeroU64,
@@ -372,6 +373,7 @@ impl Table {
                 name: self.name,
                 primary_name: self.primary_name,
                 primary_index_oid: self.primary_index_oid,
+                primary_rebuilds: self.primary_rebuilds,
                 indexes,
                 storage: Storage::Leaf(LeafStorage {
                     base,
@@ -683,11 +685,36 @@ impl Relation {
         &self.indexes[..self.readable_indexes]
     }
 
+    // A clustered REINDEX replaces the base and all secondary roots
+    // together. Only cross index-only revisions, never a TRUNCATE,
+    // a layout change, or an ordinary table rewrite.
+    pub(crate) fn previous_clustered_root(&self, view: Reader<'_>) -> Result<Option<Class>> {
+        if self.primary_rebuilds == 0 { return Ok(None); }
+        let index = self.primary_index_oid.ok_or(Error::InvalidCatalog)?;
+        let Some(previous) = view.get::<Class>(index)? else { return Ok(None) };
+        if previous._index_revisions == self.primary_rebuilds { return Ok(None); }
+        let old = view.require::<Class>(self.oid())?;
+        // If a non-index change accompanied the swap, neither reading
+        // the new root nor decoding the old one is safe for this plan.
+        if old._revision.checked_sub(old._index_revisions) != Some(self.prepared_revision.get().try_into()?) {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        Ok(Some(old))
+    }
+
     // A build can include its owner's earlier changes. Readers pinned
     // before publication need the old heap, even if the new index's build
     // marker predates their snapshot. REINDEX keeps the OID but swaps roots.
     pub(crate) fn restrict_scan_indexes(&mut self, view: Reader<'_>) -> Result<()> {
         if self.oid() < Oid(crate::FIRST) { return Ok(()); }
+        if let Some(old) = self.previous_clustered_root(view)? {
+            // Keep the locked partition mapping and policies. Only this
+            // scan uses the descriptor retained by the SQL snapshot.
+            let snapshot = view.cached_relation(&old, || view.open(&old))?;
+            self.descriptor = snapshot.descriptor;
+            self.readable_indexes = snapshot.readable_indexes;
+            return Ok(());
+        }
         for (slot, index) in self.indexes().iter().enumerate() {
             let target = &self.leaf()?.indexes[slot];
             if target.tablet == self.leaf()?.base.tablet { continue; }
@@ -745,6 +772,7 @@ impl Relation {
                 oid: class.oid,
                 primary_name: None,
                 primary_index_oid: None,
+                primary_rebuilds: 0,
                 indexes: Vec::new(),
                 revision,
                 prepared_revision: revision,

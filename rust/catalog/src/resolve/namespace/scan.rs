@@ -180,6 +180,25 @@ impl Reader<'_> {
     }
 }
 
+impl Resolver<'_, '_> {
+    /// Direct COPY scans use the same base tablet as SELECT.
+    pub fn scan_tablet(self, leaf: &Relation) -> Result<storage_row::TabletId> {
+        match leaf.previous_clustered_root(self.reader)? {
+            Some(old) => old.root(self.reader.db),
+            None => Ok(leaf.leaf()?.base.tablet),
+        }
+    }
+
+    /// A modifying scan must not miss OLD rows in the replacement root
+    /// or write into the retired one. Retry with a current snapshot.
+    pub fn check_write_root(self, leaf: &Relation) -> Result<()> {
+        if leaf.previous_clustered_root(self.reader)?.is_some() {
+            return Err(Error::Transaction(error::transaction::Failure::StaleWrite));
+        }
+        Ok(())
+    }
+}
+
 impl ScanSource {
     pub fn is_single_relation(&self) -> bool {
         !self.descendants && !self.is_partitioned()

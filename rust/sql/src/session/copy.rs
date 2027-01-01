@@ -590,8 +590,9 @@ impl Session {
             let functions = super::functions::Calls::new(self, &access);
             // COPY uses the root column order and policies even across
             // multiple levels of attached partitions with dropped attributes.
+            let resolver = access.resolver()?;
             for leaf in table.leaves() {
-                let read = self.instance.engine().read(leaf.leaf()?.base.tablet, &access.snapshot, None)?;
+                let read = self.instance.engine().read(resolver.scan_tablet(leaf)?, &access.snapshot, None)?;
                 let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
                 while let Some(row) = rows.advance()? {
                     let row = leaf.parent_row(table.codec().layout(), row)?;

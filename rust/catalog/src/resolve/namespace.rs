@@ -1087,6 +1087,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             name: d.name.into(),
             primary_name: None,
             primary_index_oid: None,
+            primary_rebuilds: 0,
             oid: d.oid,
             tablet,
             revision: NonZeroU64::MIN,

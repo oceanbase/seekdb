@@ -60,6 +60,15 @@ impl TableEdit {
         Ok(())
     }
 
+    /// Like a secondary REINDEX, this swaps roots without changing the
+    /// logical write target. Unlike TRUNCATE it must preserve snapshot reads.
+    pub fn replace_clustered_roots(&mut self, tablets: &[TabletId]) -> Result<(), Error> {
+        self.replace_tablets(tablets)?;
+        self.table.index_revisions += 1;
+        self.table.primary_rebuilds = self.table.primary_rebuilds.checked_add(1).ok_or(Error::IdExhausted)?;
+        Ok(())
+    }
+
     pub fn replace_index_roots(
         &mut self, ids: &[Oid], roots: &[TabletId],
     ) -> Result<Vec<TabletId>, Error> {

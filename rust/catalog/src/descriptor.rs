@@ -503,12 +503,14 @@ impl Reader<'_> {
         let mut indexes = Vec::new();
         let mut primary_name = None;
         let mut primary_index_oid = None;
+        let mut primary_rebuilds = 0;
         if c.relhasindex != 0 {
             for entry in self.index_entries(c.oid)? {
                 let idx = self.require::<Class>(entry.indexrelid)?;
                 if entry.is_clustered_key(&idx) {
                     primary_name = Some(idx.relname);
                     primary_index_oid = Some(idx.oid);
+                    primary_rebuilds = idx._index_revisions;
                     continue;
                 }
                 let crate::index_keys::StoredKeys { parts, predicate, .. } = self.index_parts(&entry)?;
@@ -561,6 +563,7 @@ impl Reader<'_> {
             name: c.relname.clone(),
             primary_name,
             primary_index_oid,
+            primary_rebuilds,
             oid: c.oid,
             tablet: c.root(self.db)?,
             revision: NonZeroU64::new(c._revision.try_into()?).ok_or(Error::InvalidCatalog)?,

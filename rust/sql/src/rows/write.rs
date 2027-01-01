@@ -65,8 +65,15 @@ impl Writer<'_> {
         Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
     }
 
+    fn check_write_root(&self, leaf: &Relation) -> error::Result<()> {
+        if !self.can_rebind && self.snapshot.catalog_generation().is_none() {
+            self.resolver.check_write_root(leaf)?;
+        }
+        Ok(())
+    }
+
     fn route<'r>(&self, table: &'r Relation, row: &[ScalarValue]) -> error::Result<&'r Relation> {
-        table.route(row).map_err(|e| {
+        let leaf = table.route(row).map_err(|e| {
             if let Some(catalog::Error::NoPartition { relation, key, values, .. }) = e.downcast_ref() {
                 let mut report = sql_error::Diagnostic::error(sql_error::SqlState::CHECK_VIOLATION, e.to_string());
                 if self.resolver.can_show_partition_key(*relation).unwrap_or(false) {
@@ -75,7 +82,9 @@ impl Writer<'_> {
                 return report.into();
             }
             crate::diagnostic::check_failure(&self.details, self.date_style, e, table, row)
-        })
+        })?;
+        self.check_write_root(leaf)?;
+        Ok(leaf)
     }
 
     // BEFORE INSERT runs before conflict arbitration. Its result is also
@@ -636,6 +645,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             self.writer.snapshot
         };
+        if !self.probing_conflict && !self.writer.can_rebind {
+            for leaf in scan_leaves(storage, self.scan_slots) {
+                if self.source_leaf.is_none_or(|id| id == leaf.oid()) {
+                    self.writer.check_write_root(leaf)?;
+                }
+            }
+        }
         let probe_bound = |probe: &row_store::UniqueProbe, value: i64| -> error::Result<Option<row_store::RowKey>> {
             let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
             let value = probe.key(&[ScalarValue::bigint(value)])?;

@@ -33,3 +33,35 @@ previous_root
 replacement_root
 published
 1
+id
+1
+k	v
+1	10
+2	20
+k	v
+1	10
+2	20
+11	110
+v
+10
+k
+1
+k
+k	v
+1	12
+3	30
+11	110
+id
+1
+id
+1
+k	v
+1	12
+3	30
+4	40
+id
+1
+k	v
+11	110
+id
+1
