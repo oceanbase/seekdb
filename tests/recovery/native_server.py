@@ -235,7 +235,7 @@ def check_role_connection_limit(admin, port):
     admin.execute(f"CREATE USER peer_login CONNECTION LIMIT 1 PASSWORD '{password}'")
     admin.execute(f"CREATE USER exempt_login SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
 
-    def login(user="capped", database="test", **options):
+    def login(user="capped", database="test", password=password, **options):
         return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
                                dbname=database, sslmode="disable", autocommit=True,
                                connect_timeout=3, **options)
@@ -248,6 +248,13 @@ def check_role_connection_limit(admin, port):
             return None
 
     with closing(login()) as first:
+        # The full role must still authenticate before its quota is checked.
+        try:
+            login(password="wrong-password").close()
+        except psycopg.OperationalError as error:
+            assert "authentication failed" in str(error), error
+        else:
+            raise AssertionError("invalid password was accepted for a full role")
         assert try_login("postgres") is None
         with closing(login("peer_login")), closing(login("exempt_login")):
             assert first.execute("SELECT current_user").fetchone() == ("capped",)
