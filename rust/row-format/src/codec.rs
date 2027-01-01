@@ -604,7 +604,7 @@ impl RowCodec {
     pub(crate) fn decode_fields(&self, row: RowView<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
-        self.visit_values(row.bytes(), selected, |slot, column, bytes| {
+        self.visit_values(row, selected, |slot, column, bytes| {
             if !self.compact_primary && self.primary_slots.contains(&slot)
                 && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
                 let mut residue = bytes?;
@@ -624,7 +624,7 @@ impl RowCodec {
 
     fn visit_values(
         &self,
-        row: &[u8],
+        row: RowView<'_>,
         selected: Option<&[u32]>,
         mut write: impl FnMut(usize, &ColumnDesc, Option<&[u8]>) -> Option<()>,
     ) -> Result<Option<u32>, Error> {
@@ -816,7 +816,7 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc, row: RowView<'_>) -> 
         }
         (Some(bytes), StorageType::Bytes) if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
             match row {
-                RowView::Shared(owner) => ScalarValue::from_json_field(declaration.oid(), bytes, owner),
+                RowView::Shared(owner) | RowView::Unprojected(owner) => ScalarValue::from_json_field(declaration.oid(), bytes, owner),
                 RowView::Borrowed(_) => ScalarValue::from_json_storage(declaration.oid(), bytes.to_vec()),
             }.ok()
         }

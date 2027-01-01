@@ -190,10 +190,13 @@ impl Layout {
     /// Decode the stored columns and the originating transaction, if selected.
     /// Covering indexes contain column projections without transaction IDs.
     pub fn visit_with_writer<'a>(
-        &'a self, row: &'a [u8], selected: Option<&[u32]>,
+        &'a self, row: crate::RowView<'a>, selected: Option<&[u32]>,
         emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<Option<u32>> {
-        self.visit_image(row, selected.map_or(Selection::All, Selection::Only), selected.is_some(), emit)
+        let projected = selected.is_some() && !matches!(row, crate::RowView::Unprojected(_));
+        let selection = selected.map_or(Selection::All, Selection::Only);
+        let writer = self.visit_image(row.bytes(), selection, projected, emit)?;
+        Some(writer.filter(|_| selection.includes(Self::WRITER_XID)))
     }
 
     fn visit_image<'a>(

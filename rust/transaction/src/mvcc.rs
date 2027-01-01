@@ -427,6 +427,13 @@ fn visible_delta<'a>(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanValues {
+    Presence,
+    Projected,
+    ShareResident,
+}
+
 fn project_change<'a>(
     row: &'a Version,
     older: impl Iterator<Item = &'a Version>,
@@ -434,15 +441,15 @@ fn project_change<'a>(
     view: ReadView,
     coverage: Option<crate::TabletPublication>,
     projection: &[u32],
-    include_values: bool,
+    values: ScanValues,
 ) -> Result<PointChange> {
     let (value, base) = if row.data.delta().is_some() {
         let (value, base) = visible_delta(row, version, older, view, coverage, projection)?;
-        (Some(ChangeValue::Materialized(if include_values { value } else { Vec::new() })), base)
-    } else if !include_values {
+        (Some(ChangeValue::Materialized(if values == ScanValues::Presence { Vec::new() } else { value })), base)
+    } else if values == ScanValues::Presence {
         (row.data.present().then(|| ChangeValue::Materialized(Vec::new())), None)
     } else if let Some(bytes) = row.data.flat_value() {
-        let value = if projection.is_empty() {
+        let value = if projection.is_empty() || values == ScanValues::ShareResident {
             ChangeValue::Resident(Arc::clone(bytes))
         } else {
             ChangeValue::Materialized(crate::project_column_row(bytes, projection)?)
@@ -1727,7 +1734,7 @@ impl Rows {
     ) -> Option<Result<Option<PointChange>>> {
         table.lookup(key, |chain| {
             Self::project_history(chain.into_iter(), view, coverage, |row, older, version| {
-                project_change(row, older, version, view, coverage, projection, true).map(Some)
+                project_change(row, older, version, view, coverage, projection, ScanValues::Projected).map(Some)
             })
         })
     }
@@ -1741,7 +1748,7 @@ impl Rows {
         projection: &[u32],
     ) -> Result<Vec<Option<PointChange>>> {
         self.point_batch(tablet, view, keys, coverage, |row, older, version| {
-            project_change(row, older, version, view, coverage, projection, true).map(Some)
+            project_change(row, older, version, view, coverage, projection, ScanValues::Projected).map(Some)
         })
     }
 
@@ -1888,7 +1895,7 @@ impl Rows {
         })
     }
 
-    // Finish projection under the version guard. No reference into a chain
+    // Merge deltas under the version guard. No reference into a chain
     // escapes the scan, so reclamation does not need to track open pages.
     pub(crate) fn scan_point_changes(
         &self,
@@ -1897,10 +1904,10 @@ impl Rows {
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
         projection: &[u32],
-        include_values: bool,
+        values: ScanValues,
     ) -> Result<Vec<(Vec<u8>, PointChange)>> {
         self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
-            let change = project_change(row, older, version, view, coverage, projection, include_values)?;
+            let change = project_change(row, older, version, view, coverage, projection, values)?;
             Ok(Some((key.to_vec(), change)))
         })
     }

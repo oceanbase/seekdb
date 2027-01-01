@@ -261,13 +261,15 @@ pub type ScannedRow = (Vec<u8>, std::sync::Arc<[u8]>);
 pub enum RowView<'a> {
     Borrowed(&'a [u8]),
     Shared(&'a std::sync::Arc<[u8]>),
+    /// The decoder must apply the selection to this complete row.
+    Unprojected(&'a std::sync::Arc<[u8]>),
 }
 
-impl RowView<'_> {
-    pub fn bytes(&self) -> &[u8] {
+impl<'a> RowView<'a> {
+    pub fn bytes(self) -> &'a [u8] {
         match self {
             Self::Borrowed(row) => row,
-            Self::Shared(row) => row,
+            Self::Shared(row) | Self::Unprojected(row) => row,
         }
     }
 }
@@ -276,6 +278,12 @@ impl RowView<'_> {
 /// when the caller needs to keep the encoded bytes across cursor advances.
 pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
     fn next_with<T>(&mut self, visit: impl FnMut(&[u8], RowView<'_>) -> T) -> error::Result<Option<T>>;
+
+    /// Immediate layout decoding can apply the projection in place.
+    /// Raw callbacks and Iterator::next always receive projected bytes.
+    fn next_for_decode<T>(&mut self, visit: impl FnMut(&[u8], RowView<'_>) -> T) -> error::Result<Option<T>> {
+        self.next_with(visit)
+    }
 }
 
 // Resumable scans own a page so they can release the underlying read view.

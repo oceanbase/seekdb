@@ -415,6 +415,10 @@ impl TabletRead {
         if change.is_delta {
             return self.resolve_delta(key, &change).map(ChangeValue::Materialized).map(Some);
         }
+        if let (Some(ids), Some(ChangeValue::Resident(row))) = (&self.columns, &change.value) {
+            let projected = transaction::project_column_row(row, ids).map_err(Error::transaction)?;
+            return Ok(Some(ChangeValue::Materialized(projected)));
+        }
         Ok(change.value)
     }
 
@@ -823,12 +827,13 @@ impl TabletScan {
         &mut self,
         mut visit: impl FnMut(&[u8], ScanVersion, &[u8]) -> T,
     ) -> Result<Option<T>, Error> {
-        self.next_view(|key, version, row| visit(key, version, row.bytes()))
+        self.next_view(false, |key, version, row| visit(key, version, row.bytes()))
     }
 
     #[inline]
     pub(crate) fn next_view<T>(
         &mut self,
+        decode: bool,
         mut visit: impl FnMut(&[u8], ScanVersion, storage_row::RowView<'_>) -> T,
     ) -> Result<Option<T>, Error> {
         use storage_row::RowView;
@@ -840,6 +845,11 @@ impl TabletScan {
                 .map(|(key, row)| visit(&key, ScanVersion::from_visible(row.version), RowView::Shared(&row.value)))),
             ScanCandidate::Memory(key, change) => {
                 let version = ScanVersion::from_visible(change.version);
+                if decode && read.columns.is_some() {
+                    if let Some(ChangeValue::Resident(row)) = &change.value {
+                        return Ok(Some(visit(&key, version, RowView::Unprojected(row))));
+                    }
+                }
                 Ok(read.change_bytes(&key, change)?.map(|bytes| {
                     let view = match &bytes {
                         ChangeValue::Resident(row) => RowView::Shared(row),
@@ -877,11 +887,12 @@ impl TabletScan {
                 range.lower = Bound::Excluded(key);
             }
         }
-        let page = self
-            .read
-            .pin.overlay
-            .project_point_changes(range, self.include_values)
-            .map_err(Error::transaction)?;
+        let overlay = &self.read.pin.overlay;
+        let page = if self.include_values {
+            overlay.scan_row_views(range)
+        } else {
+            overlay.project_point_changes(range, false)
+        }.map_err(Error::transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
         self.resume = page.last().map(|(key, _)| key.clone());
         self.overlay = page.into_iter().peekable();

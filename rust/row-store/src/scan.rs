@@ -81,7 +81,7 @@ impl<I: RowScan> RowCursor<'_, I> {
     ) -> Result<(Row, Option<u32>), Error> {
         loop {
             check().map_err(Error::Engine)?;
-            let row = self.rows.next_with(|key, value| match key.cmp(target) {
+            let row = self.rows.next_for_decode(|key, value| match key.cmp(target) {
                 std::cmp::Ordering::Less => None,
                 std::cmp::Ordering::Equal => Some(self.codec.decode_with_writer(key, value, self.columns)),
                 std::cmp::Ordering::Greater => Some(Err(Error::InvalidRow)),
@@ -94,7 +94,7 @@ impl<I: RowScan> RowCursor<'_, I> {
 
     pub fn advance_with_writer(&mut self) -> Result<Option<(Row, Option<u32>)>, Error> {
         self.rows
-            .next_with(|key, row| self.codec.decode_with_writer(key, row, self.columns))
+            .next_for_decode(|key, row| self.codec.decode_with_writer(key, row, self.columns))
             .map_err(Error::Engine)?
             .transpose()
     }

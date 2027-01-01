@@ -68,7 +68,7 @@ use crate::{
     log::{self, Event},
     mvcc::{
         Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
-        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
+        ReservationPlan, Rows, ScanChange, ScanPage, ScanPageRow, ScanRange, ScanValues, TabletId,
         TabletIndex, TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
@@ -1084,6 +1084,17 @@ impl PhysicalReadLease {
 
     /// Presence-only scans preserve version and delta metadata but omit value bytes.
     pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
+        self.scan_values(range, if include_values { ScanValues::Projected } else { ScanValues::Presence })
+    }
+
+    /// Resident values in this page are complete immutable images. The
+    /// consumer must apply the pinned projection to those images. Deltas
+    /// and patched versions still materialize only the selected columns.
+    pub fn scan_row_views(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
+        self.scan_values(range, ScanValues::ShareResident)
+    }
+
+    fn scan_values(&self, range: ScanRange<'_>, values: ScanValues) -> Result<Vec<(Vec<u8>, PointChange)>> {
         // The lease pins the coverage checked at registration. Still validate
         // the snapshot and bounds on pull, including after a transaction ends.
         if self.snapshot.view_for(self.tablet).covered_by(self.coverage) {
@@ -1093,7 +1104,7 @@ impl PhysicalReadLease {
             return Ok(Vec::new());
         }
         self.with_scan_view(range, |rows, view, range| {
-            rows.scan_point_changes(self.tablet, view, range, self.coverage, &self.projection, include_values)
+            rows.scan_point_changes(self.tablet, view, range, self.coverage, &self.projection, values)
         })
     }
 
