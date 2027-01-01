@@ -319,6 +319,81 @@ def main(binary: Path) -> None:
                 b1.close()
                 s1.close()
 
+                # A pinned SQL data snapshot must not authorize a signal
+                # using a membership that another transaction has revoked.
+                admin.execute("GRANT SELECT ON t TO sig")
+                with conn_as("sig", "pw_s") as caller, conn_as("alice", "pw_a") as target:
+                    caller.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    assert caller.execute("SELECT v FROM t WHERE k = 1").fetchone() == (20,)
+                    # Pin the data view too: the new authorization check must
+                    # not refresh the transaction's ordinary SQL reads.
+                    admin.execute("UPDATE t SET v = 21 WHERE k = 1")
+                    admin.execute("REVOKE pg_signal_backend FROM sig")
+                    assert caller.execute("SELECT v FROM t WHERE k = 1").fetchone() == (20,)
+                    try:
+                        result = caller.execute(
+                            "SELECT pg_terminate_backend(%s, 1000)", (target.info.backend_pid,)
+                        ).fetchone()
+                        raise AssertionError(f"revoked membership still permitted termination: {result}")
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "42501", error
+                    assert target.execute("SELECT 42").fetchone() == (42,)
+                    assert admin.execute(
+                        "SELECT count(*) FROM pg_stat_activity WHERE pid = %s",
+                        (target.info.backend_pid,),
+                    ).fetchone() == (1,)
+                    caller.execute("ROLLBACK")
+                    # A fresh committed re-grant must still allow the authorized signal.
+                    admin.execute("GRANT pg_signal_backend TO sig")
+                    assert caller.execute(
+                        "SELECT pg_terminate_backend(%s, 1000)", (target.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    print("committed revoke in repeatable read: 42501; target survived; regrant allowed", flush=True)
+
+                # Own completed catalog commands are visible as well, even
+                # when authorization runs in a different execution role.
+                with conn_as() as caller, conn_as("alice", "pw_a") as target:
+                    caller.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    assert caller.execute("SELECT v FROM t WHERE k = 1").fetchone() == (21,)
+                    caller.execute("REVOKE pg_signal_backend FROM sig")
+                    caller.execute("SET LOCAL ROLE sig")
+                    try:
+                        result = caller.execute(
+                            "SELECT pg_terminate_backend(%s, 1000)", (target.info.backend_pid,)
+                        ).fetchone()
+                        raise AssertionError(f"own revoke still permitted termination: {result}")
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "42501", error
+                    assert target.execute("SELECT 43").fetchone() == (43,)
+                    caller.execute("ROLLBACK")
+                    assert target.execute("SELECT 44").fetchone() == (44,)
+                    print("own transactional revoke: 42501; target survived rollback", flush=True)
+
+                # Conversely, grants made after a pinned snapshot and the
+                # caller's own completed GRANT must not be hidden by it.
+                admin.execute("REVOKE pg_signal_backend FROM sig")
+                with conn_as("sig", "pw_s") as caller, conn_as("alice", "pw_a") as target:
+                    caller.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    assert caller.execute("SELECT v FROM t WHERE k = 1").fetchone() == (21,)
+                    admin.execute("GRANT pg_signal_backend TO sig")
+                    assert caller.execute(
+                        "SELECT pg_terminate_backend(%s, 1000)", (target.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    caller.execute("ROLLBACK")
+                    print("committed grant after repeatable-read pin: allowed", flush=True)
+                admin.execute("REVOKE pg_signal_backend FROM sig")
+                with conn_as() as caller, conn_as("alice", "pw_a") as target:
+                    caller.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    caller.execute("SELECT v FROM t WHERE k = 1")
+                    caller.execute("GRANT pg_signal_backend TO sig")
+                    caller.execute("SET LOCAL ROLE sig")
+                    assert caller.execute(
+                        "SELECT pg_terminate_backend(%s, 1000)", (target.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    caller.execute("ROLLBACK")
+                    print("own transactional grant: allowed", flush=True)
+                admin.execute("GRANT pg_signal_backend TO sig")
+
                 # User-raised 57P01 stays catchable; real self-termination bypasses WHEN OTHERS.
                 pl = conn_as()
                 notices = []

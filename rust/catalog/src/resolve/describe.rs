@@ -310,8 +310,7 @@ impl Resolver<'_, '_> {
         Ok((ids, owner))
     }
 
-    pub fn check_terminate_backend(self, target: Oid) -> Result<()> {
-        let actor = self.current_role()?;
+    pub fn check_terminate_backend(self, actor: Oid, target: Oid) -> Result<()> {
         if self.reader.superuser(actor)? { return Ok(()); }
         let detail = if self.reader.superuser(target)? {
             "Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER attribute."

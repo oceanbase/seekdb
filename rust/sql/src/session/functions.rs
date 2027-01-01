@@ -442,7 +442,18 @@ impl<'a> Calls<'a> {
         let Some((owner, control)) = self.access.instance.backends.target(pid) else {
             return Ok(ScalarValue::boolean(false));
         };
-        self.access.resolver()?.check_terminate_backend(owner)?;
+        // This is an externally visible side effect, not a SQL data read.
+        // Use the latest committed catalog plus the caller's own commands,
+        // without advancing its repeatable-read statement snapshot. Preserve
+        // the execution role's OID rather than resolving a possibly stale name.
+        let engine = self.access.instance.engine();
+        let snapshot = match self.access.owner {
+            Some(tx) => engine.catalog_snapshot(tx)?,
+            None => engine.snapshot(None)?,
+        };
+        self.access.instance.catalog()?.resolver(&snapshot)
+            .check_terminate_backend(self.access.actor()?, owner)?;
+        check_caller()?;
         // Sessions share a process. Signal only the logical backend handle.
         control.request_terminate();
         // In particular, never wait for our own Session::drop.
