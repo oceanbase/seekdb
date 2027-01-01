@@ -50,8 +50,14 @@ impl RowExpression {
         self.evaluate_with_notice(values, None)
     }
 
-    pub fn evaluate_as(&self, values: &[ScalarValue], notice: Option<&dyn Fn(String)>, actor: Option<&str>) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice, None, None, actor.or(self.owner.as_deref()))
+    pub fn evaluate_as(
+        &self,
+        values: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        actor: Option<&str>,
+        calls: Option<&RowCall<'_>>,
+    ) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, notice, None, calls, actor.or(self.owner.as_deref()))
     }
 
     pub fn evaluate_with_notice(

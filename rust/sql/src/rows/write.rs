@@ -59,6 +59,15 @@ pub(crate) struct ReturnedRow {
     pub table: catalog::Oid,
 }
 
+impl<'a> Writer<'a> {
+    pub(crate) fn index_calls(
+        &self,
+    ) -> impl Fn(sql_types::postgres::routines::SessionFunction, &[ScalarValue]) -> error::Result<ScalarValue> + 'a {
+        let (session, tx, snapshot) = (self.session, self.tx, self.snapshot);
+        move |function, args| session.index_call(tx, Some(snapshot), function, args)
+    }
+}
+
 impl Writer<'_> {
     pub(super) fn identity_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
         let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
@@ -475,8 +484,9 @@ impl StatementRows<'_, '_> {
         let leaf = storage.leaf()?;
         check_policy(self.writer, target, storage, row)?;
         let temporary_id = self.writer.session.temporary_row_id(self.writer.engine, self.writer.tx, storage)?;
+        let calls = self.writer.index_calls();
         let insert = || self.writer.rows.insert_with_arbiters(
-            leaf, row, temporary_id.as_ref().map(|f| f as &_), arbiters.unwrap_or_default(),
+            leaf, row, temporary_id.as_ref().map(|f| f as &_), arbiters.unwrap_or_default(), Some(&calls),
         );
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
@@ -781,7 +791,8 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.session.statement_catalog()?.edit(&tx, &snapshot).delete_dependency(key)?;
             self.writer.trigger_checks.catalog_changed = true;
         } else {
-            self.writer.rows.delete(storage.leaf()?, &values)
+            let calls = self.writer.index_calls();
+            self.writer.rows.delete(storage.leaf()?, &values, Some(&calls))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         }
         let captured = self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None, &self.writer.session.memory)?;
@@ -857,7 +868,8 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             self.writer.check_reentry(source, before, Modification::Delete)?;
             self.writer.record_departure(storage, source, before)?;
-            self.writer.rows.delete(source.leaf()?, before)?;
+            let calls = self.writer.index_calls();
+            self.writer.rows.delete(source.leaf()?, before, Some(&calls))?;
             self.writer.queue_after_row(source, catalog::TriggerEvent::Delete, Some(before), None, &[], Default::default())?;
             let Some(image) = self.writer.before_row(storage, dest, None, Some(after), &[])? else {
                 self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, source, true, Some(old), None)?;
@@ -914,11 +926,13 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.update_relation_estimates(source, before, after, assigned)?;
             row_store::row_key(codec, before)?
         } else if moved || primary_changed {
-            if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
-            self.writer.rows.insert_returning_key(dest.leaf()?, after, temporary_id.as_ref().map(|f| f as &_))
+            let calls = self.writer.index_calls();
+            if !moved { self.writer.rows.delete(source.leaf()?, before, Some(&calls))?; }
+            self.writer.rows.insert_returning_key(dest.leaf()?, after, temporary_id.as_ref().map(|f| f as &_), Some(&calls))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
         } else {
-            self.writer.rows.update(source.leaf()?, before, after, assigned)
+            let calls = self.writer.index_calls();
+            self.writer.rows.update(source.leaf()?, before, after, assigned, Some(&calls))
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };

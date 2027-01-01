@@ -475,6 +475,51 @@ fn result_text_coercibility<'a>(
         .unwrap_or(CollationCoercibility::Implicit)
 }
 
+/// Return true when converting between `src` and `dst` (scalar or array)
+/// depends on mutable session GUCs (`DateStyle`, `TimeZone`, `IntervalStyle`,
+/// `bytea_output`, `lc_monetary`, `search_path`).
+pub fn is_setting_sensitive_type_pair(src: Oid, dst: Oid) -> bool {
+    let unwrap = |oid: Oid| oid.array_element().unwrap_or(oid);
+    let (src, dst) = (unwrap(src), unwrap(dst));
+    let is_text = |oid: Oid| {
+        matches!(
+            oid,
+            Oid::TEXT
+                | Oid::VARCHAR
+                | Oid::BPCHAR
+                | Oid::NAME
+                | Oid::CSTRING
+                | Oid::UNKNOWN
+        )
+    };
+    let is_setting_type = |oid: Oid| {
+        oid.is_reg_type()
+            || matches!(
+                oid,
+                Oid::DATE
+                    | Oid::TIME
+                    | Oid::TIME_WITH_TIME_ZONE
+                    | Oid::TIMESTAMP
+                    | Oid::TIMESTAMPTZ
+                    | Oid::INTERVAL
+                    | Oid::BYTEA
+                    | Oid::MONEY
+            )
+    };
+    (is_text(src) && is_setting_type(dst))
+        || (is_setting_type(src) && is_text(dst))
+        || matches!(
+            (src, dst),
+            (
+                Oid::TIMESTAMPTZ,
+                Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE
+            ) | (
+                Oid::TIMESTAMP | Oid::DATE | Oid::TIME | Oid::TIME_WITH_TIME_ZONE,
+                Oid::TIMESTAMPTZ
+            )
+        )
+}
+
 impl Expr {
     pub fn is_null_literal(&self) -> bool {
         matches!(self, Self::Null)
@@ -546,6 +591,35 @@ impl Expr {
 
     pub fn is_volatile(&self) -> bool {
         self.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
+    }
+
+    /// Detect casts whose output or parsing depends on mutable session GUCs
+    /// (DateStyle, TimeZone, IntervalStyle, bytea_output, lc_monetary, search_path).
+    pub fn has_setting_sensitive_cast(&self) -> bool {
+        if let Self::Call {
+            function:
+                crate::Function::Cast
+                | crate::Function::AssignmentCast
+                | crate::Function::CatalogCast { .. },
+            operands,
+            return_type,
+            ..
+        } = self
+        {
+            if !matches!(operands.first(), Some(Self::Null)) {
+                let source = operands
+                    .first()
+                    .and_then(Self::try_return_type)
+                    .and_then(|ty| ty.base_type().builtin());
+                let target = return_type.base_type().builtin();
+                if let (Some(src), Some(dst)) = (source, target) {
+                    if is_setting_sensitive_type_pair(src, dst) {
+                        return true;
+                    }
+                }
+            }
+        }
+        self.any_child(Self::has_setting_sensitive_cast)
     }
 
     /// Return the declaration of an already resolved scalar. Use

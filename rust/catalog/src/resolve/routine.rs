@@ -168,6 +168,18 @@ impl Resolver<'_, '_> {
         Ok(row.prosrc)
     }
 
+    pub fn has_index_dependency(self, oid: Oid) -> Result<bool> {
+        for dep in self.reader.incoming(ObjectAddress::procedure(oid))? {
+            if dep.classid == Class::DEF.oid
+                && dep.objsubid == 0
+                && self.reader.get::<IndexEntry>(dep.objid)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {
         let proc = self.reader.require::<Proc>(oid)?;
         if proc.prosecdef != 0 || proc.proconfig.is_some() { return Ok(None); }

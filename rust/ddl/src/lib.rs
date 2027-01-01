@@ -62,6 +62,7 @@ pub trait RelationUse {
 pub struct Ddl<'a, S> {
     usage: Option<&'a dyn RelationUse>,
     notice: Option<&'a dyn Fn(String)>,
+    calls: Option<&'a row_store::RowCall<'a>>,
     storage: S,
     catalog: DatabaseCatalog<'a>,
     actor: catalog::Oid,
@@ -76,7 +77,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         actor: catalog::Oid,
         path: catalog::SearchPath<'a>,
     ) -> Self {
-        Self { storage, catalog, usage: None, notice: None, actor, path }
+        Self { storage, catalog, usage: None, notice: None, calls: None, actor, path }
     }
 
     // Only namespace cleanup and unlogged recovery run without a user statement.
@@ -104,6 +105,11 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
         self.notice = Some(notice);
+        self
+    }
+
+    pub fn with_calls(mut self, calls: &'a row_store::RowCall<'a>) -> Self {
+        self.calls = Some(calls);
         self
     }
 

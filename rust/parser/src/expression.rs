@@ -720,6 +720,17 @@ impl Node {
         (node.kind == Kind::Cast).then(|| cast_target(node).start)
     }
 
+    /// Explicit schema qualifier on a `Kind::CastType` node (e.g. `pg_catalog` in `x::pg_catalog.text`).
+    pub fn cast_type_schema(&self) -> Option<&str> {
+        if self.kind != Kind::CastType {
+            return None;
+        }
+        match self.children.first() {
+            Some(ns) if ns.kind == Kind::Ident => Some(ns.text.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn cast_offset(&self) -> Option<usize> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast {

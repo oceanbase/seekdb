@@ -157,6 +157,16 @@ impl CatalogEdit<'_> {
         }
         let needs_session = matches!(&def.body,
             query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
+        let allow_expression_indexes = language == Proc::PLPGSQL
+            && matches!(
+                &def.body,
+                query::FunctionBody::Block { outputs, bindings, .. }
+                    if outputs.is_empty() && bindings.is_empty()
+            )
+            && !def.security_definer
+            && def.config.is_empty()
+            && def.volatility == Volatility::Immutable
+            && !def.returns_set;
         let probin = match &def.body {
             query::FunctionBody::Wasm { library, .. } => {
                 if def.language.is_procedural() || def.internal || def.standard || def.returns_set
@@ -264,17 +274,27 @@ impl CatalogEdit<'_> {
                     }
                 }
             }
-            // A stored expression must still be evaluable without a session
-            // after replacing its function under the same OID.
+            // A stored expression must still be evaluable after replacing its
+            // function under the same OID.
             if needs_session {
-                self.check_session_dependencies(oid, row.prolang)?;
+                self.check_session_dependencies(oid, row.prolang, allow_expression_indexes)?;
             }
-            // Calls stored with omitted arguments load the new defaults.
-            // Refresh physical keys before publishing that change. Views
-            // and ordinary column defaults are evaluated on demand.
-            if old.proargdefaults != row.proargdefaults {
+            // Refresh physical index keys when defaults, body, or strictness
+            // change on a function used by an index. Views and ordinary column
+            // defaults are evaluated on demand.
+            let defaults_changed = old.proargdefaults != row.proargdefaults;
+            let behavior_changed = defaults_changed
+                || old.provolatile != row.provolatile
+                || old.prosrc != row.prosrc
+                || old._body != row._body
+                || old.prosqlbody != row.prosqlbody
+                || old.proisstrict != row.proisstrict;
+            if behavior_changed {
                 for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
                     if indexes.include_index(w.read, &dep, None)? {
+                        continue;
+                    }
+                    if !defaults_changed {
                         continue;
                     }
                     if dep.classid == DefaultExpr::DEF.oid {
@@ -288,7 +308,9 @@ impl CatalogEdit<'_> {
                         return Err(Error::DependentObjects);
                     }
                 }
-                if !indexes.is_empty() && (!immutable_defaults || def.volatility != Volatility::Immutable) {
+                if !indexes.is_empty()
+                    && (!immutable_defaults || def.volatility != Volatility::Immutable || def.returns_set)
+                {
                     return Err(Error::DependentObjects);
                 }
                 indexes.lock_owners(self)?;
@@ -370,13 +392,56 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
+    fn is_expression_index_only(read: Reader<'_>, dep: &Dependency, oid: Oid) -> Result<bool, Error> {
+        if dep.classid != Class::DEF.oid || dep.objsubid != 0 {
+            return Ok(false);
+        }
+        let Some(index) = read.get::<IndexEntry>(dep.objid)? else {
+            return Ok(false);
+        };
+        if index.indisexclusion != 0 || index.indexprs.is_none() {
+            return Ok(false);
+        }
+        if let Some(pred) = &index.indpred {
+            let (_, refs) = crate::expression::load_expressions(&read.resolver(), index.indrelid, pred)?;
+            if refs.procedures.contains(&oid) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn has_index_dependency(&self, oid: Oid) -> Result<bool, Error> {
+        let read = self.writer().read;
+        for dep in read.incoming(ObjectAddress::procedure(oid))? {
+            if dep.classid == Class::DEF.oid
+                && dep.objsubid == 0
+                && read.get::<IndexEntry>(dep.objid)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn check_session_dependencies(
+        &self,
+        oid: Oid,
+        language: Oid,
+        allow_expression_indexes: bool,
+    ) -> Result<(), Error> {
         let w = self.writer();
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
             // Domain CHECKs rebind SQL functions through the row-call
             // service. Other stored expressions can run without it.
             if dep.classid == Constraint::DEF.oid && language == Proc::SQL
                 && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
+            {
+                continue;
+            }
+            if allow_expression_indexes
+                && language == Proc::PLPGSQL
+                && Self::is_expression_index_only(w.read, &dep, oid)?
             {
                 continue;
             }
@@ -389,7 +454,7 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
+    pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<RecordIndexes, Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
@@ -397,15 +462,18 @@ impl CatalogEdit<'_> {
             return Err(Error::NotOwner("function", old.proname));
         }
         let mut next = old.clone();
+        let mut indexes = RecordIndexes::default();
         match change {
             FunctionChange::CommentFunction(text) => {
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(indexes);
             }
             FunctionChange::CommentAggregate(text) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
                     return Err(Error::WrongObjectType);
                 }
-                return w.set_comment(ObjectAddress::procedure(oid), text);
+                w.set_comment(ObjectAddress::procedure(oid), text)?;
+                return Ok(indexes);
             }
             FunctionChange::RenameFunction(name) => {
                 check_name(name)?;
@@ -433,7 +501,7 @@ impl CatalogEdit<'_> {
             }
             FunctionChange::Owner(name) => {
                 let owner = w.read.role_id(name)?;
-                if owner == old.proowner { return Ok(()); }
+                if owner == old.proowner { return Ok(indexes); }
                 if !w.read.role_privilege(self.actor, owner, "SET")? {
                     return Err(Error::CannotSetRole(name.into()));
                 }
@@ -477,13 +545,20 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
-                if old.provolatile == volatility { return Ok(()); }
+                if old.provolatile == volatility { return Ok(indexes); }
+                if volatility != Volatility::Immutable && self.has_index_dependency(oid)? {
+                    return Err(Error::DependentObjects);
+                }
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
-                if old.proisstrict == i64::from(strict) { return Ok(()); }
+                if old.proisstrict == i64::from(strict) { return Ok(indexes); }
+                for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+                    indexes.include_index(w.read, &dep, None)?;
+                }
+                indexes.lock_owners(self)?;
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -500,7 +575,7 @@ impl CatalogEdit<'_> {
                     {
                         return Err(Error::UnsupportedConstraint);
                     }
-                    self.check_session_dependencies(oid, old.prolang)?;
+                    self.check_session_dependencies(oid, old.prolang, false)?;
                 }
                 let mut config = old.function_settings()?;
                 config.retain(|item| !item.split_once('=').is_some_and(|(key, _)| key == name));
@@ -520,12 +595,16 @@ impl CatalogEdit<'_> {
                 {
                     return Err(Error::WrongObjectType);
                 }
-                if old.prosecdef == i64::from(definer) { return Ok(()); }
+                if old.prosecdef == i64::from(definer) { return Ok(indexes); }
+                if definer && self.has_index_dependency(oid)? {
+                    return Err(Error::UnsupportedConstraint);
+                }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }
         }
-        self.invalidate_function_users(oid)
+        self.invalidate_function_users(oid)?;
+        Ok(indexes)
     }
 
     fn invalidate_function_users(&self, oid: Oid) -> Result<(), Error> {

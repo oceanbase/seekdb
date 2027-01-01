@@ -233,6 +233,37 @@ impl Definition<'_> {
             source,
             body: compiled,
         };
+        if let Some(oid) = previous {
+            if resolver.has_index_dependency(oid)? {
+                match &definition.body {
+                    query::FunctionBody::Block { .. } => {
+                        compiler.validate_index_routine(resolver, name.table, &definition)?;
+                    }
+                    query::FunctionBody::Expression(expr) if definition.language.is_procedural() => {
+                        if definition.volatility
+                            != sql_types::postgres::routines::Volatility::Immutable
+                            || definition.returns_set
+                        {
+                            return Err(catalog::Error::DependentObjects.into());
+                        }
+                        if query::is_unsupported_index_procedural_expression(
+                            expr,
+                            &definition.assertions,
+                        ) || definition
+                            .defaults
+                            .iter()
+                            .any(query::Expr::has_setting_sensitive_cast)
+                        {
+                            return Err(catalog::Error::UnsupportedConstraint.into());
+                        }
+                        if definition.result.builtin().is_some() {
+                            compiler.validate_index_routine(resolver, name.table, &definition)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         ddl.create_function(name, definition, extension)?;
         if let Some(oid) = previous {
             compiler.invalidate(oid);

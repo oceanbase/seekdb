@@ -125,8 +125,12 @@ fn format_values(pattern: &ScalarValue, values: &[ScalarValue]) -> error::Result
 }
 
 // Stored index expressions have no caller session. Only the effective role,
-// fixed maintenance settings and pure formatting are available here.
-pub(crate) struct StoredCalls<'a>(pub Option<&'a str>);
+// fixed maintenance settings, pure formatting and explicitly supplied
+// routine callbacks for index maintenance are available here.
+type StoredCallback<'a> =
+    dyn Fn(SessionFunction, &[ScalarValue]) -> Result<ScalarValue, FunctionError> + 'a;
+
+pub(crate) struct StoredCalls<'a>(pub Option<&'a str>, pub Option<&'a StoredCallback<'a>>);
 
 impl ExecutionServices for StoredCalls<'_> {
     fn session_value(&self, function: SessionFunction, args: &[ScalarValue])
@@ -142,6 +146,9 @@ impl ExecutionServices for StoredCalls<'_> {
                 Ok(system_view::text(sql_types::postgres::MAINTENANCE_SEARCH_PATH)),
             (SessionFunction::Format, [pattern, values @ ..]) =>
                 format_values(pattern, values).map_err(|_| FunctionError::InvalidText),
+            (SessionFunction::Stored(_), _) => {
+                self.1.ok_or(FunctionError::MissingInput)?(function, args)
+            }
             _ => Err(FunctionError::MissingInput),
         }
     }

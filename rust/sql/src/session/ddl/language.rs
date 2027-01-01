@@ -216,4 +216,329 @@ impl Session {
         let _entry = self.enter_language(handler, "inline_code_block");
         handler.inline(&host, source)
     }
+
+    /// Evaluate an eligible PL/pgSQL scalar function during index build or maintenance.
+    /// Runs under SECURITY_RESTRICTED_OPERATION and the fixed maintenance search_path
+    /// with a read-only snapshot and no deferred write queue.
+    pub(crate) fn index_call(
+        &self,
+        tx: &engine::Transaction,
+        snapshot: Option<&engine::Snapshot>,
+        function: sql_types::postgres::routines::SessionFunction,
+        args: &[ScalarValue],
+    ) -> error::Result<ScalarValue> {
+        let sql_types::postgres::routines::SessionFunction::Stored(call) = function else {
+            return Err(sql_error::unsupported());
+        };
+        if call.language
+            != RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
+        {
+            return Err(sql_error::unsupported());
+        }
+        self.restricted_operation(|| {
+            let mut settings = self.execution_settings().clone();
+            let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+            settings.assign(variables::Key::SearchPath, Some(path), true, true);
+            let snapshot = match snapshot {
+                Some(snapshot) => snapshot.clone(),
+                None => self.instance.engine().catalog_snapshot(tx)?,
+            };
+            let access = Access {
+                path: self.path_for(&settings),
+                settings: Some((self.config.as_ref(), &settings)),
+                snapshot,
+                ..self.access_for(Some(tx), None)?
+            };
+            let attempt = RefCell::new(Some(Box::new(settings.clone())));
+            self.invoke_language(
+                call.language,
+                &access,
+                call.oid,
+                call.types,
+                args,
+                None,
+                None,
+                &attempt,
+            )
+        })
+    }
+
+    /// Validate that an existing PL/pgSQL block function is eligible for expression indexes.
+    pub(super) fn validate_index_plpgsql(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        oid: Oid,
+    ) -> error::Result<bool> {
+        let block = resolver.block_function(oid)?;
+        if block.definer
+            || !block.config.is_empty()
+            || block.definition.volatility != Volatility::Immutable
+            || block.definition.returns_set
+            || block.definition.language
+                != RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
+        {
+            return Ok(false);
+        }
+        match &block.definition.body {
+            query::FunctionBody::Block {
+                outputs, bindings, ..
+            } => {
+                if !outputs.is_empty() || !bindings.is_empty() {
+                    return Ok(false);
+                }
+            }
+            query::FunctionBody::Expression(_) => {}
+            _ => return Ok(false),
+        }
+        self.validate_index_plpgsql_body(
+            resolver,
+            Definition {
+                name: &block.name,
+                source: block.source.as_bytes(),
+                names: &block.names,
+                args: &block.definition.args,
+                result: &block.definition.result,
+                returns_set: false,
+                outputs: &[],
+                bindings: &[],
+            },
+        )
+    }
+
+    /// Single source of truth for validating whether a PL/pgSQL scalar function
+    /// body is pure, deterministic, setting-independent, and safe for expression indexes.
+    pub(super) fn validate_index_plpgsql_body(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        definition: Definition<'_>,
+    ) -> error::Result<bool> {
+        let handler = self.instance.languages.handler(RoutineLanguage::Procedural(
+            sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+        ))?;
+        let mut settings = self.execution_settings().clone();
+        let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+        settings.assign(variables::Key::SearchPath, Some(path), true, true);
+        let restricted = resolver.with_search_path(self.path_for(&settings));
+        let mut body = match handler.index_expressions(&Schema(restricted), definition) {
+            Ok(Some(body)) => body,
+            Ok(None) => return Ok(false),
+            Err(error)
+                if error.is::<sql_error::Diagnostic>()
+                    || error.is::<sql_error::LocatedDiagnostic>() =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        let compile = Session::compile_settings_for(&settings);
+        let context = compile.binding(b"", false);
+        let is_user_call = |expr: &query::Expr| -> bool {
+            fn walk(expr: &query::Expr) -> bool {
+                matches!(expr, query::Expr::Call { sql: Some(_), .. }) || expr.any_child(walk)
+            }
+            walk(expr)
+        };
+        for stmt in body.statements {
+            let Ok(mut parsed) = parse(&stmt.sql, compile) else {
+                return Ok(false);
+            };
+            let mut param_slots = Vec::<usize>::new();
+            let mut unresolved = false;
+            let Ok(ids) = parsed.bind_external_parameters(
+                sql_types::query::NameConflict::PreferParameter,
+                |path| {
+                    let found = match path {
+                        [name] => stmt
+                            .bindings
+                            .iter()
+                            .find(|(_, n, _)| n == name)
+                            .map(|(_, _, slot)| *slot),
+                        [label, name] => stmt
+                            .bindings
+                            .iter()
+                            .find(|(l, n, _)| l.as_deref() == Some(*label) && n == name)
+                            .map(|(_, _, slot)| *slot),
+                        _ => None,
+                    };
+                    let slot = found?;
+                    if let Some(pos) = param_slots.iter().position(|&s| s == slot) {
+                        return Some(pos);
+                    }
+                    let pos = param_slots.len();
+                    param_slots.push(slot);
+                    Some(pos)
+                },
+            ) else {
+                return Ok(false);
+            };
+            let mut param_types = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(slot) = param_slots.get(id).copied() else {
+                    unresolved = true;
+                    break;
+                };
+                match body.types.get(slot).and_then(Option::as_ref) {
+                    Some(ty) => param_types.push(Some(ty.clone())),
+                    None => {
+                        unresolved = true;
+                        break;
+                    }
+                }
+            }
+            if unresolved {
+                return Ok(false);
+            }
+            let Ok(crate::Statement::Select {
+                query,
+                explain: None,
+            }) = parsed.classify()
+            else {
+                return Ok(false);
+            };
+            if query.node.kind() != parser::NodeKind::Select {
+                return Ok(false);
+            }
+            let Some(select) = query.node.as_query() else {
+                return Ok(false);
+            };
+            if !select.has_only_projection_source_filter()
+                || select.values_list()
+                || !select.sources().is_empty()
+                || select
+                    .projections()
+                    .any(|item| item.expression().as_node().contains_subquery())
+                || select
+                    .filter()
+                    .is_some_and(|filter| filter.as_node().contains_subquery())
+            {
+                return Ok(false);
+            }
+            let binder = binding::state::Binder::new(
+                restricted,
+                binding::state::Parameters::Prepared(&param_types),
+            );
+            let mut projected: Vec<(bool, Option<SqlType>)> = Vec::new();
+            for item in select.projections() {
+                let node = item.expression().as_node();
+                if node.wildcard_path().is_some() || !is_search_path_invariant(node) {
+                    return Ok(false);
+                }
+                let Ok(expr) = binding::bind_scalar_expression(
+                    node,
+                    context,
+                    &binder,
+                    binding::ScalarUse::ExecuteArgument,
+                ) else {
+                    return Ok(false);
+                };
+                if expr.contains_set_returning_call()
+                    || expr.exceeds_volatility(Volatility::Immutable)
+                    || expr.has_setting_sensitive_cast()
+                    || is_user_call(&expr)
+                {
+                    return Ok(false);
+                }
+                projected.push((
+                    matches!(expr, query::Expr::Null),
+                    expr.try_return_type().cloned(),
+                ));
+            }
+            if let Some(filter) = select.filter() {
+                let filter_node = filter.as_node();
+                if !is_search_path_invariant(filter_node) {
+                    return Ok(false);
+                }
+                let Ok(expr) = binding::bind_scalar_expression(
+                    filter_node,
+                    context,
+                    &binder,
+                    binding::ScalarUse::ExecuteArgument,
+                ) else {
+                    return Ok(false);
+                };
+                if expr.contains_set_returning_call()
+                    || expr.exceeds_volatility(Volatility::Immutable)
+                    || expr.has_setting_sensitive_cast()
+                    || is_user_call(&expr)
+                {
+                    return Ok(false);
+                }
+            }
+            let check_conversion = |(is_null, src): &(bool, Option<SqlType>), dst: &SqlType| {
+                if *is_null {
+                    return true;
+                }
+                match (
+                    src.as_ref().and_then(|ty| ty.base_type().builtin()),
+                    dst.base_type().builtin(),
+                ) {
+                    (Some(src), Some(dst)) => !query::is_setting_sensitive_type_pair(src, dst),
+                    _ => true,
+                }
+            };
+            match &stmt.target {
+                sql_spi::IndexTarget::None => {}
+                sql_spi::IndexTarget::Scalar(dst) => {
+                    let [item] = projected.as_slice() else {
+                        return Ok(false);
+                    };
+                    if !check_conversion(item, dst) {
+                        return Ok(false);
+                    }
+                }
+                sql_spi::IndexTarget::Into(dsts) => {
+                    if projected.len() != dsts.len() {
+                        return Ok(false);
+                    }
+                    for (item, dst) in projected.iter().zip(dsts) {
+                        if !check_conversion(item, dst) {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            if let Some(slot) = stmt.defines_slot {
+                let [(_, Some(ty))] = projected.as_slice() else {
+                    return Ok(false);
+                };
+                body.types[slot] = Some(ty.clone());
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Verify that a parsed SQL expression has no search_path-dependent function,
+/// field-notation routine, cast type, or non-pg_catalog operator references.
+fn is_search_path_invariant(root: &parser::Node) -> bool {
+    for node in root.expression_nodes() {
+        if node.kind() == parser::NodeKind::FieldSelect {
+            return false;
+        }
+        if let Some(syntax) = node.function_syntax() {
+            let special_form = syntax.qualifiers.is_empty()
+                && !syntax.quoted
+                && matches!(syntax.name, "coalesce" | "nullif" | "greatest" | "least");
+            let catalog_qualified = matches!(
+                syntax.qualifiers,
+                [ns] if ns.as_text().eq_ignore_ascii_case(b"pg_catalog")
+            );
+            if !special_form && !catalog_qualified {
+                return false;
+            }
+        }
+        if node.kind() == parser::NodeKind::CastType
+            && !node
+                .cast_type_schema()
+                .is_some_and(|ns| ns.eq_ignore_ascii_case("pg_catalog"))
+        {
+            return false;
+        }
+        if let Some((schema, _, _)) = node.qualified_operator() {
+            if !schema.eq_ignore_ascii_case("pg_catalog") {
+                return false;
+            }
+        }
+    }
+    true
 }

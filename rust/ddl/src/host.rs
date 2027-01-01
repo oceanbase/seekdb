@@ -83,6 +83,11 @@ pub trait Execution {
     }
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
+    fn validate_index_expression(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        expr: &query::Expr,
+    ) -> error::Result<()>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
         self.access()?.table(target)
     }

@@ -188,6 +188,7 @@ fn write_error(tablet: TabletId, error: WriteFailure) -> Error {
 fn index_keys<'a>(
     writes: &'a impl StatementWrite,
     actor: Option<&'a str>,
+    calls: Option<&'a crate::RowCall<'a>>,
     table: &'a LeafStorage,
     primary: &'a [u8],
     before: Option<&'a [ScalarValue]>,
@@ -220,7 +221,7 @@ fn index_keys<'a>(
             crate::KeyPart::Expression(..) | crate::KeyPart::Record(..) => true,
         })
     }).map(move |(index, write_only)| {
-        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor) {
+        let encode = |row, old| match index.entries_as(&table.codec, primary, row, notice, actor, calls) {
             // A bad historical row may itself be the reason for REINDEX.
             // Allow deletes and repairs even if the old key cannot be computed.
             Err(_) if write_only && (old || writes.defer_projection_error(index.tablet).map_err(Error::Engine)?) =>
@@ -238,6 +239,15 @@ fn index_keys<'a>(
     })
 }
 
+#[derive(Default)]
+struct InsertOptions<'a> {
+    rewrite: bool,
+    notice: Option<&'a dyn Fn(String)>,
+    temporary_id: Option<&'a dyn Fn(u64) -> error::Result<u64>>,
+    arbiters: &'a [TabletId],
+    calls: Option<&'a crate::RowCall<'a>>,
+}
+
 impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     /// Populate only newly attached indexes without updating the base row.
     pub fn backfill_indexes(
@@ -245,10 +255,11 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         table: &LeafStorage,
         first: usize,
         row: &[ScalarValue],
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            let entries = index.entries(&table.codec, &primary, row)?;
+            let entries = index.entries_as(&table.codec, &primary, row, None, self.actor, calls)?;
             self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
             for entry in entries {
                 let value = entry.value_or(&primary);
@@ -264,37 +275,51 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, false, None, None, &[]).map(drop)
+        self.insert_row(table, row, InsertOptions::default()).map(drop)
     }
 
     pub fn insert_returning_key(
-        &self, table: &LeafStorage, row: &[ScalarValue], temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<storage_row::RowKey, Error> {
-        self.insert_row(table, row, false, None, temporary_id, &[])
+        self.insert_row(table, row, InsertOptions { temporary_id, calls, ..Default::default() })
     }
 
     pub fn insert_with_arbiters(
-        &self, table: &LeafStorage, row: &[ScalarValue], temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
         arbiters: &[TabletId],
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<storage_row::RowKey, Error> {
-        self.insert_row(table, row, false, None, temporary_id, arbiters)
+        self.insert_row(table, row, InsertOptions { temporary_id, arbiters, calls, ..Default::default() })
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_rewritten_with_notice(table, row, None)
+        self.insert_rewritten_with_notice(table, row, None, None)
     }
 
     pub fn insert_rewritten_with_notice(
-        &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<(), Error> {
-        self.insert_row(table, row, true, notice, None, &[]).map(drop)
+        self.insert_row(table, row, InsertOptions { rewrite: true, notice, calls, ..Default::default() }).map(drop)
     }
 
     fn insert_row(
-        &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
-        temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
-        arbiters: &[TabletId],
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        options: InsertOptions<'_>,
     ) -> Result<storage_row::RowKey, Error> {
+        let InsertOptions { rewrite, notice, temporary_id, arbiters, calls } = options;
         let physical = if !(rewrite && self.preserve_locator)
             && table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
@@ -325,12 +350,17 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(&self.writes, self.actor, table, &key, None, Some(row), notice, arbiters, None),
+            index_keys(&self.writes, self.actor, calls, table, &key, None, Some(row), notice, arbiters, None),
         )?;
         Ok(key)
     }
 
-    pub fn delete(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
+    pub fn delete(
+        &self,
+        table: &LeafStorage,
+        row: &[ScalarValue],
+        calls: Option<&crate::RowCall<'_>>,
+    ) -> Result<(), Error> {
         let key = row_key(&table.codec, row)?;
         let old = table.codec.encode_before(row)?;
         self.write_row(
@@ -339,7 +369,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(&self.writes, self.actor, table, &key, Some(row), None, None, &[], None),
+            index_keys(&self.writes, self.actor, calls, table, &key, Some(row), None, None, &[], None),
         )
     }
 
@@ -350,6 +380,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
+        calls: Option<&crate::RowCall<'_>>,
     ) -> Result<storage_row::RowKey, Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
@@ -372,7 +403,7 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(&self.writes, self.actor, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
+            index_keys(&self.writes, self.actor, calls, table, &key, Some(before), Some(after), None, &[], Some(assigned)),
         )?;
         Ok(key)
     }

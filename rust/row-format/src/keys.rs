@@ -143,6 +143,13 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
     }
 }
 
+struct EntryContext<'a> {
+    checking: bool,
+    notice: Option<&'a dyn Fn(String)>,
+    actor: Option<&'a str>,
+    calls: Option<&'a super::RowCall<'a>>,
+}
+
 impl IndexTarget {
     /// Use the bound key's collation for both expression and column indexes.
     pub fn key_collation(&self, position: usize) -> Option<sql_types::Oid> {
@@ -195,7 +202,18 @@ impl IndexTarget {
     pub fn entries_with_notice(
         &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, None)
+        self.project_entries(codec, primary, row, EntryContext { checking: false, notice, actor: None, calls: None })
+    }
+
+    pub fn entries_with_calls(
+        &self,
+        codec: &RowCodec,
+        primary: &[u8],
+        row: &[ScalarValue],
+        notice: Option<&dyn Fn(String)>,
+        calls: Option<&super::RowCall<'_>>,
+    ) -> Result<storage_row::IndexRows, Error> {
+        self.project_entries(codec, primary, row, EntryContext { checking: false, notice, actor: None, calls })
     }
 
     /// Compare logical values without the row locator that distinguishes
@@ -203,21 +221,35 @@ impl IndexTarget {
     pub fn constraint_key(
         &self, codec: &RowCodec, row: &[ScalarValue],
     ) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.project_entries(codec, &[], row, true, None, None)?.pop().map(|entry| entry.key))
+        self.constraint_key_with_calls(codec, row, None)
+    }
+
+    pub fn constraint_key_with_calls(
+        &self,
+        codec: &RowCodec,
+        row: &[ScalarValue],
+        calls: Option<&super::RowCall<'_>>,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self.project_entries(codec, &[], row, EntryContext { checking: true, notice: None, actor: None, calls })?.pop().map(|entry| entry.key))
     }
 
     pub fn entries_as(
         &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue],
-        notice: Option<&dyn Fn(String)>, actor: Option<&str>,
+        notice: Option<&dyn Fn(String)>, actor: Option<&str>, calls: Option<&super::RowCall<'_>>,
     ) -> Result<storage_row::IndexRows, Error> {
-        self.project_entries(codec, primary, row, false, notice, actor)
+        self.project_entries(codec, primary, row, EntryContext { checking: false, notice, actor, calls })
     }
 
     fn project_entries(
-        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], checking: bool, notice: Option<&dyn Fn(String)>, actor: Option<&str>,
+        &self,
+        codec: &RowCodec,
+        primary: &[u8],
+        row: &[ScalarValue],
+        ctx: EntryContext<'_>,
     ) -> Result<storage_row::IndexRows, Error> {
+        let EntryContext { checking, notice, actor, calls } = ctx;
         if let Some(predicate) = &self.predicate {
-            match predicate.evaluate_as(row, notice, actor).map_err(Error::Engine)?.as_i64() {
+            match predicate.evaluate_as(row, notice, actor, calls).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(Default::default()),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
@@ -241,7 +273,7 @@ impl IndexTarget {
                 let field = match part {
                     KeyPart::Column(slot, ..) => row.get(*slot).ok_or(Error::InvalidRow)?,
                     KeyPart::Expression(eval, ..) => {
-                        computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                        computed = eval.evaluate_as(row, notice, actor, calls).map_err(Error::Engine)?;
                         &computed
                     }
                     _ => return Err(Error::InvalidRow),
@@ -269,7 +301,7 @@ impl IndexTarget {
             let field = match self.parts.as_slice() {
                 [KeyPart::Column(slot, ..)] => row.get(*slot).ok_or(Error::InvalidRow)?,
                 [KeyPart::Expression(eval, ..)] => {
-                    computed = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    computed = eval.evaluate_as(row, notice, actor, calls).map_err(Error::Engine)?;
                     &computed
                 }
                 _ => return Err(Error::InvalidRow),
@@ -367,7 +399,7 @@ impl IndexTarget {
                 }
                 KeyPart::Record(eval, layout, order) => {
                     let start = key.len();
-                    let record = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    let record = eval.evaluate_as(row, notice, actor, calls).map_err(Error::Engine)?;
                     if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
                         layout.append(&mut key, text)?;
@@ -379,7 +411,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Expression(eval, format) => {
-                    value = eval.evaluate_as(row, notice, actor).map_err(Error::Engine)?;
+                    value = eval.evaluate_as(row, notice, actor, calls).map_err(Error::Engine)?;
                     (&value, format)
                 }
             };

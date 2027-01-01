@@ -458,6 +458,87 @@ impl crate::Expr {
         self.any_child(Self::requires_session_routine)
     }
 
+    /// Reject routines that cannot be evaluated as expression index keys.
+    /// Simple IMMUTABLE PL/pgSQL scalar block functions pass here and have
+    /// their bodies validated separately by the language host.
+    pub fn requires_unsupported_index_routine(&self) -> bool {
+        if let Self::Call {
+            sql: Some(def),
+            operands,
+            ..
+        } = self
+        {
+            match &def.body {
+                FunctionBody::Block { outputs, bindings, .. } => {
+                    if def.language
+                        != sql_types::postgres::routines::RoutineLanguage::Procedural(
+                            sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                        )
+                        || !outputs.is_empty()
+                        || !bindings.is_empty()
+                        || def.returns_set
+                        || def.result.oid().pseudo()
+                        || def.result.is_composite()
+                        || def.result.is_domain()
+                        || def.result.record_element().is_some()
+                        || operands.iter().any(Self::has_setting_sensitive_cast)
+                    {
+                        return true;
+                    }
+                }
+                FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
+                FunctionBody::Expression(body)
+                    if (def.language.is_procedural()
+                        && (is_unsupported_index_procedural_expression(body, &def.assertions)
+                            || operands.iter().any(Self::has_setting_sensitive_cast)))
+                        || body.requires_unsupported_index_routine() =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        self.any_child(Self::requires_unsupported_index_routine)
+    }
+
+    /// Return true if this expression references any PL/pgSQL routine evaluated via block/SPI.
+    pub fn has_plpgsql_routine(&self) -> bool {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if def.uses_block()
+                && def.language
+                    == sql_types::postgres::routines::RoutineLanguage::Procedural(
+                        sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                    )
+            {
+                return true;
+            }
+            if let FunctionBody::Expression(body) = &def.body {
+                if body.has_plpgsql_routine() {
+                    return true;
+                }
+            }
+        }
+        self.any_child(Self::has_plpgsql_routine)
+    }
+
+    /// Collect OIDs of PL/pgSQL routines evaluated via block/SPI referenced in this expression.
+    pub fn plpgsql_routine_oids(&self, out: &mut std::collections::BTreeSet<Oid>) {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if def.uses_block()
+                && def.language
+                    == sql_types::postgres::routines::RoutineLanguage::Procedural(
+                        sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                    )
+            {
+                out.insert(def.oid);
+            }
+            if let FunctionBody::Expression(body) = &def.body {
+                body.plpgsql_routine_oids(out);
+            }
+        }
+        self.for_each_child(|child| child.plpgsql_routine_oids(out));
+    }
+
     pub fn contains_set_returning_call(&self) -> bool {
         self.returns_set() || self.any_child(Self::contains_set_returning_call)
     }
@@ -467,6 +548,28 @@ impl crate::Expr {
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::Session(f)) if f.returns_set()))
     }
+}
+
+/// Single-source-of-truth check for procedural `FunctionBody::Expression`
+/// routines used in expression indexes (both `CREATE INDEX` and
+/// `CREATE OR REPLACE FUNCTION`).
+pub fn is_unsupported_index_procedural_expression(
+    body: &Expr,
+    assertions: &[FunctionAssertion],
+) -> bool {
+    body.exceeds_volatility(Volatility::Immutable)
+        || body.has_setting_sensitive_cast()
+        || body.requires_unsupported_index_routine()
+        || assertions.iter().any(|check| {
+            check.condition.is_volatile()
+                || check.condition.has_setting_sensitive_cast()
+                || check.condition.requires_unsupported_index_routine()
+                || check.message.as_ref().is_some_and(|msg| {
+                    msg.is_volatile()
+                        || msg.has_setting_sensitive_cast()
+                        || msg.requires_unsupported_index_routine()
+                })
+        })
 }
 
 impl Function {

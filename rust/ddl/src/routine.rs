@@ -83,6 +83,12 @@ pub trait Compiler {
         input: Body<'a, Self::Handler>,
         notices: &mut Notices,
     ) -> error::Result<CompiledBody<'a, Self::Validation>>;
+    fn validate_index_routine(
+        &self,
+        resolver: Resolver<'_, '_>,
+        name: &str,
+        definition: &catalog::FunctionDefinition,
+    ) -> error::Result<()>;
 }
 
 pub(crate) fn commands(

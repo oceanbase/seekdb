@@ -209,6 +209,7 @@ impl Session {
                             table.leaf()?,
                             &row,
                             temporary_id.as_ref().map(|f| f as &_),
+                            None,
                         )?;
                         count += 1;
                     }

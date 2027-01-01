@@ -117,7 +117,12 @@ impl Session {
             // leaves the same root and name available for REINDEX or DROP.
             self.active = Some(self.begin_transaction(false)?);
             let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
-                .and_then(|tx| build.finish(&self.ddl_context(tx)?));
+                .and_then(|tx| {
+                    let calls = |function, args: &[values::ScalarValue]| {
+                        self.index_call(tx, None, function, args)
+                    };
+                    build.finish(&self.ddl_context(tx)?.with_calls(&calls))
+                });
             self.transaction(if built.is_ok() { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
             built.map_err(|error| parsed.locate(error))?;
         }
@@ -237,7 +242,10 @@ impl Session {
         }
         let current = statement.settings();
         let notice = |message| self.function_notice(message);
-        let ddl = self.ddl_for(tx, current)?.with_notice(&notice);
+        let calls = |function, args: &[values::ScalarValue]| {
+            self.index_call(tx, None, function, args)
+        };
+        let ddl = self.ddl_for(tx, current)?.with_notice(&notice).with_calls(&calls);
         if let Some(namespace) = namespace {
             ddl.ensure_temporary_namespace(namespace)?;
             namespace.record_access();

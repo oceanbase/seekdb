@@ -106,7 +106,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         check.validate_existing(&target, row, self.notice)?;
                     }
                     for (index, keys) in &mut deferred {
-                        if index.constraint_key(target.codec(), row)?
+                        if index
+                            .constraint_key_with_calls(target.codec(), row, self.calls)?
                             .is_some_and(|key| !keys.insert(key))
                         {
                             return Err(crate::index::backfill::index_build_error(&target,
@@ -115,12 +116,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
-                            writer.insert_rewritten_with_notice(leaf, row, self.notice)
+                            writer.insert_rewritten_with_notice(leaf, row, self.notice, self.calls)
                                 .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }
                         (Some(writer), StorageAction::Backfill { first }) => {
-                            writer.backfill_indexes(leaf, first, row)
+                            writer.backfill_indexes(leaf, first, row, self.calls)
                                 .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("backfill");
                         }
