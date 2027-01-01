@@ -125,6 +125,108 @@ def check_binary(db):
         read(db, output)
     assert db.execute("SELECT 1").fetchone() == (1,)
     db.execute("RESET client_encoding")
+    check_binary_uuid(db)
+
+
+def check_binary_uuid(db):
+    header = b"PGCOPY\n\xff\r\n\0" + bytes(8)
+    trailer = struct.pack("!h", -1)
+    u_zero = bytes(16)
+    u_max = b"\xff" * 16
+    u_sample = bytes.fromhex("550e8400e29b41d4a716446655440000")
+    u_extra = bytes.fromhex("808182838485868788898a8b8c8d8e8f")
+    u_dup = bytes.fromhex("123456789abcdef00fedcba987654321")
+
+    def pack_row(k, raw):
+        if raw is None:
+            return struct.pack("!hiii", 2, 4, k, -1)
+        return struct.pack("!hiii", 2, 4, k, len(raw)) + raw
+
+    expected_rows = [
+        (1, "00000000-0000-0000-0000-000000000000"),
+        (2, None),
+        (3, "ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        (4, "550e8400-e29b-41d4-a716-446655440000"),
+    ]
+    payload = header + b"".join([
+        pack_row(1, u_zero),
+        pack_row(2, None),
+        pack_row(3, u_max),
+        pack_row(4, u_sample),
+    ]) + trailer
+
+    db.execute("CREATE TEMP TABLE binary_uuids (k int, id uuid)")
+    load = "COPY binary_uuids FROM STDIN (FORMAT binary)"
+    # Deliver split across arbitrary chunk boundaries inside header and UUID payload.
+    assert send(db, load, payload[:7], payload[7:35], payload[35:60], payload[60:]) == 4
+    assert [(k, None if v is None else str(v)) for k, v in db.execute(
+        "SELECT k, id FROM binary_uuids ORDER BY k"
+    ).fetchall()] == expected_rows
+    query_out = "COPY (SELECT k, id FROM binary_uuids ORDER BY k) TO STDOUT (FORMAT binary)"
+    assert read(db, query_out, 4) == payload
+
+    # Reordered column list must bind UUID bytes to the named column.
+    reordered = (
+        header
+        + struct.pack("!hi", 2, 16) + u_extra + struct.pack("!ii", 4, 5)
+        + struct.pack("!hii", 2, -1, 4) + struct.pack("!i", 6)
+        + trailer
+    )
+    assert send(db, "COPY binary_uuids (id, k) FROM STDIN (FORMAT binary)", reordered) == 2
+    assert read(db, "COPY (SELECT id, k FROM binary_uuids WHERE k >= 5 ORDER BY k) TO STDOUT (FORMAT binary)", 2) == reordered
+
+    # UUID bytes must bypass client_encoding conversion in both directions.
+    query_first4 = "COPY (SELECT k, id FROM binary_uuids WHERE k <= 4 ORDER BY k) TO STDOUT (FORMAT binary)"
+    db.execute("SET client_encoding='LATIN1'")
+    assert read(db, query_first4, 4) == payload
+    assert read(db, "COPY (SELECT k, id FROM binary_uuids WHERE k <= 4 ORDER BY k) TO STDOUT (FORMAT binary, ENCODING 'UTF8')", 4) == payload
+    db.execute("RESET client_encoding")
+
+    # Text COPY with UUIDs and NULLs continues to work.
+    assert read(db, "COPY (SELECT k, id FROM binary_uuids WHERE k <= 4 ORDER BY k) TO STDOUT", 4) == (
+        b"1\t00000000-0000-0000-0000-000000000000\n"
+        b"2\t\\N\n"
+        b"3\tffffffff-ffff-ffff-ffff-ffffffffffff\n"
+        b"4\t550e8400-e29b-41d4-a716-446655440000\n"
+    )
+
+    # Invalid lengths (0, 1, 15, 17, -2) and truncated payload after a valid row roll back fully.
+    before = db.execute("SELECT k, id::text FROM binary_uuids ORDER BY k").fetchall()
+    valid_prefix = pack_row(99, u_dup)
+    for bad_payload, state in (
+        (header + valid_prefix + pack_row(100, b"") + trailer, "08P01"),
+        (header + valid_prefix + pack_row(100, b"a") + trailer, "08P01"),
+        (header + valid_prefix + pack_row(100, b"a" * 15) + trailer, "08P01"),
+        (header + valid_prefix + pack_row(100, b"a" * 17) + trailer, "22P03"),
+        (header + valid_prefix + struct.pack("!hiiih", 2, 4, 100, -2, -1), "22P04"),
+        (header + valid_prefix + struct.pack("!hiii", 2, 4, 100, 16) + u_dup[:10], "22P04"),
+    ):
+        rejected(db, load, bad_payload, state)
+        assert db.execute("SELECT k, id::text FROM binary_uuids ORDER BY k").fetchall() == before
+
+    # Explicit transaction savepoint rollback preserves earlier rows too.
+    db.execute("BEGIN")
+    db.execute("SAVEPOINT before_bad_uuid")
+    rejected(db, load, header + valid_prefix + pack_row(101, b"x" * 17) + trailer, "22P03")
+    db.execute("ROLLBACK TO before_bad_uuid")
+    assert db.execute("SELECT k, id::text FROM binary_uuids ORDER BY k").fetchall() == before
+    db.execute("COMMIT")
+
+    # Domains over uuid enforce NOT NULL and CHECK constraints on binary COPY.
+    db.execute("BEGIN")
+    db.execute("CREATE DOMAIN nonzero_uuid AS uuid NOT NULL CHECK (value <> '00000000-0000-0000-0000-000000000000')")
+    db.execute("CREATE TEMP TABLE domain_uuids (k int, id nonzero_uuid)")
+    domain_load = "COPY domain_uuids FROM STDIN (FORMAT binary)"
+    assert send(db, domain_load, header + pack_row(1, u_sample) + trailer) == 1
+    db.execute("SAVEPOINT before_domain_fail")
+    rejected(db, domain_load, header + pack_row(2, u_dup) + pack_row(3, u_zero) + trailer, "23514")
+    db.execute("ROLLBACK TO before_domain_fail")
+    rejected(db, domain_load, header + pack_row(2, u_dup) + pack_row(3, None) + trailer, "23502")
+    db.execute("ROLLBACK TO before_domain_fail")
+    assert db.execute("SELECT k, id::text FROM domain_uuids ORDER BY k").fetchall() == [
+        (1, "550e8400-e29b-41d4-a716-446655440000"),
+    ]
+    db.execute("ROLLBACK")
 
 
 def check_defaults(db):
@@ -443,6 +545,7 @@ def main(binary):
         with server(binary, work, None, work / "log", signal.SIGTERM) as port, connect(port, None) as db:
             exercise(db, root)
             exercise_csv(db)
+            check_binary_uuid(db)
         del os.environ["SEEKDB_COPY_ROOT"]
         with server(binary, work, None, work / "restart", signal.SIGTERM) as port, connect(port, None) as db:
             with fails("42501"):
