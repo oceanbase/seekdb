@@ -68,3 +68,17 @@ commit;
 drop table many, deep, docs;
 reset enable_seqscan;
 reset enable_indexscan;
+CREATE TEMP TABLE term_sizes(id int primary key, doc jsonb);
+INSERT INTO term_sizes SELECT n, jsonb_build_object(repeat('k',n),repeat('v',n),'a',jsonb_build_array(repeat('v',n)))
+ FROM (VALUES (15),(16),(17),(125),(126)) AS sizes(n);
+CREATE INDEX term_sizes_ix ON term_sizes USING gin(doc jsonb_ops);
+SET enable_seqscan = off;
+SELECT id FROM term_sizes WHERE doc ? repeat('k',16) ORDER BY id;
+SELECT id FROM term_sizes WHERE doc @> jsonb_build_object(repeat('k',125),repeat('v',125)) ORDER BY id;
+SELECT id FROM term_sizes WHERE doc @> jsonb_build_object('a',jsonb_build_array(repeat('v',126))) ORDER BY id;
+UPDATE term_sizes SET doc = jsonb_build_object(repeat('k',15), repeat('v',17)) WHERE id=16;
+SELECT id FROM term_sizes WHERE doc ? repeat('k',15) ORDER BY id;
+SELECT id FROM term_sizes WHERE doc ? repeat('k',16) ORDER BY id;
+SELECT id FROM term_sizes WHERE doc @> jsonb_build_object(repeat('k',15),repeat('v',17)) ORDER BY id;
+DROP TABLE term_sizes;
+RESET enable_seqscan;
