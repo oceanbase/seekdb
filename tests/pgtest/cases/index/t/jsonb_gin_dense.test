@@ -36,3 +36,16 @@ SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(id) AS total FROM win
 ROLLBACK;
 SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(id) AS total FROM window_docs WHERE doc @> '{"hit":true}';
 DROP TABLE window_docs;
+-- A full window of lossy hits must not satisfy LIMIT or hide later matches.
+CREATE TABLE recheck_docs(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO recheck_docs SELECT i, CASE WHEN i < 600 THEN '[{"hit":true}]'::jsonb
+ ELSE '{"hit":true}'::jsonb END FROM generate_series(0,1024) AS t(i);
+INSERT INTO recheck_docs VALUES (1000000,'{"hit":true}'),(3000000,'{"hit":true}');
+CREATE INDEX recheck_ops ON recheck_docs USING gin(doc jsonb_ops);
+SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
+SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+DROP INDEX recheck_ops;
+CREATE INDEX recheck_path ON recheck_docs USING gin(doc jsonb_path_ops);
+SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
+SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+DROP TABLE recheck_docs;
