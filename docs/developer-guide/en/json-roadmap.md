@@ -1720,6 +1720,152 @@ with reset, without reset. The median thread CPU for decoding and
 verification was 282.27 ms with a session reset and 280.08 ms without
 one. The production decoder retains its reset and failure handling.
 
+### JSONB projection into shared row images
+
+[Measurements](json-gin-row-image.json) compare `d97e9b7701` with
+`53bb24b1f9`. For a column projection, the SSTable reader checks the
+total size, allocates the shared image and writes directly to each
+field's final slice. The same field order, length tags and format
+header apply to both encoders. Out-of-line fields keep their object
+read checks. No new cache or persistent format is involved.
+
+Run the filtered projection benchmark using the CPU, invocation order
+and sample counts from the preceding section. Median thread CPU for
+131,072 hits moved from 240.34 to 240.61 ms for keys and from 292.96
+to 286.47 ms for one projected field. For separate allocation runs,
+wrap the benchmark's system allocator and take counter differences
+around the scan loop, before printing. Count each alloc, alloc_zeroed
+and realloc once and sum requested sizes, using the new size for
+realloc. All four repetitions per build gave identical counts.
+
+| Projection | Calls before | Calls after | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| Keys | 299,520 | 299,520 | 29,449,728 | 29,449,728 |
+| One column | 561,792 | 430,720 | 68,854,016 | 50,503,936 |
+
+This saves one allocation and 140 requested bytes per projected row in
+this fixture. The counters measure cumulative allocation traffic. Peak
+memory and resident memory require separate measurements.
+
+Repeat the million-row procedure above, including the ID comparisons,
+restart and copy exchange. Median thread CPU in ms for 250,000 status
+hits over six observations per version is shown below. Each bitmap
+index scan emitted 129 candidates for the limited query and 250,000
+for the full count in the instrumented plans.
+
+| Class | First | Restart | Second pair | Copies exchanged |
+| --- | ---: | ---: | ---: | ---: |
+| jsonb_ops | 1,334.28 → 1,310.00 | 1,068.56 → 1,021.25 | 1,054.79 → 1,040.00 | 997.48 → 993.35 |
+| jsonb_path_ops | 1,035.00 → 993.02 | 1,168.91 → 1,035.75 | 1,016.03 → 948.92 | 1,003.61 → 979.97 |
+
+Using the alternating PG19 comparison with sequential scans disabled
+gave the following elapsed medians in ms.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| First status hit | 71.28 | 6.29 | 26.90 | 2.29 |
+| Nested filter | 34.09 | 55.76 | 2.53 | 26.84 |
+| Nested containment | 42.78 | 71.09 | 4.15 | 24.54 |
+| All status hits | 191.15 | 1,030.32 | 202.24 | 1,233.82 |
+
+#### Planner choices and first-row latency
+
+With both scan types enabled, both systems chose bitmap scans for
+the five counts. PG19 chose a sequential scan for the first status
+hit, while SeekDB used the bitmap. Compare these settings separately.
+Use the same servers on CPUs 2–5, 128 MB work_mem, parallelism disabled,
+and verify each plan and result before timing. For the count alternate
+bitmap and sequential scans in three ABBA rounds, running PG19 then
+SeekDB at each step. For the first row, alternate the servers in ten
+ABBA rounds under each setting. Discard one warmup per query. All
+values below are elapsed medians in ms.
+
+| Query and settings | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| Count, bitmap | 204.34 | 1,281.64 | 169.87 | 1,119.15 |
+| Count, sequential | 423.85 | 2,839.09 | 405.54 | 2,628.42 |
+| First, both enabled | 0.280 | 2.654 | 0.213 | 1.715 |
+| First, sequential | 0.241 | 0.843 | 0.268 | 0.773 |
+
+In this fixture the first status match is the third row. The advantage
+for sequential startup changes with the location of the first match.
+Repeat `SELECT id FROM gin_docs WHERE doc @@ '$.id == 999999' LIMIT 1`
+with each ID below. Compare both scans enabled (A) with bitmap disabled
+(B) in ABBA then BAAB order, PG19 then SeekDB per step. Verify each
+returned ID or empty result. SeekDB chose the index for all three.
+The table gives SeekDB medians over four runs per setting in ms.
+
+| ID | ops A → B | path_ops A → B |
+| --- | ---: | ---: |
+| 8 | 0.587 → 0.703 | 0.609 → 0.857 |
+| 999999 | 0.998 → 2,931.775 | 1.272 → 2,992.554 |
+| −1 (absent) | 1.893 → 3,611.318 | 1.069 → 3,348.463 |
+
+A blanket preference for sequential scans with LIMIT would be costly.
+The full counts also remain below the throughput target. To profile
+the index path, run the status count eight times after an analyzed
+warmup with sequential scans disabled. Sample the SQL thread for six
+seconds beginning two seconds after startup using `perf record -e
+cpu-clock:u -F 749`. In 4,315 / 4,424 samples (ops / path_ops), symbols
+starting with ZSTD_, HUF_ or FSE_ accounted for about 17.02% / 16.88%
+of self time. `ReadSelection::collect` accounted for 7.65% / 7.12%.
+These are user-space samples and exclude time blocked on I/O.
+
+#### Large out-of-line values
+
+Use a fresh database per version, restart after loading, then compare
+output with PG19 using unaligned tuples-only psql output. The ordered
+documents, null flags and lengths, ID 87 index lookup and results
+during and after a savepoint rollback matched byte for byte
+(15,090,849 bytes). The transaction replaced `d.data` with `"short"`
+on multiples of seven and deleted multiples of eleven.
+
+```sql
+CREATE TABLE ri_docs(id bigint PRIMARY KEY, d jsonb, note text, extra jsonb);
+INSERT INTO ri_docs
+SELECT i, jsonb_build_object('id',i,'data',repeat('ab',18000+i)),
+       CASE WHEN i%2=0 THEN '' ELSE NULL END,
+       jsonb_build_object('id',i,'data',repeat('xy',9500+i))
+FROM generate_series(1,96) s(i);
+CREATE INDEX ri_ix ON ri_docs USING gin (d jsonb_path_ops);
+```
+
+For timings enable sequential scans and disable bitmap scans. Verify
+a sequential plan and 96 matches for each `SELECT count(*) FROM ri_docs`
+with the filters below. Warm up once, run ten ABBA rounds and exchange
+the two databases on restart. Median thread CPU in ms varied across
+copies, including on the control. The results do not establish a
+speedup for large documents.
+
+| Filter | First pair | Copies exchanged |
+| --- | ---: | ---: |
+| `true` | 0.326 → 0.485 | 0.330 → 0.376 |
+| `d @@ '$.id > 0'` | 2.035 → 2.359 | 1.719 → 1.728 |
+| `d @@ '$.id > 0' AND extra @@ '$.id > 0'` | 3.153 → 3.454 | 3.457 → 3.174 |
+
+#### Single-locator startup experiment
+
+A separate trial on top of `53bb24b1f9` limited the first ordered
+posting window to one distinct key, consuming duplicates and retaining
+one lookahead. It then resumed with the regular 256-word window. For
+the status predicate this changed the number of index candidates from
+129 to 2 with LIMIT 1 and from 129 to 4,097 with LIMIT 2. Compare the
+production reader with the trial on CPUs 6–7, then restart with the
+copies exchanged. Verify the ordered ID prefix for each limited query
+and all 250,000 hits for the count. After warmup use ten ABBA rounds
+for each limit and three for the count. Elapsed medians in ms follow.
+
+| Class and copy | LIMIT 1 | LIMIT 2 | Count |
+| --- | ---: | ---: | ---: |
+| ops | 3.522 → 3.651 | 3.796 → 6.265 | 1,160 → 1,244 |
+| ops exchanged | 7.360 → 7.742 | 5.563 → 9.553 | 1,015 → 1,048 |
+| path_ops | 2.292 → 2.396 | 2.414 → 4.799 | 1,020 → 1,052 |
+| path_ops exchanged | 1.999 → 1.729 | 2.279 → 4.466 | 1,040 → 1,088 |
+
+Only one first-row comparison improved, and all four second-row and
+count comparisons regressed. The production reader retains the initial
+eight-word window. The trial samples are under `first_locator_experiment`.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
