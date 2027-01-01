@@ -23,31 +23,39 @@ Each SeekDB instance must have just one active SQL client during the run.
 import argparse
 from contextlib import ExitStack
 import json
+import os
 import subprocess
 
 from json_gin_compare import PostgresSession, Session
-from json_stream_bench import default_items, workload
+from json_stream_bench import default_items, storage_workload, workload
 
 
 def compare(sessions, workloads, rounds):
     order = list(sessions)
     results = {}
     for group in workloads:
-        items = default_items(group)
-        setup, queries = workload(argparse.Namespace(workload=group, items=items))
-        for session in sessions.values():
-            session.send("SET enable_seqscan=on;\n" + setup)
-        for name, (query, answer) in queries.items():
-            sql = query + ";"
-            samples = {label: [] for label in order}
+        cleanup = "ROLLBACK;"
+        if group in ("committed", "isolated"):
+            setup, queries, drop = storage_workload(default_items("storage"), large_only=group == "isolated")
+            setup += "COMMIT; BEGIN; SET LOCAL work_mem = '64kB';"
+            cleanup += drop
+        else:
+            items = default_items(group)
+            setup, queries = workload(argparse.Namespace(workload=group, items=items))
+        with ExitStack() as fixtures:
             for session in sessions.values():
-                session.measure(sql, answer)
-            for _ in range(rounds):
-                for label in order + order[::-1]:
-                    samples[label].append(sessions[label].measure(sql, answer))
-            results[f"{group}-{name}"] = samples
+                session.send("SET enable_seqscan=on;\n" + setup)
+                fixtures.callback(session.send, cleanup)
+            for name, (query, answer) in queries.items():
+                sql = query + ";"
+                samples = {label: [] for label in order}
+                for session in sessions.values():
+                    session.measure(sql, answer)
+                for _ in range(rounds):
+                    for label in order + order[::-1]:
+                        samples[label].append(sessions[label].measure(sql, answer))
+                results[f"{group}-{name}"] = samples
         for session in sessions.values():
-            session.send("ROLLBACK;")
             if session.thread != session.client_thread():
                 raise ValueError("SQL client changed during the run")
     return results
@@ -58,8 +66,12 @@ def main():
     parser.add_argument("--psql", default="psql")
     parser.add_argument("--server", nargs=3, action="append", required=True, metavar=("LABEL", "PID", "DSN"))
     parser.add_argument("--rounds", type=int, default=20)
+    parser.add_argument("--sql-cpu", type=int, help="pin only each SQL serving thread to this Linux CPU")
     groups = ("controls", "chained", "projection", "batch")
-    parser.add_argument("--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed"), default=groups)
+    parser.add_argument(
+        "--workloads", nargs="+", choices=groups + ("filters", "ranges", "typed", "storage", "committed", "isolated"),
+        default=groups, help="committed and isolated create and drop persistent fixtures in test databases",
+    )
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
     if (args.rounds < 1 or len(labels) < 2 or len(set(labels)) != len(labels)
@@ -72,7 +84,10 @@ def main():
             process = stack.enter_context(subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
             cls = PostgresSession if label == "pg" else Session
-            sessions[label] = cls(process, int(pid))
+            session = sessions[label] = cls(process, int(pid))
+            if args.sql_cpu is not None:
+                # These connection-specific threads exit with the psql sessions.
+                os.sched_setaffinity(int(session.thread.name), {args.sql_cpu})
         print(json.dumps(compare(sessions, args.workloads, args.rounds)))
 
 

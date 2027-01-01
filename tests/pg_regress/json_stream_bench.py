@@ -24,11 +24,48 @@ import subprocess
 
 
 def default_items(workload):
+    if workload == "storage":
+        return 8
     if workload in ("wide", "batch"):
         return 256
     if workload in ("projection", "controls", "chained", "typed"):
         return 4096
     return 100000
+
+
+def storage_workload(items, *, large_only=False):
+    # Keep a fourth column outside every projection. Compare a large
+    # selected field with the same padding in an unselected field.
+    setup = "BEGIN;\n"
+    queries = {}
+    tables = []
+    for label, size, spare, rows in (
+        ("small", 0, 0, items),
+        ("large", 1048576, 0, items),
+        ("unused", 0, 1048576, items),
+        ("many", 0, 0, items * 256),
+    ):
+        if large_only and label != "large":
+            continue
+        name = f"json_storage_{label}"
+        tables.append(name)
+        setup += f"""CREATE TABLE {name}(id int, doc jsonb, path jsonpath, spare jsonb);
+INSERT INTO {name}
+SELECT i, jsonb_build_object('n', i, 'pad', repeat('x', {size})),
+       '$.n'::jsonpath, to_jsonb(repeat('y', {spare})) FROM generate_series(1,{rows}) s(i);
+"""
+        total = rows * (rows + 1) // 2
+        for key, expr in (
+            ("id", "id"),
+            ("member", "(doc->>'n')::int"),
+            ("stored", "jsonb_path_query_first(doc, path)::int"),
+            ("constant", "jsonb_path_query_first(doc, '$.n')::int"),
+        ):
+            queries[f"{label}_{key}"] = (f"SELECT sum({expr}) FROM {name}", total)
+        queries[f"{label}_table"] = (
+            f"SELECT sum(n) FROM {name} s, LATERAL JSON_TABLE(s.doc, '$' COLUMNS(n int)) jt", total
+        )
+    return setup, queries, "DROP TABLE " + ", ".join(tables) + ";"
 
 
 def workload(args):
@@ -39,7 +76,9 @@ INSERT INTO json_stream_sample
 SELECT jsonb_agg(i ORDER BY i), '$[*]?(@ > 3)'::jsonpath FROM generate_series(1,{args.items}) s(i);
 """
     table = "FROM json_stream_sample s, LATERAL JSON_TABLE(s.doc, '{}' COLUMNS (n int PATH '$')) jt"
-    if args.workload in ("wide", "projection", "batch"):
+    if args.workload == "storage":
+        setup, queries, _ = storage_workload(args.items)
+    elif args.workload in ("wide", "projection", "batch"):
         # Keep the output and number of visited nodes constant. Only the
         # unselected string grows, by 4 MiB at the default size.
         setup = "BEGIN;\n"
@@ -242,11 +281,11 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained", "typed"),
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained", "typed", "storage"),
         default="filters",
     )
     parser.add_argument(
-        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained, typed and controls, 100000 otherwise"
+        "--items", type=int, help="default 8 for storage, 256 for wide and batch, 4096 for projection, chained, typed and controls, 100000 otherwise"
     )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
