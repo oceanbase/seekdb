@@ -541,9 +541,6 @@ impl<'a> Block<'a> {
 
     fn validate_column_references(&self) -> Result<()> {
         let mut edges = Vec::new();
-        edges
-            .try_reserve_exact(self.columns.len())
-            .map_err(|_| Error::SizeOverflow)?;
         for (column_id, column) in self.columns.iter().enumerate() {
             if let Some(ref_col_idx) = self.reference_column(column)? {
                 let referenced = self.columns.get(ref_col_idx).ok_or(Error::InvalidData)?;
@@ -553,8 +550,12 @@ impl<'a> Block<'a> {
                 if column.kind == COLUMN_SUBSTR && !is_string_type(column.obj_type) {
                     return Err(Error::InvalidData);
                 }
+                edges.try_reserve(1).map_err(|_| Error::SizeOverflow)?;
                 edges.push((column_id, ref_col_idx));
             }
+        }
+        if edges.is_empty() {
+            return Ok(());
         }
         validate_reference_graph(&edges, self.columns.len())
     }
@@ -572,42 +573,17 @@ impl<'a> Block<'a> {
         if descriptor_count == 0 || alphabet_size > 16 {
             return Err(Error::InvalidData);
         }
-        let descriptors_start = STRING_DIFF_META_HEADER_SIZE;
-        let alphabet_start = descriptors_start
-            .checked_add(descriptor_count)
-            .ok_or(Error::SizeOverflow)?;
-        let common_start = alphabet_start
-            .checked_add(alphabet_size)
-            .ok_or(Error::SizeOverflow)?;
-        let descriptors = checked_slice(meta, descriptors_start, descriptor_count)?;
-        let mut string_size_check = 0usize;
-        let mut common_size = 0usize;
-        let mut diff_size = 0usize;
-        for &descriptor in descriptors {
-            let count = (descriptor >> 1) as usize;
-            if count == 0 {
-                return Err(Error::InvalidData);
-            }
-            string_size_check = string_size_check
-                .checked_add(count)
-                .ok_or(Error::SizeOverflow)?;
-            if descriptor & 1 == 0 {
-                common_size = common_size.checked_add(count).ok_or(Error::SizeOverflow)?;
-            } else {
-                diff_size = diff_size.checked_add(count).ok_or(Error::SizeOverflow)?;
-            }
-        }
-        if string_size == 0
-            || string_size_check != string_size
-            || diff_size == 0
-            || common_start.checked_add(common_size) != Some(meta.len())
-        {
-            return Err(Error::InvalidData);
-        }
+        let (descriptors, rest) = meta[STRING_DIFF_META_HEADER_SIZE..]
+            .split_at_checked(descriptor_count)
+            .ok_or(Error::InvalidData)?;
+        let (alphabet, common) = rest
+            .split_at_checked(alphabet_size)
+            .ok_or(Error::InvalidData)?;
+        let diff_size = string_size.checked_sub(common.len()).ok_or(Error::InvalidData)?;
         Ok(StringDiffMeta {
             descriptors,
-            alphabet: checked_slice(meta, alphabet_start, alphabet_size)?,
-            common: checked_slice(meta, common_start, common_size)?,
+            alphabet,
+            common,
             data_offset,
             data_length,
             string_size,
@@ -628,8 +604,24 @@ impl<'a> Block<'a> {
             return Err(Error::InvalidData);
         }
         let meta = self.string_diff_meta(column)?;
+        // Validate all runs once. The remaining metadata bytes are the common
+        // characters, so decoding can recover the difference width in O(1).
+        // The format allows at most 255 runs of 127 bytes each.
+        let mut common = 0;
+        let mut different = 0;
+        for &descriptor in meta.descriptors {
+            let count = usize::from(descriptor >> 1);
+            if count == 0 {
+                return Err(Error::InvalidData);
+            }
+            if descriptor & 1 == 0 {
+                common += count;
+            } else {
+                different += count;
+            }
+        }
         let packed_width = meta.packed_width();
-        if packed_width == 0 {
+        if common != meta.common.len() || different != meta.diff_size || packed_width == 0 {
             return Err(Error::InvalidData);
         }
         if column.is_fixed() {
@@ -1224,16 +1216,7 @@ impl<'a> Block<'a> {
             0,
         );
         let alphabet = &meta[HEX_META_HEADER_SIZE..];
-        for position in 0..decoded_len {
-            let byte = packed[position / 2];
-            let index = if position % 2 == 0 {
-                byte >> 4
-            } else {
-                byte & 0xf
-            };
-            let value = *alphabet.get(index as usize).ok_or(Error::InvalidData)?;
-            decoded[output_offset + position] = value;
-        }
+        unpack_alphabet(packed, 0, alphabet, &mut decoded[output_offset..])?;
         Ok(ProjectionCell::Decoded {
             offset: output_offset,
             length: decoded_len,
@@ -1252,7 +1235,11 @@ impl<'a> Block<'a> {
         }
         let packed_width = meta.packed_width();
         let packed = if column.is_fixed() {
-            let extend_bytes = self.fixed_layout(&column)?.extend_bytes();
+            let extend_bytes = if column.has_extend_value() {
+                self.fixed_layout(&column)?.extend_bytes()
+            } else {
+                0
+            };
             let start = column.offset + column.length + extend_bytes + row.id * packed_width;
             checked_slice(self.meta, start, packed_width)?
         } else {
@@ -1300,18 +1287,12 @@ impl<'a> Block<'a> {
                     .copy_from_slice(&packed[diff_position..diff_position + count]);
                 diff_position += count;
             } else {
-                for position in 0..count {
-                    let byte = packed[(diff_position + position) / 2];
-                    let index = if (diff_position + position).is_multiple_of(2) {
-                        byte >> 4
-                    } else {
-                        byte & 0xf
-                    };
-                    output[string_position + position] = *meta
-                        .alphabet
-                        .get(index as usize)
-                        .ok_or(Error::InvalidData)?;
-                }
+                unpack_alphabet(
+                    packed,
+                    diff_position,
+                    meta.alphabet,
+                    &mut output[string_position..string_position + count],
+                )?;
                 diff_position += count;
             }
             string_position += count;
@@ -1348,7 +1329,7 @@ impl<'a> Block<'a> {
         }
         let reference = (cell[0] & 0xf) as usize;
         let odd = (cell[0] >> 4) as usize;
-        if reference >= meta.prefix_count || odd > 1 || (!meta.alphabet.is_empty() && odd > 1) {
+        if reference >= meta.prefix_count || odd > 1 {
             return Err(Error::InvalidData);
         }
         let common_length = u16_at(cell, 1)? as usize;
@@ -1404,20 +1385,9 @@ impl<'a> Block<'a> {
         if meta.alphabet.is_empty() {
             decoded.extend_from_slice(packed);
         } else {
-            for position in 0..suffix_length {
-                let byte = packed[position / 2];
-                let index = if position % 2 == 0 {
-                    byte >> 4
-                } else {
-                    byte & 0xf
-                };
-                decoded.push(
-                    *meta
-                        .alphabet
-                        .get(index as usize)
-                        .ok_or(Error::InvalidData)?,
-                );
-            }
+            let start = decoded.len();
+            decoded.resize(start + suffix_length, 0);
+            unpack_alphabet(packed, 0, meta.alphabet, &mut decoded[start..])?;
         }
         Ok(ProjectionCell::Decoded {
             offset: output_offset,
@@ -1936,13 +1906,43 @@ impl<'a> ExceptionMeta<'a> {
     }
 }
 
+// Each byte holds two alphabet indexes, high nibble first. Difference runs
+// share one packed stream, so a run can start on the preceding byte's low half.
+fn unpack_alphabet(
+    packed: &[u8],
+    start: usize,
+    alphabet: &[u8],
+    output: &mut [u8],
+) -> Result<()> {
+    let symbol = |index: u8| alphabet.get(index as usize).copied().ok_or(Error::InvalidData);
+    let bytes = packed.get(start / 2..).ok_or(Error::InvalidData)?;
+    let (bytes, output) = if start.is_multiple_of(2) {
+        (bytes, output)
+    } else {
+        let (&byte, bytes) = bytes.split_first().ok_or(Error::InvalidData)?;
+        let (first, rest) = output.split_first_mut().ok_or(Error::InvalidData)?;
+        *first = symbol(byte & 0xf)?;
+        (bytes, rest)
+    };
+    let (pairs, last) = output.as_chunks_mut::<2>();
+    let (whole, tail) = bytes.split_at_checked(pairs.len()).ok_or(Error::InvalidData)?;
+    for (pair, &byte) in pairs.iter_mut().zip(whole) {
+        *pair = [symbol(byte >> 4)?, symbol(byte & 0xf)?];
+    }
+    if let [out] = last {
+        *out = symbol(tail.first().ok_or(Error::InvalidData)? >> 4)?;
+    }
+    Ok(())
+}
+
 fn validate_reference_graph(edges: &[(usize, usize)], column_count: usize) -> Result<()> {
     let mut states = vec![0u8; column_count];
+    let mut path = Vec::new();
     for start in 0..column_count {
         if states[start] == 2 {
             continue;
         }
-        let mut path = vec![start];
+        path.push(start);
         states[start] = 1;
         while let Some(&current) = path.last() {
             if let Some((_, next)) = edges.iter().find(|(column, _)| *column == current) {
