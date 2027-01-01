@@ -192,10 +192,18 @@ fn nested_row_contexts_outlive_the_parent_scan_under_a_small_budget() {
                 .unwrap();
                 let mut rows =
                     JsonDocuments::open(vars.input(&doc, &path(expr)), true, ctx).unwrap();
-                rows.next_document(&vars, ctx).unwrap().unwrap()
+                rows.next_document(&vars, ctx)
+                    .unwrap()
+                    .unwrap()
+                    .retain()
+                    .unwrap()
             };
             let mut children = JsonDocuments::open(
-                parent.input(&vars, &path("$.child[*]?(@.id == 17)")),
+                parent
+                    .view()
+                    .unwrap()
+                    .input(&vars, &path("$.child[*]?(@.id == 17)"))
+                    .unwrap(),
                 true,
                 ctx,
             )
@@ -383,7 +391,7 @@ fn nested_member_projection_preserves_ownership_budget_and_cancellation() {
             sql_json(
                 opt,
                 None,
-                item.input(&vars, &path),
+                item.input(&vars, &path)?,
                 &Oid::INT4.sql_type(),
                 ctx,
             )

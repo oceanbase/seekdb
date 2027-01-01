@@ -16,7 +16,7 @@ use super::{
     result, Behavior, Error, EvalContext, Expr, Operation, PhysicalExpr, PhysicalExprKind, Row,
     ScalarValue, SessionFunction,
 };
-use sql_function::{JsonDocuments, JsonTableItem, JsonTablePath, JsonVariables};
+use sql_function::{JsonDocuments, JsonTableItem, JsonTablePath, JsonTableRow, JsonVariables};
 use sql_types::postgres::sql_json::Options;
 use std::borrow::Cow;
 
@@ -227,6 +227,21 @@ impl JsonTableRows {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let budget = ctx.functions.control.memory_budget_bytes();
+        let open = |branch: &Branch, doc: JsonTableRow<'_>| -> Result<Frame, Error> {
+            let items = match branch
+                .projection
+                .as_ref()
+                .and_then(|p| p.elements(doc, budget))
+            {
+                Some(items) => items,
+                None => JsonDocuments::open(
+                    doc.input(&self.vars, path_value(&branch.path, &eval)?.as_ref())?,
+                    self.error_on_error,
+                    ctx.functions,
+                )?,
+            };
+            Ok(Frame::new(items, branch.level))
+        };
         // A pull can exhaust several empty branches. Check at entry
         // and periodically during long runs without output.
         let mut steps = 0u32;
@@ -240,20 +255,9 @@ impl JsonTableRows {
                 // Pop clears the whole descendant slice before another
                 // sibling starts from this same parent.
                 if let Some(branch) = level.branches.get(frame.next_branch) {
-                    let items = match branch
-                        .projection
-                        .as_ref()
-                        .and_then(|p| p.elements(doc, budget))
-                    {
-                        Some(items) => items,
-                        None => JsonDocuments::open(
-                            doc.input(&self.vars, path_value(&branch.path, &eval)?.as_ref()),
-                            self.error_on_error,
-                            ctx.functions,
-                        )?,
-                    };
+                    let child = open(branch, doc.view()?)?;
                     frame.next_branch += 1;
-                    self.frames.push(Frame::new(items, branch.level));
+                    self.frames.push(child);
                     continue;
                 }
                 frame.current = None;
@@ -270,7 +274,14 @@ impl JsonTableRows {
                 let matched = frame.ordinal != 0;
                 self.frames.pop();
                 if let Some(parent) = self.frames.last_mut() {
-                    parent.matched |= matched;
+                    if parent.current.is_some() {
+                        parent.matched |= matched;
+                    } else if !matched {
+                        // The only branch was empty. Its slots are already
+                        // clear, so publish the null-extended parent now.
+                        output.extend_from_slice(&self.row);
+                        return Ok(true);
+                    }
                 }
                 continue;
             };
@@ -284,7 +295,7 @@ impl JsonTableRows {
                 if let Some(value) = column
                     .projection
                     .as_ref()
-                    .and_then(|p| p.integer(&doc, budget))
+                    .and_then(|p| p.integer(doc, budget))
                 {
                     self.row[index] = value;
                     continue;
@@ -310,7 +321,7 @@ impl JsonTableRows {
                         self.row[index] = result(
                             opt,
                             Some(name),
-                            doc.input(&self.vars, path_value(path, &eval)?.as_ref()),
+                            doc.input(&self.vars, path_value(path, &eval)?.as_ref())?,
                             defaults,
                             ty,
                             ctx,
@@ -325,8 +336,12 @@ impl JsonTableRows {
                 output.extend_from_slice(&self.row);
                 return Ok(true);
             }
-            frame.next_branch = 0;
-            frame.current = Some(doc);
+            let child = open(&level.branches[0], doc)?;
+            if level.branches.len() > 1 {
+                frame.next_branch = 1;
+                frame.current = Some(doc.retain()?);
+            }
+            self.frames.push(child);
         }
         Ok(false)
     }

@@ -481,15 +481,44 @@ impl JsonTableItem {
         })
     }
 
+    pub fn view(&self) -> Result<JsonTableRow<'_>> {
+        let data = self
+            .doc
+            .packed_json(Oid::JSONB)
+            .ok_or(Error::InvalidProgram)?;
+        Ok(JsonTableRow {
+            doc: &self.doc,
+            node: document_root(data, self.position)?,
+        })
+    }
+}
+
+/// Valid until the cursor advances. Project all columns from this decoded
+/// node and retain a position only when a later sibling needs the parent.
+#[derive(Clone, Copy)]
+pub struct JsonTableRow<'a> {
+    doc: &'a ScalarValue,
+    node: Document<'a>,
+}
+
+impl JsonTableRow<'_> {
+    pub fn retain(self) -> Result<JsonTableItem> {
+        JsonTableItem::borrowed(self.doc, self.node).ok_or(Error::InvalidProgram)
+    }
+
     pub fn input<'a>(
         &'a self,
         vars: &'a JsonVariables,
         path: &'a ScalarValue,
-    ) -> JsonPathInput<'a> {
-        JsonPathInput {
-            position: self.position,
-            ..vars.input(&self.doc, path)
-        }
+    ) -> Result<JsonPathInput<'a>> {
+        let data = self
+            .doc
+            .packed_json(Oid::JSONB)
+            .ok_or(Error::InvalidProgram)?;
+        Ok(JsonPathInput {
+            position: Some(self.node.position(data).map_err(invalid)?),
+            ..vars.input(self.doc, path)
+        })
     }
 }
 
@@ -554,8 +583,8 @@ impl JsonTablePath {
     }
 
     #[inline]
-    fn project<'a>(&self, item: &'a JsonTableItem) -> Option<Document<'a>> {
-        let node = document_root(item.doc.packed_json(Oid::JSONB)?, item.position).ok()?;
+    fn project<'a>(&self, item: JsonTableRow<'a>) -> Option<Document<'a>> {
+        let node = item.node;
         match &self.field {
             None => Some(node),
             Some(key) => node.get(pg::Subscript::Field(key)).ok()?,
@@ -563,7 +592,7 @@ impl JsonTablePath {
     }
 
     #[inline]
-    pub fn integer(&self, item: &JsonTableItem, budget: usize) -> Option<ScalarValue> {
+    pub fn integer(&self, item: JsonTableRow<'_>, budget: usize) -> Option<ScalarValue> {
         let node = self.project(item)?;
         if node.kind() != "number" {
             return None;
@@ -581,7 +610,7 @@ impl JsonTablePath {
     }
 
     #[inline]
-    pub fn elements(&self, item: &JsonTableItem, budget: usize) -> Option<JsonDocuments> {
+    pub fn elements(&self, item: JsonTableRow<'_>, budget: usize) -> Option<JsonDocuments> {
         if self.code_len > budget {
             return None;
         }
@@ -589,7 +618,7 @@ impl JsonTablePath {
         if array.kind() != "array" {
             return None;
         }
-        let parent = JsonTableItem::borrowed(&item.doc, array)?;
+        let parent = JsonTableItem::borrowed(item.doc, array)?;
         Some(JsonDocuments(Source::Elements(parent, 0..array.count())))
     }
 }
@@ -598,14 +627,17 @@ pub struct JsonDocuments(Source);
 enum Source {
     Scan(Box<scan::Scan>),
     Elements(JsonTableItem, std::ops::Range<usize>),
-    Matches(std::vec::IntoIter<JsonTableItem>),
+    Matches {
+        rows: std::vec::IntoIter<JsonTableItem>,
+        current: Option<JsonTableItem>,
+    },
 }
 
 impl JsonDocuments {
     pub fn open(input: JsonPathInput<'_>, strict: bool, ctx: FunctionContext<'_>) -> Result<Self> {
         ctx.control.check()?;
         if input.is_null() {
-            return Ok(Self(Source::Matches(Vec::new().into_iter())));
+            return Ok(Self::matches(Vec::new()));
         }
         if let Some(scan) = scan::Scan::open(input, strict, true, ctx)? {
             return Ok(Self(Source::Scan(Box::new(scan))));
@@ -629,7 +661,14 @@ impl JsonDocuments {
             // any siblings already visited before a structural error.
             rows.clear();
         }
-        Ok(Self(Source::Matches(rows.into_iter())))
+        Ok(Self::matches(rows))
+    }
+
+    fn matches(rows: Vec<JsonTableItem>) -> Self {
+        Self(Source::Matches {
+            rows: rows.into_iter(),
+            current: None,
+        })
     }
 
     #[inline]
@@ -637,34 +676,25 @@ impl JsonDocuments {
         &mut self,
         vars: &JsonVariables,
         ctx: FunctionContext<'_>,
-    ) -> Result<Option<JsonTableItem>> {
+    ) -> Result<Option<JsonTableRow<'_>>> {
         match &mut self.0 {
-            Source::Matches(rows) => Ok(rows.next()),
+            Source::Matches { rows, current } => {
+                *current = rows.next();
+                current.as_ref().map(JsonTableItem::view).transpose()
+            }
             Source::Elements(parent, indices) => {
                 let Some(i) = indices.next() else {
                     return Ok(None);
                 };
-                let bytes = parent
-                    .doc
-                    .packed_json(Oid::JSONB)
-                    .ok_or(Error::InvalidProgram)?;
-                let child = document_root(bytes, parent.position)?
-                    .child(i)
-                    .map_err(invalid)?;
-                let position = Some(child.position(bytes).map_err(invalid)?);
-                // Hand the owner to the final child. No later pull will
-                // need this parent, even for a single-element array.
-                let doc = if indices.start == indices.end {
-                    std::mem::replace(&mut parent.doc, ScalarValue::NULL)
-                } else {
-                    parent.doc.clone()
-                };
-                Ok(Some(JsonTableItem { doc, position }))
+                let array = parent.view()?;
+                Ok(Some(JsonTableRow {
+                    doc: array.doc,
+                    node: array.node.child(i).map_err(invalid)?,
+                }))
             }
-            Source::Scan(scan) => scan
+            Source::Scan(scan) => Ok(scan
                 .next(vars, ctx)?
-                .map(|(doc, node)| JsonTableItem::borrowed(doc, node).ok_or(Error::InvalidProgram))
-                .transpose(),
+                .map(|(doc, node)| JsonTableRow { doc, node })),
         }
     }
 }
