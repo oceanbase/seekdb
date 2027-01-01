@@ -69,6 +69,7 @@ pub(super) fn validate(e: Node<'_>) -> Result<()> {
     Ok(())
 }
 
+#[inline]
 fn compare(cx: &Execution<'_>, op: &str, a: &Item<'_>, b: &Item<'_>) -> Result<Option<bool>> {
     let (left, right) = (a.kind(), b.kind());
     if op == "starts with" {
@@ -137,6 +138,7 @@ impl<'d> Execution<'d> {
         self.test_op(e.read().map_err(invalid)?, scope)
     }
 
+    #[inline]
     pub(super) fn test_op(&self, op: Op<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
         let _frame = self.enter()?;
         match self.predicate(op, scope) {

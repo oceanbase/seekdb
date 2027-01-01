@@ -32,6 +32,7 @@ pub(super) enum Projection<'a> {
 // A successful object lookup has identical strict and lax semantics.
 // Leave missing members, implicit array unwrapping and other steps to
 // the interpreter. Its depth limit must still apply to long chains.
+#[inline]
 pub(super) fn project<'a>(
     mut node: Document<'a>,
     steps: Option<Steps<'_>>,
@@ -62,6 +63,13 @@ pub(super) fn project<'a>(
         steps = tail;
     }
     Ok(Some(Projection::Single(node)))
+}
+
+// A predicate always produces exactly one item. Keep its three-valued
+// result until the caller needs a JSON item for a sequence.
+enum Outcome {
+    Predicate(Option<bool>),
+    Sequence(bool),
 }
 
 impl<'d> Execution<'d> {
@@ -128,7 +136,57 @@ impl<'d> Execution<'d> {
         emit: &mut Emit<'_, 'd>,
     ) -> Result<bool> {
         let _frame = self.enter()?;
-        match expr.read().map_err(invalid)? {
+        match self.evaluate(expr, scope, emit)? {
+            Outcome::Predicate(test) => emit(Item::new(match test {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "null",
+            })),
+            Outcome::Sequence(stopped) => Ok(stopped),
+        }
+    }
+
+    pub(super) fn match_result(&self, expr: Node<'d>, silent: bool) -> Result<ScalarValue> {
+        let _frame = self.enter()?;
+        // A value path can also yield a boolean. Visit the entire sequence
+        // to check cardinality and surface errors after the first item.
+        let mut seen = false;
+        let mut single = None;
+        let outcome = self.evaluate(expr, Scope::default(), &mut |item| {
+            single = match (seen, item.scalar().ok()) {
+                (false, Some("true")) => Some(ScalarValue::boolean(true)),
+                (false, Some("false")) => Some(ScalarValue::boolean(false)),
+                (false, Some("null")) => Some(ScalarValue::NULL),
+                _ => None,
+            };
+            seen = true;
+            Ok(false)
+        });
+        self.context.control.check()?;
+        match outcome {
+            Ok(Outcome::Predicate(value)) => {
+                return Ok(value.map_or(ScalarValue::NULL, ScalarValue::boolean));
+            }
+            Err(e) if !silent || !soft(&e) => return Err(e),
+            _ => {}
+        }
+        match single {
+            Some(value) => Ok(value),
+            None if silent => Ok(ScalarValue::NULL),
+            None => Err(fail(
+                SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,
+                "single boolean result is expected",
+            )),
+        }
+    }
+
+    fn evaluate(
+        &self,
+        expr: Node<'d>,
+        scope: Scope<'_, 'd>,
+        emit: &mut Emit<'_, 'd>,
+    ) -> Result<Outcome> {
+        let stopped = match expr.read().map_err(invalid)? {
             Op::Root => emit(Item::from_node(self.root)?),
             Op::Current => emit(scope.current.ok_or(Error::InvalidProgram)?.clone()),
             Op::Literal(v) => emit(Item::new(v)),
@@ -144,7 +202,7 @@ impl<'d> Execution<'d> {
                 {
                     let mut item = arg.item()?;
                     item.id = (index as u64 + 1) * STRIDE;
-                    return emit(item);
+                    return emit(item).map(Outcome::Sequence);
                 }
                 let mut var = None;
                 if let Some(vars) = self.vars {
@@ -183,12 +241,7 @@ impl<'d> Execution<'d> {
             )
             | Op::Regex(..)
             | Op::Unary("!" | "exists" | "is unknown", _)) => {
-                let test = self.test_op(op, scope)?;
-                emit(Item::new(match test {
-                    Some(true) => "true",
-                    Some(false) => "false",
-                    None => "null",
-                }))
+                return self.test_op(op, scope).map(Outcome::Predicate);
             }
             Op::Unary(op, arg) => self.values(arg, scope, &mut |item| {
                 let n = item.number().ok_or_else(|| {
@@ -211,7 +264,8 @@ impl<'d> Execution<'d> {
                 let n = methods::calculate(op, &operand(a, "left")?, &operand(b, "right")?)?;
                 emit(Item::new(n.to_sql_text()))
             }
-        }
+        };
+        stopped.map(Outcome::Sequence)
     }
 
     pub(super) fn values(

@@ -418,6 +418,9 @@ fn execute(
             Err(e) => Err(e),
         };
     }
+    if matches!(mode, Mode::Match) {
+        return exec.match_result(path.expr, silent);
+    }
     let mut held = exec.reserve(0)?;
     let mut count = 0usize;
     let mut first = ScalarValue::NULL;
@@ -428,17 +431,6 @@ fn execute(
     let outcome = exec.visit(path.expr, Scope::default(), &mut |value| {
         count += 1;
         match &mut mode {
-            Mode::Match if count == 1 => {
-                first = match value.scalar().unwrap_or_default() {
-                    "true" => ScalarValue::boolean(true),
-                    "false" => ScalarValue::boolean(false),
-                    "null" => ScalarValue::NULL,
-                    _ => {
-                        count = 2;
-                        ScalarValue::NULL
-                    }
-                }
-            }
             Mode::First if count == 1 => {
                 let raw = value.text()?;
                 held.add(raw.len())?;
@@ -477,17 +469,8 @@ fn execute(
             array.push(']');
             output(&array)?
         }
-        Mode::Exists => unreachable!(),
-        Mode::Match if count != 1 => {
-            if !silent {
-                return Err(fail(
-                    SqlState::SINGLETON_SQL_JSON_ITEM_REQUIRED,
-                    "single boolean result is expected",
-                ));
-            }
-            ScalarValue::NULL
-        }
-        Mode::Match | Mode::First => first,
+        Mode::Exists | Mode::Match => unreachable!(),
+        Mode::First => first,
     };
     Ok(value)
 }
