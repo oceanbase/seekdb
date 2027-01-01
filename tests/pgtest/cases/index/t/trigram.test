@@ -43,6 +43,8 @@ RESET ROLE;
 SET search_path TO trig, public;
 SELECT similarity('###','-') AS punctuation, similarity('42A','42a') AS digits,
        similarity('x😀y','x y') AS separated, similarity('a','ab') AS short_word;
+SELECT similarity('z','0') AS letter_digit, similarity('999','99') AS repeated_digit,
+       similarity('Z9','z 9') AS word_boundary, similarity('a0','A9') AS digit_suffix;
 -- Word boundaries use database LC_CTYPE even with an explicit expression collation.
 SELECT similarity('a海洋b' COLLATE "C",'ab') AS c_score,
        similarity('a海洋b' COLLATE pg_unicode_fast,'ab') AS unicode_score,

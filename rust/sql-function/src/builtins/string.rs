@@ -240,31 +240,36 @@ pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue,
     Ok(ScalarValue::float(common as f32 / union as f32))
 }
 
-fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<[u8; 3]>, FunctionError> {
-    // LC_CTYPE=C treats non-ASCII bytes as separators. Carry the word across
-    // chunks so even one long word or a run of separators stays cancellable.
+fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<u16>, FunctionError> {
+    // LC_CTYPE=C gives us padding (0), folded letters (1..=26) and digits
+    // (27..=36). Base 37 is exact: the largest key is 37^3 - 1 = 50,652.
+    fn encode([a, b]: [u16; 2], c: u16) -> u16 {
+        (a * 37 + b) * 37 + c
+    }
+
     let mut keys = HashSet::new();
     // Separators between words bound the trigram count to text.len() + 1.
     // Limit eager allocation to short inputs containing a word.
     if text.len() <= 16 && text.as_bytes().iter().any(u8::is_ascii_alphanumeric) {
         keys.reserve(text.len() + 1);
     }
-    let mut previous = [b' '; 2];
+    // Chunk boundaries are cancellation points, not word boundaries.
+    let mut previous = [0; 2];
     for chunk in text.as_bytes().chunks(TRIGRAM_CHUNK_SIZE) {
         call.context().control.check()?;
         for &byte in chunk {
-            if byte.is_ascii_alphanumeric() {
-                let lower = byte.to_ascii_lowercase();
-                keys.insert([previous[0], previous[1], lower]);
-                previous = [previous[1], lower];
-            } else if previous[1] != b' ' {
-                keys.insert([previous[0], previous[1], b' ']);
-                previous = [b' '; 2];
-            }
+            let next = match byte.to_ascii_lowercase() {
+                c @ b'a'..=b'z' => u16::from(c - b'a') + 1,
+                c @ b'0'..=b'9' => u16::from(c - b'0') + 27,
+                _ if previous[1] != 0 => 0,
+                _ => continue,
+            };
+            keys.insert(encode(previous, next));
+            previous = if next == 0 { [0; 2] } else { [previous[1], next] };
         }
     }
-    if previous[1] != b' ' {
-        keys.insert([previous[0], previous[1], b' ']);
+    if previous[1] != 0 {
+        keys.insert(encode(previous, 0));
     }
     Ok(keys)
 }
