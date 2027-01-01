@@ -71,14 +71,25 @@ impl Drop for LoginGuard {
 
 impl Directory {
     pub fn admit_login(self: &Arc<Self>, role: &LoginRole) -> Option<LoginGuard> {
-        // Count even exempt logins so a later ALTER ROLE sees all live sessions.
-        let mut logins = self.logins.lock().unwrap();
-        let count = logins.get(&role.id).copied().unwrap_or_default();
-        if !role.superuser && role.connection_limit >= 0 && count >= role.connection_limit as usize {
+        let limit = if role.superuser {
+            -1
+        } else {
+            role.connection_limit
+        };
+        if limit == 0 {
             return None;
         }
-        logins.insert(role.id, count + 1);
-        Some(LoginGuard { directory: self.clone(), role: role.id })
+        // Count even exempt logins so a later ALTER ROLE sees all live sessions.
+        let mut logins = self.logins.lock().unwrap();
+        let count = logins.entry(role.id).or_default();
+        if limit > 0 && *count >= limit as usize {
+            return None;
+        }
+        *count += 1;
+        Some(LoginGuard {
+            directory: self.clone(),
+            role: role.id,
+        })
     }
 
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {

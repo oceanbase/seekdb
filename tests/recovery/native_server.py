@@ -240,17 +240,19 @@ def check_role_connection_limit(admin, port):
                                dbname=database, sslmode="disable", autocommit=True,
                                connect_timeout=3, **options)
 
-    def try_login(database="test"):
+    def try_login(database="test", user="capped"):
         try:
-            return login(database=database)
+            return login(user, database)
         except psycopg.OperationalError as error:
-            assert 'too many connections for role "capped"' in str(error), error
+            assert f'too many connections for role "{user}"' in str(error), error
             return None
 
     with closing(login()) as first:
         assert try_login("postgres") is None
         with closing(login("peer_login")), closing(login("exempt_login")):
             assert first.execute("SELECT current_user").fetchone() == ("capped",)
+            admin.execute("ALTER ROLE exempt_login NOSUPERUSER CONNECTION LIMIT 1")
+            assert try_login(user="exempt_login") is None
         admin.execute("ALTER USER capped CONNECTION LIMIT -1")
         with closing(login("capped", "postgres")):
             admin.execute("ALTER ROLE capped CONNECTION LIMIT 2")
@@ -268,20 +270,35 @@ def check_role_connection_limit(admin, port):
     else:
         raise AssertionError("unsupported startup encoding accepted")
 
-    def compete(_):
-        ready.wait(timeout=5)
-        return try_login()
+    admin.execute("ALTER ROLE peer_login CONNECTION LIMIT 2")
 
-    # Keep the winner connected until all contenders have finished.
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    def compete(index):
+        ready.wait(timeout=5)
+        return try_login("postgres" if index % 2 else "test",
+                         "capped" if index < 4 else "peer_login")
+
+    # Keep all winners connected until both roles have exhausted their own quota.
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for _ in range(3):
-            ready = Barrier(4)
+            ready = Barrier(8)
             with ExitStack() as stack:
                 winners = [stack.enter_context(closing(client))
-                           for client in pool.map(compete, range(4)) if client is not None]
-                assert len(winners) == 1
-                assert winners[0].execute("SELECT 1").fetchone() == (1,)
-    with closing(login()):
+                           for client in pool.map(compete, range(8)) if client is not None]
+                users = [client.execute("SELECT current_user").fetchone()[0] for client in winners]
+                assert sorted(users) == ["capped", "peer_login", "peer_login"], users
+
+    # An abrupt disconnect omits the protocol Terminate message. Allow the server
+    # to notice EOF and release the slot before asserting that it can be reused.
+    with closing(login()) as abandoned:
+        abandoned.execute("BEGIN")
+        assert try_login() is None
+        with socket.fromfd(abandoned.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+            fd.shutdown(socket.SHUT_RDWR)
+    deadline = time.monotonic() + 5
+    while (replacement := try_login("postgres")) is None:
+        assert time.monotonic() < deadline, "disconnected client retained its role slot"
+        time.sleep(0.01)
+    with closing(replacement):
         assert try_login() is None
 
 
