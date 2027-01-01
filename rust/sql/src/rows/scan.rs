@@ -1051,7 +1051,7 @@ impl<'tx> IndexReader for Access<'tx> {
 
     fn tuple_rows<'a>(
         &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &physical_plan::TupleSearch)],
-        bitmap_rows: Option<&mut Option<u64>>,
+        bitmap_rows: Option<&'a mut Option<u64>>,
         mut inputs: Option<&mut [executor::ProbeStats]>,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {

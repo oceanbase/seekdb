@@ -1448,14 +1448,15 @@ fn scan<R: StatementReader>(
             let mut rows = reader.tuple_rows(
                 &storage, &searches, sample, inputs.as_deref_mut(), &mut check,
             )?;
+            let result = send_rows(Scan(move || {
+                control.check()?;
+                rows.next().transpose()
+            }), run);
             if let (Some(metrics), Some(inputs), Some(rows)) = (control.metrics, inputs, merged) {
                 metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
                 metrics.scan_owner(owner).record(inputs);
             }
-            send_rows(Scan(move || {
-                control.check()?;
-                rows.next().transpose()
-            }), run)
+            result
         }
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
@@ -1632,13 +1633,14 @@ fn scan<R: StatementReader>(
                 let mut locators = None;
                 let sample = control.metrics.filter(|_| bounds.bitmap).map(|_| &mut locators);
                 let mut rows = reader.tuple_rows(&storage, &[(&probe, bounds)], sample, None, &mut check)?;
-                if let (Some(metrics), Some(rows)) = (control.metrics, locators) {
-                    metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
-                }
-                return send_rows(Scan(move || {
+                let result = send_rows(Scan(move || {
                     control.check()?;
                     rows.next().transpose()
                 }), run);
+                if let (Some(metrics), Some(rows)) = (control.metrics, locators) {
+                    metrics.record_probes(owner, crate::operator::ProbeStats { loops: 1, rows });
+                }
+                return result;
             }
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)

@@ -659,7 +659,7 @@ pub trait IndexReader: ScanReader {
 
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
-        _bitmap_rows: Option<&mut Option<u64>>,
+        _bitmap_rows: Option<&'a mut Option<u64>>,
         _inputs: Option<&mut [ProbeStats]>,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
