@@ -61,6 +61,16 @@ fn report(sqlstate: &str, severity: &str, cause: Option<&str>) {
     }
 }
 
+pub(super) fn is_admin_shutdown(error: &PgWireError) -> bool {
+    match error {
+        PgWireError::ApiError(source) => source
+            .downcast_ref::<Diagnostic>()
+            .is_some_and(|diagnostic| diagnostic.state == SqlState::ADMIN_SHUTDOWN),
+        PgWireError::UserError(info) => info.code == SqlState::ADMIN_SHUTDOWN.code(),
+        _ => false,
+    }
+}
+
 pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
     PgWireError::ApiError(Box::new(diagnostic))
 }

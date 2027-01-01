@@ -310,6 +310,7 @@ pub struct Session {
     state: sql_session::SessionState,
     instance: RowStore,
     disconnected: Arc<dyn Fn() -> bool + Send + Sync>,
+    termination: Arc<crate::Termination>,
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
@@ -416,10 +417,14 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let termination = Arc::new(crate::Termination::default());
+        let requested = Arc::clone(&termination);
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
-            disconnected: Arc::new(disconnected),
+            // Every cancellation probe, including lock waits and parallel workers, sees termination.
+            disconnected: Arc::new(move || requested.requested() || disconnected()),
+            termination,
             client_id,
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
@@ -479,21 +484,28 @@ impl Session {
         ObjectNames::new(Some(Labels::Live(access)))
     }
 
-    pub fn register_backend(&mut self, pid: i32) {
-        // Startup can open the database before pgwire assigns its backend PID.
-        // Never publish the temporary session ID as a backend.
-        self.client_id = pid as u32;
-        self.state.register_backend(pid as u32, "");
-        self.backend_activity = Some(Arc::default());
-        self.publish_backend();
+    pub fn termination(&self) -> Arc<crate::Termination> {
+        Arc::clone(&self.termination)
     }
 
-    fn publish_backend(&self) {
-        if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
-            self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
-            );
+    /// Publish the session under its backend PID after login. Return None if
+    /// the PID is invalid or in use, or if no database is open.
+    pub fn try_register_backend(&mut self, pid: i32) -> Option<BackendRegistration> {
+        let connection = self.instance.connection.as_ref().filter(|_| pid > 0)?;
+        let activity = Arc::<crate::system_view::BackendActivity>::default();
+        // SESSION AUTHORIZATION is read-only, so this is the authenticated role.
+        let owner = (Oid(self.settings.session_role()), self.settings.session_user());
+        if !self.instance.backends.register(pid, connection, owner, Arc::clone(&activity), self.termination()) {
+            return None;
         }
+        self.client_id = pid as u32;
+        self.state.register_backend(pid as u32, "");
+        self.backend_activity = Some(activity);
+        Some(BackendRegistration {
+            backends: Arc::clone(&self.instance.backends),
+            pid,
+            termination: self.termination(),
+        })
     }
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
@@ -563,7 +575,6 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
-            self.publish_backend();
         }
         Ok(())
     }
@@ -2146,13 +2157,25 @@ impl Session {
     }
 }
 
+/// Keeps a session listed under its backend PID. Drop it after the session so
+/// that a terminated session releases its locks before waiters see it exit.
+pub struct BackendRegistration {
+    backends: Arc<crate::system_view::Backends>,
+    pid: i32,
+    termination: Arc<crate::Termination>,
+}
+
+impl Drop for BackendRegistration {
+    fn drop(&mut self) {
+        self.backends.remove(self.pid, &self.termination);
+        self.termination.mark_exited();
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.holds_advisory_locks.get() {
             self.instance.engine().advisory_unlock_all(self.client_id);
-        }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
         }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
