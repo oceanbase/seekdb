@@ -591,6 +591,10 @@ fn suspended_reclamation_protects_the_layout_until_the_last_batch() {
     let mut cursor = tablet.reclaim_cursor().unwrap();
     tablet.apply_admission_update(request);
     assert!(index.wait_for_admission(2).is_none());
+    let read = tablet.read_key(&[0, 0]);
+    let mut busy = memtable::ReclaimBatch::default();
+    assert!(cursor.try_visit(&mut busy, 1.try_into().unwrap(), |_, _| unreachable!()).is_none());
+    drop(read);
     let mut seen = vec![false; 4096];
     while !cursor.is_done() {
         let mut batch = memtable::ReclaimBatch::default();
