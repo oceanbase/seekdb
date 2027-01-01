@@ -112,19 +112,11 @@ impl Server {
             id,
         )
         .with_row_serializer(output::row_serializer);
-        let (term_tx, term_rx) = oneshot::channel::<()>();
-        let term_tx = Arc::new(Mutex::new(Some(term_tx)));
-        session.set_termination_waker(move || {
-            if let Some(tx) = term_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-        });
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
-            term_rx: Mutex::new(Some(term_rx)),
             session: Arc::new(ProtocolSession::new(session)),
             output: stream,
         });
@@ -256,7 +248,6 @@ struct QueryHandler {
     cancellations: Arc<ConnectionManager>,
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
-    term_rx: Mutex<Option<oneshot::Receiver<()>>>,
     session: Arc<ProtocolSession>,
     output: Arc<TcpStream>,
 }
@@ -288,7 +279,15 @@ impl QueryHandler {
         };
         let startup = server.startup_handler(Arc::clone(&self.session));
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
-        let mut term_rx = self.term_rx.lock().unwrap().take().expect("term_rx taken once");
+        // Install the wakeup before authentication can publish a backend ID.
+        // Only this connection loop waits on the receiver.
+        let (term_tx, mut term_rx) = oneshot::channel::<()>();
+        let term_tx = Mutex::new(Some(term_tx));
+        self.session.lock().set_termination_waker(move || {
+            if let Some(tx) = term_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        });
         loop {
             if matches!(socket.state(), State::ReadyForQuery) {
                 self.ensure_registered(&socket);
