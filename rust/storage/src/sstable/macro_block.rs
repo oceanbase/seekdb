@@ -319,8 +319,17 @@ impl<'a> Block<'a> {
         buffer: &'b mut Vec<u8>,
         scratch: &mut super::codec::Scratch,
     ) -> Result<super::codec::Reader<'b>> {
+        self.reader_with_bytes(position, buffer, scratch).map(|(reader, _)| reader)
+    }
+
+    pub(super) fn reader_with_bytes<'b>(
+        &'b self,
+        position: usize,
+        buffer: &'b mut Vec<u8>,
+        scratch: &mut super::codec::Scratch,
+    ) -> Result<(super::codec::Reader<'b>, &'b [u8])> {
         let (start, end) = self.child_range(position)?;
-        let block = super::codec::Reader::open(
+        let (block, bytes) = super::codec::Reader::open_with_bytes(
             self.data.get(start..end).ok_or(Error::InvalidData)?, buffer,
         )?;
         // Fence validation is independent of the caller's row and column selection.
@@ -335,7 +344,7 @@ impl<'a> Block<'a> {
         {
             return Err(Error::InvalidData);
         }
-        Ok(block)
+        Ok((block, bytes))
     }
 }
 

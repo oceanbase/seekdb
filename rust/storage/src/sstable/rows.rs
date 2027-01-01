@@ -485,6 +485,7 @@ struct BlockCursor {
     first: usize,
     end: usize,
     buffer: Vec<u8>,
+    expanded: bool,
     scratch: Scratch,
     output: RowBuffer<Vec<StoredRow>>,
     remaining: Range<usize>,
@@ -505,7 +506,11 @@ impl BlockCursor {
         // A point callback materializes the batch before releasing the
         // cache pin. Those rows have no spans into the containing read.
         RowSource {
-            block: self.children.as_ref().map_or(&[], |children| children.source(self.position)),
+            block: match &self.children {
+                Some(_) if self.expanded => &self.buffer,
+                Some(children) => children.source(self.position),
+                None => &[],
+            },
             decoded: self.scratch.decoded(),
             fields: &self.output.fields,
         }
@@ -741,16 +746,20 @@ impl ReadPlan {
             if position + 1 == batch.end { bounds.1 } else { Bound::Unbounded },
         ));
         let block;
-        let micro = match batch.children.as_ref().unwrap() {
+        let (micro, bytes) = match batch.children.as_ref().unwrap() {
             Children::Whole(data) => {
                 block = data.view();
-                block.reader(position, &mut batch.buffer, &mut batch.scratch)?
+                block.reader_with_bytes(position, &mut batch.buffer, &mut batch.scratch)?
             }
-            Children::Partial(spans) => Reader::open(spans.get(position), &mut batch.buffer)?,
+            Children::Partial(spans) => Reader::open_with_bytes(spans.get(position), &mut batch.buffer)?,
         };
         batch.position = position;
-        // Each batch borrows one read. Advance the range without moving rows.
-        let source = batch.children.as_ref().unwrap().source(position);
+        // Both owners outlive the batch. Compressed cells refer to the
+        // expanded envelope in buffer, never to the compressed disk bytes.
+        // Store offsets into the correct owner until the next refill.
+        let raw = batch.children.as_ref().unwrap().source(position);
+        batch.expanded = raw.subslice_range(bytes).is_none();
+        let source = if batch.expanded { bytes } else { raw };
         let filter = RowFilter {
             candidates: self.candidates.as_ref(), search: selection, bounds, versions: self.versions,
         };

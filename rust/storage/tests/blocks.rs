@@ -533,3 +533,45 @@ fn bounded_image_requires_exact_length_and_ordered_fields() {
         assert!(row.finish_image(7).is_none());
     }
 }
+
+#[test]
+fn posting_batches_keep_the_right_value_across_refills_and_direction_changes() {
+    use std::ops::Bound::{Excluded, Included};
+    use storage::sstable::{row_point_bounds, BlockPolicy, Compression, RowWriter, Writer};
+    use storage_row::TabletId;
+
+    let tablet = TabletId(15);
+    let entries: Vec<_> = (0..1024u64).map(|n| {
+        let key = n.to_be_bytes();
+        let mut value = vec![b'a' + (n % 11) as u8; 53];
+        value.extend_from_slice(&key);
+        if n % 7 == 0 { value.clear(); }
+        (key, value)
+    }).collect();
+    let rows: Vec<_> = entries.iter().map(|(k, v)| (k.as_slice(), v.as_slice())).collect();
+    for compression in [Compression::Off, Compression::Zstd, Compression::Zlib] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_blocks(&dir.path().join("values")).unwrap();
+        let growth = GrowthPolicy { max_bytes: 8 << 20, next_bytes: 1 << 20 };
+        let writer = Writer::new_spanning(&file, tablet, growth, SpaceBudget::default()).unwrap();
+        let table = RowWriter::new(writer, 4096).unwrap()
+            .with_policy(BlockPolicy { encoding: None, compression })
+            .finish_run(12, &rows).unwrap().unwrap();
+        for reverse in [false, true] {
+            for (start, end) in [(0, 1024), (17, 1021), (382, 383), (64, 70)] {
+                let lo = row_point_bounds(tablet, rows[start].0, 12).0;
+                let hi = row_point_bounds(tablet, rows[end - 1].0, 12).1;
+                let mut scan = table.rows((Included(lo), Excluded(hi)), reverse);
+                for offset in 0..end - start {
+                    let expected = rows[if reverse { end - offset - 1 } else { start + offset }];
+                    let mut batch = scan.batch().unwrap();
+                    batch.next_with(|key, version, payload| {
+                        assert_eq!(version, 12);
+                        assert_eq!((key, payload.unwrap()), expected);
+                    }).unwrap().unwrap();
+                }
+                assert!(scan.batch().unwrap().head().is_none());
+            }
+        }
+    }
+}
