@@ -395,7 +395,7 @@ impl Engine {
         let end = *range.end();
         let mut entries = pending.range(range);
         let floor = state.live.snapshots.oldest().unwrap_or(u64::MAX);
-        let readable = (state.live.undecided.load(Ordering::Relaxed) == 0)
+        let readable = (state.transactions.active_count() == 0)
             .then(|| state.read_floor());
         let ready = entries.by_ref().take(limit.get()).filter_map(|(&id, work)| {
             let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
@@ -424,7 +424,7 @@ impl Engine {
             || state.live.pending_publications.contains_key(&id)
             || state.live.deferred_evictions.contains_key(&id)
             || !state.rows.has_pending_committed_reclaim(installed)
-            || matches!(policy, Eviction::DurableHistory) && state.live.undecided.load(Ordering::Relaxed) != 0
+            || matches!(policy, Eviction::DurableHistory) && state.transactions.active_count() != 0
             || state.live.snapshots.oldest().is_some_and(|v| v < installed.through)
         {
             return Ok(None);
@@ -490,7 +490,7 @@ impl Engine {
             // state lock that publishes the eviction. Keep normal reclamation
             // progressing if a writer entered after the flush was staged.
             let snapshot_limit = || target.min(state.live.snapshots.oldest().unwrap_or(u64::MAX));
-            let no_writers = || state.live.undecided.load(Ordering::Relaxed) == 0;
+            let no_writers = || state.transactions.active_count() == 0;
             let published_floor = match policy {
                 Eviction::PublishedHistory { floor } => Some(floor),
                 Eviction::Resume => state.live.deferred_evictions.get(&installed.tablet)

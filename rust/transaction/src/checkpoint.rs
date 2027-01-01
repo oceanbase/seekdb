@@ -405,7 +405,7 @@ impl FrozenCheckpoint {
             redo_range,
             latest_version: state.latest_version,
             catalog_version: state.catalog_version,
-            reserved_until: state.reserved_until,
+            reserved_until: state.transactions.reserved_until,
             transactions: {
                 let entries: Box<dyn Iterator<Item = (TxId, &crate::txn::TxEntry)> + '_> =
                     if let Some(cut) = delta {
@@ -647,7 +647,7 @@ impl Checkpoint {
         let (position, mut reader, format) = Self::reader(image)?;
         let mut state = State::default();
         state.latest_version = reader.u64()?;
-        state.reserved_until = reader.u64()?;
+        state.transactions.reserved_until = reader.u64()?;
         if state.latest_version > position.prev_scn {
             return Err(Error::InvalidCheckpoint);
         }
@@ -655,7 +655,7 @@ impl Checkpoint {
         let mut last_id = 0;
         for _ in 0..RecordSection::Transaction.read_count(&mut reader, format)? {
             let id = reader.u64()?;
-            if id <= last_id || id > state.reserved_until {
+            if id <= last_id || id > state.transactions.reserved_until {
                 return Err(Error::InvalidCheckpoint);
             }
             last_id = id;
@@ -768,7 +768,7 @@ impl Checkpoint {
             let transaction = TxId(reader.u64()?);
             let version = reader.u64()?;
             let timestamp_us = reader.u64()?;
-            if transaction.0 == 0 || transaction.0 > state.reserved_until || version == 0
+            if transaction.0 == 0 || transaction.0 > state.transactions.reserved_until || version == 0
                 || version > state.latest_version
                 || state.held_object_locks.last_key_value().is_some_and(|(&last, _)| lock <= last)
             {

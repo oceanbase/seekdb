@@ -2249,6 +2249,33 @@ fn abort_passes_held_ddl_but_a_later_commit_waits() {
 }
 
 #[test]
+fn active_writer_and_object_ids_survive_admission_rotation_and_replay() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tablet = TabletId(75);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, tablet, &[Mutation::put(b"k", b"saved")]).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    // Consume the shared ID space without opening additional transactions.
+    let mut last = writer.id().0;
+    for _ in 0..3000 {
+        let id = engine.allocate_object_id().unwrap().get();
+        assert!(id > last);
+        last = id;
+    }
+    engine.close_admission().unwrap();
+    assert!(!engine.transactions_drained().unwrap());
+    engine.commit(&writer).unwrap();
+    assert!(engine.transactions_drained().unwrap());
+    drop((writer, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    assert!(engine.allocate_object_id().unwrap().get() > last);
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(view.reader().read_batch(&view, tablet, &[b"k"]).unwrap(), [Some(b"saved".to_vec())]);
+}
+
+#[test]
 fn snapshots_never_split_a_commit_across_tablets_or_replay() {
     let (dir, wal) = new_wal();
     let engine = recover(wal.clone());

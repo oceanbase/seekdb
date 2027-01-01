@@ -375,7 +375,7 @@ impl Recovery {
             }
         }
         if let Decoded::RedoChunk(chunk) = event {
-            if id.0 > state.reserved_until {
+            if id.0 > state.transactions.reserved_until {
                 return Err(Error::InvalidLog);
             }
             if !checkpointed {
@@ -428,7 +428,7 @@ impl Recovery {
                 .transactions
                 .get(&id)
                 .map_or((0, Outcome::Active), |entry| (entry.part, entry.outcome()));
-            if id.0 > state.reserved_until
+            if id.0 > state.transactions.reserved_until
                 || last_part.checked_add(1) != Some(part)
                 || outcome != Outcome::Active
                 || scn <= state.latest_version
@@ -665,7 +665,7 @@ fn replay_rows(
     state: &mut State, start: RedoStart, last_scn: u64, id: TxId, part: u64, event: Decoded<'_>, checkpointed: bool,
 ) -> Result<()> {
     let Decoded::Redo { tablet, first, rows } = event else { return Err(Error::InvalidLog) };
-    if id.0 > state.reserved_until || first == 0 { return Err(Error::InvalidLog); }
+    if id.0 > state.transactions.reserved_until || first == 0 { return Err(Error::InvalidLog); }
     let last = first.checked_add(rows.len() as u64 - 1).ok_or(Error::InvalidLog)?;
     let skip = covered(state, tablet, start)?;
     let entry = if checkpointed {
@@ -716,13 +716,13 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
         return Ok(());
     }
     if let Decoded::ReserveIds(through) = event {
-        if through <= state.reserved_until {
+        if through <= state.transactions.reserved_until {
             return Err(Error::InvalidLog);
         }
-        state.reserved_until = through;
+        state.transactions.reserved_until = through;
         return Ok(());
     }
-    if id.0 > state.reserved_until {
+    if id.0 > state.transactions.reserved_until {
         return Err(Error::InvalidLog);
     }
     let entry = state.transactions.replay_entry(id);

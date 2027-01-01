@@ -1757,7 +1757,6 @@ pub(crate) struct State {
     pub transactions: TransactionDirectory,
     pub latest_version: u64,
     pub catalog_version: u64,
-    pub reserved_until: u64,
     live: LiveState,
 }
 
@@ -1789,9 +1788,7 @@ struct LiveState {
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
-    last_id: AtomicU64,
     admission_closed: bool,
-    undecided: AtomicUsize,
     fenced: bool,
     lock_waits: LockWaits,
 }
@@ -2670,7 +2667,7 @@ fn release_decision_resources(
     outcome: Outcome,
     wait_end: WaitEnd,
 ) -> Option<Box<TransactionWorkspace>> {
-    state.live.undecided.fetch_sub(1, Ordering::Relaxed);
+    state.transactions.finish();
     // The outcome already invalidated every grant. Savepoint and branch
     // undo still remove individual grants while their owner is active.
     debug_assert_ne!(state.transactions[&id].outcome(), Outcome::Active);
@@ -3636,7 +3633,7 @@ impl Engine {
             let state = self.reader.state.read().unwrap();
             state.accepting()?;
             self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-            if let Some(id) = Self::take_reserved_id(&state) {
+            if let Some(id) = state.transactions.take_reserved_id() {
                 let id = TxId(id.get());
                 let entry = TxEntry {
                     workspace: OnceLock::from(Box::new(TransactionWorkspace {
@@ -3666,7 +3663,6 @@ impl Engine {
                 let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading),
                     Arc::clone(&entry.visibility));
                 state.transactions.admit(entry);
-                state.live.undecided.fetch_add(1, Ordering::Relaxed);
                 drop(state);
                 if let Some(deadline) = deadline {
                     self.deadlines.insert(deadline, &tx);
@@ -3678,13 +3674,6 @@ impl Engine {
         }
     }
 
-    fn take_reserved_id(state: &State) -> Option<NonZeroU64> {
-        let previous = state.live.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-            (last < state.transactions.admission_limit()).then(|| last + 1)
-        }).ok()?;
-        NonZeroU64::new(previous + 1)
-    }
-
     /// Consume a durably reserved ID without opening a transaction. Catalog
     /// objects can share the allocation range with transaction-derived IDs.
     pub fn allocate_object_id(&self) -> Result<NonZeroU64> {
@@ -3692,7 +3681,7 @@ impl Engine {
             let state = self.reader.state.read().unwrap();
             state.accepting()?;
             self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-            if let Some(id) = Self::take_reserved_id(&state) {
+            if let Some(id) = state.transactions.take_reserved_id() {
                 return Ok(id);
             }
             drop(state);
@@ -3713,7 +3702,7 @@ impl Engine {
     pub fn transactions_drained(&self) -> Result<bool> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        if !state.live.admission_closed || state.live.undecided.load(Ordering::Relaxed) != 0
+        if !state.live.admission_closed || state.transactions.active_count() != 0
             || state.live.statement_readers.iter().any(|s| !s.lock().unwrap().is_empty()) {
             return Ok(false);
         }
@@ -3741,9 +3730,9 @@ impl Engine {
         let (last, reserved) = {
             let state = self.reader.state.read().unwrap();
             state.accepting()?;
-            let last = state.live.last_id.load(Ordering::Relaxed);
+            let last = state.transactions.last_id();
             if last < state.transactions.admission_limit() { return Ok(()); }
-            (last, state.reserved_until)
+            (last, state.transactions.reserved_until)
         };
         let through = if last == reserved { reserved.saturating_add(DURABLE_ID_BLOCK) } else { reserved };
         if through <= last { return Err(Error::Exhausted); }
@@ -3755,7 +3744,7 @@ impl Engine {
         state.running()?;
         let retired = state.transactions.reserve_admissions(admissions);
         if let Some(receipt) = &apply { state.include_wal_change(receipt.position().scn); }
-        state.reserved_until = through;
+        state.transactions.reserved_until = through;
         drop(state);
         if let Some(apply) = apply { self.check_append(apply.mark_applied())?; }
         drop(_reserving);
@@ -5047,7 +5036,7 @@ impl Engine {
                     let version = state.latest_version;
                     *entry.read_state() = TransactionReadState::default();
                     entry.visibility.publish(Outcome::Committed { version }, None);
-                    state.live.undecided.fetch_sub(1, Ordering::Relaxed);
+                    state.transactions.finish();
                     drop(state);
                     if let Some(deadline) = tx.deadline {
                         self.deadlines.remove(deadline, tx.id);
@@ -5120,10 +5109,10 @@ impl Engine {
     pub fn active_transactions(&self) -> Result<Vec<TransactionActivity>> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        if state.live.undecided.load(Ordering::Relaxed) == 0 {
+        if state.transactions.active_count() == 0 {
             return Ok(Vec::new());
         }
-        let mut activity = Vec::with_capacity(state.live.undecided.load(Ordering::Relaxed));
+        let mut activity = Vec::with_capacity(state.transactions.active_count());
         for (&id, entry) in state.transactions.active_entries() {
             activity.push(TransactionActivity {
                 id,
@@ -5449,9 +5438,8 @@ impl Engine {
                 .map(|(&id, entry)| (id, Arc::clone(&entry.visibility)))
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
-            state.live.highest_completed = state.reserved_until;
-            state.live.last_id.store(state.reserved_until, Ordering::Relaxed);
-            state.live.undecided.store(pending.len(), Ordering::Relaxed);
+            state.live.highest_completed = state.transactions.reserved_until;
+            state.transactions.promote(pending.len());
             pending
         };
         for (id, visibility) in pending {

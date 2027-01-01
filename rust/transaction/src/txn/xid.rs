@@ -120,7 +120,7 @@ impl Snapshot {
     pub fn transaction_status(&self, id: TxId) -> Result<TransactionStatus> {
         let state = self.reader().state.read().unwrap();
         state.running()?;
-        if id.0 > state.live.last_id.load(Ordering::Acquire) {
+        if id.0 > state.transactions.last_id() {
             return Ok(TransactionStatus::Future);
         }
         // Admission IDs are shared with internal transactions. Only IDs
