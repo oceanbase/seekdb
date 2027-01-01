@@ -146,3 +146,19 @@ matches
 0
 matches
 2
+i	j	n
+1	1	1
+2	NULL	NULL
+3	1	2
+3	2	3
+4	1	NULL
+5	1	4
+6	NULL	NULL
+7	1	NULL
+8	1	5
+i	j	n	k	m
+1	1	1	NULL	NULL
+1	2	NULL	NULL	NULL
+1	NULL	NULL	1	2
+2	1	NULL	NULL	NULL
+3	NULL	NULL	1	3
