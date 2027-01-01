@@ -1886,6 +1886,51 @@ fn workers_keep_the_pinned_reader_across_checkpoint() {
 }
 
 #[test]
+fn snapshot_range_resolves_flushed_statements_before_applying_the_limit() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    let tx = begin(&db);
+    for key in [b"a", b"b", b"c", b"d", b"e"] {
+        db.write(&tx, id, Mutation::put(key, key)).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::put(b"b", b"first")).unwrap();
+    flush(&db, id);
+    db.write(&tx, id, Mutation::put(b"b", b"last")).unwrap();
+    db.write(&tx, id, Mutation::delete_row(b"c", Some(b"c"), b"c")).unwrap();
+    flush(&db, id);
+    db.savepoint_named(&tx, b"s").unwrap();
+    db.write(&tx, id, Mutation::put(b"c", b"undone")).unwrap();
+    flush(&db, id);
+    db.rollback_to_named(&tx, b"s").unwrap();
+    let scan = |snapshot: &Snapshot, reverse| {
+        let mut rows = db.read(id, snapshot, None).unwrap().scan(ScanRange {
+            lower: Bound::Excluded(b"a"),
+            upper: Bound::Excluded(b"e"),
+            reverse,
+            limit: 2,
+        }).unwrap();
+        let mut values = Vec::new();
+        while let Some(value) = rows.next_with(|_, _, value| value.to_vec()).unwrap() {
+            values.push(value);
+        }
+        values
+    };
+    assert_eq!(scan(&db.snapshot(Some(&tx)).unwrap(), false), [b"last".to_vec(), b"d".to_vec()]);
+    db.commit(&tx).unwrap();
+    let now = db.snapshot(None).unwrap();
+    assert_eq!(scan(&old, true), [b"d", b"c"]);
+    assert_eq!(scan(&old, false), [b"b", b"c"]);
+    assert_eq!(scan(&now, true), [b"d".to_vec(), b"last".to_vec()]);
+    assert_eq!(scan(&now, false), [b"last".to_vec(), b"d".to_vec()]);
+}
+
+#[test]
 fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_indexes() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

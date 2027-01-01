@@ -98,6 +98,21 @@ impl TabletView {
         self.project_disk_rows(range, reverse, None, VersionSelection::All, true, None)
     }
 
+    fn whole_key_range(&self, range: &crate::kv::Range) -> crate::kv::Range {
+        let mut raw = range.clone();
+        if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
+            if let Ok((key, _)) = super::decode_key(start) {
+                raw.start = Bound::Included(super::row_prefix(self.tablet, &key));
+            }
+        }
+        if let Bound::Included(end) | Bound::Excluded(end) = &range.end {
+            if let Ok((key, _)) = super::decode_key(end) {
+                raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
+            }
+        }
+        raw
+    }
+
     fn project_disk_rows(
         &self,
         range: crate::kv::Range,
@@ -113,26 +128,18 @@ impl TabletView {
             _ => true,
         };
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
-            let mut raw = range.clone();
-            if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
-                if let Ok((key, _)) = super::decode_key(start) {
-                    raw.start = Bound::Included(super::row_prefix(self.tablet, &key));
-                }
-            }
-            if let Bound::Included(end) | Bound::Excluded(end) = &range.end {
-                if let Ok((key, _)) = super::decode_key(end) {
-                    raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
-                }
-            }
-            let before = match versions {
-                VersionSelection::Before(version, sequence) => Some((version, sequence)),
-                _ => None,
+            // Snapshot bounds already span whole logical keys. Never widen
+            // them when resolving versions directly in the snapshot window.
+            let raw = if matches!(versions, VersionSelection::Snapshot(..)) {
+                range.clone()
+            } else {
+                self.whole_key_range(&range)
             };
             return Rows::Mixed(MixedRows { streams: self.tables.iter().filter(|table| eligible(table)).map(|table| {
                 let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
                 (table.clone(), rows.peekable())
             }).collect(),
-                range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
+                range, reverse, lease: lease.cloned(), selection: versions, buffered: Vec::new().into_iter() });
         }
         Rows::Committed(CommittedRows {
             streams: self
@@ -277,7 +284,7 @@ pub(crate) struct MixedRows {
     reverse: bool,
     range: crate::kv::Range,
     lease: Option<Arc<ReadPin>>,
-    before: Option<(u64, u64)>,
+    selection: VersionSelection,
     buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
 }
 
@@ -319,6 +326,7 @@ impl MixedRows {
             }
             let Some(key) = key.cloned() else { return Ok(None) };
             let mut versions = BTreeMap::new();
+            let mut winner: Option<(u64, PhysicalRow)> = None;
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
                 while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
@@ -348,9 +356,19 @@ impl MixedRows {
                             (version, sequence)
                         }
                     };
-                    if self.before.is_some_and(|(base_version, base_sequence)|
-                        version > base_version || (version == base_version && sequence >= base_sequence)) {
-                        continue;
+                    match self.selection {
+                        // All statements for the same key are adjacent in each
+                        // input. Keep tombstones until the memory overlay is merged.
+                        VersionSelection::Snapshot(window, _) => {
+                            if window.contains(version) && winner.as_ref().is_none_or(|(seq, old)|
+                                (version, sequence) > (old.version, *seq))
+                            {
+                                winner = Some((sequence, PhysicalRow { key: row.key, version, data: row.data }));
+                            }
+                            continue;
+                        }
+                        VersionSelection::Before(v, s) if (version, sequence) >= (v, s) => continue,
+                        _ => {}
                     }
                     let mut encoded = super::row_prefix(tablet, &key);
                     encoded.extend_from_slice(&(!version).to_be_bytes());
@@ -362,6 +380,10 @@ impl MixedRows {
                         versions.insert(version, (sequence, PhysicalRow { key: row.key, version, data: row.data }));
                     }
                 }
+            }
+            if matches!(self.selection, VersionSelection::Snapshot(..)) {
+                if winner.is_some() { return Ok(winner); }
+                continue;
             }
             let mut rows: Vec<_> = versions.into_values().collect();
             if !self.reverse { rows.reverse(); }
