@@ -469,3 +469,26 @@ fn member_filter_preserves_the_matched_object_across_lax_fallbacks() {
         assert!(rows.next_value(ctx).unwrap().is_none());
     });
 }
+
+#[test]
+fn counting_matches_preserves_cursor_position_and_cancellation() {
+    use std::num::NonZeroUsize;
+
+    with_standalone_context(|ctx| {
+        let control = Limited(Cell::new(false));
+        let ctx = FunctionContext { control: &control, ..ctx };
+        let args = arguments("[0,1,2,3,4]", "$[1 to last,2,2]?(@ > 1)");
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        let two = NonZeroUsize::new(2).unwrap();
+        assert_eq!(rows.count_batch(two, ctx).unwrap(), 2);
+        assert_eq!(rows.next_value(ctx).unwrap().unwrap().as_bytes().unwrap().unwrap(), b"4");
+        control.0.set(true);
+        assert!(matches!(
+            rows.count_batch(two, ctx),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+        ));
+        control.0.set(false);
+        assert_eq!(rows.count_batch(NonZeroUsize::MAX, ctx).unwrap(), 2);
+        assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}

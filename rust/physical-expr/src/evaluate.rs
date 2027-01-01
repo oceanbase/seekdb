@@ -1326,6 +1326,18 @@ impl SetCursor {
         Ok(self.append_next(&mut row, parameters, context)?.then_some(row))
     }
 
+    /// Only a JSONB result slot can discard the path value without
+    /// performing further type checks or conversions.
+    pub fn count_path_batch(
+        &mut self,
+        limit: std::num::NonZeroUsize,
+        context: EvalContext<'_>,
+    ) -> Result<Option<usize>, Error> {
+        let Some(CursorRows::Json(cursor)) = &mut self.0 else { return Ok(None) };
+        let JsonRows::Query(rows) = cursor.as_mut() else { return Ok(None) };
+        Ok(Some(rows.count_batch(limit, context.functions)?))
+    }
+
     /// Visit a streaming table directly. Other cursors remain untouched so
     /// the caller can use the normal owned or zipped row interface.
     pub fn visit_table_batch(

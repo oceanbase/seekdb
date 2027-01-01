@@ -285,3 +285,106 @@ impl<'a> LateralFunctions<'a> {
         Ok(())
     }
 }
+
+use super::{batch, instantiate, Context, Invocation, Operator, StatementReader};
+use physical_plan::{Inner, InnerReuse, JoinMethod, JoinOutput};
+use std::num::NonZeroUsize;
+
+/// An unqualified cross join emits exactly one row per function result.
+/// No ON test, outer padding or zipped member may change its cardinality.
+pub(super) struct JsonSource<'a, T, I> {
+    join: &'a Operator<T, I>,
+    outer: &'a Operator<T, I>,
+    layout: &'a super::RowLayout,
+    functions: &'a [RangeFunction],
+}
+
+impl<'a, T, I> JsonSource<'a, T, I> {
+    pub(super) fn bind(join: &'a Operator<T, I>) -> Option<Self> {
+        let Operator::Join {
+            outer, inner: Inner::Query(plan),
+            method: JoinMethod::NestedLoop { probe: None }, condition,
+        } = join else { return None };
+        if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
+            || condition.lateral || condition.parent_width != 0 || condition.reuse != InnerReuse::Scan
+            || !condition.predicates.is_empty() || !condition.on_probes.is_empty() {
+            return None;
+        }
+        let (functions, false) = plan.root.parameterized_function()? else { return None };
+        let [function] = functions else { return None };
+        if !function.expression.is_json_row_source() || function.width != plan.output.len() {
+            return None;
+        }
+        Some(Self { join, outer, layout: &plan.output, functions })
+    }
+
+    pub(super) fn count<R: StatementReader<Table = T, Index = I>>(
+        self,
+        ctx: Context<'_, R>,
+        consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>) -> Result<(), R::Error>,
+    ) -> Result<(), R::Error> {
+        let Context { inputs, reader, control, eval, memory } = ctx;
+        let params = inputs.parameters;
+        let control = control.with_sort_bound(None);
+        instantiate(self.outer, inputs, reader, control, eval, memory, &mut |outer| {
+            let functions = LateralFunctions::new(self.layout, self.functions, false, memory);
+            let path = matches!(self.layout.columns(), [c] if c.sql_type == sql_types::Oid::JSONB.sql_type());
+            let mut charge = memory.reserve();
+            let mut current: Option<(Row, Probe)> = None;
+            let mut stats = crate::operator::ProbeStats::default();
+            let mut sample = control.metrics.map(|metrics| Invocation::new(metrics, self.join));
+            let result = consume(&mut |limit, output| {
+                if output.is_some() {
+                    return Err(Error::InvalidProgram.into());
+                }
+                let mut next = || loop {
+                    control.check()?;
+                    if let Some((left, probe)) = &mut current {
+                        let context = EvalContext { outer: Some(probe.bindings.as_deref().unwrap_or(left)), ..eval };
+                        let cursor = &mut probe.rows.members[0].0;
+                        let mut count = 0;
+                        if let Some(n) = if path { cursor.count_path_batch(limit, context)? } else { None } {
+                            count = n;
+                        } else if !cursor.visit_table_batch(limit, params, context, |row| {
+                            functions.validate(row)?;
+                            count += 1;
+                            Ok(())
+                        })? {
+                            // ERROR ON ERROR and defaults can require a fully
+                            // evaluated set before even the first result.
+                            while count < limit.get() {
+                                context.check_iteration(count)?;
+                                let Some(row) = cursor.next_row(params, context)? else { break };
+                                functions.validate(&row)?;
+                                count += 1;
+                            }
+                        }
+                        if let Some(size) = NonZeroUsize::new(count) {
+                            stats.rows += count as u64;
+                            return Ok(Some(size));
+                        }
+                        current = None;
+                        charge.resize(0)?;
+                    }
+                    let Some(mut batch) = outer(NonZeroUsize::MIN)? else { return Ok(None) };
+                    if batch.len() != 1 {
+                        return Err(Error::InvalidRow.into());
+                    }
+                    let left = batch.pop().ok_or(Error::InvalidRow)?;
+                    charge.resize(super::row_bytes(&left))?;
+                    let probe = functions.open(&left, params, eval)?;
+                    current = Some((left, probe));
+                    stats.loops += 1;
+                };
+                match &mut sample {
+                    Some(sample) => sample.pull(next, |n| n.get()),
+                    None => next(),
+                }
+            });
+            if let Some(metrics) = control.metrics {
+                metrics.record_probes(self.join, stats);
+            }
+            result
+        })
+    }
+}

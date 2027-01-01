@@ -424,13 +424,19 @@ fn instantiate_node<R: StatementReader>(
                     (child.as_ref(), control.metrics.map(|m| Invocation::new(m, input))),
                 _ => (input.as_ref(), None),
             };
-            if let Some(posting) = posting::Source::bind(scan) {
-                return posting.open(scan, ctx, &mut |source| match &mut project {
+            let mut count = |source: &mut batch::Stream<'_, R::Error>| {
+                match &mut project {
                     None => batch::count(source, run),
                     Some(sample) => batch::count(&mut |max, _| {
                         sample.pull(|| source(max, None), |n| n.get())
                     }, run),
-                });
+                }
+            };
+            if let Some(posting) = posting::Source::bind(scan) {
+                return posting.open(scan, ctx, &mut count);
+            }
+            if let Some(source) = function_scan::JsonSource::bind(scan) {
+                return source.count(ctx, &mut count);
             }
             if let Some(product) = product::Product::bind(input) {
                 return product.open(ctx, &mut |source, _| batch::count(source, run));

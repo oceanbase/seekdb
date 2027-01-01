@@ -774,6 +774,28 @@ impl JsonPathRows {
     }
 
     #[inline]
+    /// Advance the same cursor as next_value without exporting matched
+    /// nodes. This still evaluates every predicate and visits repeated items.
+    pub fn count_batch(
+        &mut self,
+        limit: std::num::NonZeroUsize,
+        ctx: FunctionContext<'_>,
+    ) -> Result<usize> {
+        for i in 0..limit.get() {
+            if i.is_multiple_of(64) {
+                ctx.control.check()?;
+            }
+            let found = match &mut self.0 {
+                PathRows::Scan(scan, vars) => scan.next(vars, ctx)?.is_some(),
+                PathRows::Buffered(rows) => rows.next().is_some(),
+            };
+            if !found {
+                return Ok(i);
+            }
+        }
+        Ok(limit.get())
+    }
+
     pub fn next_value(&mut self, ctx: FunctionContext<'_>) -> Result<Option<ScalarValue>> {
         ctx.control.check()?;
         match &mut self.0 {

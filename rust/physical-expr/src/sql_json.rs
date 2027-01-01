@@ -301,6 +301,23 @@ pub(super) enum JsonRows {
 }
 
 impl PhysicalExpr {
+    fn row_call(&self) -> Option<(SessionFunction, &[Expr])> {
+        match self.kind() {
+            PhysicalExprKind::Call { function, arguments, .. } => {
+                Some((function.row_function()?, arguments.as_ref()))
+            }
+            PhysicalExprKind::SessionCall { function, arguments, .. } => {
+                Some((*function, arguments.as_slice()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_json_row_source(&self) -> bool {
+        matches!(self.row_call(), Some((SessionFunction::JsonbPathQuery { .. }
+            | SessionFunction::SqlJson(Options { op: Operation::Table, .. }), _)))
+    }
+
     pub(super) fn stream_json_rows(
         &self,
         inputs: &[ScalarValue],
@@ -308,21 +325,11 @@ impl PhysicalExpr {
         ctx: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<Option<JsonRows>, Error> {
-        let (function, arguments) = match self.kind() {
-            PhysicalExprKind::Call {
-                function,
-                arguments,
-                ..
-            } => (function.row_function(), arguments.as_ref()),
-            PhysicalExprKind::SessionCall {
-                function,
-                arguments,
-                ..
-            } => (Some(*function), arguments.as_slice()),
-            _ => return Ok(None),
+        let Some((function, arguments)) = self.row_call() else {
+            return Ok(None);
         };
         match function {
-            Some(SessionFunction::JsonbPathQuery { tz }) => {
+            SessionFunction::JsonbPathQuery { tz } => {
                 let args = arguments
                     .iter()
                     .map(|arg| arg.evaluate_with_values(inputs, params, ctx))
@@ -330,7 +337,7 @@ impl PhysicalExpr {
                 let rows = sql_function::JsonPathRows::open(&args, tz, ctx.functions, reserve)?;
                 Ok(Some(JsonRows::Query(rows)))
             }
-            Some(SessionFunction::SqlJson(_)) => Ok(self
+            SessionFunction::SqlJson(_) => Ok(self
                 .stream_json_table(params, ctx)?
                 .map(JsonRows::Table)),
             _ => Ok(None),
