@@ -3566,7 +3566,8 @@ impl Engine {
     }
 
     pub fn has_frozen_backlog(&self, tablet: TabletId) -> bool {
-        self.reader.state.read().unwrap().rows.frozen_count(tablet) >= 2
+        let state = self.reader.state.read().unwrap();
+        state.rows.frozen_count(tablet) >= if state.live.undecided.load(Ordering::Relaxed) > 1 { 1 } else { 2 }
     }
 
     pub fn resident_pressure(&self) -> &ResidentPressure {
@@ -3579,7 +3580,8 @@ impl Engine {
         let watermark = self.pressure.threshold();
         let pressure = |state: &State| {
             let bytes = self.pressure.bytes.load(Ordering::Relaxed);
-            if bytes < watermark || state.rows.frozen_count(tablet) < 2 {
+            let backlog = if insert && state.live.undecided.load(Ordering::Relaxed) > 1 { 1 } else { 2 };
+            if bytes < watermark || state.rows.frozen_count(tablet) < backlog {
                 return 0;
             }
             bytes / watermark

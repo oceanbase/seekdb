@@ -62,6 +62,11 @@ fn select_inputs(view: &super::TabletView, boundary: DecisionBoundary, floor: u6
             }
         }
     }
+    // Rewriting only active histories races their next append. Let the
+    // decision wake the merge, without exceeding the normal run limit.
+    if !sweep && tables.len() < MAX_RUNS && tables.iter().all(|table| table.has_pending()) {
+        return Ok(None);
+    }
     Ok(group)
 }
 

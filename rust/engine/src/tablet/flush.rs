@@ -26,7 +26,7 @@ use super::{publication::StagedFlush, Error, TabletStore};
 const MAX_FLUSH_TABLETS: usize = 64;
 const MAX_FLUSH_BYTES: u64 = 4 << 20;
 
-const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 
 pub(crate) struct FlushOutcome {
     /// The newly published SCN, or zero if this pass published nothing.

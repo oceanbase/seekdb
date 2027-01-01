@@ -84,9 +84,22 @@ keys use a separate ordered map. They no longer need the stable slots used
 by active reservations. Once a partition freezes its maximum key can only
 decrease, so later point probes can skip it above the original maximum.
 
+When all published versions on a Tablet belong to a single active
+transaction, committed-version sweeps can skip that index. The sweep
+checks the owner's outcome under the state lock. Mixed ownership or a
+decision restores the normal scan. Rollback and obsolete-version cleanup
+still inspect the published chains.
+
+Fresh immutable runs keep up to eight logical key ranges in memory.
+An insert can skip the physical probe only when every run excludes its
+key. Reused blocks, long keys and reopened runs fall back to the physical
+upper fence. Admission still checks the root and live chains. Private
+blocks without a column layout use direct flat compression.
+
 Near the resident write limit, insert probes periodically help reclaim
 installed rows before acquiring a new physical lease. At the limit they
-check on every probe. A concurrent writer can reach the stop between a
+check on every probe. With multiple undecided transactions, inserts
+start helping after one frozen generation instead of two. A concurrent writer can reach the stop between a
 probe and admission. Before reserving any key, an existing insert writer
 can hand its buffered redo to the WAL and signal the caller to release the
 probe. The caller can then publish a frozen cut and retry with fresh

@@ -496,6 +496,9 @@ pub(crate) struct Rows {
     pub(crate) retained_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
+    // A committed-version sweep cannot remove any row in a prefix that
+    // still belongs entirely to a single active transaction.
+    published_owner: BTreeMap<TabletId, Arc<TxVisibility>>,
 }
 
 type RowKey = (TabletId, Arc<[u8]>);
@@ -1338,7 +1341,7 @@ impl Rows {
                     rows.remove(&key);
                 }
             }
-            if table.prune() { tablets.remove(&tablet); }
+            if table.prune() { tablets.remove(&tablet); self.published_owner.remove(&tablet); }
         }
         self.retained_bytes.fetch_sub(released_keys + reclaimed.iter().map(version_bytes).sum::<usize>() - discounts, Ordering::Relaxed);
         reclaimed
@@ -1351,6 +1354,7 @@ impl Rows {
             return None;
         }
         self.committed_reclaim_remaining.remove(&tablet);
+        self.published_owner.remove(&tablet);
         let detached = tablets.remove(&tablet)
             .map(|table| table.sources().cloned().collect())
             .unwrap_or_default();
@@ -1380,6 +1384,9 @@ impl Rows {
         let Some(table) = self.tablets.get_mut(&tablet) else { return Vec::new() };
         let mut images = Vec::new();
         let mut prefixes = Vec::new();
+        let mut owner = self.published_owner.remove(&tablet);
+        let mut mixed = table.has_published() && owner.is_none();
+        if !table.has_published() { owner = None; }
         {
             let rows = table.unpublished();
             let start = after.as_deref().map_or(Unbounded, Excluded);
@@ -1401,23 +1408,39 @@ impl Rows {
                         }
                     }
                     if prefix == index && chain.unlocked() && chain.iter().all(|row| row.published_presence.is_some()) {
+                        if !mixed {
+                            for version in chain.iter() {
+                                if let Some(single) = &owner {
+                                    if !Arc::ptr_eq(single, &version.visibility) {
+                                        mixed = true;
+                                        break;
+                                    }
+                                } else {
+                                    owner = Some(Arc::clone(&version.visibility));
+                                }
+                            }
+                        }
                         prefix += 1;
                     }
                 }
-                if prefix != 0 { prefixes.push((Arc::<[u8]>::from(key), prefix)); }
+                if prefix != 0 { prefixes.push((Box::<[u8]>::from(key), prefix)); }
                 if remaining == 0 {
                     if keys.peek().is_some() { *resume_after = Some(Arc::from(key)); }
                     break;
                 }
             }
         }
+        if let Some(single) = owner.filter(|_| !mixed) {
+            self.published_owner.insert(tablet, single);
+        }
         // Preserve exact sequence numbers, including older writes that may
         // become visible again after a rollback to savepoint.
         for (key, count) in prefixes {
-            let redundant = table.publish_prefix(&key, count, |source| source.into_published(&self.retained_bytes), |target, source| {
+            let charge = resident_key_bytes(&key);
+            let redundant = table.publish_prefix(key, count, |source| source.into_published(&self.retained_bytes), |target, source| {
                 target.append_published(source, &self.retained_bytes);
             });
-            self.retained_bytes.fetch_sub(redundant * resident_key_bytes(&key), Ordering::Relaxed);
+            if redundant != 0 { self.retained_bytes.fetch_sub(redundant * charge, Ordering::Relaxed); }
         }
         table.prune();
         self.retained_bytes.fetch_sub(
@@ -1438,13 +1461,13 @@ impl Rows {
         self.committed_reclaim_remaining.remove(&root.tablet);
         let detached = table.detach_frozen(|cut| cut.covered_by(through));
         if detached.is_empty() { return None; }
-        if table.prune() { tablets.remove(&root.tablet); }
+        if table.prune() { tablets.remove(&root.tablet); self.published_owner.remove(&root.tablet); }
         Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
     pub(crate) fn forget_empty_tablet(&mut self, tablet: TabletId) {
         let tablets = &mut self.tablets;
-        if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); }
+        if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); self.published_owner.remove(&tablet); }
     }
 
     pub(crate) fn reclaim_versions<'a>(
@@ -1459,7 +1482,8 @@ impl Rows {
         if !self.has_pending_committed_reclaim(installed) {
             self.committed_reclaim_remaining.remove(&tablet);
             let Some(table) = self.tablets.get(&tablet) else { return CommittedReclaim::default() };
-            let Some(cursor) = table.reclaim_cursor() else { return CommittedReclaim::protected(target) };
+            let active = self.published_owner.get(&tablet).is_some_and(|owner| matches!(owner.outcome(), Outcome::Active));
+            let Some(cursor) = table.reclaim_sources(!active) else { return CommittedReclaim::protected(target) };
             self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor });
         }
         let mut result = CommittedReclaim::default();

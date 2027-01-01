@@ -308,6 +308,7 @@ pub struct Tablet<C, Cut> {
     // Oldest prefix. Holds only MVCC identities whose images belong to a
     // published root. Never an insertion target for foreground writers.
     published: Option<Arc<MemTable<C>>>,
+    published_last: Vec<u8>,
     frozen: Vec<(Generation<C>, Cut)>,
     active: Generation<C>,
     points: OnceLock<Arc<PointView<C>>>,
@@ -390,6 +391,7 @@ impl<C, Cut> Tablet<C, Cut> {
     ) -> impl Iterator<Item = &'a Arc<MemTable<C>>> + use<'a, 'k, C, Cut> {
         self.published
             .iter()
+            .filter(move |_| self.published_last.as_slice() >= key)
             .chain(self.generations().map(move |g| g.for_key(key))
                 .filter(move |part| part.sealed_last.get().is_none_or(|last| last.as_ref() >= key)))
     }
@@ -598,12 +600,21 @@ impl<C, Cut> Tablet<C, Cut> {
         Read::new(self.sources())
     }
 
+    pub fn has_published(&self) -> bool {
+        self.published.is_some()
+    }
+
     /// Capture nonempty sources under the owner's exclusive latch. A pass
     /// may pause between batches while writers continue appending rows.
     pub fn reclaim_cursor(&self) -> Option<ReclaimCursor<C>> {
+        self.reclaim_sources(true)
+    }
+
+    pub fn reclaim_sources(&self, include_published: bool) -> Option<ReclaimCursor<C>> {
         let sources: Vec<_> = self
             .sources()
             .rev()
+            .filter(|m| include_published || self.published.as_ref().is_none_or(|p| !Arc::ptr_eq(p, m)))
             .filter(|m| !m.read().unwrap().is_empty())
             .map(|m| {
                 m.reclaimers.fetch_add(1, Ordering::Relaxed);
@@ -664,7 +675,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
     /// stay in generation order until the older resident history is gone.
     pub fn publish_prefix(
         &mut self,
-        key: &[u8],
+        key: Box<[u8]>,
         mut count: usize,
         mut first: impl FnMut(C) -> C,
         mut join: impl FnMut(&mut C, C),
@@ -680,7 +691,13 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             .rows
             .write()
             .unwrap();
-        let mut entry = published.published.entry(key.into());
+        // Deletions can leave a conservative high fence. New publications
+        // advance it before readers can observe the corresponding keys.
+        if self.published_last.as_slice() < key.as_ref() {
+            self.published_last.clear();
+            self.published_last.extend_from_slice(&key);
+        }
+        let mut entry = published.published.entry(key);
         let new_key = matches!(entry, Entry::Vacant(_));
         let mut removed = 0;
         for generation in self
@@ -689,6 +706,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             .map(|(g, _)| g)
             .chain(std::iter::once(&self.active))
         {
+            let key = entry.key().as_ref();
             let m = generation.for_key(key);
             if count == 0 {
                 break;
