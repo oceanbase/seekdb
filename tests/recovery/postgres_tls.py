@@ -104,7 +104,9 @@ def start_server(binary: Path, work: Path, args: list[str], expect_fail: bool = 
         [str(binary), "--base-dir", str(work), "--port", "0", *args],
         env=env, stdout=log_file, stderr=subprocess.STDOUT, text=True,
     )
-    deadline = time.monotonic() + 5.0
+    # Match native_server.wait_for_log. A cold Windows debug build can
+    # take more than five seconds to initialize a new data directory.
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         rc = proc.poll()
         log_file.flush()
@@ -163,6 +165,17 @@ def wire_proxy(target_port: int):
 
     threading.Thread(target=serve, daemon=True).start()
     return listener.getsockname()[1], captured, lambda: (stop.set(), listener.close())
+
+
+def expect_disconnect(sock: socket.socket) -> None:
+    # Dropping a connection with unread input can produce a reset on
+    # Windows instead of EOF. Neither a timeout nor a reply is acceptable.
+    sock.settimeout(2.0)
+    try:
+        reply = sock.recv(1024)
+    except ConnectionResetError:
+        return
+    assert reply == b"", reply
 
 
 def check_slow_reader(port: int, certs: Path | None) -> None:
@@ -344,13 +357,11 @@ def main(binary: Path) -> None:
 
             with socket.create_connection(("127.0.0.1", port)) as sock:
                 sock.sendall(struct.pack("!II", 8, 80877103) + b"INJECTED")
-                sock.settimeout(2.0)
-                assert sock.recv(1024) == b""
+                expect_disconnect(sock)
 
             with socket.create_connection(("127.0.0.1", port)) as sock:
                 sock.sendall(struct.pack("!IIII", 16, 80877102, 99999, 12345))
-                sock.settimeout(2.0)
-                assert sock.recv(1024) == b""
+                expect_disconnect(sock)
 
             ctx_ok = ssl.create_default_context(cafile=str(certs / "ca.crt"))
             ctx_ok.set_alpn_protocols(["postgresql"])
