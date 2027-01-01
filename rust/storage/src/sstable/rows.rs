@@ -94,9 +94,19 @@ impl<'a> RowWriter<'a> {
         }
     }
 
-    /// Backfill records borrow both slices from the transaction log.
-    pub fn append_value(&mut self, key: &[u8], version: u64, value: &[u8]) -> Result<()> {
-        self.append_payload(key, FrozenRowVersion::Committed { version }, 0, value)
+    /// Build the filter from the same complete run that we publish. A
+    /// partial list must never be used to exclude a previously written row.
+    pub fn finish_run(mut self, version: u64, rows: &[(&[u8], &[u8])]) -> Result<Option<Sstable>> {
+        if self.last_key.is_some() || !self.table.macros.is_empty()
+            || !self.table.pending.end_key().is_empty() || !self.table.leaves.is_empty()
+        {
+            return Err(micro_block::Error::InvalidArgument.into());
+        }
+        for &(key, value) in rows {
+            self.append_payload(key, FrozenRowVersion::Committed { version }, 0, value)?;
+        }
+        self.seal_microblock()?;
+        self.table.finish_filtered(super::run::filter(rows))
     }
 
     fn append_payload(&mut self, key: &[u8], version: FrozenRowVersion, tag: u8, payload: &[u8]) -> Result<()> {

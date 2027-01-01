@@ -298,7 +298,7 @@ impl TabletStore {
         let (base, payload) = backfill_log::Baseline::decode(payload, commit)?;
         let decoded = storage::sstable::run::unpack(payload, backfill_log::MAX_BYTES - base.encode().len())
             .map_err(|_| Error::InvalidExport)?;
-        let rows = backfill_log::decode_rows(&decoded)?;
+        let mut rows = backfill_log::decode_rows(&decoded)?;
         let _guard = self.lock_publisher(base.tablet)?;
         let old = self.pin(base.tablet)?;
         if old.backfill.and_then(Backfill::baseline) == Some(base.version) {
@@ -310,22 +310,26 @@ impl TabletStore {
         // A backfill stores only an ordered key and an opaque locator.
         // Compress flat cells directly, without a second column encoding pass.
         let policy = storage::sstable::BlockPolicy { encoding: None, ..self.layout.policy };
-        let mut writer = self.row_writer(base.tablet)?.with_policy(policy);
-        for (key, value) in rows {
-            // Replay can revisit a published run before the completion marker.
-            // A fresh builder already established disjoint keys across runs.
-            if matches!(source, RunSource::Replay) {
+        let writer = self.row_writer(base.tablet)?.with_policy(policy);
+        // Replay can revisit a published run before the completion marker.
+        // A fresh builder already established disjoint keys across runs.
+        if matches!(source, RunSource::Replay) {
+            let mut kept = 0;
+            for i in 0..rows.len() {
+                let (key, value) = rows[i];
                 if let Some(previous) = old.baseline_value(key, base.version)? {
                     if previous.as_ref() != value {
                         return Err(Error::Corrupt);
                     }
                     continue;
                 }
+                rows[kept] = (key, value);
+                kept += 1;
             }
-            writer.append_value(key, base.version.get(), value).map_err(Error::sstable)?;
+            rows.truncate(kept);
         }
         let mut tables = old.tables.clone();
-        if let Some(table) = writer.finish().map_err(Error::sstable)? {
+        if let Some(table) = writer.finish_run(base.version.get(), &rows).map_err(Error::sstable)? {
             tables.push(PinnedTable::new(table));
         } else if !last {
             return Ok(());

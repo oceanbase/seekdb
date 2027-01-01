@@ -114,6 +114,7 @@ use index::{Index, Leaf, Page, PageBuilder};
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
+    run_filter: Vec<u8>,
     inline: Option<std::ops::Range<usize>>,
     tablet: TabletId,
     root: BlockObject,
@@ -245,7 +246,11 @@ impl<'a> Writer<'a> {
     }
 
     /// Return a root reference only after its macroblocks and index are durable.
-    pub fn finish(mut self) -> Result<Option<Sstable>> {
+    pub fn finish(self) -> Result<Option<Sstable>> {
+        self.finish_filtered(Vec::new())
+    }
+
+    fn finish_filtered(mut self, mut run_filter: Vec<u8>) -> Result<Option<Sstable>> {
         if self.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
@@ -262,6 +267,8 @@ impl<'a> Writer<'a> {
                 && HEADER + layout.len() + data.len() + self.transactions.len() * 16
                     <= self.file.page_payload_capacity()
             {
+                // Inline leaves fit in one page and have no separate index.
+                run_filter = Vec::new();
                 leaf = Some((end_key, data));
             } else {
                 self.store_macro(end_key, &data)?;
@@ -286,7 +293,7 @@ impl<'a> Writer<'a> {
                 )
             }
         };
-        let root_size = (HEADER + index.len() + layout.len())
+        let root_size = (HEADER + index.len() + layout.len() + run_filter.len())
             .checked_add(self.transactions.len().saturating_mul(16))
             .ok_or(micro_block::Error::SizeOverflow)?
             .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
@@ -299,10 +306,14 @@ impl<'a> Writer<'a> {
         root.append(&(self.transactions.len() as u64).to_le_bytes())?;
         root.append(&(layout.len() as u32).to_le_bytes())?;
         root.append(&self.single_through.to_le_bytes())?;
-        root.append(&[u8::from(self.has_resolved)])?;
+        // Bit zero marks resolved versions. The upper bits encode the
+        // optional run filter size, covered by the root object checksum.
+        let log = run_filter.len().checked_ilog2().unwrap_or(0) as u8;
+        root.append(&[u8::from(self.has_resolved) | (log << 1)])?;
         root.append(&self.history.newest.to_le_bytes())?;
         root.append(&self.history.bytes.to_le_bytes())?;
         root.append(&layout)?;
+        root.append(&run_filter)?;
         root.append(&index)?;
         for (id, sequence) in &self.transactions {
             root.append(&id.0.to_le_bytes())?;
@@ -321,6 +332,7 @@ impl<'a> Writer<'a> {
         };
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
+            run_filter,
             high: physical_end(&root, &macros, &self.overflow),
             inline,
             tablet: self.tablet,
@@ -439,11 +451,11 @@ impl Sstable {
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
             .map_err(|_| micro_block::Error::InvalidData)?;
         let single_through = u64::from_le_bytes(header[36..44].try_into().unwrap());
-        let has_resolved = match header[44] {
-            0 => false,
-            1 => true,
-            _ => return Err(micro_block::Error::InvalidData.into()),
-        };
+        let has_resolved = header[44] & 1 != 0;
+        let filter_len = run::filter_len(header[44] >> 1)?;
+        if inline && filter_len != 0 {
+            return Err(micro_block::Error::InvalidData.into());
+        }
         let history = HistoryEstimate {
             newest: u64::from_le_bytes(header[45..53].try_into().unwrap()),
             bytes: u64::from_le_bytes(header[53..61].try_into().unwrap()),
@@ -459,6 +471,7 @@ impl Sstable {
                 storage_row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?,
             ))
         };
+        let (filter, rest) = rest.split_at_checked(filter_len).ok_or(micro_block::Error::InvalidData)?;
         let (index, refs) = rest
             .split_at_checked(index_size)
             .ok_or(micro_block::Error::InvalidData)?;
@@ -494,6 +507,7 @@ impl Sstable {
                 history,
                 transactions,
                 retirement: OnceLock::new(),
+                run_filter: Vec::new(),
                 inline: Some(start..start + index.len()),
                 macros,
                 overflow: Vec::new(),
@@ -528,6 +542,7 @@ impl Sstable {
             history,
             transactions,
             retirement: OnceLock::new(),
+            run_filter: filter.to_vec(),
             inline: None,
             macros,
             overflow,

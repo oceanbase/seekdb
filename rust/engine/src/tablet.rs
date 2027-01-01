@@ -783,12 +783,12 @@ impl ScanDisk {
 
 impl TabletScan {
     fn disk_rows(&self) -> disk_rows::Rows {
-        let bounds = self.read.pin.physical.key_range(
-            self.lower.as_ref().map(Vec::as_slice),
-            self.upper.as_ref().map(Vec::as_slice),
-        );
+        let lower = self.lower.as_ref().map(Vec::as_slice);
+        let upper = self.upper.as_ref().map(Vec::as_slice);
+        let bounds = self.read.pin.physical.key_range(lower, upper);
+        let prefix = storage::sstable::run::Prefix::for_range(lower, upper);
         self.read.pin.project_disk_rows(
-            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window),
+            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window, prefix),
             self.include_values, self.read.columns.clone(),
         )
     }

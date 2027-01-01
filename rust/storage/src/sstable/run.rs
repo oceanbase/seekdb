@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Optional compression of a sorted batch of length-prefixed index rows.
+//! Compression and prefix filtering for sorted batches of index rows.
 //! The caller's record header stays readable without decompressing the batch.
 
 use super::{micro_block::Error::InvalidData, Result};
@@ -59,4 +59,68 @@ pub fn unpack(rows: &[u8], limit: usize) -> Result<Cow<'_, [u8]>> {
         return Err(InvalidData.into());
     }
     Ok(Cow::Owned(decoded))
+}
+
+// A non-null, fixed-width index component occupies a marker and eight
+// bytes. Variable-width keys can use the same filter whenever the entire
+// scan is confined to a single bucket. Shorter prefixes stay unfiltered.
+const WIDTH: usize = 9;
+const MAX_LOG_BYTES: u8 = 16;
+
+#[derive(Clone, Copy)]
+pub struct Prefix([u8; WIDTH]);
+
+impl Prefix {
+    /// The end can also be the exclusive successor with trailing FFs
+    /// removed. An inclusive successor could match a different bucket.
+    pub fn for_range(lower: std::ops::Bound<&[u8]>, upper: std::ops::Bound<&[u8]>) -> Option<Self> {
+        use std::ops::Bound::*;
+        let (Included(lo) | Excluded(lo)) = lower else {
+            return None;
+        };
+        let prefix = *lo.first_chunk::<WIDTH>()?;
+        match upper {
+            Included(hi) | Excluded(hi) if hi.starts_with(&prefix) => Some(Self(prefix)),
+            Excluded(hi) => {
+                let last = prefix.iter().rposition(|&b| b != u8::MAX)?;
+                let (&end, common) = hi.split_last()?;
+                (common == &prefix[..last] && end == prefix[last] + 1).then_some(Self(prefix))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn may_match(self, table: &super::Sstable) -> bool {
+        super::bloom::may_contain(&table.run_filter, &self.0)
+    }
+}
+
+// Count distinct consecutive prefixes, not postings. A frequent term can
+// have thousands of locators in the same run.
+pub(super) fn filter(rows: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let prefixes = || {
+        let mut previous = None;
+        rows.iter().filter_map(move |(key, _)| {
+            let prefix = key.get(..WIDTH)?;
+            (previous.replace(prefix) != Some(prefix)).then_some(prefix)
+        })
+    };
+    let count = prefixes().count();
+    if count == 0 || count > (1 << MAX_LOG_BYTES) * 8 / 10 {
+        return Vec::new();
+    }
+    let mut bits = super::bloom::Builder::new(count);
+    for prefix in prefixes() {
+        bits.add_prefix(prefix);
+    }
+    bits.into_bytes()
+}
+
+// A zero exponent means absent. Nonempty filters have power-of-two sizes.
+pub(super) fn filter_len(log: u8) -> Result<usize> {
+    match log {
+        0 => Ok(0),
+        3..=MAX_LOG_BYTES => Ok(1 << log),
+        _ => Err(InvalidData.into()),
+    }
 }

@@ -50,11 +50,19 @@ impl Builder {
             self.0.clear();
             return;
         };
+        self.add_prefix(row);
+    }
+
+    pub fn add_prefix(&mut self, row: &[u8]) {
         if !self.0.is_empty() {
             for bit in positions(row, self.0.len()) {
                 self.0[bit / 8] |= 1 << (bit % 8);
             }
         }
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
     }
 
     pub fn bytes(&self) -> &[u8] {

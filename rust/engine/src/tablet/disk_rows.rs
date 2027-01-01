@@ -45,7 +45,7 @@ pub(crate) struct CommittedRows {
 pub(super) enum VersionSelection {
     All,
     Before(u64, u64),
-    Snapshot(super::ScanWindow),
+    Snapshot(super::ScanWindow, Option<storage::sstable::run::Prefix>),
 }
 
 fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
@@ -107,6 +107,10 @@ impl TabletView {
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
         let projection = projection(include_values, columns);
+        let eligible = |table: &PinnedTable| match versions {
+            VersionSelection::Snapshot(_, Some(prefix)) => prefix.may_match(table),
+            _ => true,
+        };
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
@@ -123,7 +127,7 @@ impl TabletView {
                 VersionSelection::Before(version, sequence) => Some((version, sequence)),
                 _ => None,
             };
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
+            return Rows::Mixed(MixedRows { streams: self.tables.iter().filter(|table| eligible(table)).map(|table| {
                 let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
                 (table.clone(), rows.peekable())
             }).collect(),
@@ -134,6 +138,7 @@ impl TabletView {
                 .tables
                 .iter()
                 .enumerate()
+                .filter(|(_, table)| eligible(table))
                 .map(|(index, table)| {
                     use storage::sstable::Rows;
                     let table = match lease {
@@ -141,7 +146,7 @@ impl TabletView {
                         None => StreamTable::Independent(table.clone()),
                     };
                     match versions {
-                        VersionSelection::Snapshot(window) => Rows::for_snapshot(
+                        VersionSelection::Snapshot(window, _) => Rows::for_snapshot(
                             table, range.clone(), reverse, projection.clone(), window.after, window.through,
                         ),
                         _ => Rows::new(table, range.clone(), reverse, projection.clone()),
@@ -149,7 +154,7 @@ impl TabletView {
                 })
                 .collect(),
             reverse,
-            snapshot: matches!(versions, VersionSelection::Snapshot(_)),
+            snapshot: matches!(versions, VersionSelection::Snapshot(..)),
         })
     }
 }

@@ -42,6 +42,7 @@ impl Sstable {
                 history: self.history,
                 transactions: self.transactions.clone(),
                 retirement: OnceLock::new(),
+                run_filter: Vec::new(),
                 inline: Some(span.clone()),
                 macros,
                 overflow: Vec::new(),
@@ -78,7 +79,7 @@ impl Sstable {
         for value in &self.overflow {
             writer.overflow.push(relocate(value)?);
         }
-        let table = writer.finish()?.ok_or(micro_block::Error::InvalidData)?;
+        let table = writer.finish_filtered(self.run_filter.clone())?.ok_or(micro_block::Error::InvalidData)?;
         if table.root.physical_end() > limit || table.macros.index_past(limit) {
             return Err(BlockError::Exhausted.into());
         }

@@ -205,3 +205,57 @@ fn sorted_index_batch_preserves_header_and_bounds_replay() {
         assert!(unpack(&bad, rows.len() + 1).is_err());
     }
 }
+
+#[test]
+fn recovered_posting_runs_keep_matching_ranges_and_prune_absent_terms() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    use storage::sstable::{run::Prefix, RowWriter, Sstable, Writer};
+    use storage_row::TabletId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("postings");
+    let tablet = TabletId(1);
+    let term = |i: u64| {
+        let mut bytes = [0; 9];
+        bytes[1..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    };
+    let keys: Vec<_> = (0..4096u64)
+        .map(|i| [term(2 * (i / 4) + 1).as_slice(), &i.to_be_bytes()].concat())
+        .collect();
+    let rows: Vec<_> = keys.iter().map(|key| (key.as_slice(), &[][..])).collect();
+    let reference = {
+        let file = create_blocks(&path).unwrap();
+        let growth = GrowthPolicy { max_bytes: 8 << 20, next_bytes: 1 << 20 };
+        let writer = Writer::new_spanning(&file, tablet, growth, SpaceBudget::default()).unwrap();
+        let table = RowWriter::new(writer, 4096).unwrap().finish_run(10, &rows).unwrap().unwrap();
+        file.sync().unwrap();
+        table.reference()
+    };
+    let config = BlockConfig {
+        block_size: 16384,
+        initial_size: FileSize::Bytes(32768),
+        direct_io: false,
+        punch_holes: false,
+    };
+    let mut file = UnmarkedBlockFile::open_existing(&path, config).unwrap();
+    let table = Sstable::recover(&mut file, tablet, reference).unwrap();
+    let _file = file.finish_marking().unwrap();
+    let mut skipped = 0;
+    for i in 0..2048 {
+        let lo = term(i);
+        let hi = term(i + 1);
+        let end = hi.iter().rposition(|b| *b != 0).unwrap() + 1;
+        let probe = Prefix::for_range(Included(&lo), Excluded(&hi[..end])).unwrap();
+        if i % 2 == 1 {
+            assert!(probe.may_match(&table), "missing term {i}");
+        } else if !probe.may_match(&table) {
+            skipped += 1;
+        }
+    }
+    assert!(skipped > 950, "only skipped {skipped} of 1024 absent terms");
+    assert!(Prefix::for_range(Included(&term(2)), Included(&term(3))).is_none());
+    assert!(Prefix::for_range(Included(&term(2)), Excluded(&term(4))).is_none());
+    assert!(Prefix::for_range(Included(&term(2)[..8]), Excluded(&term(3))).is_none());
+    assert!(Prefix::for_range(Unbounded, Excluded(&term(3))).is_none());
+}
