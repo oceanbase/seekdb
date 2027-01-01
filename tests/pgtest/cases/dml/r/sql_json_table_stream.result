@@ -168,3 +168,11 @@ rows_seen	total	largest
 0	NULL	NULL
 total
 9692
+suma	sumb
+9	12
+sumb	suma
+12	9
+sumk	sumb
+182	12
+suma	maxa
+9	7

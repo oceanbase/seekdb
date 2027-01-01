@@ -127,3 +127,15 @@ SELECT sum(100 / (n - 65)) FROM jt_project t,
  LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
 SELECT sum(n + k) AS total FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
 DROP TABLE jt_project;
+CREATE TEMP TABLE jt_forward(k int, doc jsonb);
+INSERT INTO jt_forward VALUES (100, '[]'), (31, '[{"a":2,"b":5},{"a":-3,"b":-9}]'),
+ (18, '[]'), (40, '[{"a":3},{"b":2},{"a":7,"b":14}]');
+SELECT sum(a) AS suma, sum(b) AS sumb FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(b) AS sumb, sum(a) AS suma FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(k) AS sumk, sum(b) AS sumb FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+SELECT sum(a) AS suma, max(a) AS maxa FROM jt_forward s,
+ LATERAL JSON_TABLE(s.doc, '$[*]' COLUMNS (a int, b int)) jt;
+DROP TABLE jt_forward;
