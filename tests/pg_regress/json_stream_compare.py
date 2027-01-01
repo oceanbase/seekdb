@@ -26,14 +26,14 @@ import json
 import subprocess
 
 from json_gin_compare import PostgresSession, Session
-from json_stream_bench import workload
+from json_stream_bench import default_items, workload
 
 
 def compare(sessions, workloads, rounds):
     order = list(sessions)
     results = {}
     for group in workloads:
-        items = 256 if group == "batch" else 4096
+        items = default_items(group)
         setup, queries = workload(argparse.Namespace(workload=group, items=items))
         for session in sessions.values():
             session.send("SET enable_seqscan=on;\n" + setup)
@@ -59,7 +59,7 @@ def main():
     parser.add_argument("--server", nargs=3, action="append", required=True, metavar=("LABEL", "PID", "DSN"))
     parser.add_argument("--rounds", type=int, default=20)
     groups = ("controls", "chained", "projection", "batch")
-    parser.add_argument("--workloads", nargs="+", choices=groups, default=groups)
+    parser.add_argument("--workloads", nargs="+", choices=groups + ("filters", "ranges"), default=groups)
     args = parser.parse_args()
     labels, pids, _ = zip(*args.server)
     if (args.rounds < 1 or len(labels) < 2 or len(set(labels)) != len(labels)

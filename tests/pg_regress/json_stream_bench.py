@@ -23,6 +23,14 @@ import statistics
 import subprocess
 
 
+def default_items(workload):
+    if workload in ("wide", "batch"):
+        return 256
+    if workload in ("projection", "controls", "chained"):
+        return 4096
+    return 100000
+
+
 def workload(args):
     """Return the transaction setup and checked queries for repeated or paired runs."""
     setup = f"""BEGIN;
@@ -222,7 +230,7 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
-        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096, "chained": 4096}.get(args.workload, 100000)
+        args.items = default_items(args.workload)
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
