@@ -567,6 +567,26 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
+    /// Referenced input positions before sorting and deduplication.
+    pub fn input_slots(&self) -> Vec<usize> {
+        let mut slots = Vec::new();
+        match self {
+            Self::Prefix(width) => slots.extend(0..*width),
+            Self::Expressions { items, .. } => {
+                for item in items {
+                    match item {
+                        ProjectionItem::Forward(slot) => slots.push(slot.0),
+                        ProjectionItem::Constant(_) => (),
+                        ProjectionItem::Compute { expr, .. } => {
+                            expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                        }
+                    }
+                }
+            }
+        }
+        slots
+    }
+
     /// A contiguous prefix can be returned in the child's output buffer.
     pub fn prefix_width(&self) -> Option<usize> {
         match self {
@@ -1319,22 +1339,7 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
     loop {
         match node {
             Operator::Projection { expressions, .. } => {
-                let mut slots = Vec::new();
-                match expressions {
-                    Projection::Prefix(width) => slots.extend(0..*width),
-                    Projection::Expressions { items, .. } => {
-                        for item in items {
-                            match item {
-                                ProjectionItem::Forward(slot) => slots.push(slot.0),
-                                ProjectionItem::Constant(_) => (),
-                                ProjectionItem::Compute { expr, .. } => {
-                                    expr.visit_inputs(&mut |slot| slots.push(slot.0));
-                                }
-                            }
-                        }
-                    }
-                }
-                selected = Some(slots);
+                selected = Some(expressions.input_slots());
             }
             Operator::Filter { predicates, .. } => {
                 if let Some(slots) = &mut selected {

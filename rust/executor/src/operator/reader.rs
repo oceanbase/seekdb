@@ -624,6 +624,11 @@ pub trait ScanReader: ReadTypes {
     }
     /// Live inputs must be read anew when the inner side is rescanned.
     fn cacheable(&self, _table: &Self::Table) -> bool { true }
+    /// Map joined tuple positions to a sparse left scan without moving
+    /// the first right column. Readers with variable layouts can opt out.
+    fn join_scan_slots(&self, _table: &Self::Table, _slots: Vec<usize>) -> Result<Option<Vec<usize>>, Self::Error> {
+        Ok(None)
+    }
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)
     }

@@ -966,6 +966,20 @@ impl ScanReader for Access<'_> {
         }
     }
 
+    fn join_scan_slots(&self, table: &BindingId, mut slots: Vec<usize>) -> error::Result<Option<Vec<usize>>> {
+        if !matches!(table.source, ScanSource::Stored(_)) {
+            return Ok(None);
+        }
+        let width = self.binding(table)?.table.codec().layout().len();
+        slots.retain(|&slot| slot < width);
+        // An unprojected scan includes tableoid and xmin. Asking for xmin
+        // preserves both slots, including when only the right side is output.
+        slots.push(width + 1);
+        slots.sort_unstable();
+        slots.dedup();
+        Ok(Some(slots))
+    }
+
     fn prepare_selected(
         &self,
         table: &BindingId,

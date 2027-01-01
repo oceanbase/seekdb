@@ -33,3 +33,13 @@ ROLLBACK TO before_edit;
 SELECT sum(jsonb_path_query_first(d,p)::int) AS odds FROM json_projection WHERE marker=1;
 COMMIT;
 DROP TABLE json_projection;
+CREATE TABLE json_outer(id int, d jsonb, p jsonpath, threshold int, spare jsonb);
+INSERT INTO json_outer SELECT i,jsonb_build_object('n',i,'a',jsonb_build_array(1,i)), '$.n', i-1, to_jsonb(repeat('q',65536)) FROM generate_series(1,8) s(i);
+SELECT sum(j.n) AS total FROM json_outer t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n int)) j;
+SELECT count(*) AS hits FROM json_outer t, LATERAL JSON_TABLE(t.d,'$.a[*]?(@ > $v)' PASSING t.threshold AS v COLUMNS(n int PATH '$')) j;
+SELECT sum(t.id+j.n) AS total, count(t.xmin) AS writers, count(t.tableoid) AS relations FROM json_outer t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n int)) j WHERE t.threshold>2;
+SELECT sum(t.id+j.n) AS total FROM json_outer t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n int)) j WHERE t.threshold>2;
+SELECT sum(v::int) AS total FROM json_outer t, LATERAL jsonb_path_query(t.d,t.p) f(v);
+--error 42804
+SELECT sum(j.n) AS total FROM json_outer t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n int PATH '$.missing' DEFAULT t.threshold ON EMPTY)) j;
+DROP TABLE json_outer;

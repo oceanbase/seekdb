@@ -177,6 +177,30 @@ impl<'a, T, I> Source<'a, T, I> {
         })
     }
 
+    fn outer_slots<R: StatementReader<Table = T, Index = I>>(
+        &self,
+        reader: &R,
+        projection: Option<&Projection>,
+    ) -> Result<Option<Vec<usize>>, R::Error> {
+        // A filter preserves positions. Stop at any layout change, join or
+        // index access that might require additional columns for rechecks.
+        let mut outer = self.outer;
+        let mut slots = projection.map(Projection::input_slots).unwrap_or_default();
+        while let Operator::Filter { predicates, input } = outer {
+            for predicate in predicates {
+                predicate.visit_inputs(&mut |slot| slots.push(slot.0));
+            }
+            outer = input;
+        }
+        let Operator::Scan { table, access: physical_plan::ScanAccess::Table(_) } = outer else {
+            return Ok(None);
+        };
+        for function in self.functions {
+            function.expression.visit_lateral_inputs(&mut |slot| slots.push(slot.0));
+        }
+        reader.join_scan_slots(table, slots)
+    }
+
     fn open<R: StatementReader<Table = T, Index = I>>(
         self,
         ctx: Context<'_, R>,
@@ -193,6 +217,13 @@ impl<'a, T, I> Source<'a, T, I> {
         let params = inputs.parameters;
         let control = control.with_sort_bound(None);
         let workspace = projection.map(ProjectionExt::workspace);
+        // A correlated parent prefixes the binding row with its own slots.
+        let selected = if eval.outer.is_none() && inputs.scan_slots.is_none() {
+            self.outer_slots(reader, projection)?
+        } else {
+            None
+        };
+        let inputs = super::Inputs { scan_slots: selected.as_deref().or(inputs.scan_slots), ..inputs };
         instantiate(
             self.outer,
             inputs,
