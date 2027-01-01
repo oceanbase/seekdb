@@ -129,7 +129,7 @@ impl TabletView {
                 let rows = RowStream::new(table.clone(), raw.clone(), reverse, projection.clone());
                 (table.clone(), VersionStream { rows, head: None })
             }).collect(),
-                scratch: RowScratch::default(), range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
+                scratch: RowScratch::default(), range, reverse, lease: lease.cloned(), before, key: Vec::new(), buffered: BTreeMap::new().into_values() });
         }
         Rows::Committed(CommittedRows {
             streams: self
@@ -267,7 +267,8 @@ pub(crate) struct MixedRows {
     range: crate::kv::Range,
     lease: Option<Arc<ReadPin>>,
     before: Option<(u64, u64)>,
-    buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
+    key: Vec<u8>,
+    buffered: std::collections::btree_map::IntoValues<u64, (u64, PhysicalRow)>,
 }
 
 impl Iterator for MixedRows {
@@ -294,7 +295,9 @@ impl Rows {
 impl MixedRows {
     fn advance(&mut self, decisions: Option<&BTreeMap<TxId, Outcome>>) -> Result<Option<(u64, PhysicalRow)>, Error> {
         loop {
-            if let Some(row) = self.buffered.next() {
+            // Physical order is newest first. Consume the ordered winners directly.
+            let next = if self.reverse { self.buffered.next() } else { self.buffered.next_back() };
+            if let Some(row) = next {
                 return Ok(Some(row));
             }
             let mut key: Option<&Vec<u8>> = None;
@@ -306,11 +309,13 @@ impl MixedRows {
                     }
                 }
             }
-            let Some(key) = key.cloned() else { return Ok(None) };
+            let Some(key) = key else { return Ok(None) };
+            self.key.clone_from(key);
+            let mut single = None;
             let mut versions = BTreeMap::new();
             let tablet = self.streams[0].0.tablet();
             for (table, stream) in &mut self.streams {
-                while stream.peek(&mut self.scratch).is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
+                while stream.peek(&mut self.scratch).is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == self.key)) {
                     let row = stream.take_head().map_err(Error::sstable)?;
                     let (version, sequence) = match row.version {
                         FrozenRowVersion::Committed { version } => (version, u64::MAX),
@@ -341,20 +346,30 @@ impl MixedRows {
                         version > base_version || (version == base_version && sequence >= base_sequence)) {
                         continue;
                     }
-                    let mut encoded = super::row_prefix(tablet, &key);
+                    let mut encoded = super::row_prefix(tablet, &self.key);
                     encoded.extend_from_slice(&(!version).to_be_bytes());
                     let bounds = (self.range.start.as_ref().map(Vec::as_slice), self.range.end.as_ref().map(Vec::as_slice));
                     if !RangeBounds::<[u8]>::contains(&bounds, encoded.as_slice()) {
                         continue;
                     }
+                    // Delay allocating an ordered map until a second candidate
+                    // survives visibility and range checks for the same key.
+                    let candidate = (sequence, PhysicalRow { key: row.key, version, data: row.data });
+                    if let Some((first, winner)) = single.take() {
+                        versions.insert(first, winner);
+                    } else if versions.is_empty() {
+                        single = Some((version, candidate));
+                        continue;
+                    }
                     if versions.get(&version).is_none_or(|(previous, _)| sequence > *previous) {
-                        versions.insert(version, (sequence, PhysicalRow { key: row.key, version, data: row.data }));
+                        versions.insert(version, candidate);
                     }
                 }
             }
-            let mut rows: Vec<_> = versions.into_values().collect();
-            if !self.reverse { rows.reverse(); }
-            self.buffered = rows.into_iter();
+            if let Some((_, winner)) = single {
+                return Ok(Some(winner));
+            }
+            self.buffered = versions.into_values();
         }
     }
 }
