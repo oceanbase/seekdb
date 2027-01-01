@@ -180,7 +180,10 @@ impl Parameters for Locals<'_, '_> {
         }
         let value = match value {
             Datum::Row(..) | Datum::Named(..) if field.is_none() => {
-                frame.composite_parameter(slot)?
+                // JSON conversion receives only the record OID. Carry the
+                // anonymous field names and types on the whole-row value.
+                frame.composite_parameter(slot)?.with_record_type(&ty)
+                    .map_err(|_| sql_error::invalid_row())?
             }
             Datum::Named(..) | Datum::Row(..) | Datum::Container(Oid::RECORD, ..) => {
                 value.parameter_value(self.host.types(), ty.oid())?
