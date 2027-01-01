@@ -911,10 +911,8 @@ fn instantiate_node<R: StatementReader>(
                     run(&mut |max| active.pull_with(
                         &mut outer, probe, probes.as_mut(),
                         |left, _| Ok(functions.open(left, params, eval)?),
-                        |source, left, limit| Scan(|| {
-                            control.check()?;
-                            Ok(functions.next(source, left, params, eval)?)
-                        }).next_batch(limit).map(|batch| batch.map(crate::operator::nested_loop::Candidates::Joined)),
+                        |source, left, limit| functions.next_batch(source, left, params, eval, limit, check)
+                            .map(|batch| batch.map(crate::operator::nested_loop::Candidates::Joined)),
                         condition.output, &mut accept, max,
                     ))?;
                 } else {

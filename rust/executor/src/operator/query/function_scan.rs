@@ -234,27 +234,54 @@ impl<'a> LateralFunctions<'a> {
         })
     }
 
-    pub(super) fn next(
+    pub(super) fn next_batch<E: From<Error>>(
         &self,
         probe: &mut Probe,
         left: &[ScalarValue],
         parameters: &[ScalarValue],
         eval: EvalContext<'_>,
-    ) -> Result<Option<Row>, Error> {
+        limit: std::num::NonZeroUsize,
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<Option<Vec<Row>>, E> {
         let eval = EvalContext {
             outer: Some(probe.bindings.as_deref().unwrap_or(left)),
             ..eval
         };
-        let Some(row) = probe.rows.next_joined(left, parameters, eval)? else {
-            return Ok(None);
-        };
-        let right = &row[left.len()..];
+        let mut batch = Vec::new();
+        if let ([(cursor, width)], None) = (probe.rows.members.as_mut_slice(), probe.rows.ordinal) {
+            check()?;
+            if cursor.visit_table_batch(limit, parameters, eval, |right| {
+                self.validate(right)?;
+                if right.len() != *width {
+                    return Err(Error::InvalidRow);
+                }
+                let mut row = Vec::with_capacity(left.len() + right.len());
+                row.extend_from_slice(left);
+                row.extend_from_slice(right);
+                batch.push(row);
+                Ok(())
+            })? {
+                return Ok((!batch.is_empty()).then_some(batch));
+            }
+        }
+        while batch.len() < limit.get() {
+            check()?;
+            let Some(row) = probe.rows.next_joined(left, parameters, eval)? else {
+                break;
+            };
+            self.validate(&row[left.len()..])?;
+            batch.push(row);
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    }
+
+    fn validate(&self, right: &[ScalarValue]) -> Result<(), Error> {
         if right.len() != self.layout.len() {
             return Err(Error::InvalidRow);
         }
         for (value, column) in right.iter().zip(self.layout.columns()) {
             value.validate_type(&column.sql_type)?;
         }
-        Ok(Some(row))
+        Ok(())
     }
 }

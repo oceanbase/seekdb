@@ -362,7 +362,8 @@ impl Scan {
         vars: &JsonVariables,
         ctx: FunctionContext<'_>,
     ) -> Result<Option<(&ScalarValue, Document<'_>)>> {
-        ctx.control.check()?;
+        // The row source checks at pull boundaries. Long-running filters
+        // and branches also check while advancing without a match.
         if matches!(self.cursor.state, State::Walking) && self.cursor.branches.is_empty() {
             return Ok(None);
         }

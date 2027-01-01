@@ -547,13 +547,12 @@ impl PhysicalExpr {
         // any result. Owned iterator callers also finish within this context.
         if let Some(mut cursor) = self.open_json_table(parameters, context)? {
             let mut rows = Vec::new();
-            loop {
-                let mut row = Vec::new();
-                if !cursor.append_next(&mut row, parameters, context)? { break; }
+            let mut steps = 0;
+            while let Some(row) = cursor.next_row(parameters, context, &mut steps)? {
                 let bytes = row.len() * size_of::<ScalarValue>()
                     + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
                 if !reserve(bytes) { return Err(Error::SpillMemory); }
-                rows.push(row);
+                rows.push(row.to_vec());
             }
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
@@ -1327,6 +1326,28 @@ impl SetCursor {
         Ok(self.append_next(&mut row, parameters, context)?.then_some(row))
     }
 
+    /// Visit a streaming table directly. Other cursors remain untouched so
+    /// the caller can use the normal owned or zipped row interface.
+    pub fn visit_table_batch(
+        &mut self,
+        limit: std::num::NonZeroUsize,
+        parameters: &[ScalarValue],
+        context: EvalContext<'_>,
+        mut visit: impl FnMut(&[ScalarValue]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        let Some(CursorRows::Json(cursor)) = &mut self.0 else { return Ok(false) };
+        let JsonRows::Table(rows) = cursor.as_mut() else { return Ok(false) };
+        let mut steps = 0;
+        for _ in 0..limit.get() {
+            let Some(row) = rows.next_row(parameters, context, &mut steps)? else {
+                self.0 = None;
+                break;
+            };
+            visit(row)?;
+        }
+        Ok(true)
+    }
+
     /// Append exactly one member row. An exhausted set appends nothing,
     /// which is distinct from a row containing a single NULL.
     pub fn append_next(
@@ -1339,7 +1360,8 @@ impl SetCursor {
             Some(CursorRows::Rows(rows)) => rows.next().transpose()?,
             Some(CursorRows::Json(rows)) => match rows.as_mut() {
                 JsonRows::Table(rows) => {
-                    if rows.append_next(output, parameters, context)? {
+                    if let Some(row) = rows.next_row(parameters, context, &mut 0)? {
+                        output.extend_from_slice(row);
                         return Ok(true);
                     }
                     None

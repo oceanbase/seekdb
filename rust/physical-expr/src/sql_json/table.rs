@@ -218,12 +218,14 @@ impl PhysicalExpr {
 }
 
 impl JsonTableRows {
-    pub fn append_next(
+    /// Only the cursor owns the current columns. A consumer that finishes
+    /// before the next advance can borrow them, including ancestor values.
+    pub fn next_row(
         &mut self,
-        output: &mut Row,
         params: &[ScalarValue],
         ctx: EvalContext<'_>,
-    ) -> Result<bool, Error> {
+        steps: &mut u32,
+    ) -> Result<Option<&[ScalarValue]>, Error> {
         let eval =
             |expr: &Expr| expr.evaluate_with_values(ctx.outer.unwrap_or_default(), params, ctx);
         let budget = ctx.functions.control.memory_budget_bytes();
@@ -244,12 +246,11 @@ impl JsonTableRows {
         };
         // A pull can exhaust several empty branches. Check at entry
         // and periodically during long runs without output.
-        let mut steps = 0u32;
         while let Some(frame) = self.frames.last_mut() {
             if steps.is_multiple_of(64) {
                 ctx.functions.control.check()?;
             }
-            steps = steps.wrapping_add(1);
+            *steps = steps.wrapping_add(1);
             let level = &self.levels[frame.level];
             if let Some(doc) = &frame.current {
                 // Pop clears the whole descendant slice before another
@@ -262,8 +263,7 @@ impl JsonTableRows {
                 }
                 frame.current = None;
                 if !frame.matched {
-                    output.extend_from_slice(&self.row);
-                    return Ok(true);
+                    return Ok(Some(&self.row));
                 }
                 continue;
             }
@@ -279,8 +279,7 @@ impl JsonTableRows {
                     } else if !matched {
                         // The only branch was empty. Its slots are already
                         // clear, so publish the null-extended parent now.
-                        output.extend_from_slice(&self.row);
-                        return Ok(true);
+                        return Ok(Some(&self.row));
                     }
                 }
                 continue;
@@ -333,8 +332,7 @@ impl JsonTableRows {
             // Only a parent needs its context again. A leaf can publish
             // its columns into the caller's row immediately.
             if level.branches.is_empty() {
-                output.extend_from_slice(&self.row);
-                return Ok(true);
+                return Ok(Some(&self.row));
             }
             let child = open(&level.branches[0], doc)?;
             if level.branches.len() > 1 {
@@ -343,6 +341,6 @@ impl JsonTableRows {
             }
             self.frames.push(child);
         }
-        Ok(false)
+        Ok(None)
     }
 }
