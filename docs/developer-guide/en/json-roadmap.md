@@ -1363,6 +1363,93 @@ Even the unchanged storage stages shifted markedly in the path_ops
 trace. The single-document filter savings have yet to translate into
 a consistent end-to-end improvement. Dense GIN performance remains open.
 
+### Filtered storage projections
+
+The million-row status query matches one row in four. Before the
+change, every selected row allocated a column descriptor and a field
+vector. Reconstructing a compressed string could also copy the value
+into a separate allocation before building the row.
+
+[Projection samples](json-gin-projection.json) include a diagnostic
+build of `b10825eab3`. For heap candidate scans, sample every eighth
+position starting at zero in each microblock. All sampled survivors
+projected one field. Median time per sampled row over three warm counts
+was 181/179 ns for physical key access and bounds checks and 568/579 ns
+for projecting a survivor (ops/path_ops). An empty probe took 41/39 ns.
+The first selected row in each batch took 474/494 ns to materialize.
+These intervals include instrumentation and use different populations.
+Some timers overlap.
+
+`2e78c854ee` keeps one field vector per active scan batch. Rows hold
+ranges into it. Reconstructed strings stay in decoder scratch until the
+batch is consumed. Offsets remain valid when the buffer grows. The
+encoder reserves space for inline fields and fetches overflow values
+on demand. Vector capacity can remain allocated until the cursor drops.
+This adds no persistent cache and changes no stored bytes.
+`e7622bba55` also resolves packed widths and fixed string data spans
+during block validation. Variable spans still require a per-row check.
+
+#### Isolating the scan
+
+The release fixture scans 16,384 rows 32 times, selects keys ending
+in binary 11, and checks 131,072 keys and any projected row images.
+Each cell reports median Linux thread CPU in milliseconds across 24
+samples on CPU 1, including result checks. The three builds rotated
+through all six permutations, with four samples per mode per process.
+
+| Build | Keys only | One bytes column |
+| --- | ---: | ---: |
+| Baseline | 194.752 | 264.164 |
+| Batch fields | 196.096 | 230.846 |
+| Batch fields and validated spans | 182.262 | 215.053 |
+
+This reduced scan CPU by 6.4% and 18.6% respectively. The `repeat.micro`
+series used a temporary release test harness. The earlier `ab` and
+`keytrial` comparisons are separate. To rerun the same fixture, apply
+only the benchmark and Cargo registration from `d6ff1faeb0` to each
+revision, then run the command below six times per revision in rotating
+order. The standalone benchmark also reports elapsed time. Its smoke
+samples contain pairs of CPU and elapsed milliseconds.
+
+```sh
+taskset -c 1 cargo bench --locked --offline -p storage --bench filtered-projection
+```
+
+#### Million-row GIN counts
+
+Use the stopped copies after maintenance and REINDEX described above.
+Run the two-server comparison with three rounds per class, restart,
+then reverse class order. Both builds use CPUs 6–7, clients use CPUs
+0–1 and work_mem is 128 MiB. The table shows baseline → final medians
+in milliseconds for `doc @@ '$.status == 3'` over six warm counts per
+build per run. All five predicates also passed ID, multiplicity, count
+and bitmap plan checks in the serial read benchmark.
+
+| Run and class | SQL thread CPU | Elapsed |
+| --- | ---: | ---: |
+| First ops | 1,266.9 → 1,164.6 | 1,310.6 → 1,266.7 |
+| First path_ops | 1,144.2 → 1,115.3 | 1,196.9 → 1,188.3 |
+| Repeat path_ops | 1,185.4 → 1,076.7 | 1,220.5 → 1,152.4 |
+| Repeat ops | 1,173.7 → 1,016.4 | 1,222.1 → 1,049.7 |
+
+Serial count medians on CPUs 2–5 tell a more mixed story. Use three
+samples per build, first baseline then final, and five on PG19. For
+the repeat, run the final build first, with path_ops before ops.
+All times are in milliseconds.
+
+| Class | First | Repeat | PG19 |
+| --- | ---: | ---: | ---: |
+| ops | 1,450.2 → 1,976.7 | 1,393.4 → 1,351.4 | 297.2 |
+| path_ops | 1,360.9 → 1,313.0 | 1,417.2 → 1,194.9 | 290.8 |
+
+The alternating runs reduced SQL thread CPU by 8.1–13.4% for ops and
+2.5–9.2% for path_ops. Serial ops elapsed time increased by 36.3% in
+the first run and fell by 3.0% in the repeat. Sparse queries varied
+too. The ops nested count took 109.4 → 103.1 ms and 78.5 → 79.5 ms
+in the alternating runs. The shared host and small samples limit
+conclusions about elapsed time. Even the faster serial runs remain
+over four times as slow as PG19 for the dense count.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
