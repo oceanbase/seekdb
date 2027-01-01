@@ -47,7 +47,7 @@ pub(super) fn signed<R: storage_row::RowRead>(
 ) -> error::Result<impl Iterator<Item = Result<i64, row_store::Error>> + use<R>> {
     let mut rows = entries(read, target, value)?;
     Ok(std::iter::from_fn(move || {
-        rows.next_with(|key, value| row_store::RowCodec::signed_index_locator(key, value.bytes()))
+        rows.next_with(|key, _| row_store::RowCodec::signed_posting(key))
             .map_err(row_store::Error::Engine)
             .transpose()
             .map(Result::flatten)
@@ -93,7 +93,11 @@ impl<R: storage_row::RowRead> Scan<'_, R> {
         for _ in 0..limit {
             (self.check)()?;
             let bytes = rows.next_with(|key, value| {
-                hits.bitmap.insert_posting(self.codec, key, value.bytes())
+                if self.codec.compact_primary() {
+                    Ok(hits.bitmap.insert_id(row_store::RowCodec::signed_posting(key)?))
+                } else {
+                    hits.bitmap.insert_posting(self.codec, key, value.bytes())
+                }
             })?;
             let Some(bytes) = bytes else {
                 return Ok(true);
@@ -266,9 +270,9 @@ pub(super) fn covered<'a>(
         entries
             .next_with(|key, value| {
                 let payload = value.bytes();
-                let id = RowCodec::signed_index_locator(key, payload)?;
+                let id = RowCodec::signed_posting(key)?;
                 *count += 1;
-                Ok((id, payload.get(8..) == Some(witness)))
+                Ok((id, payload == witness))
             })
             .map_err(row_store::Error::Engine)
             .transpose()

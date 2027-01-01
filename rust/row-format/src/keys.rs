@@ -110,6 +110,12 @@ impl RowCodec {
         decode_signed(split_locator(true, key, payload)?.0)
     }
 
+    /// Unlike unique keys and INCLUDE indexes, compact GIN postings
+    /// have a fixed signed suffix even when their payload is nonempty.
+    pub fn signed_posting(key: &[u8]) -> Result<i64, Error> {
+        Self::signed_index_locator(key, &[])
+    }
+
     fn index_payload(&self, primary: &[u8], in_key: bool, has_image: bool) -> Option<Vec<u8>> {
         if primary.is_empty() { return None; }
         if self.compact_primary() {
@@ -289,11 +295,9 @@ impl IndexTarget {
                     key.extend_from_slice(primary);
                     let mut posting = codec.posting(key, primary);
                     if let Some(bytes) = witness {
-                        // Keep the compact locator prefix used by covering reads.
-                        let mut payload = Vec::with_capacity(primary.len() + bytes.len());
-                        payload.extend_from_slice(primary);
-                        payload.extend_from_slice(bytes);
-                        posting.value = Some(payload);
+                        // Inverted keys always end in the full locator. On
+                        // compact primaries the whole payload is available.
+                        posting.value = Some(bytes.to_vec());
                     }
                     entries.push(posting);
                 }).map_err(|_| Error::InvalidRow)?;
