@@ -58,3 +58,6 @@ SELECT count(*) AS hits,sum(n) AS ordinal_sum
  FROM (SELECT jsonb_agg(i ORDER BY i) AS doc FROM generate_series(1,1031) s(i)) t
  LEFT JOIN LATERAL jsonb_path_query(doc,'$[*]') WITH ORDINALITY p(v,n) ON n%3=1;
 DROP TABLE stream_parents;
+SELECT v FROM jsonb_path_query('[{"":{"中":3}},{"":{"中":1}},{"":{"中":[5]}},{},{"":{"中":null}}]', '$[*]?(@.""."中" >= 2)') p(v);
+SELECT v FROM jsonb_path_query('[{"a":{"b":{"c":3}}},{"a":{"b":{"c":2}}},{"a":{"b":[{"c":5}]}}]', '$[*]?(@.a.b.c > 2)') p(v);
+SELECT v FROM jsonb_path_query('[{"":{"":1}},{"":{"":2}},{"":{"":3}}]', '$[*]?(@.""."" > 1)') p(v);
