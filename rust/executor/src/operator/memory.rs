@@ -121,6 +121,21 @@ impl Reservation {
         self.budget.hash_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }
 
+    /// Only empty capacity may survive between pulls. Drop the buffer
+    /// if retaining it would exceed the remaining statement budget.
+    pub(super) fn recycle<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
+        buffer.clear();
+        let bytes = buffer.capacity().saturating_mul(size_of::<T>());
+        if bytes == self.bytes {
+            return Ok(());
+        }
+        if bytes.saturating_sub(self.bytes) > self.remaining_bytes() {
+            *buffer = Vec::new();
+            return self.resize(0);
+        }
+        self.resize(bytes)
+    }
+
     pub fn reserve_slot<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), MemoryLimit> {
         if buffer.len() == buffer.capacity() {
             let before = buffer.capacity();

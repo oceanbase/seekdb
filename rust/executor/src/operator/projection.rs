@@ -121,7 +121,11 @@ pub(super) fn project_slots<'v>(
     eval: EvalContext<'_>,
     workspace: &ExpressionWorkspace,
 ) -> Result<Vec<ScalarValue>, Error> {
-    let mut row = Vec::new();
+    let width = match projection {
+        Projection::Prefix(width) => *width,
+        Projection::Expressions { items, .. } => items.len(),
+    };
+    let mut row = Vec::with_capacity(width);
     append_projection(projection, get, params, eval, workspace, &mut row)?;
     Ok(row)
 }
@@ -146,9 +150,6 @@ pub(super) fn append_projection<'v>(
         }
         Projection::Expressions { items, .. } => items,
     };
-    if start == 0 && result.capacity() == 0 {
-        result.reserve_exact(items.len());
-    }
     for item in items {
         result.push(match item {
             ProjectionItem::Forward(slot) => get(slot.0)?.clone(),

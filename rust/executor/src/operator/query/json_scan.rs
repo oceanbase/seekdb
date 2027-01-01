@@ -18,7 +18,9 @@
 use super::function_scan::{LateralFunctions, Probe};
 use super::{batch, instantiate, Context, Error, Invocation, Operator, Row, StatementReader};
 use crate::operator::projection::{append_projection, project_slots, ProjectionExt};
-use physical_plan::{Inner, InnerReuse, JoinMethod, JoinOutput, Projection, RangeFunction};
+use physical_plan::{
+    Inner, InnerReuse, JoinMethod, JoinOutput, Projection, ProjectionItem, RangeFunction,
+};
 use std::num::NonZeroUsize;
 
 enum Output<'a> {
@@ -27,7 +29,27 @@ enum Output<'a> {
     Slots(&'a mut Row),
 }
 
+struct ActiveProbe {
+    left: Row,
+    probe: Probe,
+    forward: bool,
+}
+
 type Pull<'a, E> = dyn FnMut(NonZeroUsize, Output<'_>) -> Result<Option<NonZeroUsize>, E> + 'a;
+
+/// Recognize exactly the right-hand tuple, in order, with no repeated,
+/// omitted, computed or outer columns.
+fn forwards_right(project: &Projection, left: usize, right: usize) -> bool {
+    match project {
+        Projection::Prefix(width) => left == 0 && *width == right,
+        Projection::Expressions { items, .. } => {
+            items.len() == right
+                && items.iter().enumerate().all(
+                    |(i, item)| matches!(item, ProjectionItem::Forward(slot) if slot.0 == left + i),
+                )
+        }
+    }
+}
 
 /// An unqualified cross join emits exactly one row per function result.
 /// No ON test, outer padding or zipped member may change its cardinality.
@@ -83,7 +105,12 @@ impl<'a, T, I> Source<'a, T, I> {
         consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error> {
         self.open(ctx, None, &mut |stream| {
-            consume(&mut |max, _| stream(max, Output::Count))
+            consume(&mut |max, output| {
+                if output.is_some() {
+                    return Err(Error::InvalidProgram.into());
+                }
+                stream(max, Output::Count)
+            })
         })
     }
 
@@ -105,22 +132,28 @@ impl<'a, T, I> Source<'a, T, I> {
         } = ctx;
         let mut sample = control.metrics.map(|m| Invocation::new(m, node));
         self.open(ctx, Some(project), &mut |stream| {
-            crate::operator::groups::aggregate_flat(
-                |slots| {
-                    let mut next = || stream(super::INPUT_BATCH, Output::Slots(slots));
-                    match &mut sample {
-                        Some(sample) => sample.pull(next, |n| n.get()),
-                        None => next(),
-                    }
-                },
-                layout,
-                expressions,
-                inputs.parameters,
-                eval,
-                &|| control.check().map_err(R::Error::from),
-                memory,
-                run,
-            )
+            let mut pending = true;
+            run(&mut |_| {
+                if !std::mem::take(&mut pending) {
+                    return Ok(None);
+                }
+                let row = crate::operator::groups::aggregate_flat(
+                    |slots| {
+                        let mut next = || stream(super::INPUT_BATCH, Output::Slots(slots));
+                        match &mut sample {
+                            Some(sample) => sample.pull(next, |n| n.get()),
+                            None => next(),
+                        }
+                    },
+                    layout,
+                    expressions,
+                    inputs.parameters,
+                    eval,
+                    &|| control.check().map_err(R::Error::from),
+                    memory,
+                )?;
+                Ok(Some(vec![row]))
+            })
         })
     }
 
@@ -170,12 +203,13 @@ impl<'a, T, I> Source<'a, T, I> {
             &mut |outer| {
                 let functions = LateralFunctions::new(self.layout, self.functions, false, memory);
                 let mut charge = memory.reserve();
-                let mut current: Option<(Row, Probe)> = None;
+                let mut current: Option<ActiveProbe> = None;
                 let mut stats = crate::operator::ProbeStats::default();
                 let mut sample = control
                     .metrics
                     .map(|metrics| Invocation::new(metrics, self.join));
                 let mut slots = Row::new();
+                let mut scratch = memory.reserve();
                 let result = consume(&mut |limit, mut output| {
                     let project_rows = !matches!(output, Output::Count);
                     let limit = if project_rows {
@@ -185,14 +219,19 @@ impl<'a, T, I> Source<'a, T, I> {
                     };
                     let mut next = || loop {
                         control.check()?;
-                        if let Some((left, probe)) = &mut current {
+                        if let Some(active) = &mut current {
+                            let destination = match &mut output {
+                                Output::Count => None,
+                                Output::Slots(out) if active.forward => Some(&mut **out),
+                                _ => Some(&mut slots),
+                            };
                             let count = functions.read_batch(
-                                probe,
-                                left,
+                                &mut active.probe,
+                                &active.left,
                                 params,
                                 eval,
                                 limit,
-                                project_rows.then_some(&mut slots),
+                                destination,
                             )?;
                             if let Some(size) = NonZeroUsize::new(count) {
                                 stats.rows += count as u64;
@@ -210,7 +249,14 @@ impl<'a, T, I> Source<'a, T, I> {
                         let left = batch.pop().ok_or(Error::InvalidRow)?;
                         charge.resize(super::row_bytes(&left))?;
                         let probe = functions.open(&left, params, eval)?;
-                        current = Some((left, probe));
+                        let forward = matches!(output, Output::Slots(_))
+                            && projection
+                                .is_some_and(|p| forwards_right(p, left.len(), self.layout.len()));
+                        current = Some(ActiveProbe {
+                            left,
+                            probe,
+                            forward,
+                        });
                         stats.loops += 1;
                     };
                     let size = match &mut sample {
@@ -220,11 +266,16 @@ impl<'a, T, I> Source<'a, T, I> {
                     // Keep producer diagnostics ahead of projection diagnostics
                     // for this batch, including when a column can fail.
                     if size.is_some() && project_rows {
-                        let (Some((left, _)), Some(project), Some(workspace)) =
+                        let (Some(active), Some(project), Some(workspace)) =
                             (&current, projection, &workspace)
                         else {
                             return Err(Error::InvalidProgram.into());
                         };
+                        if active.forward {
+                            eval.check_iteration(0)?;
+                            return Ok(size);
+                        }
+                        let left = &active.left;
                         for (index, right) in slots.chunks_exact(self.layout.len()).enumerate() {
                             eval.check_iteration(index)?;
                             let get = |slot: usize| {
@@ -242,7 +293,7 @@ impl<'a, T, I> Source<'a, T, I> {
                                 Output::Count => return Err(Error::InvalidProgram.into()),
                             }
                         }
-                        slots.clear();
+                        scratch.recycle(&mut slots)?;
                     }
                     Ok(size)
                 });

@@ -442,13 +442,13 @@ fn instantiate_node<R: StatementReader>(
                 return product.open(ctx, &mut |source, _| batch::count(source, run));
             }
         }
-        if keys.is_empty() && sets.is_empty() && !input_layout.is_empty() {
-            if let Operator::Projection { input: join, expressions: project } = input.as_ref() {
-                if let Some(source) = json_scan::Source::bind(join) {
-                    if !crate::operator::projection::needs_row_order(input) {
-                        let ctx = Context { inputs, reader, control, eval, memory };
-                        return source.aggregate(ctx, input, project, input_layout, expressions, run);
-                    }
+        if let ([], [], Operator::Projection { input: join, expressions: project }) =
+            (keys.as_slice(), sets.as_slice(), input.as_ref())
+        {
+            if let Some(source) = json_scan::Source::bind(join) {
+                if !input_layout.is_empty() && !crate::operator::projection::needs_row_order(input) {
+                    let ctx = Context { inputs, reader, control, eval, memory };
+                    return source.aggregate(ctx, input, project, input_layout, expressions, run);
                 }
             }
         }

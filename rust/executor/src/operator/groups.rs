@@ -1262,35 +1262,30 @@ pub(super) fn aggregate_flat<E: From<Error> + From<MemoryLimit>>(
     eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let mut pending = true;
-    run(&mut |_| {
-        if !std::mem::take(&mut pending) {
-            return Ok(None);
+) -> Result<Vec<ScalarValue>, E> {
+    let mut memory = budget.reserve();
+    let mut group = Group::new(&[], &[], exprs)?;
+    let mut scratch = budget.reserve();
+    let mut slots = Vec::new();
+    let mut first = true;
+    loop {
+        check()?;
+        let Some(count) = pull(&mut slots)? else { break };
+        if layout.is_empty() || count.get().checked_mul(layout.len()) != Some(slots.len()) {
+            return Err(Error::InvalidRow.into());
         }
-        let mut memory = budget.reserve();
-        let mut group = Group::new(&[], &[], exprs)?;
-        let mut slots = Vec::new();
-        let mut first = true;
-        loop {
-            check()?;
-            let Some(count) = pull(&mut slots)? else { break };
-            if layout.is_empty() || count.get().checked_mul(layout.len()) != Some(slots.len()) {
-                return Err(Error::InvalidRow.into());
-            }
-            if first {
-                memory.resize(group.bytes())?;
-                first = false;
-            }
-            for row in slots.chunks_exact(layout.len()) {
-                group.accumulate::<E>(row, exprs, layout, eval, &mut memory)?;
-            }
-            slots.clear();
+        if first {
+            memory.resize(group.bytes())?;
+            first = false;
         }
-        let row = group.finish(&mut memory, params, eval, &[], exprs, layout, check)?;
-        Ok(Some(vec![row]))
-    })
+        for row in slots.chunks_exact(layout.len()) {
+            group.accumulate::<E>(row, exprs, layout, eval, &mut memory)?;
+        }
+        scratch.recycle(&mut slots)?;
+    }
+    drop(slots);
+    drop(scratch);
+    group.finish(&mut memory, params, eval, &[], exprs, layout, check)
 }
 
 pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
