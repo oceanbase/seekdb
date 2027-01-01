@@ -61,3 +61,12 @@ SELECT * FROM JSON_TABLE(
 SELECT * FROM JSON_TABLE(
  '[{"id":1,"v":[-2147483648,2147483647]},{"id":-2,"v":[2.0,"+7",2147483648]},{"id":3,"v":[]}]',
  '$[*]' COLUMNS (id bigint, NESTED 'strict $.v[*]' COLUMNS (n int PATH '$'))) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"v":[{"a":[1,2]},{"a":[]},{"a":[3]}]},{"id":2,"v":[]},{"id":3,"v":[{}]},{"id":4,"v":[{"a":[4]}]}]',
+ '$[*]' COLUMNS (id int, NESTED '$.v[*]' COLUMNS (j FOR ORDINALITY,
+    NESTED '$.a[*]?(@ >= 2)' COLUMNS (k FOR ORDINALITY, x int PATH '$')))) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"id":1,"a":[{"b":[1,2]}],"c":[4]},{"id":2,"a":[{"b":[]}],"c":[5]},{"id":3,"a":[],"c":[]}]',
+ 'strict $[*]' COLUMNS (id int, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY,
+    NESTED '$.b[*]' COLUMNS (k FOR ORDINALITY, x int PATH '$')),
+    NESTED '$.c[*]' COLUMNS (y int PATH '$')) ERROR ON ERROR) jt;
