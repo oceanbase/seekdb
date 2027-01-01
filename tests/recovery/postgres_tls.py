@@ -177,13 +177,10 @@ def check_slow_reader(port: int, certs: Path | None) -> None:
         pgconn = conn.pgconn
         assert pgconn.ssl_in_use == (certs is not None)
         assert pgconn.nonblocking, "slow-reader fixture requires nonblocking libpq"
-        # Borrow the socket solely for SO_RCVBUF, never read the wire/SSL bytes
-        # outside libpq. Detach on exit; libpq remains the descriptor owner.
+        # Borrow the socket only to inspect readiness and queue sizes. Never read
+        # wire/SSL bytes outside libpq. Detach on exit; libpq owns the descriptor.
         client = socket.socket(fileno=pgconn.socket)
         try:
-            old_buffer = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
-            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
-            assert client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) < 128 * 1024
             row_count = 2048
             payload = b"x" * 8192  # 16 MiB total, far larger than a socket window.
             pgconn.send_query(
@@ -194,11 +191,23 @@ def check_slow_reader(port: int, certs: Path | None) -> None:
                 remaining = deadline - time.monotonic()
                 assert remaining > 0 and select.select([], [client], [], remaining)[1], "query write timed out"
             assert select.select([client], [], [], 10.0)[0], "server did not start sending rows"
-            # Keep libpq idle with a deliberately small receive window so the
-            # server encounters WouldBlock. Then restore the ordinary window
-            # and drain promptly, still well inside the server's 30s deadline.
+            # Stop consuming input without changing the TCP receive window.
+            # On Linux, setting SO_RCVBUF disables receive autotuning even
+            # after restoring its previous value. A tiny window can throttle
+            # the drain itself, obscuring whether the server resumed writes.
             time.sleep(1.0)
-            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, old_buffer)
+            capacity = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            total = row_count * len(payload)
+            assert 0 < capacity < total, f"receive buffer too large for fixture: {capacity}"
+            if os.name == "posix":
+                import fcntl
+                import termios
+
+                data = fcntl.ioctl(client.fileno(), termios.FIONREAD, bytes(4))
+                queued = struct.unpack("I", data)[0]
+                assert len(payload) <= queued < total, f"unexpected queued bytes: {queued}"
+                print(f"slow reader ({connect_options['sslmode']}): {queued} bytes queued, "
+                      f"SO_RCVBUF={capacity}, payload={total}", flush=True)
             deadline = time.monotonic() + 20.0
             results = []
             while True:
