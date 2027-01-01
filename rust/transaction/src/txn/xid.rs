@@ -16,7 +16,7 @@
 //! commits, while transaction IDs order admissions. Neither implies the other.
 
 use super::{
-    Arc, Error, Ordering, Outcome, Reader, Result, Snapshot, SnapshotReservation, State, Transaction, TxId,
+    Arc, Error, Ordering, Outcome, Result, Snapshot, State, Transaction, TxId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,11 +100,10 @@ impl State {
             }
         }
         let mut old = None;
-        for index in 0..self.live.current_read_pins.len() {
-            let Some(pin) = self.live.current_read_pins[index].take() else {
+        for index in 0..super::SNAPSHOT_SHARDS {
+            let Some(pin) = self.live.snapshots.invalidate(index) else {
                 continue;
             };
-            pin.current.store(false, Ordering::Release);
             // A fast read can still be upgrading a weak reference. Retire
             // the last strong owner atomically or preserve the old frontier.
             if let Err(pin) = Arc::try_unwrap(pin) {
@@ -113,18 +112,6 @@ impl State {
             }
         }
         self.live.highest_completed = self.live.highest_completed.max(highest);
-    }
-}
-
-impl Reader {
-    pub(super) fn current_pin(&self, state: &State) -> Arc<SnapshotReservation> {
-        let shard = super::SNAPSHOT_SHARD.with(|shard| *shard);
-        Arc::clone(state.live.current_read_pins[shard].get_or_init(|| {
-            let mut pin = self.snapshots.reserve(state.latest_version);
-            pin.catalog_generation = state.live.last_invalidation;
-            *pin.current.get_mut() = true;
-            Arc::new(pin)
-        }))
     }
 }
 

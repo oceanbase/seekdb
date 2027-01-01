@@ -394,9 +394,9 @@ impl Engine {
         });
         let end = *range.end();
         let mut entries = pending.range(range);
-        let floor = self.reader.snapshots.oldest().unwrap_or(u64::MAX);
+        let floor = state.live.snapshots.oldest().unwrap_or(u64::MAX);
         let readable = (state.live.undecided.load(Ordering::Relaxed) == 0)
-            .then(|| state.read_floor(&self.reader.snapshots));
+            .then(|| state.read_floor());
         let ready = entries.by_ref().take(limit.get()).filter_map(|(&id, work)| {
             let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
             ((work.ready_after <= floor || covered)
@@ -450,7 +450,7 @@ impl Engine {
             // Check writer admission and snapshot retention while holding the same
             // state lock that publishes the eviction. Keep normal reclamation
             // progressing if a writer entered after the flush was staged.
-            let snapshot_limit = || target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
+            let snapshot_limit = || target.min(state.live.snapshots.oldest().unwrap_or(u64::MAX));
             let no_writers = || state.live.undecided.load(Ordering::Relaxed) == 0;
             let published_floor = match policy {
                 Eviction::PublishedHistory { floor } => Some(floor),
@@ -463,7 +463,7 @@ impl Engine {
                 Eviction::DurableHistory if no_writers() => target,
                 Eviction::DurableHistory => return Ok((0, false)),
                 _ if no_writers() && published_floor.is_some_and(|floor| {
-                    floor <= state.read_floor(&self.reader.snapshots)
+                    floor <= state.read_floor()
                 }) => target,
                 _ => snapshot_limit(),
             };
@@ -585,7 +585,7 @@ impl Engine {
             state.running()?;
             if state.retired_tablets.get(&tablet) != Some(&version)
                 || version > state.live.selected_read_floor
-                || version > state.read_floor(&self.reader.snapshots)
+                || version > state.read_floor()
                 || state.checkpoint_requires_tablet(tablet)
                 || state.pages.dependency(tablet)?.is_some()
             {

@@ -29,6 +29,8 @@ mod statement;
 mod serializable;
 mod directory;
 mod xid;
+mod snapshots;
+use snapshots::{SnapshotManager, SnapshotReservation, SNAPSHOT_SHARD, SNAPSHOT_SHARDS};
 mod export;
 pub use export::SnapshotImport;
 pub use xid::{TransactionIds, TransactionStatus};
@@ -421,111 +423,6 @@ impl Transaction {
     }
 }
 
-const SNAPSHOT_SHARDS: usize = 16;
-static NEXT_SNAPSHOT_SHARD: AtomicUsize = AtomicUsize::new(0);
-
-thread_local! {
-    static SNAPSHOT_SHARD: usize = NEXT_SNAPSHOT_SHARD.fetch_add(1, Ordering::Relaxed) % SNAPSHOT_SHARDS;
-}
-
-#[derive(Default)]
-struct SnapshotReservations([SnapshotShard; SNAPSHOT_SHARDS]);
-
-#[derive(Default)]
-#[repr(align(64))]
-struct SnapshotShard(Mutex<SnapshotPins>);
-
-#[derive(Default)]
-struct SnapshotPins {
-    live: BTreeMap<u64, usize>,
-    timed: BTreeMap<(u64, Instant), usize>,
-}
-
-impl SnapshotReservations {
-    fn reserve(self: &Arc<Self>, version: u64) -> SnapshotReservation {
-        self.reserve_before(version, None).expect("unlimited reservation")
-    }
-
-    fn reserve_before(
-        self: &Arc<Self>,
-        version: u64,
-        deadline: Option<Instant>,
-    ) -> Result<SnapshotReservation> {
-        let shard = SNAPSHOT_SHARD.with(|shard| *shard);
-        let mut pins = self.0[shard].0.lock().unwrap();
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(TxFailure::TimedOut.into());
-        }
-        *pins.live.entry(version).or_default() += 1;
-        Ok(self.reservation(shard, version, None))
-    }
-
-    fn reserve_timed(self: &Arc<Self>, version: u64, deadline: Instant) -> SnapshotReservation {
-        let shard = SNAPSHOT_SHARD.with(|shard| *shard);
-        *self.0[shard].0.lock().unwrap().timed.entry((version, deadline)).or_default() += 1;
-        self.reservation(shard, version, Some(deadline))
-    }
-
-    fn reservation(self: &Arc<Self>, shard: usize, version: u64, deadline: Option<Instant>) -> SnapshotReservation {
-        SnapshotReservation {
-            reservations: Arc::clone(self),
-            shard,
-            version,
-            deadline,
-            current: AtomicBool::new(false),
-            catalog_generation: 0,
-            xids: OnceLock::new(),
-        }
-    }
-
-    fn oldest(&self) -> Option<u64> {
-        // Reclamation must see one retention boundary across all shards.
-        // Pin and release touch only one shard. This is the only multi-shard
-        // operation, and it always takes the locks in array order.
-        let mut shards = self.0.each_ref().map(|shard| shard.0.lock().unwrap());
-        let now = Instant::now();
-        shards.iter_mut().filter_map(|pins| {
-            while pins.timed.first_key_value().is_some_and(|(&(_, deadline), _)| deadline <= now) {
-                pins.timed.pop_first();
-            }
-            pins.live.first_key_value().map(|(&version, _)| version)
-                .into_iter().chain(pins.timed.first_key_value().map(|(&(version, _), _)| version))
-                .min()
-        }).min()
-    }
-}
-
-struct SnapshotReservation {
-    xids: OnceLock<Arc<xid::Frontier>>,
-    current: AtomicBool,
-    // Valid only while current is true. Published with the shared pin.
-    catalog_generation: u64,
-    reservations: Arc<SnapshotReservations>,
-    shard: usize,
-    version: u64,
-    deadline: Option<Instant>,
-}
-
-impl Drop for SnapshotReservation {
-    fn drop(&mut self) {
-        fn release<K: Ord>(entry: Entry<'_, K, usize>) {
-            if let Entry::Occupied(mut pin) = entry {
-                *pin.get_mut() -= 1;
-                if *pin.get() == 0 {
-                    pin.remove();
-                }
-            }
-        }
-
-        let mut pins = self.reservations.0[self.shard].0.lock().unwrap();
-        if let Some(deadline) = self.deadline {
-            release(pins.timed.entry((self.version, deadline)));
-        } else {
-            release(pins.live.entry(self.version));
-        }
-    }
-}
-
 #[derive(Clone)]
 struct SnapshotTransaction {
     serial: Option<Arc<serializable::Tracking>>,
@@ -822,7 +719,7 @@ impl Snapshot {
         if version > self.version() {
             return Err(Error::SnapshotNotYetReadable);
         }
-        if version < state.read_floor(&self.handles.reader.snapshots) {
+        if version < state.read_floor() {
             return Err(Error::SnapshotExpired);
         }
         Ok(self.handles.reader.make_snapshot(&state, ReadView { version, transaction: None }, None))
@@ -1215,7 +1112,7 @@ impl ReadTransaction {
             && self.snapshot.as_ref().is_none_or(|current| snapshot.version() > current.version())
         {
             let mut retained = snapshot.clone();
-            retained._reservation = Arc::new(reader.snapshots.reserve_timed(snapshot.version(), self.deadline));
+            retained._reservation = snapshot._reservation.timed(self.deadline);
             self.snapshot = Some(retained);
         }
         Ok(())
@@ -1229,7 +1126,7 @@ impl ReadTransaction {
         // Atomically check expiry and pin the handed-out statement view.
         // Concurrent reclamation can observe either reservation under the same mutex.
         snapshot._reservation = Arc::new(
-            self.reader.snapshots.reserve_before(snapshot.version(), Some(self.deadline))?,
+            snapshot._reservation.promote(self.deadline)?,
         );
         Ok(snapshot)
     }
@@ -1878,7 +1775,7 @@ struct LiveState {
     highest_completed: u64,
     exposed_outcomes: BTreeMap<TxId, Outcome>,
     exports: BTreeMap<TxId, Vec<export::Export>>,
-    current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
+    snapshots: SnapshotManager,
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
     selected_checkpoint_tablets: BTreeMap<TabletId, TabletPublication>,
@@ -2154,17 +2051,17 @@ impl State {
             .fold(self.latest_version, u64::min)
     }
 
-    fn reclaim_rows(&mut self, snapshots: &SnapshotReservations, budget: usize) -> Vec<crate::mvcc::ResidentImage> {
-        let live_floor = snapshots.oldest().unwrap_or(self.latest_version);
+    fn reclaim_rows(&mut self, budget: usize) -> Vec<crate::mvcc::ResidentImage> {
+        let live_floor = self.live.snapshots.oldest().unwrap_or(self.latest_version);
         let retired_floor = live_floor.min(self.durable_read_floor());
         self.rows.reclaim_obsolete(
             &self.retired_tablets, retired_floor, live_floor, self.bootstrap_tablet.is_some(), budget,
         )
     }
 
-    fn read_floor(&self, snapshots: &SnapshotReservations) -> u64 {
+    fn read_floor(&self) -> u64 {
         let durable = self.durable_read_floor();
-        snapshots.oldest().map_or(durable, |live| live.min(durable))
+        self.live.snapshots.oldest().map_or(durable, |live| live.min(durable))
     }
 
     fn pending_object_locks(&self) -> impl Iterator<Item = (TxId, ObjectLockUpdate<'_>)> {
@@ -2427,7 +2324,6 @@ impl State {
 pub struct Reader {
     owner: Arc<()>,
     pub(crate) state: StateLock,
-    snapshots: Arc<SnapshotReservations>,
     physical_read_pins: PhysicalReadPins,
     pages: Arc<crate::checkpoint::Pages>,
     fenced: AtomicBool,
@@ -2511,7 +2407,6 @@ impl Reader {
             owner: Arc::new(()),
             pages: state.pages.clone(),
             state: StateLock::new(state),
-            snapshots: Arc::default(),
             physical_read_pins,
             fenced,
         })
@@ -2567,9 +2462,9 @@ impl Reader {
 
     fn make_snapshot(self: &Arc<Self>, state: &State, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
         let pin = if view.version == state.latest_version {
-            self.current_pin(state)
+            state.current_pin()
         } else {
-            Arc::new(self.snapshots.reserve(view.version))
+            Arc::new(state.live.snapshots.reserve(view.version))
         };
         self.pinned_snapshot(view, transaction, pin)
     }
@@ -2612,7 +2507,7 @@ impl Reader {
     pub fn oldest_readable_version(&self) -> Result<u64> {
         let state = self.state.read().unwrap();
         state.running()?;
-        Ok(state.read_floor(&self.snapshots))
+        Ok(state.read_floor())
     }
 
     pub fn frozen_count(&self, tablet: TabletId) -> usize {
@@ -3094,7 +2989,7 @@ impl Engine {
             state.running()?;
             // Releasing an old snapshot need not dirty the WAL or trigger a
             // checkpoint. Advance the same bounded row sweep on idle turns.
-            let images = state.reclaim_rows(&self.reader.snapshots, 256);
+            let images = state.reclaim_rows(256);
             let (more, retired) = state.transactions.reclaim_batch();
             (more, retired, images)
         };
@@ -3108,7 +3003,7 @@ impl Engine {
         // The last reader can release a retired root without writing WAL.
         state.transactions.records.has_changes() || state.live.retirement_floors
             .range((Excluded((state.checkpoint_read_floor, TabletId(u64::MAX))), Unbounded)).next()
-            .is_some_and(|&(retired, _)| retired <= state.read_floor(&self.reader.snapshots))
+            .is_some_and(|&(retired, _)| retired <= state.read_floor())
     }
 
     /// Capture transaction records for a storage owner that persists row images
@@ -3188,7 +3083,7 @@ impl Engine {
                 // Only admit holds that every such image can recover.
                 let previous_floor = state.checkpoint_read_floor;
                 state.checkpoint_read_floor = state.checkpoint_read_floor
-                    .max(state.read_floor(&self.reader.snapshots));
+                    .max(state.read_floor());
                 let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| {
                     let State { live, checkpoint_read_floor, transactions, redo, .. } = &mut *state;
                     // Retirement may stop requiring a root long after DROP, when
@@ -3211,7 +3106,7 @@ impl Engine {
         let reclaimed = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
-            state.reclaim_rows(&self.reader.snapshots, RECLAIM_VERSIONS_PER_CHECKPOINT)
+            state.reclaim_rows(RECLAIM_VERSIONS_PER_CHECKPOINT)
         };
         drop(reclaimed);
         Ok(frozen)
@@ -3348,7 +3243,7 @@ impl Engine {
     pub fn tablets_for_publication(&self) -> Result<Vec<TabletId>> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        let floor = state.read_floor(&self.reader.snapshots);
+        let floor = state.read_floor();
         Ok(state.rows.tablets().filter(|tablet| !state.tablet_retired_at(*tablet, floor)).collect())
     }
 
@@ -3366,7 +3261,7 @@ impl Engine {
     ) -> Result<(Vec<TabletId>, Option<TabletId>)> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        let floor = state.read_floor(&self.reader.snapshots);
+        let floor = state.read_floor();
         // New higher IDs must not keep this pass alive indefinitely.
         let end = end.or_else(|| state.redo.last_tablet());
         let ids = state.redo.after_tablet(after)
@@ -3755,7 +3650,7 @@ impl Engine {
                 // Reuse an already published read frontier if it is still current
                 // at the first statement. BEGIN must neither pin nor fix an RC view.
                 let reading = if isolation == Isolation::ReadCommitted {
-                    SNAPSHOT_SHARD.with(|shard| state.live.current_read_pins[*shard].get()).map(|pin| {
+                    state.live.snapshots.current().map(|pin| {
                         (Arc::downgrade(pin), Arc::new(SnapshotAccess {
                             reader: Arc::clone(&self.reader),
                             transaction: Some(SnapshotTransaction {
@@ -4062,7 +3957,7 @@ impl Engine {
                 if let Some(serial) = &entry.workspace().serial {
                     serial.pin();
                 }
-                self.reader.current_pin(state)
+                state.current_pin()
             });
         }
         Ok(())
@@ -4132,7 +4027,7 @@ impl Engine {
                 view_clock: read.view_clock(),
             });
         }
-        let pin = pinned.unwrap_or_else(|| self.reader.current_pin(state));
+        let pin = pinned.unwrap_or_else(|| state.current_pin());
         Ok(self.reader.pinned_snapshot(view, entry, pin))
     }
 
@@ -4855,7 +4750,7 @@ impl Engine {
         }
         let snapshot_hold = if let Some(log::SnapshotRetention::HoldAt(_, version)) = effect.snapshot_retention() {
             let version = version.get();
-            if version < state.checkpoint_read_floor.max(state.read_floor(&self.reader.snapshots)) {
+            if version < state.checkpoint_read_floor.max(state.read_floor()) {
                 return Err(Error::SnapshotExpired);
             }
             if version > state.latest_version
@@ -4863,7 +4758,7 @@ impl Engine {
             {
                 return Err(Error::SnapshotNotYetReadable);
             }
-            Some(Arc::new(self.reader.snapshots.reserve(version)))
+            Some(Arc::new(state.live.snapshots.reserve(version)))
         } else {
             None
         };
