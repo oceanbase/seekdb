@@ -63,9 +63,10 @@ fn read<const N: usize>(source: &mut impl Read) -> error::Result<[u8; N]> {
     Ok(buf)
 }
 
-fn decode(
+fn read_value(
     field: &Field,
-    data: Vec<u8>,
+    source: &mut impl Read,
+    len: u64,
     encoding: Encoding,
     resolver: catalog::Resolver<'_, '_>,
 ) -> error::Result<ScalarValue> {
@@ -78,6 +79,30 @@ fn decode(
             ),
         )
     };
+    if field.ty == Oid::UUID {
+        const WIDTH: usize = Oid::UUID.len_bytes() as usize;
+        if len == WIDTH as u64 {
+            return ScalarValue::from_bytes(field.logical.base_type(), &read::<WIDTH>(source)?)
+                .map_err(|_| invalid().into());
+        }
+        // A truncated COPY field takes precedence over the UUID length error.
+        if std::io::copy(&mut source.take(len), &mut std::io::sink())? != len {
+            return Err(malformed("unexpected EOF in COPY data"));
+        }
+        if len < WIDTH as u64 {
+            return Err(Diagnostic::error(
+                SqlState::PROTOCOL_VIOLATION,
+                "insufficient data left in message",
+            )
+            .into());
+        }
+        return Err(invalid().into());
+    }
+    // Never allocate according to an untrusted length before reading the payload.
+    let mut data = Vec::new();
+    if source.take(len).read_to_end(&mut data)? as u64 != len {
+        return Err(malformed("unexpected EOF in COPY data"));
+    }
     let bytes = data.as_slice();
     Ok(match field.ty {
         Oid::BOOL if bytes.len() == 1 => ScalarValue::boolean(bytes[0] != 0),
@@ -97,16 +122,6 @@ fn decode(
             ScalarValue::double(f64::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
         }
         Oid::BYTEA => ScalarValue::binary(data.into()),
-        Oid::UUID => ScalarValue::from_bytes(field.logical.base_type(), bytes).map_err(|_| {
-            if bytes.len() < Oid::UUID.len_bytes() as usize {
-                Diagnostic::error(
-                    SqlState::PROTOCOL_VIOLATION,
-                    "insufficient data left in message",
-                )
-            } else {
-                invalid()
-            }
-        })?,
         Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
             let data = if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
                 && std::str::from_utf8(&data).is_ok()
@@ -170,12 +185,7 @@ pub(super) fn read_rows(
                 ScalarValue::NULL
             } else {
                 let len = u64::try_from(len).map_err(|_| malformed("invalid field size"))?;
-                // Never allocate according to an untrusted length before reading the payload.
-                let mut data = Vec::new();
-                if source.take(len).read_to_end(&mut data)? as u64 != len {
-                    return Err(malformed("unexpected EOF in COPY data"));
-                }
-                decode(field, data, encoding, resolver)?
+                read_value(field, source, len, encoding, resolver)?
             };
             progress.advance(4 + len.max(0) as usize, 0, 0, 0);
             text::check_input(field, &value, eval)?;

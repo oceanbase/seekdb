@@ -127,6 +127,13 @@ def check_binary(db):
         rejected(db, load_uuid, header + valid + bad + b"\xff\xff", state)
         assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
 
+    # A truncated payload is a COPY framing error even if the declared UUID size is wrong.
+    for size in (15, 16, 17):
+        truncated = struct.pack("!hiii", 2, 4, 4, size) + bytes(size - 1)
+        rejected(db, load_uuid, header + valid + truncated, "22P04")
+
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+
     # Binary text follows client_encoding, even with an explicit COPY encoding.
     db.execute("CREATE TEMP TABLE encoded_rows(v text, b bytea, n text)")
     db.execute("SET client_encoding='LATIN1'")
@@ -143,6 +150,19 @@ def check_binary(db):
         read(db, output)
     assert db.execute("SELECT 1").fetchone() == (1,)
     db.execute("RESET client_encoding")
+
+    # A late failure must roll back the entire import, even across buffered reads.
+    count = 10_000
+    rows = b"".join(
+        struct.pack("!hiii16s", 2, 4, k, 16, k.to_bytes(16, "big")) for k in range(3, 3 + count)
+    )
+    bad = struct.pack("!hiii", 2, 4, count + 3, 17) + bytes(17)
+    rejected(db, load_uuid, header + rows + bad + b"\xff\xff", "22P03")
+    assert read(db, "COPY uuid_rows TO STDOUT (FORMAT binary)", 2) == payload
+    wire = header + rows + b"\xff\xff"
+    assert send(db, load_uuid, *(wire[i:i + 8191] for i in range(0, len(wire), 8191))) == count
+    export = "COPY (SELECT * FROM uuid_rows WHERE k > 2 ORDER BY k) TO STDOUT (FORMAT binary)"
+    assert read(db, export, count) == wire
 
 
 def check_defaults(db):
