@@ -431,3 +431,56 @@ fn binary_keys_keep_shared_bytes_and_charge_each_projected_copy() {
     }
     assert!(matches!(block.with_decode_limit(size - 1).project(&ids, &columns), Err(Error::SizeOverflow)));
 }
+
+#[test]
+fn projected_rows_keep_large_fields_nulls_and_writer_after_cursor_release() {
+    use std::ops::Bound::Unbounded;
+    use std::sync::Arc;
+    use storage::sstable::{Projection, RowWriter, VersionRows, Writer};
+    use storage_row::{Column, Encoder, FrozenRowVersion, FrozenTabletData, Layout, StorageType, TabletId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = create_blocks(&dir.path().join("large-fields")).unwrap();
+    let growth = GrowthPolicy { max_bytes: 8 << 20, next_bytes: 1 << 20 };
+    let writer = Writer::new_spanning(&file, TabletId(42), growth, SpaceBudget::default()).unwrap();
+    let columns = (16..=20).map(|id| Column {
+        id, storage_type: StorageType::Bytes, nullable: id == 18,
+        added: 0, dropped: None, missing: None,
+    }).collect();
+    let layout = Arc::new(Layout::new(3, columns).unwrap());
+    let mut writer = RowWriter::new(writer, 4096).unwrap().with_layout(Some(layout)).unwrap();
+    let image = |n: u8, selected: &[u32]| {
+        let mut enc = Encoder::with_capacity(64);
+        let first = vec![n; 37_000 + n as usize];
+        let last = vec![!n; 19_000 + n as usize];
+        for &id in selected {
+            enc.push(id, match id {
+                17 => Some(&first),
+                18 => if n % 2 == 0 { None } else { Some(&[]) },
+                19 => Some(&[0, 255, 0]),
+                20 => Some(&last),
+                _ => unreachable!(),
+            }).unwrap();
+        }
+        if n % 3 != 0 {
+            enc.push(Layout::WRITER_XID, Some(&(n as u32).to_le_bytes())).unwrap();
+        }
+        enc.finish_image(3).unwrap()
+    };
+    for n in 1..=12 {
+        let payload = image(n, &[17, 18, 19, 20]);
+        writer.append_version(&[n], FrozenRowVersion::Committed { version: 8 },
+            &FrozenTabletData::Value(payload.into())).unwrap();
+    }
+    let table = writer.finish().unwrap().unwrap();
+    for selected in [&[17, 18, 19, 20][..], &[18, 19], &[18, 20], &[17, 20]] {
+        let rows = VersionRows::new(&table, (Unbounded, Unbounded), true, Projection::Columns(Arc::from(selected)));
+        let actual = rows.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(actual.len(), 12);
+        for (row, n) in actual.into_iter().zip((1..=12).rev()) {
+            assert_eq!(row.key, [n]);
+            let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
+            assert_eq!(&*value, image(n, selected));
+        }
+    }
+}
