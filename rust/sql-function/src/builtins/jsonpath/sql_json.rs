@@ -526,9 +526,19 @@ impl JsonTableRow<'_> {
 /// shortcut on an exact match. Lax unwrapping, missing keys, coercion
 /// failures and response policies stay with the normal evaluator.
 pub struct JsonTablePath {
-    field: Option<Box<str>>,
+    fields: Members,
     code_len: usize,
     target: Oid,
+}
+
+// A root or a single field needs no program lookup on each row.
+enum Members {
+    Root,
+    Field(Box<str>),
+    Chain {
+        path: ScalarValue,
+        spans: Box<[std::ops::Range<usize>]>,
+    },
 }
 
 impl JsonTablePath {
@@ -552,16 +562,28 @@ impl JsonTablePath {
             }
         }
         let code = path.packed_json(Oid::JSONPATH)?;
-        let path = Program::read(code).ok()?;
-        let field = match path.expr.read().ok()? {
-            Op::Root if !nested => None,
+        let program = Program::read(code).ok()?;
+        let mut first: Option<&str> = None;
+        let mut spans = Vec::new();
+        match program.expr.read().ok()? {
+            Op::Root if !nested => {}
             Op::Chain(base, mut steps) if matches!(base.read().ok()?, Op::Root) => {
-                let field = if let Some((Access::Field(key), tail)) = steps.split_first().ok()? {
+                // Keep spans in the immutable program rather than copying
+                // each key. The final wildcard also consumes a depth slot.
+                while let Some((Access::Field(key), tail)) = steps.split_first().ok()? {
+                    if let Some(head) = first {
+                        if spans.is_empty() {
+                            spans.push(code.subslice_range(head.as_bytes())?.into());
+                        }
+                        if spans.len() + usize::from(nested) >= MAX_DIRECT_STEPS {
+                            return None;
+                        }
+                        spans.push(code.subslice_range(key.as_bytes())?.into());
+                    } else {
+                        first = Some(key);
+                    }
                     steps = tail;
-                    Some(key)
-                } else {
-                    None
-                };
+                }
                 if nested {
                     let (Access::Elements, tail) = steps.split_first().ok()?? else {
                         return None;
@@ -571,12 +593,19 @@ impl JsonTablePath {
                 if steps.split_first().ok()?.is_some() {
                     return None;
                 }
-                field.map(Box::from)
             }
             _ => return None,
+        }
+        let fields = match first {
+            None => Members::Root,
+            Some(key) if spans.is_empty() => Members::Field(key.into()),
+            Some(_) => Members::Chain {
+                path: path.clone(),
+                spans: spans.into_boxed_slice(),
+            },
         };
         Some(Self {
-            field,
+            fields,
             code_len: code.len(),
             target: ty.oid(),
         })
@@ -584,11 +613,18 @@ impl JsonTablePath {
 
     #[inline]
     fn project<'a>(&self, item: JsonTableRow<'a>) -> Option<Document<'a>> {
-        let node = item.node;
-        match &self.field {
-            None => Some(node),
-            Some(key) => node.get(pg::Subscript::Field(key)).ok()?,
+        let mut node = item.node;
+        match &self.fields {
+            Members::Root => {}
+            Members::Field(key) => return node.member(key.as_bytes()).ok()?,
+            Members::Chain { path, spans } => {
+                let code = path.packed_json(Oid::JSONPATH)?;
+                for key in spans {
+                    node = node.member(code.get(key.clone())?).ok()??;
+                }
+            }
         }
+        Some(node)
     }
 
     #[inline]

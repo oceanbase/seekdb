@@ -191,25 +191,30 @@ impl<'a> Node<'a> {
         })?)
     }
 
+    /// Search the sorted directory with a decoded key. A compiled path
+    /// already checked the UTF-8 when it recorded the key's byte span.
+    #[inline]
+    pub fn member(self, key: &[u8]) -> Result<Option<Self>, Error> {
+        if self.tag != OBJECT {
+            return Ok(None);
+        }
+        let (mut lo, mut hi) = (0, self.count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let s = self.entry(mid)?;
+            match (s.len(), s).cmp(&(key.len(), key)) {
+                std::cmp::Ordering::Equal => return self.child(mid).map(Some),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        Ok(None)
+    }
+
     #[inline]
     pub fn get(self, selector: Subscript<'_>) -> Result<Option<Self>, Error> {
         match selector {
-            Subscript::Field(key) if self.tag == OBJECT => {
-                // The directory uses byte length and byte order. An exact
-                // match is already valid UTF-8 because the selector is str.
-                let key = key.as_bytes();
-                let (mut lo, mut hi) = (0, self.count);
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let s = self.entry(mid)?;
-                    match (s.len(), s).cmp(&(key.len(), key)) {
-                        std::cmp::Ordering::Equal => return self.child(mid).map(Some),
-                        std::cmp::Ordering::Less => lo = mid + 1,
-                        std::cmp::Ordering::Greater => hi = mid,
-                    }
-                }
-                Ok(None)
-            }
+            Subscript::Field(key) => self.member(key.as_bytes()),
             Subscript::Element(i) if self.tag == ARRAY => {
                 let i = if i < 0 { self.count as i64 + i } else { i };
                 if (0..self.count as i64).contains(&i) {

@@ -70,3 +70,10 @@ SELECT * FROM JSON_TABLE(
  'strict $[*]' COLUMNS (id int, NESTED '$.a[*]' COLUMNS (j FOR ORDINALITY,
     NESTED '$.b[*]' COLUMNS (k FOR ORDINALITY, x int PATH '$')),
     NESTED '$.c[*]' COLUMNS (y int PATH '$')) ERROR ON ERROR) jt;
+SELECT * FROM JSON_TABLE(
+ '[{"订单":{"":{"id":9,"行":[{"单价":{"n":12}},{"单价":{"n":"13"}},{}]}}},
+   {"订单":{"":{"id":10,"行":[]}}},
+   {"订单":[{"":{"id":11,"行":[{"单价":{"n":15}}]}}]},
+   {"订单":{"":{"id":12,"行":{"单价":{"n":16}}}}}, {}]',
+ '$[*]' COLUMNS (i FOR ORDINALITY, id int PATH '$."订单"."".id',
+    NESTED '$."订单".""."行"[*]' COLUMNS (j FOR ORDINALITY, price int PATH 'strict $."单价".n'))) jt;
