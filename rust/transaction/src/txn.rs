@@ -2687,7 +2687,11 @@ fn release_decision_resources(
         if let Some(deadline) = workspace.deadline {
             deadlines.remove(deadline, id);
         }
-        *workspace.read.lock().unwrap() = TransactionReadState::default();
+        // Private state is destroyed with the retired workspace outside the
+        // publication barrier. A shared statement handle must lose its pins now.
+        if Arc::get_mut(&mut workspace.read).is_none() {
+            *workspace.read.lock().unwrap() = TransactionReadState::default();
+        }
         let writer = workspace.writer.get_mut().unwrap();
         if matches!(outcome, Outcome::Committed { .. }) {
             for delta in &writer.dml_stats {
@@ -2750,7 +2754,9 @@ impl CommitPublisher {
 
     fn drain(&self, receiver: &wal::OrderedReceipts<ApplyRequest>) -> Result<()> {
         use wal::BatchEvent;
-        const PUBLISH_BATCH: usize = 32;
+        // Drain what is already durable, up to one WAL request group.
+        // Never delay publication to fill a batch.
+        const PUBLISH_BATCH: usize = wal::MAX_APPEND_BATCH_REQUESTS;
         let mut rows = Vec::new();
         let mut commits = VecDeque::new();
         let mut installing = false;
@@ -2847,27 +2853,30 @@ impl CommitPublisher {
                 },
             ));
         }
-        let mut retired = Vec::with_capacity(ready.len());
-        let mut state = self.reader.state.write().unwrap();
-        state.running()?;
-        let mut receipts = Vec::new();
+        let mut published = Vec::with_capacity(ready.len());
+        {
+            let mut state = self.reader.state.write().unwrap();
+            state.running()?;
+            for (row, apply) in &ready {
+                let outcome = state.publish_rows(row.id, row.part, apply, &[]);
+                let retired = release_decision_resources(
+                    &self.deadlines, &mut state, row.id, outcome, WaitEnd::Cancelled,
+                );
+                published.push((outcome, retired));
+            }
+        }
+
+        // WAL completion and waiter notification must follow visibility.
+        // Build the ordered receipt list without excluding snapshot admission.
+        let count = ready.iter().map(|(_, apply)| apply.redo.len() + 1).sum();
+        let mut receipts = Vec::with_capacity(count);
         let mut completed = Vec::with_capacity(ready.len());
-        for (row, mut apply) in ready {
-            let id = row.id;
-            let outcome = state.publish_rows(id, row.part, &apply, &[]);
-            retired.extend(release_decision_resources(
-                &self.deadlines,
-                &mut state,
-                id,
-                outcome,
-                WaitEnd::Cancelled,
-            ));
-            receipts.append(&mut apply.redo);
+        for ((row, apply), (outcome, retired)) in ready.into_iter().zip(published) {
+            drop(retired);
+            receipts.extend(apply.redo);
             receipts.push(apply.decision);
             completed.push((row, outcome));
         }
-        drop(state);
-        drop(retired);
         let decision = receipts.pop().unwrap();
         decision.mark_applied_with(receipts).map_err(Error::Wal)?;
         for (row, outcome) in completed {
