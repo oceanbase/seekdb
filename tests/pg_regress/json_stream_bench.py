@@ -122,6 +122,17 @@ FROM generate_series(1,{args.items}) s(i);
                 args.items * (args.items + 2),
             ),
         }
+        for key, threshold in (("half", args.items // 2), ("none", args.items)):
+            path = f"$[*]?(@.order.id > {threshold})"
+            queries["orders_" + key] = (
+                f"SELECT count(*) FROM json_stream_orders s, LATERAL jsonb_path_query(s.doc, '{path}') p(v)",
+                args.items - threshold,
+            )
+            queries["order_sum_" + key] = (
+                f"SELECT coalesce(sum(id), 0) FROM json_stream_orders s, LATERAL JSON_TABLE(s.doc, '{path}' "
+                "COLUMNS(id int PATH '$.order.id')) jt",
+                (args.items - threshold) * (args.items + threshold + 1) // 2,
+            )
     elif args.workload == "controls":
         # Measure the text encoding tradeoff and the same arithmetic on
         # ordinary rows. The table scan has a different storage cost.

@@ -447,3 +447,25 @@ fn scalar_comparison_observes_the_remaining_path_depth_even_when_silent() {
         assert!(matches!(query(124), Err(FunctionError::ProgramLimit)));
     });
 }
+
+#[test]
+fn member_filter_preserves_the_matched_object_across_lax_fallbacks() {
+    with_standalone_context(|ctx| {
+        let args = arguments(
+            r#"[{"p":{"x":1}},{"p":{"x":2}},{"p":[{"x":4}]},{"p":{"x":null}},{"p":{"x":[5,1]}},{},{"p":{"x":"6"}},{"p":{"x":7}}]"#,
+            "$[0 to 2, 3 to last, 1]?(@.p.x >= 2)",
+        );
+        let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| false).unwrap();
+        for expected in [
+            r#"{"p": {"x": 2}}"#,
+            r#"{"p": [{"x": 4}]}"#,
+            r#"{"p": {"x": [5, 1]}}"#,
+            r#"{"p": {"x": 7}}"#,
+            r#"{"p": {"x": 2}}"#,
+        ] {
+            let row = rows.next_value(ctx).unwrap().unwrap();
+            assert_eq!(row.as_bytes().unwrap().unwrap(), expected.as_bytes());
+        }
+        assert!(rows.next_value(ctx).unwrap().is_none());
+    });
+}
