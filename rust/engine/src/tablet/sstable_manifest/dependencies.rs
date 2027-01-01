@@ -63,17 +63,6 @@ impl Dependencies {
         Ok(result)
     }
 
-    pub fn bind_cached(&self, table: &PinnedTable) -> Result<()> {
-        table
-            .bind_decisions(|id, _| {
-                self.0
-                    .get(&id)
-                    .cloned()
-                    .ok_or(transaction::Error::ReplayIncomplete)
-            })
-            .map_err(|_| Error::Corrupt)
-    }
-
     pub fn apply(&mut self, changes: Changes) {
         for id in changes.removed {
             self.0.remove(&id);
@@ -83,6 +72,8 @@ impl Dependencies {
 }
 
 impl Store {
+    /// WAL replay can open a table before its writers' decisions are known.
+    /// Leave it unbound. `bind_pending` completes it at the end of replay.
     pub(super) fn bind_table(&self, table: &PinnedTable) -> Result<()> {
         let snapshot = self.metadata.snapshot()?;
         let mut pins = BTreeMap::new();
@@ -91,9 +82,14 @@ impl Store {
             if sequence(&stored)? != seq {
                 return Err(Error::Corrupt);
             }
-            let active = self.read_state()?.dependencies.0.get(&id).cloned();
+            let (active, replayed) = {
+                let state = self.read_state()?;
+                (state.dependencies.0.get(&id).cloned(), state.replayed)
+            };
             let pin = if let Some(pin) = active {
                 pin
+            } else if !replayed && snapshot.get(&prefix(Key::Pending, id))?.is_some() {
+                return Ok(());
             } else {
                 let bytes = read_decision(&snapshot, id)?;
                 Arc::new(PhysicalTxPin::restore(id, seq, &bytes).map_err(|_| Error::Corrupt)?)

@@ -673,6 +673,11 @@ impl Table {
         &self.schema
     }
 
+    /// The immediate primary index that shares the base tablet.
+    pub fn clustered_index(&self) -> Option<Oid> {
+        self.primary_index_oid
+    }
+
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.indexes.iter().map(|i| i.tablet))
     }

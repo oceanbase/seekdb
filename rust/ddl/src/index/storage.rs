@@ -100,10 +100,45 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                if edit.table().clustered_index() == Some(id) {
+                    self.rebuild_clustered_index(&catalog, edit, name.table)?;
+                } else {
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                }
             }
             Ok(())
         })
+    }
+
+    /// Build the row store like any other index, with the complete row as
+    /// its payload. The old root stays published until this transaction commits.
+    fn rebuild_clustered_index(
+        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit, name: &str,
+    ) -> error::Result<()> {
+        // Open cursors and queued events locate rows through the old root.
+        self.check_relation_use(edit.table().oid, name, "REINDEX INDEX")?;
+        let source = edit.table().clone().into_descriptor()?;
+        let codec = source.codec();
+        let [root] = catalog.new_tablets(1)?[..] else { return Err(catalog::Error::InvalidCatalog.into()) };
+        let retired = edit.replace_clustered_root(root)?;
+        let table = edit.table();
+        let target = self.storage.stage_index(root)?;
+        self.stage_layout(root, table.schema())?;
+        let input = IndexSource { tablet: retired, revision: table.revision, online: None };
+        self.backfill_index(target, input, true, Some(table), None, &mut |primary, bytes| {
+            // Derive the key from the row again. Secondary entries refer to
+            // the stored key, so a different one means the row is corrupt.
+            let row = codec.decode(primary, bytes, None)?;
+            let key = row_store::row_key(codec, row.values())?;
+            if key.as_ref() != primary {
+                return Err(row_store::Error::InvalidRow.into());
+            }
+            // Keep the image, including its writer and schema generation.
+            let row = storage_row::IndexRow { key: primary.to_vec(), value: Some(bytes.to_vec()) };
+            Ok(std::iter::once(row).collect())
+        })?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.retire(&[retired])
     }
 
     pub(crate) fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {

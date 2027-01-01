@@ -189,6 +189,9 @@ impl ScanSource {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }
 
+    /// Conflicts between a read of a replaced heap and a write to its
+    /// successor are not tracked. Allow `replaced_heaps` only when the
+    /// transaction does not depend on them.
     pub fn open(
         self,
         resolver: Resolver<'_, '_>,
@@ -196,12 +199,14 @@ impl ScanSource {
         only: bool,
         filters: &[crate::partition::ScanBranch<'_>],
         virtuals: query::VirtualColumns,
+        replaced_heaps: bool,
     ) -> Result<Relation> {
         let reader = resolver.reader;
         if self.db != reader.db || self.db != data.reader.db || self.version != reader.snapshot.version() {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
-        let earlier = (data.reader.snapshot.version() < self.version).then_some(data.reader);
+        let earlier = (data.reader.snapshot.version() < self.version)
+            .then_some(crate::relation::EarlierView { reader: data.reader, replaced_heaps });
         let root = match self.root {
             Root::Cached(table) => table,
             Root::Columns(data) => {
@@ -228,10 +233,10 @@ impl ScanSource {
             reader.with_descendants(root)?
         };
         if let Some(view) = earlier {
-            root.restrict_scan_indexes(view)?;
+            root.restrict_scan(view)?;
             if let Some(family) = &mut root.family {
                 for leaf in std::sync::Arc::make_mut(family) {
-                    leaf.restrict_scan_indexes(view)?;
+                    leaf.restrict_scan(view)?;
                 }
             }
         }

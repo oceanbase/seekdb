@@ -854,7 +854,8 @@ impl ReadCatalog for &Access<'_> {
             _ => Vec::new(),
         };
         let data = self.instance.catalog()?.resolver(&self.snapshot);
-        let table = source.open(resolver, data, only, &branches, virtuals)?;
+        let replaced_heaps = self.owner.is_none_or(|tx| tx.isolation() != engine::Isolation::Serializable);
+        let table = source.open(resolver, data, only, &branches, virtuals, replaced_heaps)?;
         let table = resolver.with_search_path(self.path).secure_rows(table, actor, self.row_security())?;
         if table.has_descendants() {
             // An ordinary child can be altered independently of the parent.

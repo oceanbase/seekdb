@@ -16,8 +16,8 @@
 //! roots in the catalog before writing any sorted snapshot runs.
 
 use super::{Backfill, Error, Key, TabletStore, backfill_log, backfill_log::Baseline, effects};
-use crate::{StorageEngine, TabletId, Transaction, TransactionError};
-use std::collections::BTreeMap;
+use crate::{Mutation, StagedTablet, StorageEngine, TabletId, Transaction, TransactionError};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use transaction::{Engine, StorageEffect};
 
@@ -135,6 +135,8 @@ pub(crate) struct IndexRuns<'a> {
     base: Baseline,
     rows: BTreeMap<Vec<u8>, Vec<u8>>,
     bytes: usize,
+    // Keys staged as ordinary writes because their row exceeds one record.
+    wide: BTreeSet<Vec<u8>>,
     previous: Option<super::PhysicalTablet>,
 }
 
@@ -161,6 +163,7 @@ impl<'a> IndexRuns<'a> {
             base: Baseline { tablet, version },
             rows: BTreeMap::new(),
             bytes: 0,
+            wide: BTreeSet::new(),
             previous: None,
         })
     }
@@ -169,17 +172,21 @@ impl<'a> IndexRuns<'a> {
         self.base.version.get()
     }
 
-    pub(crate) fn append(&mut self, key: &[u8], value: &[u8], unique: bool) -> Result<(), Error> {
+    /// Only a locked build owns every write to its root, so only it may
+    /// stage a wide row in the transaction beside the baseline.
+    pub(crate) fn append(&mut self, key: &[u8], value: &[u8], unique: bool, locked: bool) -> Result<(), Error> {
         let len = 8 + key.len() + value.len();
         let limit = backfill_log::MAX_BYTES - self.base.encode().len();
-        if key.is_empty() || !backfill_log::valid_lengths(key, value) || len > limit {
+        let wide = len > limit;
+        if key.is_empty() || !backfill_log::valid_lengths(key, value) || (wide && !locked) {
             return Err(Error::InvalidExport);
         }
-        if self.bytes + len > limit {
+        if !wide && self.bytes + len > limit {
             self.flush(false)?;
         }
         if unique
             && (self.rows.contains_key(key)
+                || self.wide.contains(key)
                 || self
                     .previous
                     .as_ref()
@@ -192,9 +199,22 @@ impl<'a> IndexRuns<'a> {
                 error::transaction::Failure::DuplicateKey { row: 0 }.into(),
             ));
         }
+        if wide {
+            self.write_wide(key, value).map_err(Error::Transaction)?;
+            self.wide.insert(key.to_vec());
+            return Ok(());
+        }
         self.rows.insert(key.to_vec(), value.to_vec());
         self.bytes += len;
         Ok(())
+    }
+
+    fn write_wide(&self, key: &[u8], value: &[u8]) -> Result<(), TransactionError> {
+        let statement = self.storage.begin_statement(self.tx)?;
+        let target = StagedTablet { storage: self.storage, tx: self.tx, id: self.base.tablet };
+        let written = target.write(&statement, Mutation::put(key, value));
+        let end = self.storage.end_statement(self.tx, &statement, written.is_err());
+        written.and(end)
     }
 
     fn flush(&mut self, last: bool) -> Result<(), Error> {

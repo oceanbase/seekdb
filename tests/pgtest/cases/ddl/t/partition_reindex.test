@@ -30,3 +30,122 @@ REINDEX INDEX fast_scratch_pkey;
 SELECT k FROM fast_scratch ORDER BY k;
 SELECT relpersistence, pg_relation_filenode(oid) IS NOT NULL AS materialized, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) FROM pg_class WHERE relname='fast_scratch';
 DROP TABLE fast_scratch, saved_address, ordered_entries;
+
+-- The primary key of one partition is stored with its rows. A rebuild moves
+-- them to new storage and must leave everything that refers to them valid.
+CREATE TABLE regions(code text PRIMARY KEY);
+INSERT INTO regions VALUES ('n'),('s');
+CREATE TABLE sales(id int, region text REFERENCES regions, amount numeric, note text, PRIMARY KEY (region, id)) PARTITION BY LIST (region);
+CREATE TABLE sales_n PARTITION OF sales FOR VALUES IN ('n');
+CREATE TABLE sales_s PARTITION OF sales FOR VALUES IN ('s');
+CREATE INDEX sales_amount ON sales(amount);
+CREATE UNIQUE INDEX sales_n_note ON sales_n(note);
+CREATE TABLE refunds(id int, region text, FOREIGN KEY (region, id) REFERENCES sales ON DELETE CASCADE);
+INSERT INTO sales SELECT g, 'n', g * 1.5, 'n' || g FROM generate_series(1,2000) g;
+INSERT INTO sales VALUES (1,'s',7,'s1');
+INSERT INTO refunds VALUES (3,'n'),(1,'s');
+DELETE FROM sales WHERE region='n' AND id BETWEEN 101 AND 2000;
+UPDATE sales SET amount = 1000 WHERE region='n' AND id=2;
+CREATE TABLE saved_storage AS SELECT oid AS relid, relname, relfilenode FROM pg_class WHERE relname IN ('sales_n','sales_s','sales_n_note','sales_n_amount_idx','sales_s_amount_idx');
+CREATE TABLE saved_rows AS SELECT xmin::text AS writer, * FROM sales_n;
+
+REINDEX INDEX sales_n_pkey;
+SELECT s.relname, c.oid=s.relid AS stable, c.relfilenode<>s.relfilenode AS rebuilt FROM saved_storage s JOIN pg_class c ON c.oid=s.relid ORDER BY 1;
+SELECT count(*) AS changed_rows FROM (SELECT xmin::text, * FROM sales_n EXCEPT SELECT * FROM saved_rows) d;
+SELECT count(*), sum(amount) FROM sales;
+SELECT count(*), sum(amount) FROM sales_n;
+SELECT c.relname, p.relname AS parent, i.indisprimary, i.indisunique, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_inherits h ON h.inhrelid=c.oid JOIN pg_class p ON p.oid=h.inhparent WHERE i.indrelid='sales_n'::regclass ORDER BY 1;
+SET enable_seqscan=off;
+SELECT id FROM sales WHERE region='n' AND id=2;
+SELECT id FROM sales WHERE region='n' AND amount=1000;
+SELECT id FROM sales_n WHERE note='n100';
+SELECT id FROM sales WHERE region='n' AND id BETWEEN 98 AND 102 ORDER BY id DESC;
+RESET enable_seqscan;
+--error 23505
+INSERT INTO sales VALUES (2,'n',0,'dup');
+--error 23505
+UPDATE sales SET id=2 WHERE region='n' AND id=1;
+--error 23505
+INSERT INTO sales VALUES (500,'n',0,'n1');
+--error 23503
+INSERT INTO refunds VALUES (101,'n');
+INSERT INTO sales VALUES (101,'n',0,'fresh') ON CONFLICT DO NOTHING;
+INSERT INTO sales VALUES (101,'n',5,'fresh') ON CONFLICT (region,id) DO UPDATE SET amount=excluded.amount;
+SELECT amount FROM sales WHERE region='n' AND id=101;
+DELETE FROM sales WHERE region='n' AND id=3;
+SELECT id, region FROM refunds;
+
+-- Changes before and after a rebuild belong to the same transaction.
+TRUNCATE saved_storage;
+INSERT INTO saved_storage SELECT oid, relname, relfilenode FROM pg_class WHERE relname IN ('sales_n','sales_s','sales_n_note','sales_n_amount_idx','sales_s_amount_idx');
+BEGIN;
+INSERT INTO sales VALUES (200,'n',1,'before');
+REINDEX INDEX sales_n_pkey;
+SAVEPOINT rebuilt;
+DELETE FROM sales WHERE region='n' AND id<=100;
+INSERT INTO sales VALUES (201,'n',1,'after');
+REINDEX INDEX sales_n_pkey;
+SELECT id FROM sales WHERE region='n' ORDER BY id;
+ROLLBACK TO rebuilt;
+--error 23505
+INSERT INTO sales VALUES (200,'n',1,'twice');
+ROLLBACK TO rebuilt;
+SELECT count(*) FROM sales_n;
+ROLLBACK;
+SELECT count(*) AS same_storage FROM saved_storage s JOIN pg_class c ON c.oid=s.relid AND c.relfilenode=s.relfilenode;
+SELECT count(*) FROM sales_n;
+--error 23505
+INSERT INTO sales VALUES (2,'n',0,'dup');
+
+-- The statement needs the partition to itself and permission to maintain it.
+BEGIN;
+DECLARE reader CURSOR FOR SELECT id FROM sales_n ORDER BY id;
+FETCH 1 FROM reader;
+--error 55006
+REINDEX INDEX sales_n_pkey;
+ROLLBACK;
+CREATE ROLE sales_reader;
+GRANT SELECT ON sales_n TO sales_reader;
+SET ROLE sales_reader;
+--error 42501
+REINDEX INDEX sales_n_pkey;
+RESET ROLE;
+GRANT MAINTAIN ON sales_n TO sales_reader;
+SET ROLE sales_reader;
+REINDEX INDEX sales_n_pkey;
+RESET ROLE;
+--error 0A000
+REINDEX INDEX CONCURRENTLY sales_n_pkey;
+--error 0A000
+REINDEX INDEX sales_pkey;
+SELECT count(*), sum(amount) FROM sales;
+
+-- An independent primary key index has storage of its own. A failed rebuild
+-- keeps the previous one in use. An ordinary table is still rejected.
+CREATE TABLE late(id int PRIMARY KEY DEFERRABLE) PARTITION BY RANGE (id);
+CREATE TABLE late_low PARTITION OF late FOR VALUES FROM (0) TO (10);
+INSERT INTO late VALUES (1),(2);
+--let $late_file = `SELECT pg_relation_filenode('late_low_pkey')`
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+INSERT INTO late VALUES (1);
+--error 23505
+REINDEX INDEX late_low_pkey;
+ROLLBACK;
+if ($late_file != `SELECT pg_relation_filenode('late_low_pkey')`) {
+  --die a failed REINDEX replaced the primary key index
+}
+--error 23505
+INSERT INTO late VALUES (2);
+REINDEX INDEX late_low_pkey;
+if ($late_file == `SELECT pg_relation_filenode('late_low_pkey')`) {
+  --die REINDEX did not rebuild the deferrable primary key index
+}
+SELECT id FROM late WHERE id=2;
+--error 23505
+INSERT INTO late VALUES (2);
+ALTER TABLE late DETACH PARTITION late_low;
+--error 0A000
+REINDEX INDEX late_low_pkey;
+DROP TABLE late, late_low, refunds, sales, regions, saved_storage, saved_rows;
+DROP ROLE sales_reader;

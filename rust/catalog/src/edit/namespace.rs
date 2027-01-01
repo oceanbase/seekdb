@@ -183,9 +183,13 @@ impl CatalogEdit<'_> {
         }
 
         let (_, index) = self.index_target(name)?;
-        require_secondary(&index)?;
         let read = self.writer().read;
         let owner = read.require::<Class>(index.indrelid)?;
+        // One partition can rebuild its own primary index. A parent has no
+        // storage to rebuild and an ordinary table is not supported yet.
+        if owner.relkind != "r" || owner.relispartition == 0 {
+            require_secondary(&index)?;
+        }
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             TableName { schema: name.schema, table: &owner.relname },
