@@ -32,6 +32,10 @@ Seq Scan on int8_tbl (actual rows=N.N loops=N)
 count
 6
 QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plan Rows":1,"Plan Width":4,"Startup Cost":0.0,"Total Cost":0.01}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 QUERY PLAN
 Result  (cost=0.00..0.01 rows=1 width=4)
