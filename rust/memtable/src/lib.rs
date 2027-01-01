@@ -396,12 +396,10 @@ impl<C, Cut> Tablet<C, Cut> {
                 .filter(move |part| part.sealed_last.get().is_none_or(|last| last.as_ref() >= key)))
     }
 
-    pub fn unpublished(&self) -> Read<'_, C> {
-        Read::new(
-            self.generations()
-                .flat_map(Generation::parts)
-                .chain(self.active.parts()),
-        )
+    /// Pending publication only covers rows exported by freeze(). All
+    /// current active slots were reserved after that cut.
+    pub fn frozen_rows(&self) -> Read<'_, C> {
+        Read::new(self.generations().flat_map(Generation::parts))
     }
 
     pub fn sources_for<'a, 'k>(
@@ -586,6 +584,13 @@ impl<C, Cut> Tablet<C, Cut> {
             .collect()
     }
 
+    /// Unlink a fully covered prefix without editing chains held by older views.
+    pub fn detach_published(&mut self) -> Option<Arc<MemTable<C>>> {
+        debug_assert!(!self.pinned());
+        self.published_last.clear();
+        self.published.take()
+    }
+
     pub fn prune(&mut self) -> bool {
         self.published
             .take_if(|m| m.read().unwrap().is_empty());
@@ -675,7 +680,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
     /// stay in generation order until the older resident history is gone.
     pub fn publish_prefix(
         &mut self,
-        key: Box<[u8]>,
+        key: PublishedKey,
         mut count: usize,
         mut first: impl FnMut(C) -> C,
         mut join: impl FnMut(&mut C, C),
@@ -1021,7 +1026,7 @@ impl<C> ReclaimCursor<C> {
                 if remove { removed.push(key.clone()); }
                 remaining = remaining.saturating_sub(work.max(1));
                 if remaining == 0 {
-                    if keys.peek().is_some() { self.before = Some(key.clone()); }
+                    if keys.peek().is_some() { self.before = Some(key[..].into()); }
                     break;
                 }
             }
@@ -1063,7 +1068,7 @@ impl<C> ReclaimCursor<C> {
 #[derive(Default)]
 pub struct ReclaimBatch<C> {
     source: Option<Arc<MemTable<C>>>,
-    published: Vec<(Box<[u8]>, C)>,
+    published: Vec<(PublishedKey, C)>,
     detached: Vec<Slot<C>>,
     emptied: bool,
 }
@@ -1160,6 +1165,52 @@ impl<C> Cursor<C> {
         Some(batch)
     }
 }
+// Keep common encoded integer keys inside the tree node. The indirect
+// long form keeps the key slot at two words on 64-bit hosts.
+const INLINE_KEY_BYTES: usize = 14;
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct PublishedKey(KeyBytes);
+
+#[derive(Clone, Eq, PartialEq)]
+enum KeyBytes {
+    Short { len: u8, bytes: [u8; INLINE_KEY_BYTES] },
+    Long(Box<Box<[u8]>>),
+}
+
+impl From<&[u8]> for PublishedKey {
+    fn from(key: &[u8]) -> Self {
+        let mut bytes = [0; INLINE_KEY_BYTES];
+        if key.len() > bytes.len() {
+            return Self(KeyBytes::Long(Box::new(key.into())));
+        }
+        bytes[..key.len()].copy_from_slice(key);
+        Self(KeyBytes::Short { len: key.len() as u8, bytes })
+    }
+}
+
+impl std::ops::Deref for PublishedKey {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            KeyBytes::Short { len, bytes } => &bytes[..*len as usize],
+            KeyBytes::Long(bytes) => bytes,
+        }
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for PublishedKey {
+    fn borrow(&self) -> &[u8] { self }
+}
+
+impl Ord for PublishedKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering { self[..].cmp(other) }
+}
+
+impl PartialOrd for PublishedKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
 struct IndexKey {
     // Big-endian zero padding preserves byte order. Equal prefixes, including
@@ -1194,7 +1245,7 @@ pub struct Rows<C> {
     writes_since_sample: AtomicBool,
     // Published histories no longer need stable reservation slots or
     // independently owned keys. Only the published partition uses this map.
-    published: BTreeMap<Box<[u8]>, C>,
+    published: BTreeMap<PublishedKey, C>,
     by_key: BTreeMap<IndexKey, usize>,
     slots: Vec<Slot<C>>,
 }
@@ -1203,7 +1254,9 @@ impl<C> Rows<C> {
     /// Per-row entries in both indexes, excluding their shared key and chain allocations.
     pub const ENTRY_BYTES: usize = size_of::<(IndexKey, usize)>() + size_of::<Slot<C>>();
 
-    pub const PUBLISHED_ENTRY_BYTES: usize = size_of::<(Box<[u8]>, C)>();
+    pub fn published_entry_bytes(key: &[u8]) -> usize {
+        size_of::<(PublishedKey, C)>() + if key.len() <= INLINE_KEY_BYTES { 0 } else { size_of::<Box<[u8]>>() + key.len() }
+    }
 
     fn is_empty(&self) -> bool { self.slots.is_empty() && self.published.is_empty() }
 

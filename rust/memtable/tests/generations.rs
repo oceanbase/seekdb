@@ -225,7 +225,7 @@ fn point_views_retry_when_publication_moves_a_key_or_the_tablet_is_removed() {
         .write_active()
         .reserve_prepared(key.as_slice().into(), Arc::new(Mutex::new(42)));
     let view = tablet.point_view().unwrap();
-    tablet.publish_prefix(Box::from(&key[..]), 1, std::convert::identity, |target, source| {
+    tablet.publish_prefix(key.as_slice().into(), 1, std::convert::identity, |target, source| {
         *target.lock().unwrap() = *source.lock().unwrap();
     });
     assert_eq!(view.lookup(key, |v| v.is_some()), None);
@@ -690,7 +690,7 @@ fn published_history_survives_rotation_and_paged_reclamation() {
     }
     drop(tablet.freeze(|| None).unwrap());
     for n in 0..1024usize {
-        tablet.publish_prefix(Box::from(n.to_be_bytes()), 1, std::convert::identity, |target, source| *target = source);
+        tablet.publish_prefix(n.to_be_bytes().as_slice().into(), 1, std::convert::identity, |target, source| *target = source);
     }
     tablet.prune();
     assert_eq!(tablet.frozen_count(), 0);

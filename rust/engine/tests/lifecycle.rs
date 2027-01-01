@@ -1844,6 +1844,26 @@ fn flushed_insert_prefix_preserves_visibility_undo_and_duplicate_checks() {
     test_support::set_memory_budget(&db, 0);
     db.checkpoint().unwrap();
     let initial = test_support::resident_bytes(&db);
+    // A common prefix ending in zeroes straddles the inline key limit.
+    let short = [0; 14];
+    let long = [0; 15];
+    let left = begin(&db);
+    let right = begin(&db);
+    db.write(&left, id, Mutation::insert(&short, b"left")).unwrap();
+    db.write(&right, id, Mutation::insert(&long, b"right")).unwrap();
+    flush(&db, id);
+    db.commit(&left).unwrap();
+    flush(&db, id);
+    let observer = db.snapshot(None).unwrap();
+    let rows = db.read(id, &observer, None).unwrap().get_many(&[&short, &long]).unwrap();
+    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"left");
+    assert!(rows[1].is_none());
+    drop(observer);
+    db.abort(&right).unwrap();
+    db.checkpoint().unwrap();
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    assert_eq!(test_support::resident_bytes(&db), initial);
+
     let keys = (0u32..512).map(u32::to_be_bytes).collect::<Vec<_>>();
     let owner = begin(&db);
     write_rows(&db, &owner, id, keys.iter().map(|key| Mutation::insert(key, key)));

@@ -496,9 +496,9 @@ pub(crate) struct Rows {
     pub(crate) retained_bytes: Arc<AtomicUsize>,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_remaining: BTreeMap<TabletId, ReclaimCursor>,
-    // A committed-version sweep cannot remove any row in a prefix that
-    // still belongs entirely to a single active transaction.
-    published_owner: BTreeMap<TabletId, Arc<TxVisibility>>,
+    // Conservative superset. Fall back to per-version reclamation when the
+    // prefix has too many writers to track cheaply.
+    published_owners: BTreeMap<TabletId, FreezeCut>,
 }
 
 type RowKey = (TabletId, Arc<[u8]>);
@@ -527,7 +527,7 @@ impl RetiredTables {
                     bytes += version_bytes(&row.data);
                     count += 1;
                 }
-                bytes -= chain.discount();
+                bytes -= chain.discount(key);
             }
             table.retire_bytes(self.bytes.clone(), bytes);
         }
@@ -728,14 +728,16 @@ impl Deref for HistoryRow<'_> {
 impl VersionChain {
     const SHARED_BYTES: usize = size_of::<Mutex<Row>>() + 2 * size_of::<AtomicUsize>();
 
-    const INDEX_SAVING: usize = TabletRows::ENTRY_BYTES + 2 * size_of::<AtomicUsize>()
-        - TabletRows::PUBLISHED_ENTRY_BYTES;
+    fn index_saving(key: &[u8]) -> usize {
+        TabletRows::ENTRY_BYTES + 2 * size_of::<AtomicUsize>() + key.len()
+            - TabletRows::published_entry_bytes(key)
+    }
 
-    fn discount(&self) -> usize {
+    fn discount(&self, key: &[u8]) -> usize {
         match self {
             Self::Shared(_) => 0,
-            Self::PublishedHistory(_) => Self::INDEX_SAVING,
-            Self::Published { .. } => Self::INDEX_SAVING + Self::SHARED_BYTES,
+            Self::PublishedHistory(_) => Self::index_saving(key),
+            Self::Published { .. } => Self::index_saving(key) + Self::SHARED_BYTES,
         }
     }
 
@@ -759,11 +761,11 @@ impl VersionChain {
         }
     }
 
-    fn into_published(self, retained: &AtomicUsize) -> Self {
+    fn into_published(self, retained: &AtomicUsize, saving: usize) -> Self {
         let Self::Shared(chain) = self else { unreachable!() };
         let mut rows = chain.lock().unwrap();
         if let Row::Inline(Some(row)) = &mut *rows {
-            retained.fetch_sub(Self::INDEX_SAVING + Self::SHARED_BYTES, Ordering::Relaxed);
+            retained.fetch_sub(saving + Self::SHARED_BYTES, Ordering::Relaxed);
             return Self::Published {
                 visibility: Arc::clone(&row.visibility),
                 sequence: row.sequence,
@@ -772,7 +774,7 @@ impl VersionChain {
             };
         }
         drop(rows);
-        retained.fetch_sub(Self::INDEX_SAVING, Ordering::Relaxed);
+        retained.fetch_sub(saving, Ordering::Relaxed);
         Self::PublishedHistory(chain)
     }
 
@@ -1321,7 +1323,7 @@ impl Rows {
             for source in table.sources_for(&key) {
                 let mut rows = source.reclaim();
                 let Some(chain) = rows.get(&key) else { continue };
-                let discount = chain.discount();
+                let discount = chain.discount(&key);
                 let mut chain = chain.read();
                 let row = match &mut chain {
                     HistoryRow::Shared(row) => &mut **row,
@@ -1341,7 +1343,7 @@ impl Rows {
                     rows.remove(&key);
                 }
             }
-            if table.prune() { tablets.remove(&tablet); self.published_owner.remove(&tablet); }
+            if table.prune() { tablets.remove(&tablet); self.published_owners.remove(&tablet); }
         }
         self.retained_bytes.fetch_sub(released_keys + reclaimed.iter().map(version_bytes).sum::<usize>() - discounts, Ordering::Relaxed);
         reclaimed
@@ -1354,7 +1356,7 @@ impl Rows {
             return None;
         }
         self.committed_reclaim_remaining.remove(&tablet);
-        self.published_owner.remove(&tablet);
+        self.published_owners.remove(&tablet);
         let detached = tablets.remove(&tablet)
             .map(|table| table.sources().cloned().collect())
             .unwrap_or_default();
@@ -1384,11 +1386,12 @@ impl Rows {
         let Some(table) = self.tablets.get_mut(&tablet) else { return Vec::new() };
         let mut images = Vec::new();
         let mut prefixes = Vec::new();
-        let mut owner = self.published_owner.remove(&tablet);
-        let mut mixed = table.has_published() && owner.is_none();
-        if !table.has_published() { owner = None; }
+        let mut cut = self.published_owners.remove(&tablet);
+        if !table.has_published() {
+            cut = Some(FreezeCut::default());
+        }
         {
-            let rows = table.unpublished();
+            let rows = table.frozen_rows();
             let start = after.as_deref().map_or(Unbounded, Excluded);
             let mut keys = rows.range((start, Unbounded), false).peekable();
             let mut remaining = budget.get();
@@ -1408,36 +1411,37 @@ impl Rows {
                         }
                     }
                     if prefix == index && chain.unlocked() && chain.iter().all(|row| row.published_presence.is_some()) {
-                        if !mixed {
+                        if let Some(tracked) = &mut cut {
                             for version in chain.iter() {
-                                if let Some(single) = &owner {
-                                    if !Arc::ptr_eq(single, &version.visibility) {
-                                        mixed = true;
-                                        break;
-                                    }
-                                } else {
-                                    owner = Some(Arc::clone(&version.visibility));
+                                if tracked.owners.iter().any(|owner| Arc::ptr_eq(owner, &version.visibility)) {
+                                    continue;
                                 }
+                                if tracked.owners.len() == 4 {
+                                    cut = None;
+                                    break;
+                                }
+                                tracked.owners.push(Arc::clone(&version.visibility));
                             }
                         }
                         prefix += 1;
                     }
                 }
-                if prefix != 0 { prefixes.push((Box::<[u8]>::from(key), prefix)); }
+                if prefix != 0 { prefixes.push((memtable::PublishedKey::from(key), prefix)); }
                 if remaining == 0 {
                     if keys.peek().is_some() { *resume_after = Some(Arc::from(key)); }
                     break;
                 }
             }
         }
-        if let Some(single) = owner.filter(|_| !mixed) {
-            self.published_owner.insert(tablet, single);
+        if let Some(tracked) = cut.filter(|cut| !cut.owners.is_empty()) {
+            self.published_owners.insert(tablet, tracked);
         }
         // Preserve exact sequence numbers, including older writes that may
         // become visible again after a rollback to savepoint.
         for (key, count) in prefixes {
             let charge = resident_key_bytes(&key);
-            let redundant = table.publish_prefix(key, count, |source| source.into_published(&self.retained_bytes), |target, source| {
+            let saving = VersionChain::index_saving(&key);
+            let redundant = table.publish_prefix(key, count, |source| source.into_published(&self.retained_bytes, saving), |target, source| {
                 target.append_published(source, &self.retained_bytes);
             });
             if redundant != 0 { self.retained_bytes.fetch_sub(redundant * charge, Ordering::Relaxed); }
@@ -1459,15 +1463,19 @@ impl Rows {
         let tablets = &mut self.tablets;
         let table = tablets.get_mut(&root.tablet)?;
         self.committed_reclaim_remaining.remove(&root.tablet);
-        let detached = table.detach_frozen(|cut| cut.covered_by(through));
+        let mut detached = table.detach_frozen(|cut| cut.covered_by(through));
+        if self.published_owners.get(&root.tablet).is_some_and(|cut| cut.covered_by(through)) {
+            detached.extend(table.detach_published());
+            self.published_owners.remove(&root.tablet);
+        }
         if detached.is_empty() { return None; }
-        if table.prune() { tablets.remove(&root.tablet); self.published_owner.remove(&root.tablet); }
+        if table.prune() { tablets.remove(&root.tablet); self.published_owners.remove(&root.tablet); }
         Some(RetiredTables { tables: detached, bytes: self.retained_bytes.clone() })
     }
 
     pub(crate) fn forget_empty_tablet(&mut self, tablet: TabletId) {
         let tablets = &mut self.tablets;
-        if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); self.published_owner.remove(&tablet); }
+        if tablets.get_mut(&tablet).is_some_and(Tablet::prune) { tablets.remove(&tablet); self.published_owners.remove(&tablet); }
     }
 
     pub(crate) fn reclaim_versions<'a>(
@@ -1482,7 +1490,9 @@ impl Rows {
         if !self.has_pending_committed_reclaim(installed) {
             self.committed_reclaim_remaining.remove(&tablet);
             let Some(table) = self.tablets.get(&tablet) else { return CommittedReclaim::default() };
-            let active = self.published_owner.get(&tablet).is_some_and(|owner| matches!(owner.outcome(), Outcome::Active));
+            let active = self.published_owners.get(&tablet).is_some_and(|cut| {
+                cut.owners.iter().all(|owner| matches!(owner.outcome(), Outcome::Active))
+            });
             let Some(cursor) = table.reclaim_sources(!active) else { return CommittedReclaim::protected(target) };
             self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor });
         }
@@ -1509,7 +1519,7 @@ impl Rows {
             // A sole index owner excludes writers that already reserved this chain.
             // Keep a single retired version in place and destroy it with the slot
             // after releasing the tablet latch.
-            let discount = chain.discount();
+            let discount = chain.discount(key);
             let (VersionChain::Shared(chain) | VersionChain::PublishedHistory(chain)) = chain else {
                 if remove(&chain.read()[0]) {
                     released_bytes += resident_key_bytes(key) + size_of::<Version>() - discount;

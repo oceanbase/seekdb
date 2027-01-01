@@ -84,11 +84,14 @@ keys use a separate ordered map. They no longer need the stable slots used
 by active reservations. Once a partition freezes its maximum key can only
 decrease, so later point probes can skip it above the original maximum.
 
-When all published versions on a Tablet belong to a single active
-transaction, committed-version sweeps can skip that index. The sweep
-checks the owner's outcome under the state lock. Mixed ownership or a
-decision restores the normal scan. Rollback and obsolete-version cleanup
-still inspect the published chains.
+The published index stores keys up to 14 bytes inline. A pending export
+only covers frozen generations, so releasing its images skips new active
+slots. For up to four tracked writers per Tablet, committed-version sweeps
+skip the index while all writers remain active. Once the installed root
+and snapshot floor cover every decision, the index can be detached as a
+whole and released outside the state lock. Partial coverage or additional
+writers fall back to per-version checks. Rollback and obsolete-version
+cleanup still inspect the published chains.
 
 Fresh immutable runs keep up to eight logical key ranges in memory.
 An insert can skip the physical probe only when every run excludes its
