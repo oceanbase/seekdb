@@ -706,15 +706,22 @@ impl Engine {
             return Ok(false);
         }
         self.check_deadline_locked(tx)?;
+        // Reentry cannot change the set of conflicting owners. The operation
+        // guard excludes rollback and new decisions. Never take the publication
+        // barrier while holding the private read mutex.
+        if tx.operation.read.lock().unwrap().relations.contains(&(object.id, mode)) {
+            if self.reader.fenced.load(Ordering::Acquire) {
+                return Err(Error::Fenced);
+            }
+            if tx.operation.visibility.outcome() != Outcome::Active {
+                return Err(Error::Finished);
+            }
+            return Ok(true);
+        }
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        let entry = &state.transactions[&tx.id];
-        if entry.outcome() != Outcome::Active {
+        if tx.operation.visibility.outcome() != Outcome::Active {
             return Err(Error::Finished);
-        }
-        let mut read = entry.read_state();
-        if read.relations.contains(&(object.id, mode)) {
-            return Ok(true);
         }
         // Strong grants and queue changes require exclusive publication. Keep the
         // shared guard from the conflict check through publication of the grant.
@@ -730,7 +737,7 @@ impl Engine {
         if mode != ObjectLockMode::AccessShare {
             *operation = TransactionOperation::Idle;
         }
-        read.relations.push((object.id, mode));
+        tx.operation.read.lock().unwrap().relations.push((object.id, mode));
         Ok(true)
     }
 

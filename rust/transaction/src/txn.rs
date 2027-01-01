@@ -286,6 +286,9 @@ enum TransactionOperation {
 }
 
 struct OperationHandle {
+    // Also owned by the active workspace. Grants and savepoint rollback
+    // always observe the same list; no directory lookup or second copy.
+    read: Arc<Mutex<TransactionReadState>>,
     state: Mutex<TransactionOperation>,
     visibility: Arc<TxVisibility>,
 }
@@ -3667,8 +3670,7 @@ impl Engine {
                 } else {
                     None
                 };
-                let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading),
-                    Arc::clone(&entry.visibility));
+                let tx = self.handle(&entry, isolation, read_only, deadline, TransactionOperation::Unmodified(reading));
                 state.transactions.admit(entry);
                 drop(state);
                 if let Some(deadline) = deadline {
@@ -3761,13 +3763,14 @@ impl Engine {
 
     fn handle(
         &self,
-        id: TxId,
+        entry: &TxEntry,
         isolation: Isolation,
         read_only: bool,
         deadline: Option<Instant>,
         initial: TransactionOperation,
-        visibility: Arc<TxVisibility>,
     ) -> Transaction {
+        let visibility = Arc::clone(&entry.visibility);
+        let id = visibility.id();
         visibility.handle_live.store(true, Ordering::Release);
         Transaction {
             owner: Arc::clone(&self.reader.owner),
@@ -3780,7 +3783,11 @@ impl Engine {
             statement_deadline: None,
             lock_timeout: None,
             cancelled: None,
-            operation: Arc::new(OperationHandle { state: Mutex::new(initial), visibility }),
+            operation: Arc::new(OperationHandle {
+                read: Arc::clone(&entry.workspace().read),
+                state: Mutex::new(initial),
+                visibility,
+            }),
         }
     }
 
@@ -5416,15 +5423,18 @@ impl Engine {
             let pending: Vec<_> = state
                 .transactions
                 .active_entries()
-                .map(|(&id, entry)| (id, Arc::clone(&entry.visibility)))
+                .map(|(&id, _)| id)
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
             state.transactions.highest_completed = state.transactions.reserved_until;
             state.transactions.promote(pending.len());
             pending
         };
-        for (id, visibility) in pending {
-            let tx = self.handle(id, Isolation::ReadCommitted, false, None, TransactionOperation::Idle, visibility);
+        for id in pending {
+            let tx = {
+                let state = self.reader.state.read().unwrap();
+                self.handle(&state.transactions[&id], Isolation::ReadCommitted, false, None, TransactionOperation::Idle)
+            };
             self.abort(&tx)?;
         }
         Ok(())
