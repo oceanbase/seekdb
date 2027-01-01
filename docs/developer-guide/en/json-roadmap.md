@@ -1249,6 +1249,141 @@ selection matched previous outputs, including the pg024 trigger
 snapshot failure. The JSON assertions still apply unchanged. External
 pipeline and maintainer verification remain pending.
 
+### Projected JSON reads from storage
+
+The scan changes in 00c4fa5fbd retain immutable resident versions for
+immediate decoding. The layout reader selects columns in place. Raw
+iterators and byte callbacks still receive projected images. Patched
+versions, deltas and disk rows keep their existing projection paths.
+A JSONB or JSONPath field may retain a row only when it occupies more
+than half of that row. This bounds retention of unrelated data.
+Rendering a packed JSONB scalar for a numeric cast is unnecessary.
+At b6264047cb integer spellings that fit in i64 use the checked integer
+converter. Other numeric spellings keep the decimal conversion rules.
+
+The JSON row source at 1a4fac45fe propagates the union of its function
+arguments, outer result expressions and filter inputs through a direct
+table scan. The SQL reader keeps both system slots so the right side
+starts at the same position. Joins with a correlated parent, index
+rechecks or intervening layout changes retain the existing behavior.
+These changes require no new resident cache.
+
+#### Release comparison
+
+[Raw CPU and elapsed samples](json-storage-projection.json) compare
+a722a747a8 (r194), 1a4fac45fe (r197) and PG19 154617c64f (pg).
+Build SeekDB with `cargo build --release --locked --offline -p server --bin seekdb`.
+PostgreSQL used the optimized build without ICU, zlib or readline and
+12 MiB shared buffers. The host was shared Linux on an Intel Xeon
+Platinum 8369B. Each server used a fresh working directory or an
+isolated database, loopback TCP and a single PG19 psql client. Run
+each group separately on freshly started servers. Use CPUs 8–13 for
+the servers and clients, and CPU 7 for each SQL serving thread. Other
+builds and regression jobs ran on the same host.
+
+```sh
+taskset -c 8-13 python3 tests/pg_regress/json_stream_compare.py \
+  --psql "$PG/psql" --sql-cpu 7 --rounds 20 --workloads "$group" \
+  --server r194 "$OLD_PID" "$OLD_DSN" --server r197 "$NEW_PID" "$NEW_DSN" \
+  --server pg "$POSTMASTER_PID" "$PG_DSN"
+```
+
+Run all six permutations of the server arguments. Each group commits
+the fixtures before measurement and drops them after the run. Use
+dedicated test databases. The [generator](../../../tests/pg_regress/json_stream_bench.py)
+sets the row count and SQL. Each query runs once for warmup, then once
+in each direction per round with 64 KiB work_mem. Check every sum. For
+each query and server, report the median and nearest-rank P95 over
+240 round trips in milliseconds. Speed divides the PG median by the
+new median. CPU change compares median SQL thread CPU time.
+
+The `isolated` group creates one table with eight rows, each containing a
+JSONB document with 1 MiB of repeated padding. The `committed` group
+creates four tables in one transaction. The large table has the same
+eight documents. The unused table moves the padding to an unreferenced
+column. The small and many tables contain 8 and 2048 unpadded rows.
+ID reads provide a scan control. The other queries sum the same
+integers via a member lookup, stored path, constant path or JSON_TABLE.
+
+| Query | Before | After | PG19 | Speed | Elapsed change | CPU change | Old P95 | New P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `isolated-large_id` | 0.552 | 0.549 | 0.271 | 49.4% | -0.6% | +2.7% | 0.927 | 0.866 |
+| `isolated-large_member` | 3.656 | 1.137 | 2.456 | 216.1% | -68.9% | -72.6% | 4.726 | 1.754 |
+| `isolated-large_stored` | 3.568 | 1.134 | 2.466 | 217.5% | -68.2% | -72.6% | 7.161 | 2.803 |
+| `isolated-large_constant` | 3.796 | 1.239 | 2.528 | 204.1% | -67.4% | -71.4% | 6.017 | 2.226 |
+| `isolated-large_table` | 1.008 | 1.031 | 3.032 | 294.0% | +2.3% | +4.4% | 3.045 | 3.588 |
+| `committed-small_id` | 0.904 | 0.961 | 0.474 | 49.3% | +6.2% | -0.1% | 13.334 | 11.601 |
+| `committed-small_member` | 1.300 | 1.231 | 0.560 | 45.5% | -5.3% | +4.3% | 13.654 | 13.995 |
+| `committed-small_stored` | 1.223 | 1.179 | 0.467 | 39.6% | -3.6% | -2.3% | 12.094 | 10.779 |
+| `committed-small_constant` | 0.937 | 0.973 | 0.404 | 41.5% | +3.8% | +2.2% | 9.392 | 6.987 |
+| `committed-small_table` | 0.893 | 0.908 | 0.464 | 51.1% | +1.6% | -0.2% | 5.293 | 4.525 |
+| `committed-large_id` | 0.632 | 0.622 | 0.293 | 47.2% | -1.7% | +2.9% | 7.403 | 5.922 |
+| `committed-large_member` | 6.768 | 6.762 | 2.637 | 39.0% | -0.1% | +0.6% | 15.027 | 15.621 |
+| `committed-large_stored` | 6.739 | 6.841 | 2.633 | 38.5% | +1.5% | +1.7% | 13.071 | 10.989 |
+| `committed-large_constant` | 6.690 | 6.696 | 2.626 | 39.2% | +0.1% | +1.6% | 11.528 | 11.843 |
+| `committed-large_table` | 6.538 | 6.512 | 3.047 | 46.8% | -0.4% | +0.5% | 8.072 | 7.924 |
+| `committed-unused_id` | 0.593 | 0.607 | 0.284 | 46.8% | +2.4% | +2.8% | 0.880 | 1.007 |
+| `committed-unused_member` | 0.873 | 0.868 | 0.329 | 37.9% | -0.5% | -0.1% | 1.662 | 1.599 |
+| `committed-unused_stored` | 0.793 | 0.813 | 0.338 | 41.6% | +2.6% | +0.7% | 1.744 | 1.694 |
+| `committed-unused_constant` | 0.844 | 0.812 | 0.357 | 44.0% | -3.8% | -3.2% | 1.608 | 1.566 |
+| `committed-unused_table` | 6.443 | 1.194 | 0.627 | 52.5% | -81.5% | -85.0% | 11.112 | 3.638 |
+| `committed-many_id` | 4.371 | 4.141 | 0.591 | 14.3% | -5.3% | -9.5% | 8.865 | 9.852 |
+| `committed-many_member` | 6.616 | 6.429 | 1.007 | 15.7% | -2.8% | -1.2% | 9.780 | 9.435 |
+| `committed-many_stored` | 9.766 | 8.065 | 1.545 | 19.2% | -17.4% | -17.9% | 13.787 | 10.986 |
+| `committed-many_constant` | 9.803 | 7.917 | 1.541 | 19.5% | -19.2% | -21.9% | 21.071 | 18.189 |
+| `committed-many_table` | 12.473 | 10.572 | 2.530 | 23.9% | -15.2% | -17.0% | 22.324 | 17.104 |
+
+The isolated stored-path query fell from 3.568 to 1.134 ms. The same
+query on the larger fixture took 6.841 ms versus 2.633 ms in PG19.
+A separate CPU profile on 00c4fa5fbd found SSTable block reads in
+the larger fixture. Copying accounted for 37.44% of 796 samples,
+CRC32C for 17.46% and clearing memory for 10.30%. Table size and
+flush timing affect the read path. Neither group forces a storage tier.
+Investigate the overflow read buffer and row assembly while preserving
+block integrity checks. Keep the two populations separate.
+
+Pruning the unused large field reduced JSON_TABLE time by 81.5%.
+Reading the large field itself changed by less than 1% in the mixed
+fixture. Small control queries were noisy. The 2048-row stored-path
+query improved 17.4% and still reached only 19.2% of PG19. The ID
+control reached 14.3%. Investigate per-row scan and conversion costs
+separately. The broad 80% goal remains open.
+
+#### Verification
+
+The [storage case](../../../tests/pgtest/cases/dml/t/json_storage_hold.test)
+covers preexisting rows after adding a column, writer IDs, a scan over
+an overlay page boundary, updates, deletion, savepoint recovery and
+lateral inputs. Omitting function dependencies changed a sum from
+10870 to NULL. Removing raw projection failed the engine lifecycle
+test that alternates callback and iterator reads. Both tests passed
+after restoration.
+
+The [cast case](../../../tests/pgtest/cases/dml/t/jsonb_scalar_casts.test)
+covers integer limits, ties, nonnumeric values and overflow. A further
+1477 PG19 comparisons (seed 20270103) checked results and SQLSTATE
+for 211 inputs and seven types. Another 288 queries (seed 20270104)
+combined twelve column orders with filters, system columns, PASSING,
+stored paths and aggregates. Both comparisons matched.
+
+The same case checks prepared rescans of two partitions after dropping
+one column and adding a default path. The aggregate over the second
+partition changed from 7830 to 15660 after rollback to a savepoint,
+matching PostgreSQL 19. The baseline and final binaries passed.
+
+Release CI passed all 115 core cases. All nine adapted JSON cases also matched the
+pinned PG19 outputs. The 7, 169 and 106 case pgtest selections, 480
+matrix queries, 3084 differential statements, mixed column checks,
+timeout and savepoint tests passed. The storage and transaction
+changes passed 126 internal tests. The final build passed 27 JSON and
+executor tests. Architecture checks passed. Clippy completed with
+existing warnings.
+
+All 26 local Linux seekdb_test JSON cases passed. The 31-case selection
+matched the earlier output, including the pg024 trigger snapshot failure.
+The JSON assertions apply unchanged because the projection preserves
+values and metadata. External pipeline verification remains pending.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
