@@ -125,17 +125,32 @@ impl TabletView {
                 VersionSelection::Before(version, sequence) => Some((version, sequence)),
                 _ => None,
             };
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = RowStream::new(table.clone(), raw.clone(), reverse, projection.clone());
-                (table.clone(), VersionStream { rows, head: None })
-            }).collect(),
-                scratch: RowScratch::default(), range, reverse, lease: lease.cloned(), before, key: Vec::new(), buffered: BTreeMap::new().into_values() });
+            // Compare physical fences only after expanding both bounds to include
+            // all pending and resolved versions of the boundary rows.
+            let streams = self.tables.iter()
+                .filter(|table| table.may_overlap(&raw.start, &raw.end))
+                .map(|table| {
+                    let rows = RowStream::new(table.clone(), raw.clone(), reverse, projection.clone());
+                    (table.clone(), VersionStream { rows, head: None })
+                })
+                .collect();
+            return Rows::Mixed(MixedRows {
+                streams,
+                scratch: RowScratch::default(),
+                range,
+                reverse,
+                lease: lease.cloned(),
+                before,
+                key: Vec::new(),
+                buffered: BTreeMap::new().into_values(),
+            });
         }
         Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
                 .enumerate()
+                .filter(|(_, table)| table.may_overlap(&range.start, &range.end))
                 .map(|(index, table)| {
                     let table = match lease {
                         Some(pin) => StreamTable::Snapshot(pin.clone(), index),
