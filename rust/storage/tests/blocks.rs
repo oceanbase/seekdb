@@ -253,6 +253,23 @@ fn recovered_posting_runs_keep_matching_ranges_and_prune_absent_terms() {
         if reverse { actual.reverse(); }
         assert_eq!(actual, expected);
     }
+    // A point at every fence must use that child's filter, even after
+    // neighboring directories have been opened. Exercise suffixes with
+    // embedded zeroes and ranges that start or end outside the shared prefix.
+    use storage::sstable::{row_namespace, row_point_bounds, Projection};
+    for key in &keys {
+        let (lo, end) = row_point_bounds(tablet, key, 10);
+        let row = table.first_from(&lo, Excluded(&end), &Projection::All).unwrap().unwrap();
+        assert_eq!(&row.key, key);
+    }
+    let lo = row_namespace(tablet).to_vec();
+    let hi = row_namespace(TabletId(tablet.0 + 1)).to_vec();
+    for reverse in [false, true] {
+        let mut found: Vec<_> = table.rows((Included(lo.clone()), Excluded(hi.clone())), reverse)
+            .map(|row| row.unwrap().key).collect();
+        if reverse { found.reverse(); }
+        assert_eq!(found, keys);
+    }
     let mut skipped = 0;
     for i in 0..2048 {
         let lo = term(i);
