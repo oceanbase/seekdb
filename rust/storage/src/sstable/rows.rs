@@ -917,6 +917,14 @@ impl RowBatch<'_> {
         Some((&batch.output.keys[row.key.clone()], row.version))
     }
 
+    /// Last key in scan order before the parent cursor has to refill.
+    pub fn end_key(&self) -> Option<&[u8]> {
+        let batch = &self.cursor.batch;
+        let rows = &batch.output.rows[batch.remaining.clone()];
+        let row = if self.cursor.plan.reverse { rows.first()? } else { rows.last()? };
+        Some(&batch.output.keys[row.key.clone()])
+    }
+
     /// Consume the next committed row while its microblock is pinned.
     /// None in the callback denotes a tombstone, including a delete with an image.
     #[inline]
@@ -1018,6 +1026,10 @@ impl<T: AsRef<Sstable>> Rows<T> {
             rows.0.cursor.plan.versions = Versions::Committed { after, through };
         }
         rows
+    }
+
+    pub fn has_buffered_rows(&self) -> bool {
+        !self.0.cursor.batch.remaining.is_empty()
     }
 
     #[inline]

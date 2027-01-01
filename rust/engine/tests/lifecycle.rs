@@ -765,6 +765,44 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
 }
 
 #[test]
+fn overlapping_batch_edges_resolve_versions_in_both_directions() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..96).map(u32::to_be_bytes).collect();
+    // The first two batches share their endpoint. The last one starts
+    // inside the second batch and supersedes both an interior and a tail row.
+    for (range, value) in [(0..33, b"a"), (32..65, b"b"), (60..96, b"c")] {
+        let tx = begin(&db);
+        write_rows(&db, &tx, id, keys[range].iter().map(|key| Mutation::put(key, value)));
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let snapshot = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    db.write(&tx, id, Mutation::delete_row(&keys[32], Some(&keys[32]), b"b")).unwrap();
+    db.commit(&tx).unwrap();
+    let current = db.snapshot(None).unwrap();
+    for (view, deleted) in [(&snapshot, false), (&current, true)] {
+        let reader = db.read(id, view, None).unwrap();
+        for reverse in [false, true] {
+            let mut scan = reader.scan(ScanRange {
+                lower: Bound::Unbounded, upper: Bound::Unbounded, reverse, limit: usize::MAX,
+            }).unwrap();
+            for offset in 0..keys.len() {
+                let i = if reverse { keys.len() - 1 - offset } else { offset };
+                if deleted && i == 32 { continue; }
+                let (key, row) = scan.next().unwrap().unwrap();
+                assert_eq!(key, keys[i]);
+                let expected = if i < 32 { b"a" } else if i < 60 { b"b" } else { b"c" };
+                assert_eq!(&*row.value, expected);
+            }
+            assert!(scan.next().is_none());
+        }
+    }
+}
+
+#[test]
 fn binary_scan_keys_survive_batch_refills_and_alternating_consumers() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

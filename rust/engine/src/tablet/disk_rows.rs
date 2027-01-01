@@ -39,6 +39,7 @@ pub(crate) struct CommittedRows {
     streams: Vec<storage::sstable::Rows<StreamTable>>,
     reverse: bool,
     snapshot: bool,
+    leading_batch: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +156,7 @@ impl TabletView {
                 .collect(),
             reverse,
             snapshot: matches!(versions, VersionSelection::Snapshot(..)),
+            leading_batch: None,
         })
     }
 }
@@ -195,20 +197,37 @@ impl CommittedRows {
 
     #[inline]
     pub(super) fn next_batch(&mut self) -> Result<Option<(storage::sstable::RowBatch<'_>, u64)>, Error> {
+        let committed = |version| match version {
+            FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => Ok(version),
+            _ => Err(Error::Corrupt),
+        };
+        // Other streams have not moved since we compared their heads.
+        // Refill invalidates the comparison, even on the same stream.
+        if let Some(index) = self.leading_batch {
+            if self.streams[index].has_buffered_rows() {
+                let batch = self.streams[index].batch().map_err(Error::sstable)?;
+                let version = committed(batch.head().ok_or(Error::Corrupt)?.1)?;
+                return Ok(Some((batch, version)));
+            }
+            self.leading_batch = None;
+        }
+        let precedes = |batch: &storage::sstable::RowBatch<'_>, key: &[u8]| {
+            let end = batch.end_key().unwrap();
+            if self.reverse { end > key } else { end < key }
+        };
+        let mut leading_batch = None;
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;
-        for stream in &mut self.streams {
+        for (index, stream) in self.streams.iter_mut().enumerate() {
             let mut batch = stream.batch().map_err(Error::sstable)?;
             let Some((key, version)) = batch.head() else { continue };
-            let version = match version {
-                FrozenRowVersion::Committed { version } | FrozenRowVersion::Resolved { version, .. } => version,
-                _ => return Err(Error::Corrupt),
-            };
+            let version = committed(version)?;
             if let Some((prior, previous)) = &mut selected {
                 let other = prior.head().unwrap().0;
                 let order = key.cmp(other);
                 if self.snapshot && order.is_eq() {
                     // Both versions passed the same snapshot window. Drop the
                     // older head before either stream fetches its overflow data.
+                    leading_batch = None;
                     if version <= *previous {
                         batch.discard();
                         continue;
@@ -218,12 +237,21 @@ impl CommittedRows {
                     let order = order.then_with(|| (*previous).cmp(&version));
                     let order = if self.reverse { order.reverse() } else { order };
                     if !order.is_lt() {
+                        if leading_batch.is_some() && !precedes(prior, key) {
+                            leading_batch = None;
+                        }
                         continue;
                     }
+                    // The previous winner is the closest of all earlier
+                    // heads. Equality must still resolve versions normally.
+                    leading_batch = precedes(&batch, other).then_some(index);
                 }
+            } else {
+                leading_batch = Some(index);
             }
             selected = Some((batch, version));
         }
+        self.leading_batch = leading_batch;
         Ok(selected)
     }
 }
