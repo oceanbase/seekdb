@@ -1051,7 +1051,24 @@ impl Session {
     }
 
     fn function_notice(&self, message: String) {
-        self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+        if Self::notice_enabled(self.execution_settings(), "NOTICE") {
+            self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+        }
+    }
+
+    pub(crate) fn notice_enabled(settings: &SessionSettings, severity: &str) -> bool {
+        let minimum = match settings.get(Key::ClientMinMessages) {
+            Some(Setting::Text(level)) => level.as_ref(),
+            _ => "notice",
+        };
+        severity == "INFO"
+            || if minimum.eq_ignore_ascii_case("error") {
+                false
+            } else if minimum.eq_ignore_ascii_case("warning") {
+                severity == "WARNING"
+            } else {
+                true
+            }
     }
 
     pub fn drain_notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
@@ -1059,15 +1076,11 @@ impl Session {
     }
 
     fn take_notices(&mut self, range: impl std::ops::RangeBounds<usize>) -> impl Iterator<Item = Notice> + '_ {
-        let minimum = match self.settings.get(Key::ClientMinMessages) {
-            Some(Setting::Text(level)) => level.as_ref(),
-            _ => "notice",
-        };
-        self.notices.get_mut().drain(range).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
-            "error" => false,
-            "warning" => *severity == "WARNING",
-            _ => true,
-        })
+        let settings = self.settings.clone();
+        self.notices
+            .get_mut()
+            .drain(range)
+            .filter(move |Notice { severity, .. }| Self::notice_enabled(&settings, severity))
     }
 
     fn force_generic_plan(&self) -> bool {

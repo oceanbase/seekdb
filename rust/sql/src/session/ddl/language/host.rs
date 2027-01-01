@@ -31,7 +31,14 @@ impl Invocation<'_, '_> {
 
 impl Diagnostics for Invocation<'_, '_> {
     fn notice(&self, report: Diagnostic) {
-        self.session.notices.borrow_mut().push(report.into());
+        let notice: crate::Notice = report.into();
+        let current = self.run.settings.borrow();
+        let active = current
+            .as_deref()
+            .unwrap_or_else(|| self.session.execution_settings());
+        if Session::notice_enabled(active, notice.severity) {
+            self.session.notices.borrow_mut().push(notice);
+        }
     }
 
     fn diagnostic(&self, error: error::Error) -> error::Result<Diagnostic> {

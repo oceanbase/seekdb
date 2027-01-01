@@ -2806,9 +2806,34 @@ def run_terminate_backend(binary, work):
                 #     bounded chunk replay keeps oversized frames intact under backpressure, honors
                 #     termination cleanly at frame boundaries, and closes without mid-frame ErrorResponse
                 #     when blocked mid-frame.
+                #     Keep SO_RCVBUF >= 128 KiB (> 2 * Linux loopback 64 KiB MSS) so Linux TCP never
+                #     clamps rcv_wnd to 0 and stalls in 200 ms zero-window probes.
                 large_row_size = 512 * 1024
+                slow_rcvbuf = 128 * 1024
                 expected_large_payload = b"x" * large_row_size + b"\n"
                 expected_large_header = struct.pack("!cI", b"d", len(expected_large_payload) + 4)
+
+                def measure_copy_pipe_capacity(rcvbuf):
+                    listener = socket.create_server(("127.0.0.1", 0))
+                    client = socket.create_connection(("127.0.0.1", listener.getsockname()[1]))
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                    accepted, _ = listener.accept()
+                    accepted.setblocking(False)
+                    total = 0
+                    try:
+                        while total < 16 * 1024 * 1024:
+                            total += accepted.send(b"x" * 16384)
+                    except BlockingIOError:
+                        pass
+                    finally:
+                        accepted.close()
+                        client.close()
+                        listener.close()
+                    return max(rcvbuf, total)
+
+                pipe_cap = measure_copy_pipe_capacity(slow_rcvbuf)
+                blocked_rows = max(16, (pipe_cap // large_row_size) + 6)
+                active_rows = max(24, (pipe_cap // large_row_size) + 12)
 
                 def read_exact_bytes(sock, count):
                     chunks = []
@@ -2872,7 +2897,7 @@ def run_terminate_backend(binary, work):
                     fileno=os.dup(slow_complete.pgconn.socket)
                 ) as sock:
                     sock.settimeout(10)
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
                     sock.sendall(
                         frame(b"Q", f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 4)) TO STDOUT\0".encode())
                     )
@@ -2887,17 +2912,20 @@ def run_terminate_backend(binary, work):
                         received.extend(chunk)
                         if len(received) >= 4 * (5 + len(expected_large_payload)) + 5 and received[-6:-5] == b"Z":
                             break
-                        time.sleep(0.001)
+                        time.sleep(0.0005)
                     assert verify_large_copy_stream(bytes(received)) == (4, "completed")
 
-                # Slow reader pausing mid-frame on 16 x 512 KiB frames terminates promptly without frame corruption
+                # Slow reader pausing mid-frame on oversized frames terminates promptly without frame corruption
                 with closing(role_connect(port, "root", password)) as slow_blocked, socket.socket(
                     fileno=os.dup(slow_blocked.pgconn.socket)
                 ) as sock:
                     sock.settimeout(10)
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
                     sock.sendall(
-                        frame(b"Q", f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 16)) TO STDOUT\0".encode())
+                        frame(
+                            b"Q",
+                            f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, {blocked_rows})) TO STDOUT\0".encode(),
+                        )
                     )
                     h_hdr = read_exact_bytes(sock, 5)
                     h_tag, h_len = struct.unpack("!cI", h_hdr)
@@ -2916,27 +2944,31 @@ def run_terminate_backend(binary, work):
                     assert time.monotonic() - t0 < 5.0
                     rest = bytearray(first_hdr + first_part)
                     while True:
-                        chunk = sock.recv(16 * 1024)
+                        try:
+                            chunk = sock.recv(65536)
+                        except ConnectionResetError:
+                            break
                         if not chunk:
                             break
                         rest.extend(chunk)
                     frames_done, outcome = verify_large_copy_stream(bytes(rest))
                     assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
-                    assert frames_done < 16, (frames_done, outcome)
+                    assert frames_done < blocked_rows, (frames_done, blocked_rows, outcome)
 
-                # Actively-draining slow reader on 24 x 512 KiB frames honors termination without splitting frames
+                # Actively-draining slow reader on oversized frames honors termination without splitting frames
                 with ThreadPoolExecutor(max_workers=1) as pool, closing(
                     role_connect(port, "root", password)
                 ) as slow_active, socket.socket(fileno=os.dup(slow_active.pgconn.socket)) as sock:
                     sock.settimeout(10)
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
                     started = Event()
+                    stop_pacing = Event()
 
                     def slow_drain():
                         sock.sendall(
                             frame(
                                 b"Q",
-                                f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 24)) TO STDOUT\0".encode(),
+                                f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, {active_rows})) TO STDOUT\0".encode(),
                             )
                         )
                         h_hdr = read_exact_bytes(sock, 5)
@@ -2945,26 +2977,33 @@ def run_terminate_backend(binary, work):
                         assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
                         buf = bytearray()
                         while True:
-                            chunk = sock.recv(16 * 1024)
+                            try:
+                                chunk = sock.recv(32 * 1024)
+                            except ConnectionResetError:
+                                break
                             if not chunk:
                                 break
                             buf.extend(chunk)
-                            if len(buf) >= 16 * 1024:
+                            if len(buf) >= 32 * 1024:
                                 started.set()
-                            time.sleep(0.002)
+                            if not stop_pacing.is_set():
+                                time.sleep(0.005)
                         return bytes(buf)
 
                     pending = pool.submit(slow_drain)
                     assert started.wait(timeout=5), "slow reader never received first CopyData chunk"
                     t0 = time.monotonic()
-                    assert iso.execute(
-                        "SELECT pg_terminate_backend(%s, 5000)", (slow_active.info.backend_pid,)
-                    ).fetchone() == (True,)
+                    try:
+                        assert iso.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (slow_active.info.backend_pid,)
+                        ).fetchone() == (True,)
+                    finally:
+                        stop_pacing.set()
                     assert time.monotonic() - t0 < 5.0
                     raw = pending.result(timeout=10)
                     frames_done, outcome = verify_large_copy_stream(raw)
                     assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
-                    assert frames_done < 24, (frames_done, outcome)
+                    assert frames_done < active_rows, (frames_done, active_rows, outcome)
 
                 # 4. Rollback, row lock release, advisory lock release, temp table cleanup
                 iso.execute("CREATE TABLE term_accounts(id INT PRIMARY KEY, bal INT)")
@@ -3043,6 +3082,25 @@ def run_terminate_backend(binary, work):
                     diag = expect_error(pl_user, "DO $$ BEGIN RAISE SQLSTATE '57P01'; END $$", "57P01")
                     assert diag.severity == "ERROR" and not pl_user.closed, diag.severity
                     assert pl_user.execute("SELECT 3").fetchone() == (3,)
+
+                    # Function-scoped SET client_min_messages = error suppresses pg_terminate_backend
+                    # missing-PID warnings (matching pg_regress privileges.sql terminate_nothrow).
+                    caught.clear()
+                    pl_user.execute("BEGIN")
+                    pl_user.execute(
+                        "CREATE OR REPLACE FUNCTION terminate_nothrow(pid int) RETURNS bool "
+                        "LANGUAGE plpgsql SECURITY DEFINER SET client_min_messages = error AS $$ "
+                        "BEGIN RETURN pg_terminate_backend($1); "
+                        "EXCEPTION WHEN OTHERS THEN RETURN false; END $$"
+                    )
+                    pl_user.execute("ALTER FUNCTION terminate_nothrow(int) OWNER TO pg_signal_backend")
+                    assert pl_user.execute("SELECT terminate_nothrow(999999999)").fetchone() == (False,)
+                    assert pl_user.execute(
+                        "SELECT backend_type FROM pg_stat_activity "
+                        "WHERE CASE WHEN COALESCE(usesysid, 10) = 10 THEN terminate_nothrow(pid) END"
+                    ).fetchall() == []
+                    assert caught == [], caught
+                    pl_user.execute("ROLLBACK")
 
                 with closing(role_connect(port, "root", password)) as pl_self_term:
                     swallowed = []

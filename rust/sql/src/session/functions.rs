@@ -406,6 +406,18 @@ impl<'a> Calls<'a> {
         self.shared.or(self.access.statement_settings).unwrap_or(&self.pending)
     }
 
+    fn push_notice(&self, notice: super::Notice) {
+        let pending = self.pending().borrow();
+        let caller = self
+            .access
+            .settings
+            .map_or_else(|| self.session.execution_settings(), |(_, settings)| settings);
+        let settings = pending.as_deref().unwrap_or(caller);
+        if super::Session::notice_enabled(settings, notice.severity) {
+            self.session.notices.borrow_mut().push(notice);
+        }
+    }
+
     // The statement owner publishes shared settings after checks and commit.
     // Other callers take the changes owned by this evaluation.
     pub(super) fn changes(self) -> Option<Box<SessionSettings>> {
@@ -1168,7 +1180,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     ).into());
                 }
                 let Some((owner, target)) = self.access.instance.backends.target(pid) else {
-                    self.session.notices.borrow_mut().push(super::Notice::new(
+                    self.push_notice(super::Notice::new(
                         "WARNING",
                         SqlState::WARNING,
                         format!("PID {pid} is not a PostgreSQL backend process"),
@@ -1191,7 +1203,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     .check_terminate_backend_by_oid(actor, owner)?;
                 // Sessions share a process. Never deliver an OS signal using a session ID.
                 if !target.request_terminate() {
-                    self.session.notices.borrow_mut().push(super::Notice::new(
+                    self.push_notice(super::Notice::new(
                         "WARNING",
                         SqlState::WARNING,
                         format!("PID {pid} is not a PostgreSQL backend process"),
@@ -1234,7 +1246,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     let remaining = match deadline {
                         Some(end) if now >= end => {
                             let unit = if timeout == 1 { "millisecond" } else { "milliseconds" };
-                            self.session.notices.borrow_mut().push(super::Notice::new(
+                            self.push_notice(super::Notice::new(
                                 "WARNING",
                                 SqlState::WARNING,
                                 format!("backend with PID {pid} did not terminate within {timeout} {unit}"),
