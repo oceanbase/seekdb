@@ -65,9 +65,10 @@ Relative paths start at the instance directory. The same settings are available
 as startup options, such as `--ssl=on --ssl-cert-file=PATH`. They are read once
 at startup, so replacing a certificate also needs a restart.
 
-On Unix, the key must not be accessible to its group or others (mode `0600`). A
-key owned by root may be readable by its group (`0640`). The server refuses to
-start if a file is missing or invalid, if the key does not match the
+On Unix, the key must be owned by the user running the server or by root, and
+must not be accessible to its group or others (mode `0600`). A key owned by root
+may be readable by its group (`0640`). The server refuses to start if a file is
+missing, invalid or not a regular file, if the key does not match the
 certificate, or if `ssl_required` is on while `ssl` is off.
 
 With `ssl` on and `ssl_required` off, the client chooses between TLS and

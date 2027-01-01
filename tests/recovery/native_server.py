@@ -2760,6 +2760,17 @@ def check_invalid_tls_startup(binary, directory, certificates):
         exposed.write_bytes((certificates / "localhost.key").read_bytes())
         exposed.chmod(0o644)
         rejected("private key has group or world access", "--ssl=on", "--ssl-key-file=exposed.key")
+        # Nothing ever writes to this FIFO, so a blocking open would time out.
+        os.mkfifo(directory / "fifo.pem", 0o600)
+        rejected("ssl_key_file fifo.pem: not a regular file", "--ssl=on", "--ssl-key-file=fifo.pem")
+        rejected("ssl_cert_file fifo.pem: not a regular file", "--ssl=on", "--ssl-cert-file=fifo.pem")
+        if os.geteuid() == 0:
+            # Only root can give a file to another user.
+            foreign = directory / "foreign.key"
+            foreign.write_bytes((certificates / "localhost.key").read_bytes())
+            foreign.chmod(0o600)
+            os.chown(foreign, 65534, -1)
+            rejected("private key must be owned by", "--ssl=on", "--ssl-key-file=foreign.key")
 
 
 def run_tls(binary, work):

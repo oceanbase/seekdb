@@ -18,7 +18,7 @@
 //! rows through `Output`. Both ends share one TLS session, so records keep their
 //! order and no backend message can bypass encryption.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
@@ -46,7 +46,9 @@ pub(super) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
         return Ok(None);
     }
     let chain = load(settings, Key::SslCertFile, |path| {
-        let chain = CertificateDer::pem_slice_iter(&std::fs::read(path)?)
+        let mut pem = Vec::new();
+        open_regular(path)?.read_to_end(&mut pem)?;
+        let chain = CertificateDer::pem_slice_iter(&pem)
             .collect::<Result<Vec<_>, _>>()
             .map_err(io::Error::other)?;
         if chain.is_empty() {
@@ -55,7 +57,7 @@ pub(super) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
         Ok(chain)
     })?;
     let key = load(settings, Key::SslKeyFile, |path| {
-        let mut file = File::open(path)?;
+        let mut file = open_regular(path)?;
         check_key_access(&file)?;
         let mut pem = Vec::new();
         file.read_to_end(&mut pem)?;
@@ -80,11 +82,35 @@ fn load<T>(settings: &Settings, key: Key, read: impl FnOnce(&Path) -> io::Result
         .map_err(|error| io::Error::new(error.kind(), format!("{} {path}: {error}", key.name())))
 }
 
-// Apply PostgreSQL's rule. A key owned by root may be readable by its group.
+// Opening a FIFO would otherwise block startup until a writer appears.
+fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(file)
+}
+
+// As in PostgreSQL, only the server's user or root may own the key, because its
+// owner can replace it. A key owned by root may be readable by its group.
 #[cfg(unix)]
 fn check_key_access(file: &File) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata()?;
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if metadata.uid() != 0 && metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private key must be owned by the user running the server or by root",
+        ));
+    }
     let denied = if metadata.uid() == 0 { 0o037 } else { 0o077 };
     if metadata.mode() & denied != 0 {
         return Err(io::Error::new(
