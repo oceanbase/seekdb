@@ -32,7 +32,7 @@ pub use temporary::TemporaryNamespace;
 use temporary::temporary_schema;
 mod settings;
 pub use settings::{LoginDefaults, LoginRole};
-pub use directory::{AdmissionGuard, Connection, Directory};
+pub use directory::{AdmissionGuard, Connection, Directory, RoleConnectionGuard};
 pub mod partition;
 mod descriptor;
 pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
@@ -416,6 +416,8 @@ pub enum Error {
     DatabaseNotFound,
     #[error("role does not exist")]
     RoleNotFound,
+    #[error("invalid connection limit: {0}")]
+    InvalidConnectionLimit(i32),
     #[error("role {0} was concurrently dropped")]
     ConcurrentRoleDrop(Oid),
     #[error("role \"{0}\" already exists")]

@@ -35,7 +35,7 @@ impl Role {
             rolcanlogin: options.login.unwrap_or(false).into(),
             rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
-            rolconnlimit: -1,
+            rolconnlimit: i64::from(options.connection_limit.unwrap_or(-1)),
             rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
@@ -132,6 +132,7 @@ pub struct RoleOptions {
     pub createrole: Option<bool>,
     pub createdb: Option<bool>,
     pub bypassrls: Option<bool>,
+    pub connection_limit: Option<i32>,
     /// None leaves the verifier unchanged, Some(None) clears it.
     pub password: Option<Option<String>>,
 }
@@ -167,6 +168,9 @@ impl ClusterEdit<'_> {
             members,
             parents,
         } = definition;
+        if let Some(limit) = options.connection_limit.filter(|&limit| limit < -1) {
+            return Err(Error::InvalidConnectionLimit(limit));
+        }
         let w = self.shared();
         w.read.check_role_creation(actor, name)?;
         w.read.check_role_attributes(actor, &options, true)?;
@@ -215,15 +219,19 @@ impl ClusterEdit<'_> {
                     "To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role.".into()));
             }
         }
+        if let Some(limit) = options.connection_limit.filter(|&limit| limit < -1) {
+            return Err(Error::InvalidConnectionLimit(limit));
+        }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
             options.createrole, options.bypassrls];
+        let has_attributes = attributes.iter().any(Option::is_some) || options.connection_limit.is_some();
         // Never turn password authentication back into passwordless local access.
         let root_password_change = before.oid == SUPERUSER && superuser
-            && attributes.iter().all(Option::is_none) && matches!(options.password, Some(Some(_)));
+            && !has_attributes && matches!(options.password, Some(Some(_)));
         if before.oid < Oid(FIRST) && !root_password_change {
             return Err(Error::PermissionDenied("alter role"));
         }
-        if attributes.iter().any(Option::is_some) {
+        if has_attributes {
             w.read.check_role_admin(actor, &before, "alter")?;
             w.read.check_role_attributes(actor, &options, false)?;
         }
@@ -248,6 +256,9 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.bypassrls {
             after.rolbypassrls = value.into();
+        }
+        if let Some(limit) = options.connection_limit {
+            after.rolconnlimit = i64::from(limit);
         }
         if before != after {
             // ALTER updates pg_authid, without excluding dependency publishers

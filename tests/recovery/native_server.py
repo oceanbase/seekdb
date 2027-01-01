@@ -319,6 +319,133 @@ def run_role_login(binary, work):
             rejected(port, second)
 
 
+def run_role_connection_limits(binary, work):
+    directory = work / "role-connection-limits"
+    log = work / "role-connection-limits.log"
+    root_password, password, super_password = (secrets.token_hex(16) for _ in range(3))
+    role = "limited_login"
+    quota_error = f'too many connections for role "{role}"'
+
+    def fresh(port, database="test", *, user=role, secret=password, **startup):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=secret,
+                               dbname=database, sslmode="disable", autocommit=True,
+                               connect_timeout=3, **startup)
+
+    def refused(port, message, database="test", *, wait_for_slot=False, **startup):
+        # libpq exposes startup failures as OperationalError, without the
+        # SQLSTATE available on a connected client's SQL error.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fresh(port, database, **startup).close()
+            except psycopg.OperationalError as error:
+                if wait_for_slot and quota_error in str(error) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    continue
+                assert message in str(error), error
+                return
+            else:
+                raise AssertionError(f"expected startup failure: {message}")
+
+    def after_disconnect(port, database="test", *, user=role, secret=password):
+        # A client close sends Terminate before the server necessarily runs its
+        # cleanup. Allow only the old quota rejection until the slot is released.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                return fresh(port, database, user=user, secret=secret)
+            except psycopg.OperationalError as error:
+                if f'too many connections for role "{user}"' not in str(error) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+
+    def race(port, clients, expected_successes, *, user=role, secret=password):
+        start = Barrier(clients, timeout=10)
+        finish = Barrier(clients, timeout=10)
+
+        def attempt(index):
+            database = "test" if index % 2 else "limit_other"
+            client = None
+            start.wait()
+            try:
+                # Keep every admitted independent connection open until every
+                # contender has a result; serial connection/close loops would
+                # not demonstrate simultaneous admission.
+                try:
+                    client = fresh(port, database, user=user, secret=secret)
+                except psycopg.OperationalError as error:
+                    assert f'too many connections for role "{user}"' in str(error), error
+                    return False
+                assert client.execute("SELECT current_user, current_database()").fetchone() == (user, database)
+                return True
+            finally:
+                try:
+                    finish.wait()
+                finally:
+                    if client is not None:
+                        client.close()
+
+        with ThreadPoolExecutor(max_workers=clients) as pool:
+            results = list(pool.map(attempt, range(clients)))
+        assert sum(results) == expected_successes, results
+
+    with server(binary, directory, root_password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, root_password)) as admin:
+            admin.execute("CREATE DATABASE limit_other")
+            admin.execute("CREATE DATABASE limit_private")
+            admin.execute("REVOKE CONNECT ON DATABASE limit_private FROM PUBLIC")
+            admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}' CONNECTION LIMIT 1")
+            admin.execute(f"CREATE ROLE quota_admin LOGIN SUPERUSER PASSWORD '{super_password}' CONNECTION LIMIT 0")
+
+            with closing(fresh(port)) as holder:
+                assert holder.execute("SELECT current_user, current_database()").fetchone() == (role, "test")
+                refused(port, "authentication failed", secret="deliberately-wrong")
+                refused(port, quota_error)
+                refused(port, quota_error, "limit_other")
+
+            with closing(after_disconnect(port, "limit_other")) as holder:
+                assert holder.execute("SELECT current_database()").fetchone() == ("limit_other",)
+                refused(port, quota_error, "test")
+
+            # Failed startup after authentication must not consume an admission
+            # slot, including failures at database lookup, settings, and ACL.
+            for message, database, options in (
+                ("does not exist", "limit_missing", {}),
+                ("nonexistent_param", "test", {"options": "-c nonexistent_param=1"}),
+                ("permission denied", "limit_private", {}),
+            ):
+                # The previous client has closed; only a transient quota
+                # error may precede the intended startup failure.
+                refused(port, message, database, wait_for_slot=True, **options)
+                with closing(after_disconnect(port, "limit_other")) as client:
+                    assert client.execute("SELECT 1").fetchone() == (1,)
+
+            # Lower the limit without terminating admitted sessions; the
+            # independent connection attempts below prove the limit is global.
+            with closing(after_disconnect(port)) as holder:
+                admin.execute(f"ALTER ROLE {role} CONNECTION LIMIT 0")
+                assert holder.execute("SELECT 1").fetchone() == (1,)
+                refused(port, quota_error, "limit_other")
+            refused(port, quota_error)
+
+            # Each fresh limited role starts with no pending disconnects. Hold
+            # all three released slots again afterwards: a leaked slot would
+            # make the bounded reconnect fail even if a single reconnect worked.
+            for index in range(3):
+                racer = f"race_login_{index}"
+                admin.execute(f"CREATE ROLE {racer} LOGIN PASSWORD '{password}' CONNECTION LIMIT 3")
+                race(port, clients=12, expected_successes=3, user=racer)
+                with ExitStack() as connections:
+                    for database in ("test", "limit_other", "test"):
+                        client = connections.enter_context(closing(after_disconnect(port, database, user=racer)))
+                        assert client.execute("SELECT 1").fetchone() == (1,)
+                    refused(port, f'too many connections for role "{racer}"', user=racer)
+
+            admin.execute(f"ALTER ROLE {role} CONNECTION LIMIT -1")
+            race(port, clients=6, expected_successes=6)
+            race(port, clients=4, expected_successes=4, user="quota_admin", secret=super_password)
+
+
 def run_streamed_lobs(binary, work):
     password = secrets.token_hex(16)
     directory = work / "streamed-results"
@@ -2631,6 +2758,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_role_connection_limits(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))
@@ -2647,7 +2775,7 @@ def main():
         run_utf8_collations(binary, Path(directory))
         run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
-    print("Native PostgreSQL login, streamed LOBs, catalog identity, "
+    print("Native PostgreSQL login, role connection limits, streamed LOBs, catalog identity, "
           "row lock waits, prepared statements and concurrent writes passed")
 
 

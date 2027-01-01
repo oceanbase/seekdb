@@ -331,6 +331,7 @@ pub struct Session {
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     // A transactional rename must keep new connections out of the old name until commit.
     database_renames: Vec<catalog::AdmissionGuard>,
+    role_connection: Option<catalog::RoleConnectionGuard>,
     savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
     point_reads: PointReads,
@@ -440,6 +441,7 @@ impl Session {
             implicit_block: false,
             temporary: Default::default(),
             database_renames: Vec::new(),
+            role_connection: None,
             savepoints: Vec::new(),
             on_commit: Vec::new(),
             point_reads: PointReads::default(),
@@ -538,15 +540,67 @@ impl Session {
                 result => result?,
             };
             let engine = self.instance.engine();
-            let snapshot = engine.snapshot(None)?;
-            if let Some(LoginRole(login)) = login {
-                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
-                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-                        "login role changed during authentication").into());
+            let (role_guard, snapshot) = if let Some(LoginRole(login)) = login {
+                // Verify auth identity and fence connection limit against a fresh
+                // committed snapshot taken after reserving the slot so concurrent
+                // ALTER ROLE CONNECTION LIMIT + disconnect cannot over-admit.
+                let mut admitted = None;
+                for _ in 0..8 {
+                    let s1 = engine.snapshot(None)?;
+                    let Some(current) = ClusterCatalog.login_role(&s1, &login.name)? else {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "login role changed during authentication",
+                        ).into());
+                    };
+                    if !current.same_auth_identity(login) {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "login role changed during authentication",
+                        ).into());
+                    }
+                    let guard = self
+                        .instance
+                        .directory
+                        .reserve_role_connection(current.id, current.connection_limit, current.superuser)
+                        .ok_or_else(|| {
+                            sql_error::Diagnostic::error(
+                                sql_error::SqlState::TOO_MANY_CONNECTIONS,
+                                format!(r#"too many connections for role "{}""#, current.name),
+                            )
+                        })?;
+                    let s2 = engine.snapshot(None)?;
+                    let Some(confirmed) = ClusterCatalog.login_role(&s2, &login.name)? else {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "login role changed during authentication",
+                        ).into());
+                    };
+                    if !confirmed.same_auth_identity(login) {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "login role changed during authentication",
+                        ).into());
+                    }
+                    if confirmed.connection_limit == current.connection_limit
+                        && confirmed.superuser == current.superuser
+                    {
+                        admitted = Some((guard, s2, confirmed));
+                        break;
+                    }
+                    drop(guard);
                 }
-                self.settings.set_login(login.id, login.name.clone(), login.superuser);
-            }
+                let (guard, snapshot, confirmed) = admitted.ok_or_else(|| {
+                    sql_error::Diagnostic::error(
+                        sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                        "login role changed during authentication",
+                    )
+                })?;
+                self.settings.set_login(confirmed.id, confirmed.name, confirmed.superuser);
+                (Some(guard), snapshot)
+            } else {
+                (None, engine.snapshot(None)?)
+            };
             let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
@@ -563,6 +617,7 @@ impl Session {
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
             self.instance.connection = Some(Arc::new(connection));
+            self.role_connection = role_guard;
             self.publish_backend();
         }
         Ok(())

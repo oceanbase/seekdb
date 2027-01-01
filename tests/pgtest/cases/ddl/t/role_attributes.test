@@ -1,9 +1,16 @@
 --disable_query_log
 CREATE ROLE db_builder CREATEDB CREATEROLE BYPASSRLS NOLOGIN;
---error 0A000
-CREATE ROLE forbidden CONNECTION LIMIT 1;
---error 0A000
-ALTER ROLE db_builder CONNECTION LIMIT 1;
+--error 22023
+CREATE ROLE forbidden CONNECTION LIMIT -2;
+--error 22023
+ALTER ROLE db_builder CONNECTION LIMIT -2;
+CREATE ROLE limited_role LOGIN CONNECTION LIMIT 1;
+ALTER ROLE db_builder CONNECTION LIMIT 2;
+SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname IN ('db_builder', 'limited_role') ORDER BY rolname;
+ALTER ROLE limited_role CONNECTION LIMIT -1;
+ALTER ROLE db_builder CONNECTION LIMIT -1;
+SELECT rolname, rolconnlimit FROM pg_authid WHERE rolname IN ('db_builder', 'limited_role') ORDER BY rolname;
+DROP ROLE limited_role;
 --error 0A000
 ALTER DATABASE test CONNECTION LIMIT 1;
 --error 0A000
