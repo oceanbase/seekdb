@@ -22,6 +22,10 @@ impl ExecutionControl for ExecControl<'_> {
         self.memory_budget_bytes.unwrap_or(sql_function::DEFAULT_MEMORY_BUDGET_BYTES)
     }
 
+    fn deadline(&self) -> Option<Instant> {
+        (*self).deadline()
+    }
+
     fn check(&self) -> Result<(), FunctionError> {
         (*self).check().map_err(FunctionError::Interrupted)
     }

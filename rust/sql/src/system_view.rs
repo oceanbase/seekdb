@@ -21,7 +21,7 @@ use variables::instance::Configuration;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Keep the last statement after it finishes, including on error.
 #[derive(Default)]
@@ -158,14 +158,31 @@ impl BackendControl {
         self.changed.notify_all();
     }
 
-    pub(crate) fn wait_exit(&self, timeout_ms: i64) -> bool {
-        if timeout_ms <= 0 {
-            return true;
+    pub(crate) fn wait_exit<E>(
+        &self, timeout_ms: i64, caller_deadline: Option<Instant>,
+        check_caller: impl Fn() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let start = Instant::now();
+        let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+        const POLL_INTERVAL: Duration = Duration::from_millis(10);
+        loop {
+            // Never call the frontend probe while holding the target's exit
+            // mutex. Mutually terminating sessions must be free to unwind.
+            check_caller()?;
+            let exited = self.exited.lock().unwrap();
+            if *exited { return Ok(true); }
+
+            let now = Instant::now();
+            let remaining = timeout.saturating_sub(now.saturating_duration_since(start));
+            if remaining.is_zero() { return Ok(false); }
+            let wait = caller_deadline
+                .map_or(remaining, |deadline| remaining.min(deadline.saturating_duration_since(now)))
+                .min(POLL_INTERVAL);
+            // The condition is protected by the same mutex as mark_exited,
+            // so a target exit wakes us immediately, including between polls.
+            let (guard, _) = self.changed.wait_timeout(exited, wait).unwrap();
+            drop(guard);
         }
-        let deadline = Duration::from_millis(timeout_ms as u64);
-        let exited = self.exited.lock().unwrap();
-        let (guard, _) = self.changed.wait_timeout_while(exited, deadline, |done| !*done).unwrap();
-        *guard
     }
 }
 

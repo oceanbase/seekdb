@@ -2,6 +2,7 @@
 """Verify pg_terminate_backend(pid[, timeout]) using logical backend IDs."""
 from pathlib import Path
 import signal
+import socket
 import sys
 import tempfile
 import threading
@@ -125,6 +126,176 @@ def main(binary: Path) -> None:
                 ), sleep_res
                 sleeper.close()
                 assert bystander.execute("SELECT 42").fetchone() == (42,)
+
+                # A deliberately backpressured COPY target cannot finish
+                # Session::drop until its client drains/closes the socket.
+                # Terminating it must not defeat the caller's own deadline
+                # or cancellation while waiting for the target's exit.
+                def blocked_copy():
+                    target = conn_as()
+                    try:
+                        with socket.fromfd(target.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
+                            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                        target.pgconn.send_query(
+                            b"COPY (SELECT repeat('x', 65536) FROM generate_series(1,128)) TO STDOUT"
+                        )
+                        assert target.pgconn.flush() == 0
+                        end = time.monotonic() + 4
+                        while target.pgconn.is_busy() and time.monotonic() < end:
+                            target.pgconn.consume_input()
+                            time.sleep(0.01)
+                        assert not target.pgconn.is_busy(), "COPY did not start"
+                        result = target.pgconn.get_result()
+                        assert result is not None and result.status == psycopg.pq.ExecStatus.COPY_OUT, (
+                            result.error_message if result is not None else "no response"
+                        )
+                        # 8 MiB of COPY output exceeds the small receive window.
+                        # Stop consuming after the actual COPY_OUT response.
+                        time.sleep(0.1)
+                    except BaseException:
+                        target.close()
+                        raise
+                    return target
+
+                def must_remain_blocked(pid):
+                    assert bystander.execute(
+                        "SELECT count(*) FROM pg_stat_activity WHERE pid = %s",
+                        (pid,),
+                    ).fetchone() == (1,), "fixture target exited before caller interruption"
+
+                # Expiry is the caller's original statement budget, not the
+                # explicit 3-second pg_terminate_backend wait budget.
+                target = blocked_copy()
+                try:
+                    admin.execute("SET statement_timeout = '200ms'")
+                    started = time.monotonic()
+                    try:
+                        result = admin.execute("SELECT pg_terminate_backend(%s, 3000)", (target.info.backend_pid,)).fetchone()
+                        raise AssertionError(f"expected 57014 statement timeout, got {result} after {time.monotonic()-started:.3f}s")
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "57014", error
+                        assert "statement timeout" in str(error), error
+                    elapsed = time.monotonic() - started
+                    print(f"statement timeout while waiting: {elapsed:.3f}s", flush=True)
+                    assert elapsed < 1.5, elapsed
+                    must_remain_blocked(target.info.backend_pid)
+                    admin.execute("RESET statement_timeout")
+                    assert admin.execute("SELECT 7").fetchone() == (7,)
+                finally:
+                    target.close()
+
+                # With no caller deadline, the explicit wait limit still
+                # returns false and warns; the already-signalled target is
+                # not reported as fully exited.
+                target = blocked_copy()
+                wait_notices = []
+                def record_wait_notice(diag):
+                    wait_notices.append((diag.sqlstate, diag.message_primary))
+                admin.add_notice_handler(record_wait_notice)
+                try:
+                    started = time.monotonic()
+                    assert admin.execute(
+                        "SELECT pg_terminate_backend(%s, 200)", (target.info.backend_pid,)
+                    ).fetchone() == (False,)
+                    elapsed = time.monotonic() - started
+                    assert 0.15 <= elapsed < 1.5, elapsed
+                    assert any(code == "01000" and "did not terminate" in message
+                               for code, message in wait_notices), wait_notices
+                    must_remain_blocked(target.info.backend_pid)
+                    print(f"explicit wait timeout: {elapsed:.3f}s", flush=True)
+                finally:
+                    admin.remove_notice_handler(record_wait_notice)
+                    target.close()
+
+                # A transaction deadline is fatal, and must win over the
+                # longer statement and pg_terminate_backend timeout.
+                target = blocked_copy()
+                caller = conn_as()
+                try:
+                    caller.execute("SET statement_timeout = '5s'")
+                    caller.execute("SET transaction_timeout = '300ms'")
+                    caller.execute("BEGIN")
+                    caller.execute("SELECT pg_sleep(0.1)")
+                    started = time.monotonic()
+                    try:
+                        caller.execute("SELECT pg_terminate_backend(%s, 3000)", (target.info.backend_pid,))
+                        raise AssertionError("expected 25P04 transaction timeout")
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "25P04", error
+                    elapsed = time.monotonic() - started
+                    print(f"transaction timeout while waiting: {elapsed:.3f}s", flush=True)
+                    assert elapsed < 1.5, elapsed
+                    must_remain_blocked(target.info.backend_pid)
+                finally:
+                    caller.close()
+                    target.close()
+
+                # Interrupt a caller using the wire-protocol CancelRequest.
+                target = blocked_copy()
+                caller = conn_as()
+                timer = threading.Timer(0.2, caller.cancel)
+                try:
+                    started = time.monotonic()
+                    timer.start()
+                    try:
+                        caller.execute("SELECT pg_terminate_backend(%s, 3000)", (target.info.backend_pid,))
+                        raise AssertionError("expected 57014 cancellation")
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "57014", error
+                        assert "user request" in str(error), error
+                    elapsed = time.monotonic() - started
+                    print(f"caller cancel while waiting: {elapsed:.3f}s", flush=True)
+                    assert elapsed < 1.5, elapsed
+                    must_remain_blocked(target.info.backend_pid)
+                    assert caller.execute("SELECT 8").fetchone() == (8,)
+                finally:
+                    timer.cancel()
+                    timer.join(timeout=3)
+                    caller.close()
+                    target.close()
+
+                # Finally a logical-backend termination of the waiting
+                # caller must let that caller exit before the target does.
+                target = blocked_copy()
+                caller = conn_as()
+                caller_pid = caller.info.backend_pid
+                target_pid = target.info.backend_pid
+                outcome = []
+
+                def terminate_target() -> None:
+                    try:
+                        caller.execute("SELECT pg_terminate_backend(%s, 3000)", (target_pid,))
+                        outcome.append("unexpected success")
+                    except psycopg.Error as error:
+                        outcome.append(error.sqlstate)
+
+                waiting = threading.Thread(target=terminate_target)
+                try:
+                    waiting.start()
+                    end = time.monotonic() + 2
+                    while time.monotonic() < end:
+                        row = bystander.execute(
+                            "SELECT state FROM pg_stat_activity WHERE pid = %s", (caller_pid,)
+                        ).fetchone()
+                        if row == ("active",):
+                            break
+                        time.sleep(0.01)
+                    else:
+                        raise AssertionError("caller did not enter the active state")
+                    time.sleep(0.1)
+                    started = time.monotonic()
+                    assert admin.execute(
+                        "SELECT pg_terminate_backend(%s, 1000)", (caller_pid,)
+                    ).fetchone() == (True,)
+                    elapsed = time.monotonic() - started
+                    print(f"caller terminate while waiting: {elapsed:.3f}s", flush=True)
+                    waiting.join(timeout=1)
+                    assert elapsed < 1.5 and outcome == ["57P01"], (elapsed, outcome)
+                    must_remain_blocked(target_pid)
+                finally:
+                    target.close()
+                    waiting.join(timeout=4)
+                    caller.close()
 
                 # Role-based permission checks using real session role OIDs.
                 a1 = conn_as("alice", "pw_a")
