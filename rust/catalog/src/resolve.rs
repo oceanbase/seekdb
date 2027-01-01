@@ -41,6 +41,16 @@ pub struct Resolver<'s, 'p> {
     projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }
 
+/// Resolution result for a named unique or primary key constraint on a partitioned table.
+pub enum PartitionConstraint {
+    Immediate {
+        columns: Vec<u64>,
+        tablets: Vec<storage_row::TabletId>,
+        nulls_not_distinct: bool,
+    },
+    Deferred,
+}
+
 mod aggregate;
 mod cast;
 mod collation;

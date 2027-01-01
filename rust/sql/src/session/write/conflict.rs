@@ -207,52 +207,74 @@ impl Conflict {
         let mut expressions = Vec::new();
         let mut arbiters = Vec::new();
         let mut partial = false;
+        let mut matched_constraint = false;
         match target {
             ConflictTarget::Constraint(name) => {
-                if table.is_partitioned() { return Err(sql_error::unsupported()); }
-                let leaf = table.leaf()?;
-                let oid = access
-                    .resolver()?
-                    .unique_constraint_index(table.oid(), name)?;
-                let tablet = if let Some(index) = table.indexes().iter().position(|i| i.oid == oid) {
-                    let target = &leaf.indexes[index];
-                    let key = &table.indexes()[index];
-                    if key.timing != catalog::ConstraintTiming::Immediate {
-                        return Err(crate::diagnostic::deferred_arbiter(table, key));
-                    }
-                    if key.exclusion {
-                        if write.node.conflict_select() || write.node.conflict_update() {
-                            let action = if write.node.conflict_select() { "SELECT" } else { "UPDATE" };
-                            return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-                                format!("ON CONFLICT DO {action} not supported with exclusion constraints")).into());
+                if table.is_partitioned() {
+                    // The write target was opened under the relation lock. In a
+                    // repeatable-read transaction access.snapshot can predate ATTACH.
+                    let current = access.owner.map(|tx| access.instance.engine().catalog_snapshot(tx)).transpose()?;
+                    let resolver = access.instance.catalog()?.resolver(current.as_ref().unwrap_or(&access.snapshot))
+                        .with_search_path(access.path);
+                    let oid = resolver.unique_constraint_index(table.oid(), name)?;
+                    match resolver.partition_constraint_arbiters(table, oid)? {
+                        catalog::PartitionConstraint::Deferred => {
+                            return Err(crate::diagnostic::deferred_constraint_arbiter(table, &String::from_utf8_lossy(name)));
                         }
-                        // Only DO NOTHING can use this arbiter. The index
-                        // computes both its predicate and its expression keys.
-                        return Ok(Self {
-                            assignment_query: None, guard_query: None,
-                            exists: None, guard_image: None,
-                            arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
-                            guard: Vec::new(), update: None, parameters: Vec::new(),
-                        });
+                        catalog::PartitionConstraint::Immediate { columns: ids, tablets, nulls_not_distinct } => {
+                            keys = ids.into_iter()
+                                .map(|id| columns.iter().position(|c| c.id == id).ok_or_else(sql_error::invalid_row))
+                                .collect::<error::Result<Vec<_>>>()?;
+                            arbiters = tablets;
+                            partition_nulls = nulls_not_distinct;
+                            matched_constraint = true;
+                        }
                     }
-                    if !target.unique || target.predicate.is_some() {
-                        return Err(sql_error::unsupported());
-                    }
-                    target.tablet
-                } else if table
-                    .primary_name
-                    .as_ref()
-                    .is_some_and(|n| n.as_bytes() == name)
-                {
-                    leaf.base.tablet
                 } else {
-                    return Err(sql_error::unsupported());
-                };
-                keys = table
-                    .unique_key(tablet)
-                    .and_then(|(_, parts)| parts)
-                    .ok_or_else(sql_error::unsupported)?;
-                arbiters.push(tablet);
+                    let leaf = table.leaf()?;
+                    let oid = access
+                        .resolver()?
+                        .unique_constraint_index(table.oid(), name)?;
+                    let tablet = if let Some(index) = table.indexes().iter().position(|i| i.oid == oid) {
+                        let target = &leaf.indexes[index];
+                        let key = &table.indexes()[index];
+                        if key.timing != catalog::ConstraintTiming::Immediate {
+                            return Err(crate::diagnostic::deferred_arbiter(table, key));
+                        }
+                        if key.exclusion {
+                            if write.node.conflict_select() || write.node.conflict_update() {
+                                let action = if write.node.conflict_select() { "SELECT" } else { "UPDATE" };
+                                return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                                    format!("ON CONFLICT DO {action} not supported with exclusion constraints")).into());
+                            }
+                            // Only DO NOTHING can use this arbiter. The index
+                            // computes both its predicate and its expression keys.
+                            return Ok(Self {
+                                assignment_query: None, guard_query: None,
+                                exists: None, guard_image: None,
+                                arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
+                                guard: Vec::new(), update: None, parameters: Vec::new(),
+                            });
+                        }
+                        if !target.unique || target.predicate.is_some() {
+                            return Err(sql_error::unsupported());
+                        }
+                        target.tablet
+                    } else if table
+                        .primary_name
+                        .as_ref()
+                        .is_some_and(|n| n.as_bytes() == name)
+                    {
+                        leaf.base.tablet
+                    } else {
+                        return Err(sql_error::unsupported());
+                    };
+                    keys = table
+                        .unique_key(tablet)
+                        .and_then(|(_, parts)| parts)
+                        .ok_or_else(sql_error::unsupported)?;
+                    arbiters.push(tablet);
+                }
             }
             ConflictTarget::Columns(names) => {
                 if names.is_empty() {
@@ -375,7 +397,7 @@ impl Conflict {
             }
         }
         let select_lock = write.node.conflict_lock();
-        if arbiters.is_empty() {
+        if arbiters.is_empty() && !matched_constraint {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
                 "there is no unique or exclusion constraint matching the ON CONFLICT specification",
