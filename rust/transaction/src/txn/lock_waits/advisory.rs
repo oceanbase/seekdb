@@ -16,7 +16,7 @@
 //! graph with row and relation locks. A backend can hold both session and
 //! transaction grants on the same key. Only the former count acquisitions.
 use super::{
-    Decision, Engine, Error, LockReleaseSignal, Outcome, Result, State, Transaction, TxFailure,
+    Decision, Engine, Error, LockReleaseSignal, Outcome, Result, Publication, Transaction, TxFailure,
     TxId, WaitEnd,
 };
 use std::{
@@ -205,11 +205,11 @@ impl AdvisoryLocks {
     }
 }
 
-impl State {
+impl Publication {
     pub(super) fn advisory_blockers(&self, id: TxId, owners: &mut Vec<TxId>) {
         // Session locks survive transaction boundaries. Resolve the holder's
         // current transaction, not the one that originally acquired the lock.
-        for client in self.live.locks.advisory.blocking_clients(id) {
+        for client in self.locks.advisory.blocking_clients(id) {
             owners.extend(
                 self.transactions
                     .active_entries()
@@ -259,7 +259,7 @@ impl Engine {
                         shared,
                     },
                 };
-                let locks = &mut state.live.locks.advisory;
+                let locks = &mut state.locks.advisory;
                 if locks.blockers(request).next().is_none() {
                     locks.grant(request)?;
                     return Ok(true);
@@ -284,7 +284,7 @@ impl Engine {
                     self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
                     return Err(TxFailure::Deadlock.into());
                 }
-                Arc::clone(&state.live.locks.advisory.changed)
+                Arc::clone(&state.locks.advisory.changed)
             };
             tx.wait_interruptible(timeout.saturating_sub(start.elapsed()), |time| {
                 signal.wait(time)
@@ -295,7 +295,6 @@ impl Engine {
                 .state
                 .write()
                 .unwrap()
-                .live
                 .locks
                 .advisory
                 .dequeue(tx.id);
@@ -319,7 +318,6 @@ impl Engine {
             .state
             .write()
             .unwrap()
-            .live
             .locks
             .advisory
             .release((database, key), grant)
@@ -327,7 +325,7 @@ impl Engine {
 
     pub fn advisory_unlock_all(&self, client: u32) {
         let mut state = self.reader.state.write().unwrap();
-        let locks = &mut state.live.locks.advisory;
+        let locks = &mut state.locks.advisory;
         locks.grants.retain(|_, owners| {
             owners.retain(|grant, _| grant.client != client || grant.transaction.is_some());
             !owners.is_empty()

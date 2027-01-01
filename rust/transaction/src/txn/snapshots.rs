@@ -16,7 +16,7 @@
 //! invalidates it under the same guard that advances the visible version.
 //! Old snapshots retain only the reservation registry, never the current pins.
 
-use super::{Result, State, TxFailure, xid};
+use super::{export, SnapshotId, TxId, Result, Publication, TxFailure, xid};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     sync::{
@@ -27,18 +27,21 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct SnapshotManager {
+pub(crate) struct SnapshotManager {
+    pub(crate) held_snapshots: BTreeMap<SnapshotId, u64>,
+    pub(crate) retained_history_floor: Option<u64>,
+    pub(super) exports: BTreeMap<TxId, Vec<export::Export>>,
     current: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     reservations: Arc<SnapshotReservations>,
 }
 
-impl State {
+impl Publication {
     pub(super) fn current_pin(&self) -> Arc<SnapshotReservation> {
-        let views = &self.live.snapshots;
+        let views = &self.snapshots;
         let shard = SNAPSHOT_SHARD.with(|shard| *shard);
         Arc::clone(views.current[shard].get_or_init(|| {
             let mut pin = views.reserve(self.latest_version);
-            pin.catalog_generation = self.live.last_invalidation;
+            pin.catalog_generation = self.catalog.last_invalidation;
             *pin.current.get_mut() = true;
             Arc::new(pin)
         }))
@@ -161,8 +164,7 @@ impl SnapshotReservations {
                 {
                     pins.timed.pop_first();
                 }
-                pins.live
-                    .first_key_value()
+                pins.live.first_key_value()
                     .map(|(&version, _)| version)
                     .into_iter()
                     .chain(

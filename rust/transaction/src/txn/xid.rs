@@ -16,7 +16,7 @@
 //! commits, while transaction IDs order admissions. Neither implies the other.
 
 use super::{
-    Arc, Error, Ordering, Outcome, Result, Snapshot, State, Transaction, TxId,
+    Arc, Error, Ordering, Outcome, Result, Snapshot, Publication, Transaction, TxId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,11 +59,11 @@ impl Transaction {
     }
 }
 
-impl State {
+impl Publication {
     fn xid_frontier(&self) -> Arc<Frontier> {
         // A completed ID passed through the state write lock. All earlier
         // admissions are therefore installed, even with concurrent BEGINs.
-        let upper = self.live.highest_completed.saturating_add(1);
+        let upper = self.transactions.highest_completed.saturating_add(1);
         let mut active: Vec<_> = self
             .transactions
             .active_entries()
@@ -75,9 +75,9 @@ impl State {
 
     pub(super) fn remember_xid(&mut self, id: TxId, outcome: Outcome) {
         const RETAINED_IDS: usize = 4096;
-        self.live.exposed_outcomes.insert(id, outcome);
-        if self.live.exposed_outcomes.len() > RETAINED_IDS {
-            self.live.exposed_outcomes.pop_first();
+        self.transactions.exposed_outcomes.insert(id, outcome);
+        if self.transactions.exposed_outcomes.len() > RETAINED_IDS {
+            self.transactions.exposed_outcomes.pop_first();
         }
     }
 
@@ -101,7 +101,7 @@ impl State {
         }
         let mut old = None;
         for index in 0..super::SNAPSHOT_SHARDS {
-            let Some(pin) = self.live.snapshots.invalidate(index) else {
+            let Some(pin) = self.snapshots.invalidate(index) else {
                 continue;
             };
             // A fast read can still be upgrading a weak reference. Retire
@@ -111,7 +111,7 @@ impl State {
                     .get_or_init(|| Arc::clone(old.get_or_insert_with(|| self.xid_frontier())));
             }
         }
-        self.live.highest_completed = self.live.highest_completed.max(highest);
+        self.transactions.highest_completed = self.transactions.highest_completed.max(highest);
     }
 }
 
@@ -128,7 +128,7 @@ impl Snapshot {
         let outcome = state.transactions.get(&id)
             .filter(|entry| entry.visibility.exposed.load(Ordering::Acquire))
             .map(|entry| entry.outcome())
-            .or_else(|| state.live.exposed_outcomes.get(&id).copied())
+            .or_else(|| state.transactions.exposed_outcomes.get(&id).copied())
             .or_else(|| state.transactions.active_entries().find_map(|(_, entry)| {
                 if !entry.visibility.exposed.load(Ordering::Acquire) { return None; }
                 let read = entry.workspace.get()?.read.lock().unwrap();

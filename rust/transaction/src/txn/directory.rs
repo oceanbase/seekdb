@@ -14,7 +14,8 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64, ops::Index, sync::{OnceLock, atomic::{AtomicU64, AtomicUsize, Ordering}}};
 
-use super::{Outcome, TxEntry, TxId};
+use std::sync::{Arc, Mutex};
+use super::{serializable, Outcome, TxEntry, TxId};
 
 // Keep the original allocations intact until the caller releases the directory lock.
 type RetiredEntries = Vec<Box<TxEntry>>;
@@ -23,6 +24,9 @@ type RetiredEntries = Vec<Box<TxEntry>>;
 /// available to retained handles and checkpoint rows until reclamation.
 #[derive(Default)]
 pub(crate) struct TransactionDirectory {
+    pub(super) serializable: Arc<Mutex<serializable::History>>,
+    pub(super) highest_completed: u64,
+    pub(super) exposed_outcomes: BTreeMap<TxId, Outcome>,
     // The durable reservation may span multiple admission pages. Never
     // issue its unused suffix again after recovery.
     pub(crate) reserved_until: u64,
@@ -159,7 +163,7 @@ impl TransactionDirectory {
     }
 
     pub(super) fn reserve_admissions(&mut self, admissions: Admissions) -> (Admissions, RetiredEntries) {
-        // The caller drops the old page after releasing State. Completed local
+        // The caller drops the old page after releasing Publication. Completed local
         // transactions are common and destroying their allocations can be slow.
         let mut previous = std::mem::replace(&mut self.admissions, admissions);
         let closed = self.take_closed_admissions();
@@ -237,7 +241,7 @@ impl TransactionDirectory {
     }
 
     /// Advance the live engine's sweep independently of checkpoint selection.
-    /// Retire entries under State, but destroy them after releasing it.
+    /// Retire entries under Publication, but destroy them after releasing it.
     pub(super) fn reclaim_batch(&mut self) -> (bool, RetiredEntries) {
         let (pass, mut retired) = match self.sweep.take() {
             Some(pass) => (pass, Vec::new()),

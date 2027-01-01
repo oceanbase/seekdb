@@ -17,7 +17,7 @@ use std::sync::{atomic::Ordering, Arc};
 
 use super::{
     insert_range, log, validate_savepoint_name, Engine, Error, Event, Outcome, OwnWrites, Result,
-    Savepoint, SavepointEntry, SavepointScope, Snapshot, State, Statement, Transaction, TxId,
+    Savepoint, SavepointEntry, SavepointScope, Snapshot, Publication, Statement, Transaction, TxId,
 };
 
 impl Engine {
@@ -33,7 +33,7 @@ impl Engine {
     }
 
     fn begin_statement_with(
-        &self, tx: &Transaction, snapshot: impl FnOnce(&State) -> Result<Snapshot>,
+        &self, tx: &Transaction, snapshot: impl FnOnce(&Publication) -> Result<Snapshot>,
     ) -> Result<Statement> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
@@ -183,12 +183,11 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|points| !points.boundaries.is_empty())
             || state.transactions[&tx.id].grant_count() != 0
-            || state.live.locks.holds_schema(tx.id)
-            || state.live.locks.transient_object_locks.contains_key(&tx.id)
-            || state.live.locks.advisory.count(tx.id) != 0
+            || state.locks.holds_schema(tx.id)
+            || state.locks.transient_object_locks.contains_key(&tx.id)
+            || state.locks.advisory.count(tx.id) != 0
             || state
-                .live
-                .tablet_write_reservations
+                .locks.tablet_write_reservations
                 .values()
                 .any(|reservation| reservation.owner == tx.id)
         {
@@ -358,7 +357,7 @@ impl Engine {
 
     fn create_savepoint(
         &self,
-        state: &State,
+        state: &Publication,
         tx: &Transaction,
         named: Option<(&[u8], TxId)>,
     ) -> Result<Savepoint> {
@@ -378,10 +377,9 @@ impl Engine {
             SavepointEntry {
                 sequence: entry.current_sequence(),
                 row_lock_count: entry.grant_count(),
-                advisory_lock_count: state.live.locks.advisory.count(tx.id),
+                advisory_lock_count: state.locks.advisory.count(tx.id),
                 relation_lock_count,
                 object_lock_count: state
-                    .live
                     .locks.transient_object_locks
                     .get(&tx.id)
                     .map_or(0, Vec::len),
@@ -522,8 +520,7 @@ impl Engine {
         }
         if discarded_effects {
             state
-                .live
-                .tablet_write_reservations
+                .locks.tablet_write_reservations
                 .retain(|_, reservation| {
                     reservation.owner != tx.id
                         || reservation
@@ -531,13 +528,13 @@ impl Engine {
                             .is_none_or(|first| first < effect_count)
                 });
         }
-        state.live.locks.advisory.rollback(tx.id, advisory_lock_count);
+        state.locks.advisory.rollback(tx.id, advisory_lock_count);
         let released_object_locks =
-            if let Some(locks) = state.live.locks.transient_object_locks.get_mut(&tx.id) {
+            if let Some(locks) = state.locks.transient_object_locks.get_mut(&tx.id) {
                 let released = locks.len() > object_lock_count;
                 locks.truncate(object_lock_count);
                 if locks.is_empty() {
-                    state.live.locks.transient_object_locks.remove(&tx.id);
+                    state.locks.transient_object_locks.remove(&tx.id);
                 }
                 released
             } else {
@@ -545,7 +542,7 @@ impl Engine {
             };
         let released_locks = state.release_row_locks(tx.id, row_lock_count);
         if after < through || released_locks || released_object_locks || released_relations || discarded_effects {
-            state.live.locks.notify_release(tx.id);
+            state.locks.notify_release(tx.id);
         }
         drop(state);
         match apply {

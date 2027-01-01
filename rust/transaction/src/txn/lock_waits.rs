@@ -17,6 +17,7 @@ pub use advisory::{AdvisoryKey, AdvisoryScope};
 
 use error::transaction::Failure as TxFailure;
 use std::{
+    num::NonZeroU64,
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -25,10 +26,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{
+use super::{HeldObjectLock, TabletId, TabletWriteReservation, WriteReservationId, SNAPSHOT_SHARDS,
     Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind,
     ObjectLockMode, ObjectLockOwner, ObjectLockUpdate, Outcome, Result,
-    SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, TransactionOperation, TxId,
+    SchemaLockMode, SchemaResource, Publication, StorageEffect, Transaction, TransactionOperation, TxId,
 };
 
 /// Observe a live writer's next release. Recheck the write after a release.
@@ -155,7 +156,11 @@ impl SchemaLocks {
 // Object batches and their FIFO queue change under the publication barrier.
 // Schema grants and row waits can change concurrently on its shared side.
 #[derive(Default)]
-pub(super) struct LockManager {
+pub(crate) struct LockManager {
+    pub(crate) held_write_reservations: BTreeMap<TabletId, WriteReservationId>,
+    pub(crate) held_object_locks: BTreeMap<ObjectLock, HeldObjectLock>,
+    pub(super) statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
+    pub(super) tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     pub(super) advisory: advisory::AdvisoryLocks,
     object_lock_waiters: BTreeMap<(u8, u64), ObjectWait>,
     object_lock_ticket: u64,
@@ -288,9 +293,9 @@ impl LockManager {
     }
 }
 
-impl State {
+impl Publication {
     // A transaction can be waiting for either a row or a batch of objects.
-    // Follow live owners and earlier incompatible queue entries under State.
+    // Follow live owners and earlier incompatible queue entries under Publication.
     fn local_blockers<'a>(
         &'a self,
         requests: &'a [(LockObject, ObjectLockMode)],
@@ -302,7 +307,7 @@ impl State {
 
     fn already_holds(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> bool {
         self.transactions[&tx].has_relation_lock(object, |held| held.covers(mode))
-            || self.live.locks.transient_object_locks.get(&tx).is_some_and(|locks| {
+            || self.locks.transient_object_locks.get(&tx).is_some_and(|locks| {
                 locks.iter().any(|&(target, held)| target == object && held.covers(mode))
             })
     }
@@ -310,7 +315,7 @@ impl State {
     // Report immediate owners from the same graph used by deadlock detection.
     fn blockers(&self, rows: &RowWaitGraph, id: TxId, owners: &mut Vec<TxId>) {
         self.advisory_blockers(id, owners);
-        let waits = &self.live.locks;
+        let waits = &self.locks;
         if let Some(child) = self.suspended_child(id) {
             owners.push(child);
         }
@@ -330,7 +335,7 @@ impl State {
                 })
             };
             owners.extend(self.local_blockers(requests).filter(|&owner| owner != id));
-            for (&owner, held) in &self.live.locks.transient_object_locks {
+            for (&owner, held) in &self.locks.transient_object_locks {
                 if owner != id && conflicts(held) {
                     owners.push(owner);
                 }
@@ -344,13 +349,13 @@ impl State {
     }
 
     fn reaches_waiter(&self, target: TxId, first: TxId) -> bool {
-        self.reaches_waiter_with(&self.live.locks.rows.lock().unwrap(), target, first)
+        self.reaches_waiter_with(&self.locks.rows.lock().unwrap(), target, first)
     }
 
     fn reaches_waiter_with(&self, rows: &RowWaitGraph, target: TxId, first: TxId) -> bool {
         // Without queued object locks the live wait graph consists of acyclic
         // chains. Follow the single blocker without allocating a traversal set.
-        if self.live.locks.objects_idle() && self.live.locks.advisory.idle() {
+        if self.locks.objects_idle() && self.locks.advisory.idle() {
             let mut id = first;
             while id != target {
                 if let Some(child) = self.suspended_child(id) {
@@ -389,7 +394,7 @@ impl super::Snapshot {
         let state = self.handles.reader.state.read().unwrap();
         state.running()?;
         let mut snapshot = super::LockSnapshot::default();
-        let rows = state.live.locks.rows.lock().unwrap();
+        let rows = state.locks.rows.lock().unwrap();
         for (&id, entry) in state.transactions.active_entries() {
             let workspace = entry.workspace();
             let client_id = workspace.client_id;
@@ -407,13 +412,13 @@ impl super::Snapshot {
                 let object = LockObject { kind: ObjectLockKind::Table, id: key };
                 record(object, mode, true, None);
             }
-            if let Some(locks) = state.live.locks.transient_object_locks.get(&id) {
+            if let Some(locks) = state.locks.transient_object_locks.get(&id) {
                 for &(object, mode) in locks {
                     record(object, mode, false, None);
                 }
             }
         }
-        for wait in state.live.locks.object_lock_waiters.values() {
+        for wait in state.locks.object_lock_waiters.values() {
             let Some(entry) = state.transactions.get(&wait.tx) else { continue };
             let client_id = entry.workspace().client_id;
             if client_id == 0 || entry.outcome() != Outcome::Active {
@@ -426,7 +431,7 @@ impl super::Snapshot {
                 });
             }
         }
-        snapshot.advisory = state.live.locks.advisory.activity();
+        snapshot.advisory = state.locks.advisory.activity();
         Ok(snapshot)
     }
 
@@ -438,7 +443,7 @@ impl Engine {
     pub fn lock_waiting_clients(&self) -> BTreeMap<u32, super::LockWaitKind> {
         use super::LockWaitKind;
         let state = self.reader.state.read().unwrap();
-        let waits = &state.live.locks;
+        let waits = &state.locks;
         let mut clients = BTreeMap::new();
         let mut record = |id: TxId, kind| {
             if let Some(entry) = state.transactions.get(&id).filter(|e| e.outcome() == Outcome::Active) {
@@ -471,11 +476,11 @@ impl Engine {
         let state = self.reader.state.read().unwrap();
         let mut clients = BTreeSet::new();
         let mut owners = Vec::new();
-        let rows = state.live.locks.rows.lock().unwrap();
+        let rows = state.locks.rows.lock().unwrap();
         for (&id, entry) in state.transactions.active_entries() {
             if entry.outcome() == Outcome::Active && entry.workspace().client_id == client {
                 // Session advisory locks can survive their granting transaction.
-                clients.extend(state.live.locks.advisory.blocking_clients(id));
+                clients.extend(state.locks.advisory.blocking_clients(id));
                 state.blockers(&rows, id, &mut owners);
             }
         }
@@ -511,7 +516,7 @@ impl Engine {
                     return Err(Error::Finished);
                 }
                 self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-                let mut schema = state.live.locks.schema.lock().unwrap();
+                let mut schema = state.locks.schema.lock().unwrap();
                 match schema.acquire(tx.id, resource, mode) {
                     Err(Error::Outcome(TxFailure::Conflict)) if !timeout.is_zero() => {
                         if !registered {
@@ -542,7 +547,6 @@ impl Engine {
                 .state
                 .read()
                 .unwrap()
-                .live
                 .locks
                 .schema.lock().unwrap().waiters
                 .remove(&tx.id);
@@ -564,8 +568,8 @@ impl Engine {
                 .get(&parent)
                 .is_none_or(|entry| entry.outcome() != Outcome::Active)
             || state.transactions[&child.id].outcome() != Outcome::Active
-            || state.live.locks.rows.get_mut().unwrap().waiting_edge(parent).is_some()
-            || state.live.locks.rows.get_mut().unwrap().waiting_edge(child.id).is_some()
+            || state.locks.rows.get_mut().unwrap().waiting_edge(parent).is_some()
+            || state.locks.rows.get_mut().unwrap().waiting_edge(child.id).is_some()
             || state.suspended_child(child.id).is_some()
             || state
                 .suspended_child(parent)
@@ -605,7 +609,7 @@ impl Engine {
             state.running()?;
             let mut holders = BTreeSet::new();
             holders.extend(state.relation_blockers(object, mode));
-            for (&owner, locks) in &state.live.locks.transient_object_locks {
+            for (&owner, locks) in &state.locks.transient_object_locks {
                 if locks.iter().any(conflicts) {
                     holders.insert(owner);
                 }
@@ -624,7 +628,7 @@ impl Engine {
         };
         for holder in holders {
             self.wait_for_holder(tx, start, holder, |state| {
-                state.live.locks.transient_object_locks.get(&holder)
+                state.locks.transient_object_locks.get(&holder)
                     .is_some_and(|locks| locks.iter().any(conflicts))
                     || source.is_some_and(|tablet| state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active &&
@@ -640,7 +644,7 @@ impl Engine {
     }
 
     pub(super) fn wait_for_holder(
-        &self, tx: &Transaction, start: Instant, holder: TxId, held: impl Fn(&State) -> bool,
+        &self, tx: &Transaction, start: Instant, holder: TxId, held: impl Fn(&Publication) -> bool,
     ) -> Result<()> {
         while let Some(watch) = self.watch_row_blocker(tx, |state| {
             state.running()?;
@@ -658,7 +662,7 @@ impl Engine {
     pub(super) fn watch_row_blocker(
         &self,
         tx: &Transaction,
-        find_blocker: impl Fn(&State) -> Result<Option<TxId>>,
+        find_blocker: impl Fn(&Publication) -> Result<Option<TxId>>,
     ) -> Result<Option<LockRelease>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
@@ -669,7 +673,7 @@ impl Engine {
         let Some(holder) = find_blocker(&state)? else {
             return Ok(None);
         };
-        let mut rows = state.live.locks.rows.lock().unwrap();
+        let mut rows = state.locks.rows.lock().unwrap();
         if let Some(edge) = rows.waiting_edge(tx.id) {
             return if edge.holder == holder {
                 Ok(Some(LockRelease(edge)))
@@ -712,13 +716,13 @@ impl Engine {
         if read.relations.contains(&(object.id, mode)) {
             return Ok(true);
         }
-        // Strong grants and queue changes require exclusive State. Keep the
+        // Strong grants and queue changes require exclusive publication. Keep the
         // shared guard from the conflict check through publication of the grant.
-        if !state.held_object_locks.is_empty()
-            || !state.live.locks.object_lock_transactions.is_empty()
-            || state.live.locks.has_conflicting_request(tx.id, object, mode)
+        if !state.locks.held_object_locks.is_empty()
+            || !state.locks.object_lock_transactions.is_empty()
+            || state.locks.has_conflicting_request(tx.id, object, mode)
             || state.check_live_object_locks(tx.id, object, mode).is_err()
-            || state.live.locks.transient_object_locks.get(&tx.id)
+            || state.locks.transient_object_locks.get(&tx.id)
                 .is_some_and(|held| held.contains(&(object, mode)))
         {
             return Ok(false);
@@ -786,7 +790,7 @@ impl Engine {
                 if ticket.is_some() && started.elapsed() >= timeout {
                     return Err(TxFailure::Conflict.into());
                 }
-                let waits = &state.live.locks;
+                let waits = &state.locks;
                 let order = ticket.unwrap_or((priority, waits.object_lock_ticket));
                 let release = durable == Some(ObjectLockAction::Release);
                 let blocked = !release
@@ -836,14 +840,12 @@ impl Engine {
                     .local_blockers(&locks)
                     .any(|other| other != tx.id && state.reaches_waiter(tx.id, other))
                     || state
-                        .live
                         .locks.transient_object_locks
                         .iter()
                         .any(|(&other, held)| {
                             other != tx.id && conflicts(held) && state.reaches_waiter(tx.id, other)
                         })
                     || state
-                        .live
                         .locks
                         .object_lock_waiters
                         .range(..order)
@@ -857,7 +859,7 @@ impl Engine {
                     self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
                     return Err(Error::Outcome(TxFailure::Deadlock));
                 }
-                let waits = &mut state.live.locks;
+                let waits = &mut state.locks;
                 if ticket.is_none() {
                     waits.object_lock_ticket = waits
                         .object_lock_ticket
@@ -886,8 +888,8 @@ impl Engine {
         };
         if let Some(ticket) = ticket {
             let mut state = self.reader.state.write().unwrap();
-            state.live.locks.object_lock_waiters.remove(&ticket);
-            state.live.locks.notify_object_lock_waiters();
+            state.locks.object_lock_waiters.remove(&ticket);
+            state.locks.notify_object_lock_waiters();
         }
         result
     }

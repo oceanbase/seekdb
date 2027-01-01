@@ -491,7 +491,7 @@ impl FreezeCut {
 
 #[derive(Default)]
 pub(crate) struct Rows {
-    // State serializes directory changes with WAL cuts and visibility.
+    // Publication serializes directory changes with WAL cuts and visibility.
     // Each generation still owns its index latch and in-flight write pins.
     tablets: BTreeMap<TabletId, ResidentTablet>,
     pub(crate) retained_bytes: Arc<AtomicUsize>,
@@ -516,7 +516,7 @@ impl ResidentTablet {
 
 type RowKey = (TabletId, Arc<[u8]>);
 
-/// Detached under State. Release logical rows outside State and keep the
+/// Detached under Publication. Release logical rows outside Publication and keep the
 /// memory charge with each partition until its last reference is gone.
 /// No version is unlinked individually on the normal committed flush path.
 pub(crate) struct RetiredTables {
@@ -869,7 +869,7 @@ impl LockedChains<'_> {
         };
         let older: SmallVec<[_; 2]> = reservation.frozen.iter().map(|m| m.read().unwrap()).collect();
         let mut stale = false;
-        // Validate every distinct key before granting any. State excludes
+        // Validate every distinct key before granting any. Publication excludes
         // rotations and decisions, active row latches exclude competing grants.
         for (key, active) in rows.iter() {
             let history = History::lock(older.iter().filter_map(|part| part.get(key)));
@@ -1246,7 +1246,7 @@ impl Rows {
         reclaimed
     }
 
-    /// Detach all generations under State. Release their versions outside the lock.
+    /// Detach all generations under Publication. Release their versions outside the lock.
     pub(crate) fn detach_retired(&mut self, tablet: TabletId) -> Option<RetiredTables> {
         let tablets = &mut self.tablets;
         if tablets.get(&tablet).is_some_and(|table| table.generations.pinned() || table.generations.writing()) {
