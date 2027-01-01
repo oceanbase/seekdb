@@ -549,7 +549,7 @@ impl PhysicalExpr {
             let mut rows = Vec::new();
             let mut steps = 0;
             while let Some(row) = cursor.next_row(parameters, context, &mut steps)? {
-                let bytes = row.len() * size_of::<ScalarValue>()
+                let bytes = size_of_val(row)
                     + row.iter().map(ScalarValue::retained_payload_bytes).sum::<usize>();
                 if !reserve(bytes) { return Err(Error::SpillMemory); }
                 rows.push(row.to_vec());
