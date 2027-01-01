@@ -2650,3 +2650,38 @@ fn a_stalled_writer_waits_only_for_its_own_redo_and_is_woken_by_fencing() {
     task.join().unwrap();
     sibling.join().unwrap();
 }
+
+#[test]
+fn simultaneous_row_waits_abort_one_writer_and_wake_the_other() {
+    let (_dir, engine) = new_engine();
+    let table = TabletId(7);
+    let left = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let right = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &left, table, &[Mutation::put(b"a", b"left")]).unwrap();
+    write(&engine, &right, table, &[Mutation::put(b"b", b"right")]).unwrap();
+    let a = engine.begin_statement(&left).unwrap();
+    let b = engine.begin_statement(&right).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let pair = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            start.wait();
+            engine.watch_statement_write_blocker(&left, &a, table, &[b"b"])
+        });
+        start.wait();
+        let second = engine.watch_statement_write_blocker(&right, &b, table, &[b"a"]);
+        (first.join().unwrap(), second)
+    });
+    let (victim, winner, statement, signal) = match pair {
+        (Err(Error::Outcome(TxFailure::Deadlock)), Ok(Some(signal))) => {
+            (&left, &right, &b, signal)
+        }
+        (Ok(Some(signal)), Err(Error::Outcome(TxFailure::Deadlock))) => {
+            (&right, &left, &a, signal)
+        }
+        _ => panic!("expected one victim and one waiting writer"),
+    };
+    assert!(signal.is_ready());
+    assert_eq!(engine.transaction_outcome(victim), Ok(Outcome::Aborted));
+    engine.end_statement(winner, statement, false).unwrap();
+    engine.commit(winner).unwrap();
+}
