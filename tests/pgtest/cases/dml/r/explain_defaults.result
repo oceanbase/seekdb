@@ -32,6 +32,18 @@ Seq Scan on int8_tbl (actual rows=N.N loops=N)
 count
 6
 QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plan Rows":1,"Plan Width":4,"Startup Cost":0.0,"Total Cost":0.01}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plan Rows":5,"Plan Width":8,"Plans":[{"Alias":"int8_tbl","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":5,"Plan Width":8,"Relation Name":"int8_tbl","Startup Cost":0.0,"Total Cost":1.05}],"Sort Key":["q1"],"Startup Cost":1.11,"Total Cost":1.12}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"int8_tbl","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"int8_tbl"}],"Sort Key":["q1"]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"int8_tbl","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"int8_tbl"}],"Sort Key":["q1"]}}]
+QUERY PLAN
+[{"Plan":{"Alias":"int8_tbl","Filter":"(q2 = 2)","Node Type":"Seq Scan","Relation Name":"int8_tbl"}}]
+QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Result","Plan Rows":1,"Plan Width":4,"Startup Cost":0.0,"Total Cost":0.01}}]
 QUERY PLAN
 Result  (cost=0.00..0.01 rows=1 width=4)

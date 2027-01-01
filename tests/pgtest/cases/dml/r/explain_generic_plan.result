@@ -45,3 +45,7 @@ count
 0
 count
 0
+QUERY PLAN
+[{"Plan":{"Alias":"bitmap_src","Node Type":"Bitmap Heap Scan","Plan Rows":5,"Plan Width":8,"Plans":[{"Index Cond":"(k = $1)","Index Name":"bitmap_src_keys","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer","Plan Rows":5,"Plan Width":0,"Startup Cost":0.0,"Total Cost":1e+307}],"Recheck Cond":"(k = $1)","Relation Name":"bitmap_src","Startup Cost":1e+307,"Total Cost":1e+307}}]
+QUERY PLAN
+[{"Plan":{"Alias":"bitmap_src","Node Type":"Bitmap Heap Scan","Plans":[{"Index Cond":"(k = $1)","Index Name":"bitmap_src_keys","Node Type":"Bitmap Index Scan","Parent Relationship":"Outer"}],"Recheck Cond":"(k = $1)","Relation Name":"bitmap_src"}}]
