@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify pg_terminate_backend(pid[, timeout]) using logical backend IDs."""
 from pathlib import Path
+import select
 import signal
 import socket
 import sys
@@ -131,13 +132,21 @@ def main(binary: Path) -> None:
                 # Session::drop until its client drains/closes the socket.
                 # Terminating it must not defeat the caller's own deadline
                 # or cancellation while waiting for the target's exit.
-                def blocked_copy():
+                def blocked_copy(*, observe_exit=False):
                     target = conn_as()
                     try:
-                        with socket.fromfd(target.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
-                            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                        if observe_exit:
+                            # Leave receive autotuning on for the bounded drain below.
+                            target.execute("BEGIN")
+                            target.execute("SELECT pg_advisory_lock(778)")
+                            target.execute("UPDATE t SET v = -1 WHERE k = 1")
+                            assert bystander.execute("SELECT pg_try_advisory_lock(778)").fetchone() == (False,)
+                        else:
+                            with socket.fromfd(target.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as sock:
+                                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                        rows = 512 if observe_exit else 128
                         target.pgconn.send_query(
-                            b"COPY (SELECT repeat('x', 65536) FROM generate_series(1,128)) TO STDOUT"
+                            f"COPY (SELECT repeat('x', 65536) FROM generate_series(1,{rows})) TO STDOUT".encode()
                         )
                         assert target.pgconn.flush() == 0
                         end = time.monotonic() + 4
@@ -149,7 +158,7 @@ def main(binary: Path) -> None:
                         assert result is not None and result.status == psycopg.pq.ExecStatus.COPY_OUT, (
                             result.error_message if result is not None else "no response"
                         )
-                        # 8 MiB of COPY output exceeds the small receive window.
+                        # Both payloads exceed the receive window while paused.
                         # Stop consuming after the actual COPY_OUT response.
                         time.sleep(0.1)
                     except BaseException:
@@ -187,7 +196,8 @@ def main(binary: Path) -> None:
                 # With no caller deadline, the explicit wait limit still
                 # returns false and warns; the already-signalled target is
                 # not reported as fully exited.
-                target = blocked_copy()
+                target = blocked_copy(observe_exit=True)
+                target_pid = target.info.backend_pid
                 wait_notices = []
                 def record_wait_notice(diag):
                     wait_notices.append((diag.sqlstate, diag.message_primary))
@@ -195,14 +205,42 @@ def main(binary: Path) -> None:
                 try:
                     started = time.monotonic()
                     assert admin.execute(
-                        "SELECT pg_terminate_backend(%s, 200)", (target.info.backend_pid,)
+                        "SELECT pg_terminate_backend(%s, 200)", (target_pid,)
                     ).fetchone() == (False,)
                     elapsed = time.monotonic() - started
                     assert 0.15 <= elapsed < 1.5, elapsed
                     assert any(code == "01000" and "did not terminate" in message
                                for code, message in wait_notices), wait_notices
-                    must_remain_blocked(target.info.backend_pid)
+                    must_remain_blocked(target_pid)
                     print(f"explicit wait timeout: {elapsed:.3f}s", flush=True)
+
+                    # No client close or second signal. Drain only until the
+                    # server drops the session, releasing locks and rolling back.
+                    assert bystander.execute("SELECT pg_try_advisory_lock(778)").fetchone() == (False,)
+                    deadline = time.monotonic() + 15
+                    pg = target.pgconn
+                    draining = True
+                    while time.monotonic() < deadline:
+                        if bystander.execute(
+                            "SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (target_pid,)
+                        ).fetchone() == (0,):
+                            break
+                        if not draining:
+                            time.sleep(0.01)
+                            continue
+                        try:
+                            if select.select([pg.socket], [], [], 0.05)[0]:
+                                pg.consume_input()
+                        except psycopg.OperationalError:
+                            # EOF can precede registry removal. Still require the
+                            # independent observer to confirm that the PID vanished.
+                            draining = False
+                    else:
+                        raise AssertionError("backend did not exit after COPY reads resumed")
+                    assert bystander.execute("SELECT pg_try_advisory_lock(778)").fetchone() == (True,)
+                    assert bystander.execute("SELECT pg_advisory_unlock(778)").fetchone() == (True,)
+                    assert bystander.execute("SELECT v FROM t WHERE k = 1 FOR UPDATE NOWAIT").fetchone() == (20,)
+                    print("COPY drain: target gone, advisory and row locks released, write rolled back", flush=True)
                 finally:
                     admin.remove_notice_handler(record_wait_notice)
                     target.close()
