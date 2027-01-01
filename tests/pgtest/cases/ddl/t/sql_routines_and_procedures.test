@@ -215,7 +215,31 @@ CREATE TABLE sec_no_check(i int CHECK (sec_inc(i) > 0));
 CREATE INDEX sec_no_idx ON sec_default(sec_inc(i));
 ALTER FUNCTION sec_inc(int) SECURITY INVOKER;
 DROP TABLE sec_default;
-DROP FUNCTION sec_inc(int);
+
+-- Omitted arguments are rebound from the callee's defaults when a table reopens.
+CREATE FUNCTION sec_shift(v int, n int DEFAULT sec_inc(3)) RETURNS int LANGUAGE sql IMMUTABLE RETURN v + n;
+CREATE TABLE sec_wrapped(i int CHECK (sec_shift(i) > 0));
+--error 0A000
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+DROP TABLE sec_wrapped;
+CREATE DOMAIN sec_domain AS int DEFAULT sec_inc(4);
+CREATE TABLE sec_indirect(i sec_domain, j int DEFAULT sec_shift(3));
+CREATE INDEX sec_indirect_idx ON sec_indirect(j) WHERE sec_shift(j) > 0;
+--error 0A000
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+--kill
+--start
+INSERT INTO sec_indirect DEFAULT VALUES;
+DROP INDEX sec_indirect_idx;
+-- An explicit second argument does not use sec_inc, and domain defaults have a session.
+CREATE INDEX sec_explicit_idx ON sec_indirect(j) WHERE sec_shift(j, 1) > 0;
+ALTER FUNCTION sec_inc(int) SECURITY DEFINER;
+INSERT INTO sec_indirect DEFAULT VALUES;
+SELECT i AS domain_i, j AS indirect_j FROM sec_indirect;
+ALTER FUNCTION sec_inc(int) SECURITY INVOKER;
+DROP TABLE sec_indirect;
+DROP DOMAIN sec_domain;
+DROP FUNCTION sec_shift(int, int), sec_inc(int);
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);
