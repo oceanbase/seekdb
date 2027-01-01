@@ -244,7 +244,7 @@ impl State {
                 (obj.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive)
                     .then_some(obj)
             })
-            .flat_map(|obj| self.first_readers(obj))
+            .flat_map(|obj| self.relation_readers(obj))
     }
 
     // Report immediate owners from the same graph used by deadlock detection.
@@ -338,7 +338,7 @@ impl super::Snapshot {
                     id, client_id, object, mode, fast_path, waiting_since,
                 });
             };
-            if let Some(key) = std::num::NonZeroU64::new(workspace.first_relation.load(Ordering::Acquire)) {
+            for &key in &entry.read_state().relations {
                 let object = LockObject { kind: ObjectLockKind::Table, id: key };
                 record(object, ObjectLockMode::AccessShare, true, None);
             }
@@ -537,7 +537,7 @@ impl Engine {
             state.running()?;
             let mut holders = BTreeSet::new();
             if wait_for_readers {
-                holders.extend(state.first_readers(object));
+                holders.extend(state.relation_readers(object));
             }
             for (&owner, locks) in &state.live.transient_object_locks {
                 if locks.iter().any(conflicts) {
@@ -566,7 +566,7 @@ impl Engine {
                     }))
                     || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active
-                            && entry.workspace().first_relation.load(Ordering::Acquire) == relation.get()
+                            && entry.read_state().relations.contains(&relation)
                     })
             })?;
         }
@@ -619,9 +619,9 @@ impl Engine {
     }
 
     // The shared state guard excludes a conflicting grant or queue change.
-    // A later savepoint cannot roll back this earlier acquisition. Further
-    // relations and upgrades use the ordinary queue and its undo records.
-    fn try_first_reader(&self, tx: &Transaction, object: LockObject) -> Result<bool> {
+    // Reacquiring a held lock must not queue behind a waiting exclusive lock.
+    // Grants that need savepoint undo or an upgrade use the ordinary queue.
+    fn try_relation_read(&self, tx: &Transaction, object: LockObject) -> Result<bool> {
         let operation = tx.operation.state.lock().unwrap();
         if !matches!(
             *operation,
@@ -636,14 +636,12 @@ impl Engine {
         if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let slot = &entry.workspace().first_relation;
-        let held = slot.load(Ordering::Acquire);
-        if held == object.id.get() {
+        let mut read = entry.read_state();
+        if read.relations.contains(&object.id) {
             return Ok(true);
         }
-        if held != 0
-            || !matches!(*operation, TransactionOperation::Unmodified(_))
-            || entry.read_state().savepoints.is_some()
+        if !matches!(*operation, TransactionOperation::Unmodified(_))
+            || read.savepoints.is_some()
             || state.live.lock_waits.has_conflicting_request(
                 tx.id,
                 object,
@@ -657,7 +655,7 @@ impl Engine {
         {
             return Ok(false);
         }
-        slot.store(object.id.get(), Ordering::Release);
+        read.relations.push(object.id);
         Ok(true)
     }
 
@@ -688,7 +686,7 @@ impl Engine {
         if let [(object, ObjectLockMode::AccessShare)] = locks.as_slice() {
             if durable.is_none()
                 && object.kind == ObjectLockKind::Table
-                && self.try_first_reader(tx, *object)?
+                && self.try_relation_read(tx, *object)?
             {
                 return Ok(());
             }

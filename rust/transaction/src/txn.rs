@@ -1483,9 +1483,6 @@ struct TransactionWorkspace {
     // when the grant predates a MemTable rotation.
     grants: Mutex<Vec<RowGrant>>,
     serial: Option<Arc<serializable::Tracking>>,
-    // The first relation read before any savepoint can live with the owner.
-    // Only an exclusive requester needs to inspect these slots.
-    first_relation: AtomicU64,
     // Conservative invalidations survive a rolled-back statement, never an abort.
     invalidations: BTreeSet<u16>,
     client_id: u32,
@@ -1503,6 +1500,9 @@ struct TransactionWorkspace {
 
 #[derive(Default)]
 struct TransactionReadState {
+    // AccessShare grants made before any savepoint cannot be undone separately.
+    // Keep a single-table read inline and release all grants with the read state.
+    relations: smallvec::SmallVec<[NonZeroU64; 1]>,
     reservation: Option<Arc<SnapshotReservation>>,
     savepoints: Option<Box<Savepoints>>,
 }
@@ -2204,16 +2204,15 @@ impl State {
                 }))
     }
 
-    fn first_readers(&self, object: LockObject) -> impl Iterator<Item = TxId> + '_ {
+    fn relation_readers(&self, object: LockObject) -> impl Iterator<Item = TxId> + '_ {
         self.transactions.active_entries().filter_map(move |(&owner, entry)| {
-            let held = entry.workspace().first_relation.load(Ordering::Acquire);
-            (held == object.id.get()).then_some(owner)
+            entry.read_state().relations.contains(&object.id).then_some(owner)
         })
     }
 
     fn check_live_object_locks(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> Result<()> {
         if object.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive
-            && (self.first_readers(object).any(|owner| owner != tx)
+            && (self.relation_readers(object).any(|owner| owner != tx)
                 || self.live.statement_readers.iter().any(|s| s.lock().unwrap().contains(&object.id)))
         {
             return Err(Error::Outcome(TxFailure::Conflict));

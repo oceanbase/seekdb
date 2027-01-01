@@ -129,6 +129,59 @@ fn catalog_generation_tracks_visible_ddl_across_shared_and_retired_views() {
 }
 
 #[test]
+fn relation_readers_block_ddl_on_each_table_and_respect_savepoints() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+    use ObjectLockMode::{AccessExclusive, AccessShare};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let table = |id| LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(id).unwrap() };
+    let lock = |tx: &Transaction, id, mode, timeout| {
+        engine.wait_for_object_locks(
+            tx, vec![(table(id), mode)], ObjectLockOwner { category: 0, id: 0 },
+            false, None, 0, timeout,
+        )
+    };
+    let reader = begin(1);
+    for id in [1, 2, 2] {
+        lock(&reader, id, AccessShare, Duration::ZERO).unwrap();
+    }
+    let view = engine.snapshot(None).unwrap();
+    let locks = view.lock_activity().unwrap().objects;
+    assert_eq!(locks.len(), 2);
+    for id in [1, 2] {
+        assert!(locks.iter().any(|l| l.client_id == 1 && l.object == table(id) && l.mode == AccessShare));
+    }
+
+    let ddl = begin(2);
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| lock(&ddl, 2, AccessExclusive, Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        // An existing reader may reenter, but a newcomer must not bypass DDL.
+        lock(&reader, 2, AccessShare, Duration::ZERO).unwrap();
+        let other = begin(3);
+        assert_eq!(lock(&other, 2, AccessShare, Duration::ZERO), Err(TxFailure::Conflict.into()));
+        let save = engine.savepoint(&reader).unwrap();
+        lock(&reader, 3, AccessShare, Duration::ZERO).unwrap();
+        engine.rollback_to(&reader, &save).unwrap();
+        lock(&other, 3, AccessExclusive, Duration::ZERO).unwrap();
+        assert_eq!(lock(&other, 1, AccessExclusive, Duration::ZERO), Err(TxFailure::Conflict.into()));
+        engine.abort(&other).unwrap();
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        assert!(matches!(engine.commit_with_storage(&reader).unwrap(), CommitProgress::Published(_)));
+        waiter.join().unwrap().unwrap();
+    });
+    engine.abort(&ddl).unwrap();
+    assert!(view.lock_activity().unwrap().objects.is_empty());
+}
+
+#[test]
 fn shared_reads_follow_the_current_transaction_and_visible_rows() {
     let (_dir, engine) = new_engine();
     let tablet = TabletId(1);
