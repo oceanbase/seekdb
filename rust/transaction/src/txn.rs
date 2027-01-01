@@ -1757,7 +1757,34 @@ pub(crate) struct State {
     pub transactions: TransactionDirectory,
     pub latest_version: u64,
     pub catalog_version: u64,
+    checkpoints: CheckpointProgress,
     live: LiveState,
+}
+
+// Capturing a cut reserves a generation, but only selecting a durable
+// checkpoint advances the retirement floor. Recovery starts a new sequence
+// with the restored roots and floor. The engine owner fences old receipts.
+#[derive(Default)]
+struct CheckpointProgress {
+    generation: u64,
+    // Highest SCN already reflected in state. WAL acknowledgements can lag.
+    min_scn: u64,
+    selected_generation: u64,
+    selected_read_floor: u64,
+    selected_tablets: BTreeMap<TabletId, TabletPublication>,
+    installed_page_generation: u64,
+}
+
+impl CheckpointProgress {
+    fn next_generation(&mut self) -> Result<u64> {
+        self.generation = self.generation.checked_add(1).ok_or(Error::Exhausted)?;
+        Ok(self.generation)
+    }
+
+    fn restore(&mut self, floor: u64, roots: &BTreeMap<TabletId, TabletPublication>) {
+        self.selected_read_floor = floor;
+        self.selected_tablets.clone_from(roots);
+    }
 }
 
 // Rebuilt for each engine lifetime. The State lock also protects these fields
@@ -1768,21 +1795,14 @@ struct LiveState {
     generations: BTreeMap<u16, u64>,
     last_invalidation: u64,
     statement_readers: [Mutex<Vec<NonZeroU64>>; SNAPSHOT_SHARDS],
-    // Highest WAL SCN reflected in checkpointable state during this engine lifetime.
-    // Receipt acknowledgement can lag the state change or arrive out of order.
-    checkpoint_min_scn: u64,
     highest_completed: u64,
     exposed_outcomes: BTreeMap<TxId, Outcome>,
     exports: BTreeMap<TxId, Vec<export::Export>>,
     snapshots: SnapshotManager,
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
-    selected_checkpoint_tablets: BTreeMap<TabletId, TabletPublication>,
     resident_only: BTreeSet<TabletId>,
     retirement_floors: BTreeSet<(u64,TabletId)>,
-    selected_checkpoint_generation: u64,
-    installed_page_generation: u64,
-    selected_read_floor: u64,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     admission_closed: bool,
@@ -1794,11 +1814,11 @@ impl State {
     // Record each durable change under the same write lock as its state update.
     // This is a lower bound for a consistent cut, not a contiguous replay position.
     fn include_wal_change(&mut self, scn: u64) {
-        self.live.checkpoint_min_scn = self.live.checkpoint_min_scn.max(scn);
+        self.checkpoints.min_scn = self.checkpoints.min_scn.max(scn);
     }
 
     pub(crate) fn selected_tablets(&self) -> &BTreeMap<TabletId,TabletPublication> {
-        &self.live.selected_checkpoint_tablets
+        &self.checkpoints.selected_tablets
     }
 
     fn last_part(&self, id: TxId) -> u64 {
@@ -2391,8 +2411,7 @@ impl Reader {
     }
 
     pub(crate) fn new(mut state: State) -> Arc<Self> {
-        state.live.selected_read_floor = state.checkpoint_read_floor;
-        state.live.selected_checkpoint_tablets = state.physical_dependencies.clone();
+        state.checkpoints.restore(state.checkpoint_read_floor, &state.physical_dependencies);
         state.live.retirement_floors = state.retired_tablets.iter()
             .map(|(&id, &version)| (version, id)).collect();
         let physical_read_pins = PhysicalReadPins::from_state(&state);
@@ -2904,7 +2923,6 @@ pub struct Engine {
     buffered_redo_bytes: Arc<AtomicUsize>,
     pressure: ResidentPressure,
     reserve_ids: Mutex<()>,
-    checkpoint_generation: AtomicU64,
     deadlines: Arc<DeadlineQueue>,
     // Only serializable writers participate in SSI admission.
     serial_order: Mutex<()>,
@@ -3068,15 +3086,14 @@ impl Engine {
                         // The pending suffix can be replayed only if none of it
                         // has already changed the state we are about to capture.
                         let prefix = self.wal.applied_boundary().map_err(Error::Wal)?;
-                        if prefix.prev_scn < state.live.checkpoint_min_scn {
+                        if prefix.prev_scn < state.checkpoints.min_scn {
                             return Err(Error::Wal(wal::Error::ApplyPending));
                         }
                         prefix
                     }
                     _ => self.wal.applied_tail().map_err(Error::Wal)?,
                 };
-                let generation = self.checkpoint_generation.try_update(Ordering::Relaxed, Ordering::Relaxed,
-                    |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
+                let generation = state.checkpoints.next_generation()?;
                 // A captured image can be published after a new hold is staged.
                 // Only admit holds that every such image can recover.
                 let previous_floor = state.checkpoint_read_floor;
@@ -3125,11 +3142,15 @@ impl Engine {
         self.reader.check_owner(&checkpoint.owner)?;
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
-        if checkpoint.generation < state.live.selected_checkpoint_generation {
+        if checkpoint.generation < state.checkpoints.selected_generation {
             return Err(Error::InvalidCheckpoint);
         }
         if let Some(records) = records {
-            state.transactions.records.acknowledge(records)?;
+            if state.pages.enabled() {
+                self.reader.install_pages(&mut state, records)?;
+            } else {
+                state.transactions.records.acknowledge(records)?;
+            }
             let State { redo, rows, retired_tablets, checkpoint_read_floor, .. } = &mut *state;
             // An empty tablet has either evicted its rows under a durable
             // physical dependency or reclaimed its last invisible write.
@@ -3144,13 +3165,12 @@ impl Engine {
                     .map_or((0, 0), |i| (roots[i].through, roots[i].replay_lsn)))
             });
         }
-        state.live.selected_checkpoint_generation = checkpoint.generation;
-        state.live.selected_read_floor = checkpoint.read_floor;
-        if let Some(records) = records.filter(|_| state.pages.enabled()) {
-            self.reader.install_pages(&mut state, records)?;
+        state.checkpoints.selected_generation = checkpoint.generation;
+        state.checkpoints.selected_read_floor = checkpoint.read_floor;
+        if records.is_some() && state.pages.enabled() {
             return Ok(());
         }
-        let selected = &mut state.live.selected_checkpoint_tablets;
+        let selected = &mut state.checkpoints.selected_tablets;
         if let Some(delta) = records.filter(|r| r.is_delta()) {
             for &page in &delta.coverage_pages {
                 selected.extract_if(crate::checkpoint::page_range(page), |_,_| true).for_each(drop);
@@ -3170,7 +3190,7 @@ impl Engine {
         let state = self.reader.state.read().unwrap();
         state.running()?;
         Ok(state.live.retirement_floors.range((after.map_or(Unbounded, Excluded), Unbounded))
-            .take_while(|(version, _)| *version <= state.live.selected_read_floor)
+            .take_while(|(version, _)| *version <= state.checkpoints.selected_read_floor)
             .take(limit).copied().collect())
     }
 
@@ -3555,7 +3575,6 @@ impl Engine {
             redo_buffer_budget: AtomicUsize::new(MAX_REDO_BUFFER_BUDGET),
             buffered_redo_bytes: Arc::default(),
             reserve_ids: Mutex::new(()),
-            checkpoint_generation: AtomicU64::new(0),
             deadlines,
             serial_order: Mutex::new(()),
             notices,

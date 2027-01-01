@@ -152,7 +152,7 @@ impl State {
             return Ok((self.discarded_through(tablet)?, self.required_root(tablet)?));
         }
 
-        let generation = self.live.installed_page_generation;
+        let generation = self.checkpoints.installed_page_generation;
         let writer = &entry.workspace().writer;
         if let Some(hit) = writer.lock().unwrap().insert_coverage.as_ref()
             .filter(|c| c.tablet == tablet && c.generation == generation)
@@ -183,7 +183,7 @@ impl State {
     }
 
     pub(crate) fn checkpoint_requires_tablet(&self, tablet: TabletId) -> bool {
-        self.live.selected_checkpoint_tablets.contains_key(&tablet)
+        self.checkpoints.selected_tablets.contains_key(&tablet)
     }
 
     pub(super) fn published_writes(&self, tablet: TabletId) -> Option<&BTreeMap<TxId, u64>> {
@@ -199,11 +199,23 @@ impl super::Reader {
     /// keep its prior read requirement until eviction actually succeeds.
     pub(super) fn install_pages(&self, state: &mut State, records: &crate::CheckpointRecords) -> Result<()> {
         let mut shards = self.physical_read_pins.0.each_ref().map(|s| s.write().unwrap());
+        // Resolve every fallible page read before acknowledging the dirty
+        // set. If a page fails to load the previous cut stays intact, including
+        // the dependencies seen by physical readers. Only blocked roots need
+        // temporary storage. Pin shards keep their set stable through install.
+        let mut blocked = Vec::new();
+        for &root in records.required_publications() {
+            let id = root.tablet;
+            if shards[id.0 as usize % shards.len()].blocks(root) {
+                blocked.push((id, state.required_root(id)?));
+            }
+        }
+        state.transactions.records.acknowledge(records)?;
+        let mut blocked = blocked.into_iter().peekable();
         for &root in records.required_publications() {
             let id = root.tablet;
             let shard = &mut shards[id.0 as usize % self.physical_read_pins.0.len()];
-            if shard.blocks(root) {
-                let prior = state.required_root(id)?;
+            if let Some((_, prior)) = blocked.next_if(|&(tablet, _)| tablet == id) {
                 shard.dependencies.insert(id, prior);
                 if let Some(old) = prior {
                     state.physical_dependencies.insert(id, old);
@@ -217,7 +229,7 @@ impl super::Reader {
             }
         }
         state.pages.acknowledge(records);
-        state.live.installed_page_generation = records.checkpoint().generation;
+        state.checkpoints.installed_page_generation = records.checkpoint().generation;
         drop(shards);
         for page in records.physical_pages() {
             if state.transactions.records.clean_storage_page(page) {
@@ -623,7 +635,7 @@ impl Engine {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.get(&tablet) != Some(&version)
-                || version > state.live.selected_read_floor
+                || version > state.checkpoints.selected_read_floor
                 || version > state.read_floor()
                 || state.checkpoint_requires_tablet(tablet)
                 || state.pages.dependency(tablet)?.is_some()
@@ -652,7 +664,7 @@ impl Engine {
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
         if state.retired_tablets.get(&tablet) != Some(&version)
-            || version > state.live.selected_read_floor || state.rows.contains_tablet(tablet)
+            || version > state.checkpoints.selected_read_floor || state.rows.contains_tablet(tablet)
         {
             return Err(Error::InvalidCheckpoint);
         }

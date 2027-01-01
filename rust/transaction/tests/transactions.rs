@@ -2685,3 +2685,28 @@ fn simultaneous_row_waits_abort_one_writer_and_wake_the_other() {
     engine.end_statement(winner, statement, false).unwrap();
     engine.commit(winner).unwrap();
 }
+
+#[test]
+fn checkpoint_selection_rejects_stale_cuts_and_keeps_later_changes_dirty() {
+    let (_dir, engine) = new_engine();
+    let (_other_dir, other) = new_engine();
+    let first = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    let competing = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    assert_eq!(other.acknowledge_checkpoint_records(&first), Err(Error::InvalidHandle));
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, TabletId(7), &[Mutation::put(b"a", b"late")]).unwrap();
+    engine.commit(&writer).unwrap();
+
+    engine.acknowledge_checkpoint_records(&first).unwrap();
+    engine.acknowledge_checkpoint_records(&first).unwrap();
+    assert!(engine.has_checkpoint_changes());
+    assert_eq!(engine.acknowledge_checkpoint_records(&competing), Err(Error::InvalidCheckpoint));
+    let next = engine.capture_checkpoint_records(&Default::default()).unwrap();
+    engine.acknowledge_checkpoint_records(&next).unwrap();
+    assert_eq!(engine.acknowledge_checkpoint_records(&first), Err(Error::InvalidCheckpoint));
+    let snapshot = engine.snapshot(None).unwrap();
+    assert_eq!(
+        engine.reader().read_batch(&snapshot, TabletId(7), &[b"a"]).unwrap(),
+        [Some(b"late".to_vec())],
+    );
+}
