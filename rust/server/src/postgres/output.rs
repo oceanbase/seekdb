@@ -13,6 +13,7 @@
 // limitations under the License.
 use std::io::{self, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -86,6 +87,8 @@ pub(super) fn row_serializer(
 
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
+    terminated: &'a AtomicBool,
+    output_closed: &'a AtomicBool,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -98,11 +101,15 @@ pub(super) struct Rows<'a> {
 impl<'a> Rows<'a> {
     pub(super) fn new(
         socket: &'a TcpStream,
+        terminated: &'a AtomicBool,
+        output_closed: &'a AtomicBool,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
         Self {
             socket,
+            terminated,
+            output_closed,
             format,
             expected,
             encoder: None,
@@ -189,6 +196,9 @@ impl<'a> Rows<'a> {
             self.encoder = Some(types::RowEncoder::new(columns, fields)?);
         }
         for row in batch {
+            if self.terminated.load(Ordering::Acquire) {
+                return Err(sql_error::Diagnostic::admin_shutdown().into());
+            }
             let row = self.encoder.as_mut().unwrap().encode(columns, &row, names, &self.zone)?;
             self.append(&row)?;
             self.count += 1;
@@ -221,20 +231,26 @@ impl<'a> Rows<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let result = write_frame(self.socket, &self.pending);
+        let result = write_frame(self.socket, self.terminated, self.output_closed, &self.pending);
         self.pending.clear();
         result.map_err(|error| sql::OutputError(error).into())
     }
 }
 
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
-    write_bytes(socket, frame).inspect_err(|_| {
+pub(super) fn write_frame(
+    socket: &TcpStream,
+    terminated: &AtomicBool,
+    output_closed: &AtomicBool,
+    frame: &[u8],
+) -> io::Result<()> {
+    write_bytes(socket, terminated, frame).inspect_err(|_| {
         // Neither row output nor COPY can follow a partial frame with ErrorResponse.
+        output_closed.store(true, Ordering::Release);
         let _ = socket.shutdown(Shutdown::Both);
     })
 }
 
-fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+fn write_bytes(mut socket: &TcpStream, terminated: &AtomicBool, mut frame: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {
@@ -245,6 +261,11 @@ fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
             Ok(written) => frame = &frame[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                // Only abort mid-frame when the client is stalled and cannot accept
+                // buffered complete frames immediately.
+                if terminated.load(Ordering::Acquire) {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());

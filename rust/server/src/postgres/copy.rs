@@ -132,7 +132,13 @@ impl QueryHandler {
                 }
             };
             let export = session.copy_to(request, &mut file).map_err(errors::query_error)?;
-            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            );
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
@@ -154,19 +160,26 @@ impl QueryHandler {
             let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
             let mut file = spool.0.into_inner().map_err(|err| err.into_error())?;
             file.rewind()?;
-            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            );
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
             let columns = i16::try_from(export.columns).map_err(|_| unexpected())?;
             output.send(&CopyOutResponse::new(format, columns, vec![i16::from(format); export.columns]))
                 .map_err(errors::query_error)?;
-            let mut buffer = vec![0; 64 * 1024];
-            loop {
-                let count = file.read(&mut buffer)?;
-                if count == 0 { break; }
-                output::write_frame(&self.output, &buffer[..count])?;
-            }
+            // Stream CopyData frames using a fixed-size replay buffer so oversized
+            // frames never grow replay memory, honoring termination at frame
+            // boundaries (or closing the socket if blocked mid-frame).
+            let mut reader = BufReader::with_capacity(COPY_REPLAY_BUFFER_SIZE, file);
+            replay_copy_spool(&mut reader, &self.terminated, |chunk| {
+                output::write_frame(&self.output, &self.terminated, &self.output_closed, chunk)
+            })?;
             output.send(&CopyDone::new()).map_err(errors::query_error)?;
             return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
         };
@@ -204,7 +217,13 @@ impl QueryHandler {
 
     pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
         let rows = self.finish_input();
-        let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+        let mut output = output::Rows::new(
+            &self.output,
+            &self.terminated,
+            &self.output_closed,
+            &Format::UnifiedText,
+            None,
+        );
         for notice in self.session.lock().drain_notices() {
             output.notice(notice).map_err(errors::query_error)?;
         }
@@ -230,6 +249,97 @@ impl QueryHandler {
             .copy_from(request, &mut BufReader::new(file))
             .map_err(errors::query_error)
     }
+}
+
+const COPY_REPLAY_BUFFER_SIZE: usize = 64 * 1024;
+
+fn read_frame_header(reader: &mut impl Read) -> io::Result<Option<[u8; 5]>> {
+    let mut header = [0_u8; 5];
+    loop {
+        match reader.read(&mut header[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    reader.read_exact(&mut header[1..])?;
+    Ok(Some(header))
+}
+
+fn replay_copy_spool<R, W>(
+    reader: &mut R,
+    terminated: &AtomicBool,
+    mut write_chunk: W,
+) -> PgWireResult<()>
+where
+    R: Read,
+    W: FnMut(&[u8]) -> io::Result<()>,
+{
+    let mut buffer = vec![0_u8; COPY_REPLAY_BUFFER_SIZE].into_boxed_slice();
+    let mut buffered = 0_usize;
+
+    loop {
+        if terminated.load(Ordering::Acquire) {
+            if buffered > 0 {
+                write_chunk(&buffer[..buffered])?;
+            }
+            return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+        }
+        let Some(header) = read_frame_header(reader)? else {
+            break;
+        };
+        if header[0] != b'd' {
+            return Err(unexpected());
+        }
+        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let payload_len = len.checked_sub(4).ok_or_else(unexpected)?;
+        let frame_len = payload_len.checked_add(5).ok_or_else(unexpected)?;
+
+        if frame_len <= buffer.len() {
+            if buffered + frame_len > buffer.len() {
+                write_chunk(&buffer[..buffered])?;
+                buffered = 0;
+                if terminated.load(Ordering::Acquire) {
+                    return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+                }
+            }
+            buffer[buffered..buffered + 5].copy_from_slice(&header);
+            reader.read_exact(&mut buffer[buffered + 5..buffered + frame_len])?;
+            buffered += frame_len;
+        } else {
+            if buffered > 0 {
+                write_chunk(&buffer[..buffered])?;
+                buffered = 0;
+                if terminated.load(Ordering::Acquire) {
+                    return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+                }
+            }
+            // Stream oversized frames in fixed-size chunks without growing the
+            // buffer; termination is checked again at the next frame boundary,
+            // while a stalled socket aborts and closes inside write_chunk.
+            let mut remaining = payload_len;
+            let first = remaining.min(buffer.len() - 5);
+            buffer[..5].copy_from_slice(&header);
+            reader.read_exact(&mut buffer[5..5 + first])?;
+            write_chunk(&buffer[..5 + first])?;
+            remaining -= first;
+            while remaining > 0 {
+                let chunk = remaining.min(buffer.len());
+                reader.read_exact(&mut buffer[..chunk])?;
+                write_chunk(&buffer[..chunk])?;
+                remaining -= chunk;
+            }
+        }
+    }
+
+    if buffered > 0 {
+        write_chunk(&buffer[..buffered])?;
+    }
+    if terminated.load(Ordering::Acquire) {
+        return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+    }
+    Ok(())
 }
 
 fn unexpected() -> PgWireError {

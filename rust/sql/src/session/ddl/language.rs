@@ -135,6 +135,7 @@ impl Session {
                 transitions: Vec::new(),
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
+            let start = self.notices.borrow().len();
             let _entry = self.enter_language(handler, &signature);
             let result = self.with_routine_role(owner, role, block.definer, || handler.call(
                 &host,
@@ -158,7 +159,17 @@ impl Session {
                     set,
                 ),
             ));
-            self.notices.borrow_mut().extend(notices.0);
+            {
+                let routine_settings = frame.changes().borrow();
+                let active = routine_settings.as_deref().unwrap_or(caller);
+                let mut session_notices = self.notices.borrow_mut();
+                let tail: Vec<_> = session_notices
+                    .drain(start..)
+                    .chain(notices.0.into_iter().map(Into::into))
+                    .filter(|notice| Self::notice_enabled(active, notice.severity))
+                    .collect();
+                session_notices.extend(tail);
+            }
             let sql_spi::Returned::Value(value) = result? else {
                 return Err(sql_error::invalid_row());
             };

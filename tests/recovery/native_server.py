@@ -15,7 +15,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import UUID
 
 import psycopg
@@ -2622,6 +2622,779 @@ def run_concurrent_clients(binary, work):
             assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
+def run_terminate_backend(binary, work):
+    def role_connect(port, user, password, database="terminate_isolated"):
+        return psycopg.connect(
+            host="127.0.0.1", port=port, user=user, password=password,
+            dbname=database, sslmode="disable", autocommit=True,
+            connect_timeout=3, prepare_threshold=None,
+        )
+
+    def wait_until(predicate, message):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        raise AssertionError(message)
+
+    # Passwordless bootstrap login must also register idle backends before ReadyForQuery,
+    # and filling all 128 listener slots must immediately free a slot once timeout returns true.
+    with server(binary, work / "terminate-local", None, work / "terminate-local.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as admin, closing(connect(port, "")) as idle_fresh:
+            pid = idle_fresh.info.backend_pid
+            assert pid > 0
+            assert admin.execute("SELECT state FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone() == ("idle",)
+            assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+            expect_idle_timeout(idle_fresh, code=b"57P01")
+            assert admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone() == (0,)
+        with ExitStack() as full_slots:
+            admin, victim, *_ = [full_slots.enter_context(closing(connect(port, ""))) for _ in range(128)]
+            assert admin.execute("SELECT pg_terminate_backend(%s, 5000)", (victim.info.backend_pid,)).fetchone() == (True,)
+            with closing(connect(port, "")) as replacement:
+                assert replacement.execute("SELECT 42").fetchone() == (42,)
+            expect_idle_timeout(victim, code=b"57P01")
+
+    password = secrets.token_hex(16)
+    directory = work / "terminate-backend"
+    log = work / "terminate-backend.log"
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, password)) as admin, closing(connect(port, password)) as root_survivor:
+            admin.execute("CREATE DATABASE terminate_isolated")
+            admin.execute("CREATE DATABASE terminate_drop_me")
+            admin.execute("CREATE ROLE alice LOGIN PASSWORD 'alicepw'")
+            admin.execute("CREATE ROLE bob LOGIN PASSWORD 'bobpw'")
+            admin.execute("CREATE ROLE carol LOGIN PASSWORD 'carolpw'")
+            admin.execute("CREATE ROLE ephemeral LOGIN PASSWORD 'ephempw'")
+            admin.execute("CREATE ROLE manager LOGIN PASSWORD 'mgrpw'")
+            admin.execute("CREATE ROLE noinherit_mgr NOINHERIT LOGIN PASSWORD 'noinhpw'")
+            admin.execute("CREATE ROLE signaler LOGIN PASSWORD 'sigpw'")
+            admin.execute("GRANT alice TO manager")
+            admin.execute("GRANT alice TO noinherit_mgr")
+            admin.execute("GRANT pg_signal_backend TO signaler")
+
+            with (
+                closing(role_connect(port, "root", password)) as iso,
+                closing(role_connect(port, "root", password)) as iso_survivor,
+            ):
+                # 1. Freshly authenticated idle connection (0 queries executed)
+                with closing(role_connect(port, "alice", "alicepw")) as idle_fresh:
+                    pid = idle_fresh.info.backend_pid
+                    assert iso.execute(
+                        "SELECT usename, datname, state FROM pg_stat_activity WHERE pid=%s", (pid,)
+                    ).fetchone() == ("alice", "terminate_isolated", "idle")
+                    assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                    expect_idle_timeout(idle_fresh, code=b"57P01")
+                    assert iso.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone() == (0,)
+
+                # 2. Missing targets, NULL strictness, negative timeout
+                warnings = []
+
+                def record_warning(diag):
+                    warnings.append((diag.severity, diag.sqlstate, diag.message_primary))
+
+                iso.add_notice_handler(record_warning)
+                assert iso.execute("SELECT pg_terminate_backend(999999999)").fetchone() == (False,)
+                assert any(
+                    sev == "WARNING" and "PID 999999999 is not a PostgreSQL backend process" in msg
+                    for sev, _, msg in warnings
+                ), warnings
+                warnings.clear()
+                assert iso.execute("SELECT pg_terminate_backend(0)").fetchone() == (False,)
+                assert warnings
+                iso.remove_notice_handler(record_warning)
+                assert iso.execute(
+                    "SELECT pg_terminate_backend(NULL) IS NULL, pg_terminate_backend(1, NULL) IS NULL"
+                ).fetchone() == (True, True)
+                expect_error(
+                    iso, "SELECT pg_terminate_backend(999999999, -1)",
+                    "22003", '"timeout" must not be negative',
+                )
+
+                # 3. Active pg_sleep termination, including when row 2 sits in the 32 KiB row buffer
+                #    while row 3 sleeps (must flush complete row 2 and still deliver FATAL 57P01!)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    for sql in (
+                        "SELECT pg_sleep(30)",
+                        "SELECT i, pg_sleep(CASE WHEN i=2 THEN 30 ELSE 0 END) FROM generate_series(1,3) AS g(i)",
+                        "SELECT i, pg_sleep(CASE WHEN i=3 THEN 30 ELSE 0 END) FROM generate_series(1,3) AS g(i)",
+                        "SELECT i, pg_sleep(CASE WHEN i=3 THEN 30 ELSE 0 END) FROM (VALUES (1),(2),(3)) AS g(i)",
+                    ):
+                        with closing(role_connect(port, "alice", "alicepw")) as sleeper:
+                            pid = sleeper.info.backend_pid
+                            pending = pool.submit(sleeper.execute, sql)
+                            wait_until(
+                                lambda: iso.execute(
+                                    "SELECT state, wait_event FROM pg_stat_activity WHERE pid=%s", (pid,)
+                                ).fetchone() == ("active", "PgSleep"),
+                                f"sleeper did not enter PgSleep for {sql}",
+                            )
+                            assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                            try:
+                                pending.result(timeout=5)
+                            except psycopg.Error as error:
+                                assert error.sqlstate == "57P01", (sql, type(error), error.sqlstate, error)
+                                assert error.diag.severity == "FATAL", (sql, error.diag.severity)
+                            else:
+                                raise AssertionError(f"active pg_sleep was not terminated: {sql}")
+
+                # 3b. Oversized (>64 KiB) CopyData frames in COPY TO STDOUT preserve frame boundaries,
+                #     and termination mid-COPY TO STDOUT (both active export and stalled >64 KiB frame) works cleanly
+                with closing(role_connect(port, "root", password)) as copier, socket.socket(
+                    fileno=os.dup(copier.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(5)
+                    sock.sendall(
+                        frame(b"Q", b"COPY (SELECT repeat('x', 70000) FROM generate_series(1, 3)) TO STDOUT\0")
+                    )
+                    seen_tags = []
+                    with sock.makefile("rb") as source:
+                        while True:
+                            tag, length = struct.unpack("!cI", source.read(5))
+                            payload = source.read(length - 4)
+                            assert len(payload) == length - 4
+                            seen_tags.append((tag, length + 1))
+                            if tag == b"Z":
+                                break
+                    assert [t for t, _ in seen_tags] == [b"H", b"d", b"d", b"d", b"c", b"C", b"Z"], seen_tags
+                    assert [n for t, n in seen_tags if t == b"d"] == [70006, 70006, 70006], seen_tags
+
+                with ThreadPoolExecutor(max_workers=1) as pool, closing(
+                    role_connect(port, "root", password)
+                ) as copy_sleeper:
+                    pid = copy_sleeper.info.backend_pid
+                    copy_sql = (
+                        "COPY (SELECT repeat('x', 70000), pg_sleep(CASE WHEN i=2 THEN 30 ELSE 0 END) "
+                        "FROM generate_series(1, 3) AS g(i)) TO STDOUT"
+                    )
+
+                    def drain_copy():
+                        with copy_sleeper.cursor() as cur, cur.copy(copy_sql) as stream:
+                            for _ in stream:
+                                pass
+
+                    pending = pool.submit(drain_copy)
+                    wait_until(
+                        lambda: iso.execute(
+                            "SELECT tuples_processed FROM pg_stat_progress_copy WHERE pid=%s AND command='COPY TO'",
+                            (pid,),
+                        ).fetchone() == (1,),
+                        "COPY TO STDOUT sleeper did not export row 1 before sleeping on row 2",
+                    )
+                    assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                    try:
+                        pending.result(timeout=5)
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "57P01" and error.diag.severity == "FATAL", error
+                    else:
+                        raise AssertionError("active COPY TO STDOUT was not terminated")
+
+                with closing(role_connect(port, "root", password)) as stalled_copy:
+                    with socket.socket(fileno=os.dup(stalled_copy.pgconn.socket)) as sock:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    stalled_copy.pgconn.send_query(
+                        b"COPY (SELECT repeat('x', 70000) FROM generate_series(1, 200)) TO STDOUT"
+                    )
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (stalled_copy.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
+
+                # 3c. Large-frame (512 KiB > 64 KiB replay buffer) slow-reader streaming & termination:
+                #     bounded chunk replay keeps oversized frames intact under backpressure, honors
+                #     termination cleanly at frame boundaries, and closes without mid-frame ErrorResponse
+                #     when blocked mid-frame.
+                #     Keep SO_RCVBUF >= 128 KiB (> 2 * Linux loopback 64 KiB MSS) so Linux TCP never
+                #     clamps rcv_wnd to 0 and stalls in 200 ms zero-window probes.
+                large_row_size = 512 * 1024
+                slow_rcvbuf = 128 * 1024
+                expected_large_payload = b"x" * large_row_size + b"\n"
+                expected_large_header = struct.pack("!cI", b"d", len(expected_large_payload) + 4)
+
+                def measure_copy_pipe_capacity(rcvbuf):
+                    listener = socket.create_server(("127.0.0.1", 0))
+                    client = socket.create_connection(("127.0.0.1", listener.getsockname()[1]))
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+                    accepted, _ = listener.accept()
+                    accepted.setblocking(False)
+                    total = 0
+                    try:
+                        while total < 16 * 1024 * 1024:
+                            total += accepted.send(b"x" * 16384)
+                    except BlockingIOError:
+                        pass
+                    finally:
+                        accepted.close()
+                        client.close()
+                        listener.close()
+                    return max(rcvbuf, total)
+
+                pipe_cap = measure_copy_pipe_capacity(slow_rcvbuf)
+                blocked_rows = max(16, (pipe_cap // large_row_size) + 6)
+                active_rows = max(24, (pipe_cap // large_row_size) + 12)
+
+                def read_exact_bytes(sock, count):
+                    chunks = []
+                    remaining = count
+                    while remaining > 0:
+                        part = sock.recv(min(remaining, 8192))
+                        if not part:
+                            break
+                        chunks.append(part)
+                        remaining -= len(part)
+                    return b"".join(chunks)
+
+                def verify_large_copy_stream(raw):
+                    offset = 0
+                    complete_frames = 0
+                    while offset < len(raw):
+                        remaining = raw[offset:]
+                        if len(remaining) < 5:
+                            assert remaining == expected_large_header[:len(remaining)], (
+                                f"unexpected trailing bytes at frame {complete_frames}: {remaining!r}"
+                            )
+                            return complete_frames, "closed_mid_frame"
+                        tag, length = struct.unpack("!cI", remaining[:5])
+                        body_len = length - 4
+                        if tag == b"d":
+                            assert body_len == len(expected_large_payload), (body_len, len(expected_large_payload))
+                            body = remaining[5:5 + body_len]
+                            if len(body) < body_len:
+                                assert body == expected_large_payload[:len(body)], (
+                                    f"corrupted partial CopyData frame after {complete_frames} frames"
+                                )
+                                return complete_frames, "closed_mid_frame"
+                            assert body == expected_large_payload
+                            complete_frames += 1
+                            offset += 5 + body_len
+                        elif tag == b"E":
+                            assert len(remaining) == 5 + body_len, (
+                                f"unexpected bytes after FATAL ErrorResponse: {len(remaining) - (5 + body_len)}"
+                            )
+                            fields = remaining[5:5 + body_len].split(b"\0")
+                            assert b"SFATAL" in fields and b"C57P01" in fields, fields
+                            return complete_frames, "fatal_57p01"
+                        elif tag == b"c":
+                            assert body_len == 0
+                            offset += 5
+                            c_tag, c_len = struct.unpack("!cI", raw[offset:offset + 5])
+                            assert c_tag == b"C", c_tag
+                            offset += 1 + c_len
+                            z_tag, z_len = struct.unpack("!cI", raw[offset:offset + 5])
+                            assert z_tag == b"Z" and z_len == 5, (z_tag, z_len)
+                            assert offset + 1 + z_len == len(raw)
+                            return complete_frames, "completed"
+                        else:
+                            raise AssertionError(
+                                f"unexpected protocol tag {tag!r} after {complete_frames} complete frames"
+                            )
+                    return complete_frames, "eof_at_boundary"
+
+                # Slow reader draining 4 x 512 KiB frames in 8 KiB chunks completes cleanly
+                with closing(role_connect(port, "root", password)) as slow_complete, socket.socket(
+                    fileno=os.dup(slow_complete.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
+                    sock.sendall(
+                        frame(b"Q", f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 4)) TO STDOUT\0".encode())
+                    )
+                    h_hdr = read_exact_bytes(sock, 5)
+                    h_tag, h_len = struct.unpack("!cI", h_hdr)
+                    assert h_tag == b"H", h_tag
+                    assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                    received = bytearray()
+                    while True:
+                        chunk = sock.recv(8192)
+                        assert chunk, "unexpected EOF before ReadyForQuery"
+                        received.extend(chunk)
+                        if len(received) >= 4 * (5 + len(expected_large_payload)) + 5 and received[-6:-5] == b"Z":
+                            break
+                        time.sleep(0.0005)
+                    assert verify_large_copy_stream(bytes(received)) == (4, "completed")
+
+                # Slow reader pausing mid-frame on oversized frames terminates promptly without frame corruption
+                with closing(role_connect(port, "root", password)) as slow_blocked, socket.socket(
+                    fileno=os.dup(slow_blocked.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
+                    sock.sendall(
+                        frame(
+                            b"Q",
+                            f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, {blocked_rows})) TO STDOUT\0".encode(),
+                        )
+                    )
+                    h_hdr = read_exact_bytes(sock, 5)
+                    h_tag, h_len = struct.unpack("!cI", h_hdr)
+                    assert h_tag == b"H", h_tag
+                    assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                    # Read header + 16 KiB of frame 1 so the connection is deterministically mid-frame, then stall
+                    first_hdr = read_exact_bytes(sock, 5)
+                    assert first_hdr == expected_large_header, first_hdr
+                    first_part = read_exact_bytes(sock, 16 * 1024)
+                    assert first_part == expected_large_payload[:16 * 1024]
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (slow_blocked.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
+                    rest = bytearray(first_hdr + first_part)
+                    while True:
+                        try:
+                            chunk = sock.recv(65536)
+                        except ConnectionResetError:
+                            break
+                        if not chunk:
+                            break
+                        rest.extend(chunk)
+                    frames_done, outcome = verify_large_copy_stream(bytes(rest))
+                    assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
+                    assert frames_done < blocked_rows, (frames_done, blocked_rows, outcome)
+
+                # Actively-draining slow reader on oversized frames honors termination without splitting frames
+                with ThreadPoolExecutor(max_workers=1) as pool, closing(
+                    role_connect(port, "root", password)
+                ) as slow_active, socket.socket(fileno=os.dup(slow_active.pgconn.socket)) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, slow_rcvbuf)
+                    started = Event()
+                    stop_pacing = Event()
+
+                    def slow_drain():
+                        sock.sendall(
+                            frame(
+                                b"Q",
+                                f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, {active_rows})) TO STDOUT\0".encode(),
+                            )
+                        )
+                        h_hdr = read_exact_bytes(sock, 5)
+                        h_tag, h_len = struct.unpack("!cI", h_hdr)
+                        assert h_tag == b"H", h_tag
+                        assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                        buf = bytearray()
+                        while True:
+                            try:
+                                chunk = sock.recv(32 * 1024)
+                            except ConnectionResetError:
+                                break
+                            if not chunk:
+                                break
+                            buf.extend(chunk)
+                            if len(buf) >= 32 * 1024:
+                                started.set()
+                            if not stop_pacing.is_set():
+                                time.sleep(0.005)
+                        return bytes(buf)
+
+                    pending = pool.submit(slow_drain)
+                    assert started.wait(timeout=5), "slow reader never received first CopyData chunk"
+                    t0 = time.monotonic()
+                    try:
+                        assert iso.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (slow_active.info.backend_pid,)
+                        ).fetchone() == (True,)
+                    finally:
+                        stop_pacing.set()
+                    assert time.monotonic() - t0 < 5.0
+                    raw = pending.result(timeout=10)
+                    frames_done, outcome = verify_large_copy_stream(raw)
+                    assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
+                    assert frames_done < active_rows, (frames_done, active_rows, outcome)
+
+                # 4. Rollback, row lock release, advisory lock release, temp table cleanup
+                iso.execute("CREATE TABLE term_accounts(id INT PRIMARY KEY, bal INT)")
+                iso.execute("INSERT INTO term_accounts VALUES (1, 100)")
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with (
+                        closing(role_connect(port, "root", password)) as holder,
+                        closing(role_connect(port, "root", password)) as waiter,
+                    ):
+                        holder.execute("CREATE TEMP TABLE term_scratch(x INT)")
+                        holder.execute("INSERT INTO term_scratch VALUES (1)")
+                        holder.execute("SELECT pg_advisory_lock(77777)")
+                        holder.execute("BEGIN")
+                        holder.execute("UPDATE term_accounts SET bal = 999 WHERE id = 1")
+                        holder.execute("INSERT INTO term_accounts VALUES (2, 200)")
+                        pending = pool.submit(waiter.execute, "UPDATE term_accounts SET bal = bal + 5 WHERE id = 1")
+                        wait_for_blocker(iso, holder, waiter, pending)
+                        assert iso.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (holder.info.backend_pid,)
+                        ).fetchone() == (True,)
+                        expect_idle_timeout(holder, code=b"57P01")
+                        pending.result(timeout=5)
+                        assert waiter.execute("SELECT id, bal FROM term_accounts ORDER BY id").fetchall() == [(1, 105)]
+                        assert iso.execute("SELECT pg_try_advisory_lock(77777)").fetchone() == (True,)
+                        iso.execute("SELECT pg_advisory_unlock(77777)")
+                        assert iso.execute("SELECT count(*) FROM pg_class WHERE relname='term_scratch'").fetchone() == (0,)
+
+                # 5. Idle-in-aborted-transaction & uncommitted extended-protocol Execute (before Sync)
+                with closing(role_connect(port, "root", password)) as aborted:
+                    aborted.execute("BEGIN")
+                    expect_error(aborted, "SELECT 1/0", "22012")
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (aborted.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(aborted, code=b"57P01")
+                with (
+                    closing(role_connect(port, "root", password)) as ext_client,
+                    socket.socket(fileno=os.dup(ext_client.pgconn.socket)) as sock,
+                ):
+                    sock.settimeout(5)
+                    with sock.makefile("rb") as reader:
+                        sock.sendall(
+                            parse_frame(b"", b"INSERT INTO term_accounts VALUES (9, 900)")
+                            + bind_frame(b"") + execute_frame() + frame(b"H")
+                        )
+                        done = frame(b"1") + frame(b"2") + frame(b"C", b"INSERT 0 1\0")
+                        assert reader.read(len(done)) == done
+                        assert iso.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (ext_client.info.backend_pid,)
+                        ).fetchone() == (True,)
+                    expect_idle_timeout(ext_client, code=b"57P01")
+                assert iso.execute("SELECT count(*) FROM term_accounts WHERE id = 9").fetchone() == (0,)
+
+                # 6. PL/pgSQL: user-raised SQLSTATE '57P01' remains catchable by WHEN OTHERS /
+                #    WHEN admin_shutdown and leaves the session usable, whereas a real terminated
+                #    session (external or self-termination) cannot be swallowed by any handler;
+                #    CREATE TABLE AS is also interruptible.
+                with closing(role_connect(port, "root", password)) as pl_user:
+                    caught = []
+                    pl_user.add_notice_handler(lambda d: caught.append(d.message_primary))
+                    pl_user.execute(
+                        "DO $$ BEGIN RAISE SQLSTATE '57P01'; "
+                        "EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'caught_others'; END $$"
+                    )
+                    assert caught == ["caught_others"], caught
+                    assert pl_user.execute("SELECT 1").fetchone() == (1,)
+
+                    caught.clear()
+                    pl_user.execute(
+                        "DO $$ BEGIN RAISE SQLSTATE '57P01'; "
+                        "EXCEPTION WHEN admin_shutdown THEN RAISE NOTICE 'caught_admin_shutdown'; END $$"
+                    )
+                    assert caught == ["caught_admin_shutdown"], caught
+                    assert pl_user.execute("SELECT 2").fetchone() == (2,)
+
+                    diag = expect_error(pl_user, "DO $$ BEGIN RAISE SQLSTATE '57P01'; END $$", "57P01")
+                    assert diag.severity == "ERROR" and not pl_user.closed, diag.severity
+                    assert pl_user.execute("SELECT 3").fetchone() == (3,)
+
+                    # Function-scoped SET client_min_messages = error suppresses pg_terminate_backend
+                    # missing-PID warnings (matching pg_regress privileges.sql terminate_nothrow).
+                    caught.clear()
+                    pl_user.execute("BEGIN")
+                    pl_user.execute(
+                        "CREATE OR REPLACE FUNCTION terminate_nothrow(pid int) RETURNS bool "
+                        "LANGUAGE plpgsql SECURITY DEFINER SET client_min_messages = error AS $$ "
+                        "BEGIN RETURN pg_terminate_backend($1); "
+                        "EXCEPTION WHEN OTHERS THEN RETURN false; END $$"
+                    )
+                    pl_user.execute("ALTER FUNCTION terminate_nothrow(int) OWNER TO pg_signal_backend")
+                    assert pl_user.execute("SELECT terminate_nothrow(999999999)").fetchone() == (False,)
+                    assert pl_user.execute(
+                        "SELECT backend_type FROM pg_stat_activity "
+                        "WHERE CASE WHEN COALESCE(usesysid, 10) = 10 THEN terminate_nothrow(pid) END"
+                    ).fetchall() == []
+                    assert caught == [], caught
+                    pl_user.execute("ROLLBACK")
+
+                with closing(role_connect(port, "root", password)) as pl_self_term:
+                    swallowed = []
+                    pl_self_term.add_notice_handler(lambda d: swallowed.append(d.message_primary))
+                    diag = expect_error(
+                        pl_self_term,
+                        "DO $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); "
+                        "RAISE EXCEPTION 'after_self_term'; "
+                        "EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'SWALLOWED'; END $$",
+                        "57P01",
+                        "terminating connection due to administrator command",
+                    )
+                    assert diag.severity == "FATAL" and pl_self_term.closed, diag.severity
+                    assert not swallowed, swallowed
+
+                iso.execute("""
+                    CREATE FUNCTION term_persistent_loop() RETURNS void LANGUAGE plpgsql AS $$
+                    BEGIN
+                      INSERT INTO term_accounts VALUES (8, 800);
+                      LOOP
+                        BEGIN
+                          PERFORM pg_sleep(60);
+                        EXCEPTION WHEN query_canceled OR admin_shutdown OR others THEN
+                          NULL;
+                        END;
+                      END LOOP;
+                    END;
+                    $$
+                """)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    for sql in (
+                        "SELECT term_persistent_loop()",
+                        "CREATE TABLE term_unpublished_ctas AS SELECT 1 AS id FROM pg_sleep(60)",
+                    ):
+                        with closing(role_connect(port, "root", password)) as runner:
+                            pid = runner.info.backend_pid
+                            pending = pool.submit(runner.execute, sql)
+                            wait_until(
+                                lambda: iso.execute(
+                                    "SELECT wait_event FROM pg_stat_activity WHERE pid=%s", (pid,)
+                                ).fetchone() == ("PgSleep",),
+                                f"runner never entered PgSleep for {sql}",
+                            )
+                            assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                            try:
+                                pending.result(timeout=5)
+                            except psycopg.OperationalError as error:
+                                assert "57P01" in str(error) or "administrator command" in str(error), error
+                            else:
+                                raise AssertionError(f"query survived termination: {sql}")
+                    assert iso.execute("SELECT count(*) FROM term_accounts WHERE id = 8").fetchone() == (0,)
+                    assert iso.execute("SELECT to_regclass('term_unpublished_ctas') IS NULL").fetchone() == (True,)
+                    iso.execute("DROP FUNCTION term_persistent_loop()")
+
+                    with (
+                        closing(role_connect(port, "root", password)) as holder,
+                        closing(role_connect(port, "root", password)) as blocked_pl,
+                    ):
+                        swallowed = []
+                        blocked_pl.add_notice_handler(lambda d: swallowed.append(d.message_primary))
+                        holder.execute("BEGIN")
+                        holder.execute("SELECT * FROM term_accounts WHERE id = 1 FOR UPDATE")
+                        pending = pool.submit(
+                            blocked_pl.execute,
+                            "DO $$ BEGIN UPDATE term_accounts SET bal = 555 WHERE id = 1; "
+                            "EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'SWALLOWED'; END $$",
+                        )
+                        wait_for_blocker(iso, holder, blocked_pl, pending)
+                        assert iso.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (blocked_pl.info.backend_pid,)
+                        ).fetchone() == (True,)
+                        try:
+                            pending.result(timeout=5)
+                        except psycopg.OperationalError as error:
+                            assert "57P01" in str(error) or "administrator command" in str(error), error
+                        else:
+                            raise AssertionError("lock-waiting PL/pgSQL was not terminated")
+                        assert not swallowed, swallowed
+                        holder.execute("ROLLBACK")
+
+                # 6b. Timeout warning singular/plural ("1 millisecond") & shared statement_timeout budget
+                with (
+                    ThreadPoolExecutor(max_workers=1) as pool,
+                    closing(role_connect(port, "root", password)) as delayed,
+                    closing(role_connect(port, "root", password)) as schema_blocker,
+                ):
+                    delayed.execute("CREATE TEMP TABLE term_delayed_cleanup(i int)")
+                    temp_schema, = delayed.execute("SELECT pg_my_temp_schema()::regnamespace::text").fetchone()
+                    delayed_pid = delayed.info.backend_pid
+                    schema_blocker.execute("BEGIN")
+                    schema_blocker.execute(
+                        psycopg.sql.SQL("COMMENT ON SCHEMA {} IS 'held'").format(psycopg.sql.Identifier(temp_schema))
+                    )
+                    timeout_warnings = []
+
+                    def record_timeout_warning(diag):
+                        timeout_warnings.append((diag.severity, diag.sqlstate, diag.message_primary))
+
+                    iso.add_notice_handler(record_timeout_warning)
+                    try:
+                        sent = pool.submit(iso.execute, "SELECT pg_terminate_backend(%s, 0)", (delayed_pid,))
+                        assert sent.result(timeout=5).fetchone() == (True,)
+                        expect_idle_timeout(delayed, code=b"57P01")
+                        assert iso.execute("SELECT pg_terminate_backend(%s, 1)", (delayed_pid,)).fetchone() == (False,)
+                        assert timeout_warnings == [
+                            ("WARNING", "01000", f"backend with PID {delayed_pid} did not terminate within 1 millisecond")
+                        ], timeout_warnings
+                        timeout_warnings.clear()
+                        iso.execute("SET statement_timeout='500ms'")
+                        expect_error(
+                            iso, f"SELECT pg_sleep(0.3), pg_terminate_backend({delayed_pid}, 350)",
+                            "57014", "canceling statement due to statement timeout",
+                        )
+                        assert timeout_warnings == [], timeout_warnings
+                        iso.execute("RESET statement_timeout")
+                    finally:
+                        iso.remove_notice_handler(record_timeout_warning)
+                        schema_blocker.execute("ROLLBACK")
+                    assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (delayed_pid,)).fetchone() in ((True,), (False,))
+                    assert iso.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (delayed_pid,)).fetchone() == (0,)
+
+                # 7. COPY FROM STDIN waiting for client input
+                iso.execute("CREATE TABLE term_copy(a INT)")
+                with closing(role_connect(port, "root", password)) as copier:
+                    copier.execute("BEGIN")
+                    copier.execute("INSERT INTO term_copy VALUES (1)")
+                    copier.pgconn.send_query(b"COPY term_copy FROM STDIN")
+                    wait_until(
+                        lambda: iso.execute(
+                            "SELECT state FROM pg_stat_activity WHERE pid=%s", (copier.info.backend_pid,)
+                        ).fetchone() is not None,
+                        "copier disappeared",
+                    )
+                    # Wait until server sends CopyInResponse ('G')
+                    with socket.socket(fileno=os.dup(copier.pgconn.socket)) as sock:
+                        sock.settimeout(5)
+                        hdr = sock.recv(5)
+                        assert hdr[:1] == b"G", hdr
+                        body_len = struct.unpack("!I", hdr[1:5])[0] - 4
+                        if body_len > 0:
+                            sock.recv(body_len)
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (copier.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(copier, code=b"57P01")
+                    assert iso.execute("SELECT count(*) FROM term_copy").fetchone() == (0,)
+
+                # 8. Cross-database termination releases database guard before returning
+                with closing(role_connect(port, "root", password, database="terminate_drop_me")) as db_holder:
+                    expect_error(iso, "DROP DATABASE terminate_drop_me", "55006")
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (db_holder.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(db_holder, code=b"57P01")
+                iso.execute("DROP DATABASE terminate_drop_me")
+
+                # 9. Stalled client streaming large output terminates promptly
+                with closing(role_connect(port, "root", password)) as stalled:
+                    with socket.socket(fileno=os.dup(stalled.pgconn.socket)) as sock:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    stalled.pgconn.send_query(b"SELECT repeat('x', 8000) FROM generate_series(1, 50000)")
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (stalled.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
+
+                # 10. Permissions: same role, NOINHERIT vs SET ROLE, INHERIT + ALTER ROLE RENAME,
+                #     pg_signal_backend, superuser protection, SET LOCAL SESSION AUTHORIZATION, dropped role
+                with (
+                    closing(role_connect(port, "alice", "alicepw")) as alice1,
+                    closing(role_connect(port, "alice", "alicepw")) as alice2,
+                    closing(role_connect(port, "bob", "bobpw")) as bob,
+                    closing(role_connect(port, "carol", "carolpw")) as carol,
+                    closing(role_connect(port, "manager", "mgrpw")) as mgr,
+                    closing(role_connect(port, "noinherit_mgr", "noinhpw")) as noinh,
+                    closing(role_connect(port, "signaler", "sigpw")) as sig,
+                    closing(role_connect(port, "ephemeral", "ephempw")) as ephem,
+                ):
+                    expect_error(bob, f"SELECT pg_terminate_backend({alice1.info.backend_pid})", "42501")
+                    expect_error(noinh, f"SELECT pg_terminate_backend({alice1.info.backend_pid})", "42501")
+                    expect_error(sig, f"SELECT pg_terminate_backend({iso.info.backend_pid})", "42501")
+
+                    iso.execute("SET ROLE pg_signal_backend")
+                    expect_error(iso, "SELECT pg_terminate_backend(pg_backend_pid())", "42501")
+                    iso.execute("RESET ROLE")
+
+                    # PostgreSQL checks the authenticated login role (MyProc->roleId): a superuser
+                    # session using SET SESSION AUTHORIZATION remains protected against non-superusers.
+                    with closing(role_connect(port, "root", password)) as super_switched:
+                        super_switched.execute("SET SESSION AUTHORIZATION carol")
+                        expect_error(carol, f"SELECT pg_terminate_backend({super_switched.info.backend_pid})", "42501")
+                        expect_error(sig, f"SELECT pg_terminate_backend({super_switched.info.backend_pid})", "42501")
+
+                    # Saved REPEATABLE READ snapshot must not preserve revoked pg_signal_backend
+                    iso.execute("GRANT pg_signal_backend TO bob")
+                    bob.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                    assert bob.execute("SELECT pg_has_role('pg_signal_backend', 'USAGE')").fetchone() == (True,)
+                    iso.execute("REVOKE pg_signal_backend FROM bob")
+                    expect_error(bob, f"SELECT pg_terminate_backend({alice1.info.backend_pid})", "42501")
+                    bob.execute("ROLLBACK")
+
+                    # Same role terminates own other session
+                    assert alice1.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (alice2.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(alice2, code=b"57P01")
+
+                    # NOINHERIT member succeeds after SET ROLE alice
+                    with closing(role_connect(port, "alice", "alicepw")) as alice3:
+                        noinh.execute("SET ROLE alice")
+                        assert noinh.execute(
+                            "SELECT pg_terminate_backend(%s, 5000)", (alice3.info.backend_pid,)
+                        ).fetchone() == (True,)
+                        expect_idle_timeout(alice3, code=b"57P01")
+                        noinh.execute("RESET ROLE")
+
+                    # ALTER ROLE RENAME updates pg_stat_activity.usename live, and recreating the old
+                    # name as SUPERUSER never escalates the existing session's privileges!
+                    iso.execute("ALTER ROLE alice RENAME TO alice_renamed")
+                    assert iso.execute(
+                        "SELECT usename FROM pg_stat_activity WHERE pid=%s", (alice1.info.backend_pid,)
+                    ).fetchone() == ("alice_renamed",)
+                    iso.execute("CREATE ROLE alice SUPERUSER LOGIN PASSWORD 'newalicepw'")
+                    expect_error(alice1, f"SELECT pg_terminate_backend({iso.info.backend_pid})", "42501")
+                    iso.execute("DROP ROLE alice")
+                    assert mgr.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (alice1.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(alice1, code=b"57P01")
+
+                    # pg_signal_backend terminates ordinary role
+                    assert sig.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (bob.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(bob, code=b"57P01")
+
+                    # Dropped target role shows unknown (OID=...) in pg_stat_activity, denies ordinary
+                    # users (42501), and allows pg_signal_backend / superuser without RoleNotFound!
+                    iso.execute("DROP ROLE ephemeral")
+                    ephem_user, = iso.execute(
+                        "SELECT usename FROM pg_stat_activity WHERE pid=%s", (ephem.info.backend_pid,)
+                    ).fetchone()
+                    assert ephem_user.startswith("unknown (OID="), ephem_user
+                    expect_error(carol, f"SELECT pg_terminate_backend({ephem.info.backend_pid})", "42501")
+                    assert sig.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (ephem.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    expect_idle_timeout(ephem, code=b"57P01")
+
+                    # Self-termination with timeout > 0 returns FATAL 57P01 without deadlock
+                    diag = expect_error(
+                        carol, "SELECT pg_terminate_backend(pg_backend_pid(), 5000)",
+                        "57P01", "terminating connection due to administrator command",
+                    )
+                    assert diag.severity == "FATAL" and carol.closed
+
+                # 11. Batch termination over pg_stat_activity & simultaneous mutual-termination duel
+                with ExitStack() as batch_stack:
+                    batch_targets = [batch_stack.enter_context(closing(role_connect(port, "root", password))) for _ in range(3)]
+                    pids = sorted(c.info.backend_pid for c in batch_targets)
+                    rows = iso.execute(
+                        "SELECT pid, pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                        "WHERE pid = ANY(%s) ORDER BY pid",
+                        (pids,),
+                    ).fetchall()
+                    assert rows == [(p, True) for p in pids], rows
+                    for c in batch_targets:
+                        expect_idle_timeout(c, code=b"57P01")
+
+                with ThreadPoolExecutor(max_workers=2) as pool, ExitStack() as duel_stack:
+                    pair = [duel_stack.enter_context(closing(role_connect(port, "root", password))) for _ in range(2)]
+                    barrier = Barrier(2)
+
+                    def duel(idx):
+                        barrier.wait(timeout=5)
+                        try:
+                            return pair[idx].execute(
+                                "SELECT pg_terminate_backend(%s, 5000)", (pair[1 - idx].info.backend_pid,)
+                            ).fetchone()[0]
+                        except psycopg.OperationalError:
+                            return None
+
+                    t0 = time.monotonic()
+                    list(pool.map(duel, range(2)))
+                    assert time.monotonic() - t0 < 5.0
+                    assert any(c.closed for c in pair)
+
+                # Unrelated connections stayed healthy throughout
+                assert iso_survivor.execute("SELECT 42").fetchone() == (42,)
+                assert root_survivor.execute("SELECT 99").fetchone() == (99,)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -2647,6 +3420,7 @@ def main():
         run_utf8_collations(binary, Path(directory))
         run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
+        run_terminate_backend(binary, Path(directory))
     print("Native PostgreSQL login, streamed LOBs, catalog identity, "
           "row lock waits, prepared statements and concurrent writes passed")
 

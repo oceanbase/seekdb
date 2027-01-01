@@ -312,8 +312,16 @@ impl Resolver<'_, '_> {
 
     pub fn check_terminate_backend(self, target: Oid) -> Result<()> {
         let actor = self.current_role()?;
-        if self.reader.superuser(actor)? { return Ok(()); }
-        let detail = if self.reader.superuser(target)? {
+        self.check_terminate_backend_by_oid(actor, target)
+    }
+
+    pub fn check_terminate_backend_by_oid(self, actor: Oid, target: Oid) -> Result<()> {
+        let actor_super = actor == Oid(10)
+            || self.reader.get::<Role>(actor)?.is_some_and(|r| r.rolsuper != 0);
+        if actor_super { return Ok(()); }
+        let target_super = target == Oid(10)
+            || self.reader.get::<Role>(target)?.is_some_and(|r| r.rolsuper != 0);
+        let detail = if target_super {
             "Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER attribute."
         } else if self.has_role_id(actor, target, "USAGE")? || self.has_role_id(actor, Oid(4200), "USAGE")? {
             return Ok(());

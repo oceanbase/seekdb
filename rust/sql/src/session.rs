@@ -313,6 +313,8 @@ pub struct Session {
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
+    backend_control: Arc<crate::system_view::BackendControl>,
+    exit_cleanup: Option<Box<dyn FnOnce() + Send>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     pub(crate) temporary_locators: RefCell<std::collections::BTreeMap<engine::TabletId, u64>>,
@@ -321,6 +323,7 @@ pub struct Session {
     large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
     implicit_deadline: Option<Instant>,
+    pub(crate) statement_deadline: Option<Instant>,
     extended: bool,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
@@ -416,14 +419,18 @@ impl Session {
         client_id: u32,
     ) -> Self {
         let snapshot = config.snapshot();
+        let backend_control = Arc::new(crate::system_view::BackendControl::default());
+        let control = Arc::clone(&backend_control);
         Self {
             memory: executor::MemoryBudget::default(),
             instance,
-            disconnected: Arc::new(disconnected),
+            disconnected: Arc::new(move || control.is_terminated() || disconnected()),
             client_id,
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
             backend_activity: Default::default(),
+            backend_control,
+            exit_cleanup: None,
             config,
             active: None,
             temporary_locators: Default::default(),
@@ -432,6 +439,7 @@ impl Session {
             large_objects: Default::default(),
             transaction_timestamp: 0,
             implicit_deadline: None,
+            statement_deadline: None,
             extended: false,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
@@ -470,6 +478,26 @@ impl Session {
         self
     }
 
+    /// Wake the protocol event loop immediately when another session terminates this backend.
+    pub fn with_terminate_wake(self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        self.backend_control.set_wake(Arc::new(wake));
+        self
+    }
+
+    /// Run listener slot cleanup right before signaling backend exit to waiters.
+    pub fn with_exit_cleanup(mut self, cleanup: impl FnOnce() + Send + 'static) -> Self {
+        self.exit_cleanup = Some(Box::new(cleanup));
+        self
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        self.backend_control.is_terminated()
+    }
+
+    pub(crate) fn is_same_backend(&self, control: &Arc<crate::system_view::BackendControl>) -> bool {
+        Arc::ptr_eq(&self.backend_control, control)
+    }
+
     fn row_serializer(&self, columns: &[crate::SelectColumn], binary: bool) -> error::Result<RowSerializer> {
         let factory = self.row_serializer_factory.ok_or_else(sql_error::unsupported)?;
         factory(self, columns, binary)
@@ -488,10 +516,36 @@ impl Session {
         self.publish_backend();
     }
 
+    pub fn try_register_backend(&mut self, pid: i32) -> bool {
+        if pid <= 0 {
+            return false;
+        }
+        let activity = self.backend_activity.clone().unwrap_or_default();
+        if let Some(connection) = &self.instance.connection {
+            if !self.instance.backends.try_register(
+                pid,
+                connection,
+                catalog::Oid(self.settings.login_role()),
+                activity.clone(),
+                Arc::clone(&self.backend_control),
+            ) {
+                return false;
+            }
+        }
+        self.client_id = pid as u32;
+        self.state.register_backend(pid as u32, "");
+        self.backend_activity = Some(activity);
+        true
+    }
+
     fn publish_backend(&self) {
         if let (Some(connection), Some(active)) = (&self.instance.connection, &self.backend_activity) {
             self.instance.backends.register(
-                self.client_id as i32, connection, self.settings.session_user(), active.clone(),
+                self.client_id as i32,
+                connection,
+                catalog::Oid(self.settings.login_role()),
+                active.clone(),
+                Arc::clone(&self.backend_control),
             );
         }
     }
@@ -771,10 +825,11 @@ impl Session {
     fn reset_wait_limits(&mut self) {
         self.trigger_conditions = Default::default();
         self.execution_roles.reset();
-        if self.active.is_some() {
-            let statement = self.timeout(Key::StatementTimeout);
-            let lock = self.timeout(Key::LockTimeout);
-            self.active.as_mut().unwrap().set_wait_limits(statement, lock);
+        let statement = self.timeout(Key::StatementTimeout);
+        let lock = self.timeout(Key::LockTimeout);
+        self.statement_deadline = statement.and_then(|limit| Instant::now().checked_add(limit));
+        if let Some(tx) = &mut self.active {
+            tx.set_wait_limits(statement, lock);
         }
     }
 
@@ -996,7 +1051,24 @@ impl Session {
     }
 
     fn function_notice(&self, message: String) {
-        self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+        if Self::notice_enabled(self.execution_settings(), "NOTICE") {
+            self.notices.borrow_mut().push(Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+        }
+    }
+
+    pub(crate) fn notice_enabled(settings: &SessionSettings, severity: &str) -> bool {
+        let minimum = match settings.get(Key::ClientMinMessages) {
+            Some(Setting::Text(level)) => level.as_ref(),
+            _ => "notice",
+        };
+        severity == "INFO"
+            || if minimum.eq_ignore_ascii_case("error") {
+                false
+            } else if minimum.eq_ignore_ascii_case("warning") {
+                severity == "WARNING"
+            } else {
+                true
+            }
     }
 
     pub fn drain_notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
@@ -1004,15 +1076,11 @@ impl Session {
     }
 
     fn take_notices(&mut self, range: impl std::ops::RangeBounds<usize>) -> impl Iterator<Item = Notice> + '_ {
-        let minimum = match self.settings.get(Key::ClientMinMessages) {
-            Some(Setting::Text(level)) => level.as_ref(),
-            _ => "notice",
-        };
-        self.notices.get_mut().drain(range).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
-            "error" => false,
-            "warning" => *severity == "WARNING",
-            _ => true,
-        })
+        let settings = self.settings.clone();
+        self.notices
+            .get_mut()
+            .drain(range)
+            .filter(move |Notice { severity, .. }| Self::notice_enabled(&settings, severity))
     }
 
     fn force_generic_plan(&self) -> bool {
@@ -2148,14 +2216,11 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.holds_advisory_locks.get() {
-            self.instance.engine().advisory_unlock_all(self.client_id);
-        }
-        if self.backend_activity.is_some() {
-            self.instance.backends.remove(self.client_id as i32);
-        }
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
+        }
+        if self.holds_advisory_locks.get() {
+            self.instance.engine().advisory_unlock_all(self.client_id);
         }
         if let Some(namespace) = self.temporary.get() {
             // On shutdown or a failed commit, startup reclaims the namespace.
@@ -2163,6 +2228,14 @@ impl Drop for Session {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
         }
+        self.instance.connection = None;
+        if self.backend_activity.is_some() {
+            self.instance.backends.remove(self.client_id as i32, &self.backend_control);
+        }
+        if let Some(cleanup) = self.exit_cleanup.take() {
+            cleanup();
+        }
+        self.backend_control.mark_exited();
     }
 }
 
