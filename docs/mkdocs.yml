@@ -23,6 +23,7 @@ nav:
   - Overview: README.md
   - Get started:
       - Build and run: build-and-run.md
+      - TLS connections: tls.md
       - Android: android.md
       - iOS: ios.md
       - WebAssembly: webassembly.md
