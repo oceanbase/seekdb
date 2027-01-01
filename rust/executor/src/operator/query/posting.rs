@@ -14,10 +14,11 @@
 
 //! Posting payloads can cover a key-only projection if they prove
 //! the entire predicate. Keep the adjacent filter for candidates.
-use super::{send_rows, Context, Invocation, Run, Scan};
-use crate::operator::{PostingHit, ProbeStats, StatementReader};
+use super::{batch, Context, Invocation};
+use crate::operator::{PostingBatch, ProbeStats, StatementReader};
 use physical_expr::ExpressionGroup;
 use physical_plan::{HeapFetch, IndexSearch, Operator, PostingProof, ScanAccess};
+use std::num::NonZeroUsize;
 
 pub(super) struct Source<'a, T, I> {
     input: &'a Operator<T, I>,
@@ -64,7 +65,7 @@ impl<'a, T, I> Source<'a, T, I> {
         self,
         node: &Operator<T, I>,
         ctx: Context<'_, R>,
-        run: &mut Run<'_, R::Error>,
+        consume: &mut impl FnMut(&mut batch::Stream<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error> {
         let Context {
             reader,
@@ -84,35 +85,48 @@ impl<'a, T, I> Source<'a, T, I> {
         let mut removed = 0;
         let mut fetched = 0;
         let mut sample = control.metrics.map(|m| Invocation::new(m, self.input));
-        let mut rows = reader.covered_postings(
-            &storage,
-            &probe,
-            self.proofs,
-            &mut probes,
-            &mut check,
-        )?;
+        let mut rows =
+            reader.covered_postings(&storage, &probe, self.proofs, &mut probes, &mut check)?;
         let workspace = self.predicates.workspace();
-        let result = send_rows(
-            Scan(|| loop {
-                control.check()?;
-                let hit = Invocation::row(&mut sample, || rows.next().transpose())?;
-                match hit {
-                    None => return Ok(None),
-                    Some(PostingHit::Covered(row)) => return Ok(Some(row)),
-                    Some(PostingHit::Candidate(row)) => {
+        let mut filter = control.metrics.map(|m| Invocation::new(m, node));
+        let result = consume(&mut |max, mut output| {
+            let mut produce = || {
+                let mut matched = 0;
+                while let Some(remaining) = NonZeroUsize::new(max.get() - matched) {
+                    control.check()?;
+                    let mut read = || rows(remaining, output.as_deref_mut());
+                    let batch = match &mut sample {
+                        Some(scan) => {
+                            scan.pull(read, |b| b.covered + usize::from(b.candidate.is_some()))
+                        }
+                        None => read(),
+                    }?;
+                    let Some(PostingBatch { covered, candidate }) = batch else {
+                        break;
+                    };
+                    matched += covered;
+                    if let Some(row) = candidate {
                         fetched += 1;
                         if self
                             .predicates
                             .matches(&row, inputs.parameters, eval, &workspace)?
                         {
-                            return Ok(Some(row));
+                            matched += 1;
+                            if let Some(dest) = &mut output {
+                                dest.push(row);
+                            }
+                        } else {
+                            removed += 1;
                         }
-                        removed += 1;
                     }
                 }
-            }),
-            run,
-        );
+                Ok(NonZeroUsize::new(matched))
+            };
+            match &mut filter {
+                Some(sample) => sample.pull(produce, |n| n.get()),
+                None => produce(),
+            }
+        });
         drop(rows);
         if let Some(metrics) = control.metrics {
             metrics.record_probes(

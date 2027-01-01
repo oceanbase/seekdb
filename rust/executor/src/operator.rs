@@ -31,7 +31,7 @@ pub use access::ScanBounds;
 mod reader;
 pub use reader::{
     BuildStats, CacheStats, MergeInputStats, NodeStats, PlanMetrics, ProbeStats, RecursiveStats, ScanOwner, SortStats, WindowStats,
-    AnnReader, Cursor, FulltextReader, IndexReader, PostingHit, PostingRows, PartitionReader, PartitionedReader,
+    AnnReader, Cursor, FulltextReader, IndexReader, PostingBatch, PostingRows, PartitionReader, PartitionedReader,
     ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader, WorkerReservation,
 };
 

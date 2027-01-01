@@ -44,6 +44,12 @@ INSERT INTO recheck_docs VALUES (1000000,'{"hit":true}'),(3000000,'{"hit":true}'
 CREATE INDEX recheck_ops ON recheck_docs USING gin(doc jsonb_ops);
 SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
 SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+-- Cardinality-only batches still recheck arrays, cross batch boundaries
+-- and distinguish a filtered aggregate from an unqualified row count.
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ '$.hit == true';
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ '$.hit == false';
+SELECT count(*) FILTER (WHERE id < 2) AS hits FROM recheck_docs WHERE doc @@ '$.hit == true';
 -- Suspend after the first key, then change an unread posting in this transaction.
 BEGIN;
 DECLARE hits_cursor NO SCROLL CURSOR FOR SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true';
@@ -59,6 +65,12 @@ DROP INDEX recheck_ops;
 CREATE INDEX recheck_path ON recheck_docs USING gin(doc jsonb_path_ops);
 SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
 SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+-- Cardinality-only batches still recheck arrays, cross batch boundaries
+-- and distinguish a filtered aggregate from an unqualified row count.
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ '$.hit == true';
+SELECT count(*) AS hits FROM recheck_docs WHERE doc @@ '$.hit == false';
+SELECT count(*) FILTER (WHERE id < 2) AS hits FROM recheck_docs WHERE doc @@ '$.hit == true';
 -- Suspend after the first key, then change an unread posting in this transaction.
 BEGIN;
 DECLARE hits_cursor NO SCROLL CURSOR FOR SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true';

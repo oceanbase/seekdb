@@ -309,12 +309,16 @@ fn instantiate_scoped<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let mut expand = |source: &mut batch::Stream<'_, R::Error>| run(&mut |max| {
+        let mut rows = Vec::new();
+        Ok(source(max, Some(&mut rows))?.map(|_| rows))
+    });
     if let Some(product) = product::Product::bind(node) {
         let ctx = Context { inputs, reader, control, eval, memory };
-        return product.open(ctx, &mut |source, _| run(&mut |max| {
-            let mut rows = Vec::new();
-            Ok(source(max, Some(&mut rows))?.map(|_| rows))
-        }));
+        return product.open(ctx, &mut |source, _| expand(source));
+    }
+    if let Some(posting) = posting::Source::bind(node) {
+        return posting.open(node, Context { inputs, reader, control, eval, memory }, &mut expand);
     }
     let Some(metrics) = control.metrics else {
         return instantiate_node(node, inputs, reader, control, eval, memory, run);
@@ -405,9 +409,6 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    if let Some(source) = posting::Source::bind(node) {
-        return source.open(node, Context { inputs, reader, control, eval, memory }, run);
-    }
     if let Operator::Aggregate { input, keys, sets, expressions, hashed: false, .. } = node {
         let count_rows = match expressions.as_slice() {
             [physical_plan::AggregateExpr::CountAll] => true,
@@ -415,15 +416,24 @@ fn instantiate_node<R: StatementReader>(
             _ => false,
         };
         if keys.is_empty() && sets.is_empty() && count_rows {
-            if let Some(product) = product::Product::bind(input) {
-                let ctx = Context { inputs, reader, control, eval, memory };
-                return product.open(ctx, &mut |source, _| {
-                    let mut pending = true;
-                    run(&mut |_| {
-                        if !std::mem::take(&mut pending) { return Ok(None); }
-                        Ok(Some(vec![vec![ScalarValue::bigint(product::drain(source)?)]]))
-                    })
+            let ctx = Context { inputs, reader, control, eval, memory };
+            // COUNT(*) can have an empty projection to discard every input
+            // slot. Only bypass that projection, never computed expressions.
+            let (scan, mut project) = match input.as_ref() {
+                Operator::Projection { input: child, expressions } if expressions.prefix_width() == Some(0) =>
+                    (child.as_ref(), control.metrics.map(|m| Invocation::new(m, input))),
+                _ => (input.as_ref(), None),
+            };
+            if let Some(posting) = posting::Source::bind(scan) {
+                return posting.open(scan, ctx, &mut |source| match &mut project {
+                    None => batch::count(source, run),
+                    Some(sample) => batch::count(&mut |max, _| {
+                        sample.pull(|| source(max, None), |n| n.get())
+                    }, run),
                 });
+            }
+            if let Some(product) = product::Product::bind(input) {
+                return product.open(ctx, &mut |source, _| batch::count(source, run));
             }
         }
     }

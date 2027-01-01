@@ -1063,7 +1063,7 @@ impl<'tx> IndexReader for Access<'tx> {
         proofs: &'a [physical_plan::PostingProof], count: &'a mut u64,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<executor::PostingRows<'a, error::Error>> {
-        use executor::PostingHit;
+        use executor::PostingBatch;
         use row_store::DenseLocators;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
@@ -1077,22 +1077,30 @@ impl<'tx> IndexReader for Access<'tx> {
         let mut charge = self.memory.reserve();
         charge.grow(DenseLocators::MASK_BYTES)?;
         let mut postings = super::postings::Intersection::open(index, leaf.index_target(*id)?, proofs, count, &mut charge)?;
-        let rows = DenseLocators::scan_postings(codec, &reads[0].1, move |check| postings.next(check), check);
-        Ok(Box::new(rows.map(move |row| {
+        let mut rows = DenseLocators::scan_postings(codec, &reads[0].1, move |check| postings.next(check), check);
+        Ok(Box::new(move |max, mut output| {
             let _keep = &charge;
-            match row? {
-                row_store::PostingHit::Covered(id) => {
-                    let mut values = vec![ScalarValue::NULL; width];
-                    values[codec.primary_slot()] = ScalarValue::bigint(id);
-                    Ok(PostingHit::Covered(values))
-                }
-                row_store::PostingHit::Candidate(row, _) => {
-                    let mut values = row.into_values();
-                    values.resize(width, ScalarValue::NULL);
-                    Ok(PostingHit::Candidate(values))
+            let mut covered = 0;
+            while covered < max.get() {
+                match rows.next().transpose()? {
+                    Some(row_store::PostingHit::Covered(id)) => {
+                        if let Some(dest) = &mut output {
+                            let mut values = vec![ScalarValue::NULL; width];
+                            values[codec.primary_slot()] = ScalarValue::bigint(id);
+                            dest.push(values);
+                        }
+                        covered += 1;
+                    }
+                    Some(row_store::PostingHit::Candidate(row, _)) => {
+                        let mut values = row.into_values();
+                        values.resize(width, ScalarValue::NULL);
+                        return Ok(Some(PostingBatch { covered, candidate: Some(values) }));
+                    }
+                    None => break,
                 }
             }
-        })))
+            Ok((covered != 0).then_some(PostingBatch { covered, candidate: None }))
+        }))
     }
 
     fn tuple_rows<'a>(

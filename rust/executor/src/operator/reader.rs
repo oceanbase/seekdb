@@ -639,15 +639,17 @@ pub trait ScanReader: ReadTypes {
     }
 }
 
-/// A posting scan distinguishes a proven key from a row to recheck.
-pub enum PostingHit {
-    /// The complete predicate is proven. Only the projected key is needed.
-    Covered(Vec<ScalarValue>),
-    /// The ordinary filter must check this heap row.
-    Candidate(Vec<ScalarValue>),
+/// A run of proven hits followed by at most one row requiring recheck.
+/// Stop at the candidate to preserve evaluation order and LIMIT demand.
+pub struct PostingBatch {
+    pub covered: usize,
+    pub candidate: Option<Vec<ScalarValue>>,
 }
 
-pub type PostingRows<'a, E> = Box<dyn Iterator<Item = Result<PostingHit, E>> + 'a>;
+/// Append proven rows only when the caller requests their values.
+pub type PostingRows<'a, E> = Box<dyn FnMut(
+    std::num::NonZeroUsize, Option<&mut Vec<Vec<ScalarValue>>>,
+) -> Result<Option<PostingBatch>, E> + 'a>;
 
 /// Lookup returns candidate primary keys. SQL fetches base rows from the
 /// same snapshot and rechecks the index predicate or join conditions.

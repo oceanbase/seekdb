@@ -15,9 +15,39 @@
 //! The consumer owns the demand and the buffer. A large demand does not
 //! reserve memory until rows arrive, including for a point lookup that misses.
 
-use super::{product, ExecContext, Pull, ReadInterruption, Row};
+use super::{Error, ExecContext, Pull, ReadInterruption, Row, Run};
 use sql_types::RowLayout;
 use std::num::NonZeroUsize;
+
+/// An absent destination requests the cardinality of the next batch only.
+/// The producer still obeys demand and applies all visibility and filter checks.
+pub(super) type Stream<'a, E> =
+    dyn FnMut(NonZeroUsize, Option<&mut Vec<Row>>) -> Result<Option<NonZeroUsize>, E> + 'a;
+
+pub(super) fn drain<E: From<Error>>(source: &mut Stream<'_, E>) -> Result<i64, E> {
+    let mut count = 0i64;
+    while let Some(size) = source(NonZeroUsize::new(1024).unwrap(), None)? {
+        count = count
+            .checked_add(size.get() as i64)
+            .ok_or(Error::IntegerDomainOutOfRange)?;
+    }
+    Ok(count)
+}
+
+pub(super) fn count<E: From<Error>>(
+    source: &mut Stream<'_, E>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut pending = true;
+    run(&mut |_| {
+        if !std::mem::take(&mut pending) {
+            return Ok(None);
+        }
+        Ok(Some(vec![vec![values::ScalarValue::bigint(drain(
+            source,
+        )?)]]))
+    })
+}
 
 pub struct RowBatch {
     rows: Vec<Row>,
@@ -71,7 +101,7 @@ impl RowBatch {
 enum Source<'a, E> {
     Rows(&'a mut Pull<'a, E>),
     Product {
-        pull: &'a mut product::Stream<'a, E>,
+        pull: &'a mut Stream<'a, E>,
         first_pass: Option<usize>,
     },
 }
@@ -100,14 +130,17 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
 
     pub(super) fn product(
         layout: &'a RowLayout,
-        root: &'a mut product::Stream<'a, E>,
+        root: &'a mut Stream<'a, E>,
         control: ExecContext<'a>,
         ordered: bool,
         first_pass: Option<usize>,
     ) -> Self {
         Self {
             layout,
-            root: Some(Source::Product { pull: root, first_pass }),
+            root: Some(Source::Product {
+                pull: root,
+                first_pass,
+            }),
             control,
             ordered,
         }
@@ -120,7 +153,7 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
         E: From<physical_expr::Error>,
     {
         if let Some(Source::Product { pull, .. }) = &mut self.root {
-            product::drain(pull)?;
+            drain(pull)?;
         } else {
             while self.next_batch(max_rows)?.is_some() {}
         }
@@ -134,7 +167,14 @@ impl<'a, E: From<ReadInterruption>> QueryBatches<'a, E> {
     /// The first pass validates the saved rows on demand. Later pulls may
     /// batch those rows without advancing the outer input more than once.
     pub fn can_batch_replay(&self) -> bool {
-        !self.ordered && matches!(self.root, Some(Source::Product { first_pass: Some(0), .. }))
+        !self.ordered
+            && matches!(
+                self.root,
+                Some(Source::Product {
+                    first_pass: Some(0),
+                    ..
+                })
+            )
     }
 
     /// A closed stream always yields an empty batch, even after cancellation.
