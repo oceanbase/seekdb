@@ -55,6 +55,7 @@ enum Tail {
     Emit,
     Compare {
         op: &'static str,
+        fields: Option<StepPosition>,
         literal: std::ops::Range<usize>,
     },
     Walk,
@@ -76,13 +77,26 @@ impl Tail {
         else {
             return Ok(Self::Walk);
         };
-        let (Op::Current, Op::Literal(raw)) =
-            (a.read().map_err(invalid)?, b.read().map_err(invalid)?)
-        else {
+        let Op::Literal(raw) = b.read().map_err(invalid)? else {
             return Ok(Self::Walk);
+        };
+        let fields = match a.read().map_err(invalid)? {
+            Op::Current => None,
+            Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Current) => {
+                let mut rest = steps;
+                while let Some((step, tail)) = rest.split_first().map_err(invalid)? {
+                    if !matches!(step, Access::Field(_)) {
+                        return Ok(Self::Walk);
+                    }
+                    rest = tail;
+                }
+                Some(steps.position(code).map_err(invalid)?)
+            }
+            _ => return Ok(Self::Walk),
         };
         Ok(Self::Compare {
             op,
+            fields,
             literal: code
                 .subslice_range(raw.as_bytes())
                 .ok_or(Error::InvalidProgram)?
@@ -113,19 +127,34 @@ impl Branch {
         if !self.has_terminal() {
             return Ok(None);
         }
-        let Tail::Compare { op, literal } = &self.tail else {
+        let Tail::Compare {
+            op,
+            fields,
+            literal,
+        } = &self.tail
+        else {
             return self.take_child(parent).map(Some);
         };
         let rhs = charset::decode_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
             .map_err(|_| Error::InvalidText)?;
         let kind = Item::new(rhs).kind();
+        let steps = fields
+            .map(|pos| pos.resume(code))
+            .transpose()
+            .map_err(invalid)?;
         while !self.indices.is_empty() {
             let index = self.indices.start;
             let child = self.child(parent, index)?;
-            if child.kind() != kind {
+            // Match the depth of Execution::test_op. Only consume a
+            // proven scalar comparison. A miss or lax array expansion
+            // must resume at this child, not at its following sibling.
+            let Some(Projection::Single(value)) = walk::project(child, steps, 1)? else {
+                break;
+            };
+            if value.kind() != kind {
                 break;
             }
-            let lhs = child
+            let lhs = value
                 .scalar()
                 .map_err(invalid)?
                 .ok_or(Error::InvalidProgram)?;
