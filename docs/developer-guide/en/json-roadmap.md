@@ -17,6 +17,8 @@ and the [pinned regression suite](../../../tests/pg_regress/UPSTREAM_VERSION).
 | P2 | Read, update, insert, delete, concatenate, compare, construct, aggregate and expand documents. Convert records and support subscripting, containment, existence, B-tree, hash and GIN lookups. | Run json, json_encoding and jsonb. Compare scans after updates, deletes and rollback. |
 | P3 | SQL/JSON constructors, aggregates, predicates, JSON_EXISTS, JSON_VALUE and JSON_QUERY support variables, output types and empty/error policies. | Run sqljson and sqljson_queryfuncs. |
 | P4 | JSON_TABLE exposes typed columns and nested row patterns using the same path and conversion rules. | Run sqljson_jsontable and check lateral references and nesting. |
+| P5 | GIN, B-tree, hash, partial and expression indexes, statistics and plan selection. | Compare indexed and sequential results under MVCC and check actual plans and rechecks. |
+| P6 | Storage through query execution, resource control and recovery. | Measure Release workloads against PostgreSQL 19 and exercise cancellation, concurrency and restart. |
 
 ## Active goal and completion criteria
 
@@ -25,12 +27,19 @@ Use PostgreSQL 19 as the reference for observable behavior. Internal encodings
 can evolve independently. A passing feature test or a faster query is a
 milestone. Close the goal only when all of the following have evidence.
 
+Prioritize the path from physical scans to JSONB fields, stored JSONPath
+programs, JSON_TABLE batches and aggregates. Measure copies, decompression,
+validation and materialization at each boundary. Use existing plan and
+expression infrastructure. Avoid new resident caches.
+
 - [ ] Check text and binary protocol input, bound values, storage, restart,
   large documents and type metadata. Cover records, arrays, domains, numeric
   precision, Unicode and all supported encodings. Exercise casts, updates,
   subscripts, comparison, sorting, hashing and aggregation.
-- [ ] Run the [nine upstream suites](../../../tests/pg_regress/schedules/json.schedule)
-  unchanged. Include related index, type and protocol tests. Reproduce and
+- [ ] Run the [nine adapted core suites](#core-json-regressions) and retain
+  the [upstream originals](../../../tests/pg_regress/schedules/json.schedule)
+  for comparison. Preserve JSON assertions when adapting unrelated prerequisites
+  or plan presentation. Include related index, type and protocol tests. Reproduce and
   resolve semantic and diagnostic differences including error positions,
   details and hints. Document any inherently incomparable output separately
   and retain the actual test verdict. Save a minimal reproducer, root cause

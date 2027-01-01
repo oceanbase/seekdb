@@ -1615,6 +1615,26 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
     }
     db.commit(&tx).unwrap();
     drop(tx);
+    // A raw scan must omit unselected fields even when a complete
+    // immutable version is available in memory. Alternate pull styles
+    // across an overlay page boundary before flushing the same data.
+    {
+        let snapshot = db.snapshot(None).unwrap();
+        let reader = db.read(id, &snapshot, Some(&[18, 19])).unwrap();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Unbounded, upper: Bound::Unbounded, reverse: false, limit: 200,
+        }).unwrap();
+        for n in 0u64..200 {
+            if n % 2 == 0 {
+                let row = rows.next_with(|_, _, bytes| bytes.to_vec()).unwrap().unwrap();
+                assert_eq!(row, image(n, false));
+            } else {
+                let (_, row) = rows.next().unwrap().unwrap();
+                assert_eq!(&*row.value, image(n, false));
+            }
+        }
+        assert!(rows.next().is_none());
+    }
     flush(&db, id);
     db.checkpoint().unwrap();
     drop(db);
