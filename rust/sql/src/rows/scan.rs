@@ -1133,25 +1133,26 @@ impl<'tx> IndexReader for Access<'tx> {
             Ok(Box::new(rows) as Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>)
         };
         if let Some(HeapFetch::Inverted { query, .. }) = &key.heap {
-            let (bitmap, charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
-            // Adjacent hits usually share a compressed block. Merge the
-            // sorted locators with a single bounded snapshot scan instead
-            // of opening and decompressing the block once per point.
-            if let Some((first, last)) = bitmap.dense_range() {
-                let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
-                if let Some(count) = bitmap_rows {
-                    *count = Some(bitmap.cardinality());
-                }
-                let mut heap = row_store::scan(leaf.codec(), read, Some(first), Some(last))?;
-                return Ok(Box::new(bitmap.locators().map(move |id| {
-                    let _keep = &charge;
-                    let (row, writer) = heap.advance_to(&row_store::key(id), check)?;
-                    let row = leaf.parent_row(table.codec().layout(), row)?;
-                    if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
-                    finish(row.into_values(), writer)
-                })));
+            let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, &self.memory, check)?;
+            // Adjacent hits usually share a compressed block. Fetch them
+            // together and check every candidate against the same snapshot.
+            let (dense, count) = match bitmap.into_dense() {
+                Ok(dense) => dense,
+                Err(sparse) => return fetch_bitmap(sparse, charge, bitmap_rows),
+            };
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            if let Some(rows) = bitmap_rows {
+                *rows = Some(count);
             }
-            return fetch_bitmap(bitmap, charge, bitmap_rows);
+            charge.grow(row_store::DenseLocators::MASK_BYTES)?;
+            let rows = dense.scan(leaf.codec(), read, check);
+            return Ok(Box::new(rows.map(move |item| {
+                let _keep = &charge;
+                let (row, writer) = item?;
+                let row = leaf.parent_row(table.codec().layout(), row)?;
+                if !table.policy_allows(row.values(), false)? { return Err(sql_error::invalid_row()); }
+                finish(row.into_values(), writer)
+            })));
         }
         if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
             fn collect<T>(iter: impl Iterator<Item = T>, mut insert: impl FnMut(T) -> error::Result<()>,

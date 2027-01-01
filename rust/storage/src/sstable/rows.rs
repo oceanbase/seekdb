@@ -414,6 +414,7 @@ struct RowCursor {
 }
 
 struct ReadPlan {
+    candidates: Option<storage_row::KeyFilter>,
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     reverse: bool,
     selection: ReadSelection,
@@ -430,6 +431,7 @@ enum Versions {
 /// Use the directory fences to narrow the physical search. Check each
 /// candidate against the complete query bounds and version window.
 struct RowFilter<'a> {
+    candidates: Option<&'a storage_row::KeyFilter>,
     search: Selection<'a>,
     bounds: (Bound<&'a [u8]>, Bound<&'a [u8]>),
     versions: Versions,
@@ -512,7 +514,7 @@ impl Sstable {
         let select = |micro: &Reader<'_>, scratch: &mut Scratch| -> Result<Option<PhysicalRow>> {
             let selection = ReadSelection::new(projection, self);
             let mut first = RowBuffer::<Option<StoredRow>>::default();
-            let filter = RowFilter { search: Selection::First(lo), bounds, versions: Versions::All };
+            let filter = RowFilter { candidates: None, search: Selection::First(lo), bounds, versions: Versions::All };
             selection.collect(self, micro, scratch, filter, &[], &mut first)?;
             first.rows.map(|row| row.decode(self, first.keys, &[], selection.framed())?.committed()).transpose()
         };
@@ -601,6 +603,7 @@ impl RowCursor {
     fn new(bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool, selection: ReadSelection) -> Self {
         Self {
             plan: ReadPlan {
+                candidates: None,
                 bounds,
                 reverse,
                 selection,
@@ -694,7 +697,9 @@ impl ReadPlan {
         batch.position = position;
         // Each batch borrows one read. Advance the range without moving rows.
         let source = batch.children.as_ref().unwrap().source(position);
-        let filter = RowFilter { search: selection, bounds, versions: self.versions };
+        let filter = RowFilter {
+            candidates: self.candidates.as_ref(), search: selection, bounds, versions: self.versions,
+        };
         self.selection.collect(table, &micro, &mut batch.scratch, filter, source, &mut batch.output)?;
         batch.remaining = 0..batch.output.rows.len();
         Ok(true)
@@ -784,6 +789,12 @@ impl ReadSelection {
             let start = keys.len();
             let version = append_decoded_key(key, keys)?;
             let key = start..keys.len();
+            // Discard all versions together, before projecting cells,
+            // allocating row images or following out-of-line values.
+            if filter.candidates.is_some_and(|keep| !keep(&keys[key.clone()])) {
+                keys.truncate(start);
+                continue;
+            }
             match filter.versions {
                 Versions::All => {}
                 Versions::Pending => {
@@ -982,6 +993,11 @@ impl RowBatch<'_> {
 }
 
 impl<T: AsRef<Sstable>> VersionRows<T> {
+    pub fn with_candidates(mut self, candidates: Option<storage_row::KeyFilter>) -> Self {
+        self.cursor.plan.candidates = candidates;
+        self
+    }
+
     pub fn new(
         table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
         reverse: bool, projection: Projection,
@@ -1026,6 +1042,10 @@ impl<T: AsRef<Sstable>> Rows<T> {
             rows.0.cursor.plan.versions = Versions::Committed { after, through };
         }
         rows
+    }
+
+    pub fn with_candidates(self, candidates: Option<storage_row::KeyFilter>) -> Self {
+        Self(self.0.with_candidates(candidates))
     }
 
     pub fn has_buffered_rows(&self) -> bool {

@@ -241,6 +241,18 @@ fn recovered_posting_runs_keep_matching_ranges_and_prune_absent_terms() {
     let mut file = UnmarkedBlockFile::open_existing(&path, config).unwrap();
     let table = Sstable::recover(&mut file, tablet, reference).unwrap();
     let _file = file.finish_marking().unwrap();
+    // Check unescaped logical keys across microblock boundaries in both
+    // directions. All postings for the selected terms must survive.
+    let keep: storage_row::KeyFilter = std::sync::Arc::new(|key| key[8] == 1);
+    let expected: Vec<_> = keys.iter().filter(|key| keep(key)).cloned().collect();
+    assert_eq!(expected.len(), 32);
+    for reverse in [false, true] {
+        let mut actual = table.rows((Unbounded, Unbounded), reverse)
+            .with_candidates(Some(keep.clone()))
+            .map(|row| row.unwrap().key).collect::<Vec<_>>();
+        if reverse { actual.reverse(); }
+        assert_eq!(actual, expected);
+    }
     let mut skipped = 0;
     for i in 0..2048 {
         let lo = term(i);

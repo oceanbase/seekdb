@@ -76,7 +76,7 @@ impl<I: RowScan> RowCursor<'_, I> {
 
     /// Merge an ascending stream of known-visible locators with this scan.
     /// Skip gaps before SQL decoding, checking cancellation even in long gaps.
-    pub fn advance_to(
+    fn advance_to(
         &mut self, target: &[u8], check: &mut dyn FnMut() -> error::Result<()>,
     ) -> Result<(Row, Option<u32>), Error> {
         loop {
@@ -378,6 +378,28 @@ fn prefix_range<R: RowRead>(
 #[derive(Default)]
 pub struct LocatorBitmap(std::collections::BTreeMap<i64, u64>, std::collections::BTreeSet<crate::RowKey>);
 
+/// The decoder and the storage predicate share one immutable window.
+struct Targets {
+    base: i64,
+    mask: std::sync::Arc<Vec<u64>>,
+    position: usize,
+    bits: u64,
+}
+
+impl Iterator for Targets {
+    type Item = i64;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.bits == 0 {
+            self.position += 1;
+            self.bits = *self.mask.get(self.position)?;
+        }
+        let bit = self.bits.trailing_zeros();
+        self.bits &= self.bits - 1;
+        Some(((self.base + self.position as i64) << 6) | i64::from(bit))
+    }
+}
+
 impl LocatorBitmap {
     pub fn locator(payload: &[u8]) -> Result<i64, Error> {
         let bytes = payload.first_chunk::<8>().ok_or(Error::InvalidRow)?;
@@ -469,18 +491,20 @@ impl LocatorBitmap {
         }
     }
 
-    /// A compact signed key bounds the number of intervening rows. Avoid
-    /// scanning a wide gap for sparse locators or variable-length keys.
-    pub fn dense_range(&self) -> Option<(i64, i64)> {
-        if !self.1.is_empty() || self.0.len() < 2 {
-            return None;
+    /// Restrict range scans to sufficiently dense signed locators. Return
+    /// the original bitmap intact for point probes on every other shape.
+    pub fn into_dense(self) -> Result<(DenseLocators, u64), Self> {
+        if self.1.is_empty() && self.0.len() >= 2 {
+            let (&lo, &head) = self.0.first_key_value().unwrap();
+            let (&hi, &tail) = self.0.last_key_value().unwrap();
+            let first = (lo << 6) | i64::from(head.trailing_zeros());
+            let last = (hi << 6) | i64::from(63 - tail.leading_zeros());
+            let count = self.cardinality();
+            if count >= 64 && first.abs_diff(last) < count.saturating_mul(8) {
+                return Ok((DenseLocators(self.0), count));
+            }
         }
-        let (&lo, &head) = self.0.first_key_value()?;
-        let (&hi, &tail) = self.0.last_key_value()?;
-        let first = (lo << 6) | i64::from(head.trailing_zeros());
-        let last = (hi << 6) | i64::from(63 - tail.leading_zeros());
-        let count = self.cardinality();
-        (count >= 64 && first.abs_diff(last) < count.saturating_mul(8)).then_some((first, last))
+        Err(self)
     }
 
     pub fn keys(mut self) -> impl Iterator<Item = crate::RowKey> {
@@ -488,7 +512,7 @@ impl LocatorBitmap {
         self.locators().map(|id| crate::RowKey::from_slice(&key(id))).chain(wide)
     }
 
-    pub fn locators(self) -> impl Iterator<Item = i64> {
+    fn locators(self) -> impl Iterator<Item = i64> {
         self.0.into_iter().flat_map(|(block, mut bits)| {
             std::iter::from_fn(move || {
                 if bits == 0 { return None; }
@@ -496,6 +520,56 @@ impl LocatorBitmap {
                 bits &= bits - 1;
                 Some((block << 6) | i64::from(bit))
             })
+        })
+    }
+}
+
+pub struct DenseLocators(std::collections::BTreeMap<i64, u64>);
+
+impl DenseLocators {
+    const WORDS: usize = 256;
+    pub const MASK_BYTES: usize = Self::WORDS * size_of::<u64>();
+
+    /// Merge each window of compact locators with one bounded heap scan.
+    /// Check the returned keys even when the storage layer prunes gaps.
+    pub fn scan<'a, R: RowRead>(
+        self, codec: &'a RowCodec, read: &'a R,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+    ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
+        use std::sync::Arc;
+        let mut blocks = self.0.into_iter().peekable();
+        let mut batch: Option<(RowCursor<'a, R::Rows>, Targets)> = None;
+        std::iter::from_fn(move || loop {
+            if let Some((heap, targets)) = &mut batch {
+                if let Some(id) = targets.next() {
+                    return Some(heap.advance_to(&key(id), check));
+                }
+            }
+            drop(batch.take());
+            let (base, head) = blocks.next()?;
+            // Bound both scratch space and the distance a storage cursor
+            // can travel without returning control for a cancellation check.
+            let mut mask = Vec::with_capacity(Self::WORDS);
+            mask.push(head);
+            while let Some((block, bits)) = blocks.next_if(|(block, _)| *block - base < Self::WORDS as i64) {
+                mask.resize((block - base) as usize, 0);
+                mask.push(bits);
+            }
+            let first = (base << 6) | i64::from(head.trailing_zeros());
+            let end = base + mask.len() as i64 - 1;
+            let last = (end << 6) | i64::from(63 - mask.last().unwrap().leading_zeros());
+            let mask = Arc::new(mask);
+            let filter = mask.clone();
+            let keep = Arc::new(move |bytes: &[u8]| {
+                let Ok(id) = row_format::decode_signed(bytes) else { return true };
+                filter.get(((id >> 6) - base) as usize).is_some_and(|bits| bits & (1 << (id & 63)) != 0)
+            });
+            let rows = match read.scan_candidates(&key(first), &key(last), keep) {
+                Ok(rows) => rows,
+                Err(e) => return Some(Err(Error::Engine(e))),
+            };
+            let heap = RowCursor { codec, rows, columns: read.columns() };
+            batch = Some((heap, Targets { base, mask, position: 0, bits: head }));
         })
     }
 }

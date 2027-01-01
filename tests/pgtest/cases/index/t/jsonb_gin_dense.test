@@ -18,3 +18,21 @@ SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dens
 INSERT INTO dense_docs VALUES ('-9223372036854775808',1,'{"hit":true}'),('9223372036854775807',2,'{"hit":true}');
 SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(v) AS total FROM dense_docs WHERE doc @> '{"hit":true}';
 DROP TABLE dense_docs;
+-- Cross two bitmap windows, including empty blocks and both ends of a word.
+CREATE TABLE window_docs(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO window_docs
+ SELECT i, jsonb_build_object('hit', (i % 4 = 0 AND (i < 64 OR i >= 1024)) OR i IN (-1, 16383))
+ FROM generate_series(-16384,16390) AS t(i);
+CREATE INDEX window_ops ON window_docs USING gin(doc jsonb_ops);
+--kill
+--start
+SET enable_seqscan=off;
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(id) AS total FROM window_docs WHERE doc @@ '$.hit == true';
+BEGIN;
+DELETE FROM window_docs WHERE id IN (-1, 0, 16384);
+UPDATE window_docs SET doc='{"hit":true}' WHERE id IN (129, 16385);
+UPDATE window_docs SET doc='{}' WHERE id=16383;
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(id) AS total FROM window_docs WHERE doc @> '{"hit":true}';
+ROLLBACK;
+SELECT count(*) AS hits, min(id) AS lo, max(id) AS hi, sum(id) AS total FROM window_docs WHERE doc @> '{"hit":true}';
+DROP TABLE window_docs;

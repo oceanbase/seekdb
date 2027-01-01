@@ -42,11 +42,14 @@ pub(crate) struct CommittedRows {
     leading_batch: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum VersionSelection {
     All,
     Before(u64, u64),
-    Snapshot(super::ScanWindow, Option<storage::sstable::run::Prefix>),
+    Snapshot {
+        window: super::ScanWindow,
+        prefix: Option<storage::sstable::run::Prefix>,
+        candidates: Option<storage_row::KeyFilter>,
+    },
 }
 
 fn projection(include_values: bool, columns: Option<Arc<[u32]>>) -> storage::sstable::Projection {
@@ -123,20 +126,22 @@ impl TabletView {
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
         let projection = projection(include_values, columns);
-        let eligible = |table: &PinnedTable| match versions {
-            VersionSelection::Snapshot(_, Some(prefix)) => prefix.may_match(table),
-            _ => true,
+        let (prefix, candidates) = match &versions {
+            VersionSelection::Snapshot { prefix, candidates, .. } => (*prefix, candidates.as_ref()),
+            _ => (None, None),
         };
+        let eligible = |table: &PinnedTable| prefix.is_none_or(|p| p.may_match(table));
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
             // Snapshot bounds already span whole logical keys. Never widen
             // them when resolving versions directly in the snapshot window.
-            let raw = if matches!(versions, VersionSelection::Snapshot(..)) {
+            let raw = if matches!(versions, VersionSelection::Snapshot { .. }) {
                 range.clone()
             } else {
                 self.whole_key_range(&range)
             };
             return Rows::Mixed(MixedRows { streams: self.tables.iter().filter(|table| eligible(table)).map(|table| {
-                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
+                let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone())
+                    .with_candidates(candidates.cloned());
                 (table.clone(), rows.peekable())
             }).collect(),
                 range, reverse, lease: lease.cloned(), selection: versions, buffered: Vec::new().into_iter() });
@@ -154,15 +159,15 @@ impl TabletView {
                         None => StreamTable::Independent(table.clone()),
                     };
                     match versions {
-                        VersionSelection::Snapshot(window, _) => Rows::for_snapshot(
+                        VersionSelection::Snapshot { window, .. } => Rows::for_snapshot(
                             table, range.clone(), reverse, projection.clone(), window.after, window.through,
-                        ),
+                        ).with_candidates(candidates.cloned()),
                         _ => Rows::new(table, range.clone(), reverse, projection.clone()),
                     }
                 })
                 .collect(),
             reverse,
-            snapshot: matches!(versions, VersionSelection::Snapshot(..)),
+            snapshot: matches!(versions, VersionSelection::Snapshot { .. }),
             leading_batch: None,
         })
     }
@@ -359,7 +364,7 @@ impl MixedRows {
                     match self.selection {
                         // All statements for the same key are adjacent in each
                         // input. Keep tombstones until the memory overlay is merged.
-                        VersionSelection::Snapshot(window, _) => {
+                        VersionSelection::Snapshot { window, .. } => {
                             if window.contains(version) && winner.as_ref().is_none_or(|(seq, old)|
                                 (version, sequence) > (old.version, *seq))
                             {
@@ -381,7 +386,7 @@ impl MixedRows {
                     }
                 }
             }
-            if matches!(self.selection, VersionSelection::Snapshot(..)) {
+            if matches!(self.selection, VersionSelection::Snapshot { .. }) {
                 if winner.is_some() { return Ok(winner); }
                 continue;
             }

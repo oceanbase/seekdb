@@ -919,4 +919,13 @@ impl storage_row::RowRead for TabletRead {
     fn scan(&self, range: crate::ScanRange<'_>) -> error::Result<Self::Rows> {
         Ok(ScannedRows(self.scan(range)?))
     }
+
+    fn scan_candidates(&self, first: &[u8], last: &[u8], keep: storage_row::KeyFilter) -> error::Result<Self::Rows> {
+        use std::ops::Bound::Included;
+        let mut rows = self.scan(crate::ScanRange {
+            lower: Included(first), upper: Included(last), reverse: false, limit: usize::MAX,
+        })?;
+        rows.open_disk(Some(keep));
+        Ok(ScannedRows(rows))
+    }
 }

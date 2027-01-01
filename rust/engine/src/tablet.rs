@@ -782,13 +782,13 @@ impl ScanDisk {
 }
 
 impl TabletScan {
-    fn disk_rows(&self) -> disk_rows::Rows {
+    fn disk_rows(&self, candidates: Option<storage_row::KeyFilter>) -> disk_rows::Rows {
         let lower = self.lower.as_ref().map(Vec::as_slice);
         let upper = self.upper.as_ref().map(Vec::as_slice);
         let bounds = self.read.pin.physical.key_range(lower, upper);
         let prefix = storage::sstable::run::Prefix::for_range(lower, upper);
         self.read.pin.project_disk_rows(
-            bounds, self.reverse, disk_rows::VersionSelection::Snapshot(self.window, prefix),
+            bounds, self.reverse, disk_rows::VersionSelection::Snapshot { window: self.window, prefix, candidates },
             self.include_values, self.read.columns.clone(),
         )
     }
@@ -801,7 +801,7 @@ impl TabletScan {
     ) -> Result<(), E> {
         if self.done || self.returned == self.limit { return Ok(()); }
         // An uninterrupted batch can be drained without merging each row again.
-        self.open_disk();
+        self.open_disk(None);
         if matches!(self.disk, ScanDisk::Batches(_)) {
             self.load_overlay()?;
             if self.overlay.peek().is_none() {
@@ -851,9 +851,9 @@ impl TabletScan {
         })
     }
 
-    fn open_disk(&mut self) {
+    pub(crate) fn open_disk(&mut self, candidates: Option<storage_row::KeyFilter>) {
         if !matches!(self.disk, ScanDisk::Unopened) { return; }
-        self.disk = match self.disk_rows() {
+        self.disk = match self.disk_rows(candidates) {
             disk_rows::Rows::Committed(rows) if self.single_version => ScanDisk::Batches(rows),
             rows => ScanDisk::Versions(Box::new(VersionCursor { rows: rows.peekable(), head: None })),
         };
@@ -896,7 +896,7 @@ impl TabletScan {
         if self.done || self.returned == self.limit { return Ok(None); }
         // Any early error terminates this cursor. Only a delivered row reopens it.
         self.done = true;
-        self.open_disk();
+        self.open_disk(None);
         loop {
             self.load_overlay()?;
             let Some(candidate) = self.disk.next_candidate(&mut self.overlay, self.reverse, self.window)? else {

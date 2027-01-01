@@ -285,6 +285,9 @@ impl<I: Iterator<Item = error::Result<ScannedRow>> + ?Sized> RowScan for Box<I> 
     }
 }
 
+/// A pure predicate on a logical key, identical for every version of the key.
+pub type KeyFilter = std::sync::Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
 /// A read view pinned to one tablet and one projection.
 pub trait RowRead {
     type Rows: RowScan;
@@ -292,4 +295,11 @@ pub trait RowRead {
     fn columns(&self) -> Option<&[u32]>;
     fn contains_key(&self, key: &[u8]) -> error::Result<bool>;
     fn scan(&self, range: ScanRange<'_>) -> error::Result<Self::Rows>;
+
+    /// Advisory pruning for a bounded set of candidates. The consumer must
+    /// still match the keys returned by an unfiltered scan or memory overlay.
+    fn scan_candidates(&self, first: &[u8], last: &[u8], _keep: KeyFilter) -> error::Result<Self::Rows> {
+        use std::ops::Bound::Included;
+        self.scan(ScanRange { lower: Included(first), upper: Included(last), reverse: false, limit: usize::MAX })
+    }
 }
