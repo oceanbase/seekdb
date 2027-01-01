@@ -277,20 +277,31 @@ impl IndexTarget {
             if let Some(class) = self.encoding.jsonb_class() {
                 if field.is_null() { return Ok(Default::default()); }
                 let document = field.json_storage(sql_types::Oid::JSONB).map_err(|_| Error::InvalidRow)?;
-                return class.entries(&document).map_err(|_| Error::InvalidRow)?
-                    .into_iter().map(|entry| {
-                        use json::postgres::gin::Key;
-                        let mut key = Vec::with_capacity(16 + primary.len());
-                        // All GIN terms are non-null. Encode the borrowed token
-                        // directly, avoiding a temporary shared scalar per posting.
-                        key.push(0);
-                        match entry {
-                            Key::Token(bytes) => append_bytes(&mut key, &bytes),
-                            Key::Hash(hash) => key.extend_from_slice(&super::key(i64::from(hash))),
-                        }
-                        key.extend_from_slice(primary);
-                        Ok(codec.posting(key, primary))
-                    }).collect();
+                let mut entries = storage_row::IndexRows::new();
+                class.visit(&document, codec.compact_primary(), |entry, witness| {
+                    use json::postgres::gin::Key;
+                    let mut key = Vec::with_capacity(16 + primary.len());
+                    key.push(0);
+                    match entry {
+                        Key::Token(bytes) => append_bytes(&mut key, &bytes),
+                        Key::Hash(hash) => key.extend_from_slice(&super::key(i64::from(hash))),
+                    }
+                    key.extend_from_slice(primary);
+                    let mut posting = codec.posting(key, primary);
+                    if let Some(bytes) = witness {
+                        // Keep the compact locator prefix used by covering reads.
+                        let mut payload = Vec::with_capacity(primary.len() + bytes.len());
+                        payload.extend_from_slice(primary);
+                        payload.extend_from_slice(bytes);
+                        posting.value = Some(payload);
+                    }
+                    entries.push(posting);
+                }).map_err(|_| Error::InvalidRow)?;
+                // One locator per term. Prefer a complete witness and break
+                // ties deterministically when two paths share a fingerprint.
+                entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| b.value.cmp(&a.value)));
+                entries.dedup_by(|a, b| a.key == b.key);
+                return Ok(entries);
             }
             let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
                 return Ok(Default::default());
