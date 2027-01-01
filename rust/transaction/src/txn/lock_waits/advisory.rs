@@ -209,7 +209,7 @@ impl State {
     pub(super) fn advisory_blockers(&self, id: TxId, owners: &mut Vec<TxId>) {
         // Session locks survive transaction boundaries. Resolve the holder's
         // current transaction, not the one that originally acquired the lock.
-        for client in self.live.lock_waits.advisory.blocking_clients(id) {
+        for client in self.live.locks.advisory.blocking_clients(id) {
             owners.extend(
                 self.transactions
                     .active_entries()
@@ -259,7 +259,7 @@ impl Engine {
                         shared,
                     },
                 };
-                let locks = &mut state.live.lock_waits.advisory;
+                let locks = &mut state.live.locks.advisory;
                 if locks.blockers(request).next().is_none() {
                     locks.grant(request)?;
                     return Ok(true);
@@ -284,7 +284,7 @@ impl Engine {
                     self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
                     return Err(TxFailure::Deadlock.into());
                 }
-                Arc::clone(&state.live.lock_waits.advisory.changed)
+                Arc::clone(&state.live.locks.advisory.changed)
             };
             tx.wait_interruptible(timeout.saturating_sub(start.elapsed()), |time| {
                 signal.wait(time)
@@ -296,7 +296,7 @@ impl Engine {
                 .write()
                 .unwrap()
                 .live
-                .lock_waits
+                .locks
                 .advisory
                 .dequeue(tx.id);
         }
@@ -320,14 +320,14 @@ impl Engine {
             .write()
             .unwrap()
             .live
-            .lock_waits
+            .locks
             .advisory
             .release((database, key), grant)
     }
 
     pub fn advisory_unlock_all(&self, client: u32) {
         let mut state = self.reader.state.write().unwrap();
-        let locks = &mut state.live.lock_waits.advisory;
+        let locks = &mut state.live.locks.advisory;
         locks.grants.retain(|_, owners| {
             owners.retain(|grant, _| grant.client != client || grant.transaction.is_some());
             !owners.is_empty()

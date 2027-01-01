@@ -38,7 +38,7 @@ pub(crate) use directory::TransactionDirectory;
 mod index_changes;
 mod lock_waits;
 
-use lock_waits::{LockWaits, WaitEnd};
+use lock_waits::{LockManager, WaitEnd};
 pub use lock_waits::{AdvisoryKey, AdvisoryScope, LockRelease};
 
 mod object_locks;
@@ -506,9 +506,9 @@ impl Drop for StatementLocks {
             held.swap_remove(pos);
         }
         drop(held);
-        if !state.live.lock_waits.objects_idle() {
+        if !state.live.locks.objects_idle() {
             drop(state);
-            self.reader.state.write().unwrap().live.lock_waits.notify_object_lock_waiters();
+            self.reader.state.write().unwrap().live.locks.notify_object_lock_waiters();
         }
     }
 }
@@ -525,7 +525,7 @@ impl Snapshot {
         let state = reader.state.read().unwrap();
         state.accepting()?;
         if state.live.last_invalidation > self.version() || !state.held_object_locks.is_empty()
-            || !state.live.object_lock_transactions.is_empty()
+            || !state.live.locks.object_lock_transactions.is_empty()
         {
             return Ok(None);
         }
@@ -534,7 +534,7 @@ impl Snapshot {
         for &id in &relations {
             let obj = LockObject { kind: ObjectLockKind::Table, id };
             let mode = ObjectLockMode::AccessShare;
-            if state.live.lock_waits.has_conflicting_request(TxId(0), obj, mode)
+            if state.live.locks.has_conflicting_request(TxId(0), obj, mode)
                 || state.check_live_object_locks(TxId(0), obj, mode).is_err()
             {
                 return Ok(None);
@@ -1783,14 +1783,11 @@ struct LiveState {
     selected_checkpoint_generation: u64,
     installed_page_generation: u64,
     selected_read_floor: u64,
-    schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
-    object_lock_transactions: BTreeSet<TxId>,
-    transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
     admission_closed: bool,
     fenced: bool,
-    lock_waits: LockWaits,
+    locks: LockManager,
 }
 
 impl State {
@@ -2032,7 +2029,7 @@ impl State {
 
     fn fence(&mut self) {
         self.live.fenced = true;
-        self.live.lock_waits.wake_all();
+        self.live.locks.wake_all();
         self.cancel_redo_waiters();
     }
 
@@ -2062,7 +2059,7 @@ impl State {
     }
 
     fn pending_object_locks(&self) -> impl Iterator<Item = (TxId, ObjectLockUpdate<'_>)> {
-        self.live.object_lock_transactions.iter().flat_map(|&owner| {
+        self.live.locks.object_lock_transactions.iter().flat_map(|&owner| {
             self.transactions[&owner].workspace().effects.iter().flat_map(move |effects| {
                 effects.iter().filter_map(StorageEffect::object_lock_update).map(move |update| (owner, update))
             })
@@ -2080,8 +2077,8 @@ impl State {
     }
 
     fn tablet_object_lock_conflicts(&self, tx: TxId, tablet: TabletId, requested: ObjectLockMode) -> bool {
-        if self.held_object_locks.is_empty() && self.live.transient_object_locks.is_empty()
-            && self.live.object_lock_transactions.is_empty() && self.live.lock_waits.objects_idle()
+        if self.held_object_locks.is_empty() && self.live.locks.transient_object_locks.is_empty()
+            && self.live.locks.object_lock_transactions.is_empty() && self.live.locks.objects_idle()
         {
             return false;
         }
@@ -2092,17 +2089,17 @@ impl State {
         let tablet = LockObject { kind: ObjectLockKind::Tablet, id };
         let conflicts = |mode: ObjectLockMode| !mode.compatible(requested);
         self.held_locks_for(tablet).any(|lock| conflicts(lock.mode))
-            || self.live.transient_object_locks.iter().any(|(&owner, locks)| {
+            || self.live.locks.transient_object_locks.iter().any(|(&owner, locks)| {
                 owner != tx && locks.iter().any(|&(object, mode)| object == tablet && conflicts(mode))
             })
             || self.pending_object_locks().any(|(owner, update)| {
                 owner != tx && update.action == ObjectLockAction::Acquire
                     && update.locks_for(tablet).any(|lock| conflicts(lock.mode))
             })
-            || (self.live.lock_waits.has_conflicting_request(tx, tablet, requested)
+            || (self.live.locks.has_conflicting_request(tx, tablet, requested)
                 && !self.transactions.get(&tx).is_some_and(|e| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet_id))
                 && !self.transactions.get(&tx).is_some_and(|entry| entry.holds_rows(tablet_id))
-                && !self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
+                && !self.live.locks.transient_object_locks.get(&tx).is_some_and(|locks| {
                     locks.iter().any(|&(object, mode)| object == tablet && mode.covers(requested))
                 }))
     }
@@ -2135,7 +2132,7 @@ impl State {
                 return Err(TxFailure::Conflict.into());
             }
         }
-        if self.live.transient_object_locks.iter().any(|(&owner, locks)| {
+        if self.live.locks.transient_object_locks.iter().any(|(&owner, locks)| {
             owner != tx && locks.iter().any(|&(held, current)| held == object && !mode.compatible(current))
         }) {
             return Err(TxFailure::Conflict.into());
@@ -2671,12 +2668,7 @@ fn release_decision_resources(
     // The outcome already invalidated every grant. Savepoint and branch
     // undo still remove individual grants while their owner is active.
     debug_assert_ne!(state.transactions[&id].outcome(), Outcome::Active);
-    if state.live.schema_locks.remove(&id).is_some() {
-        state.live.lock_waits.notify_schema_lock_waiters();
-    }
     state.live.exports.remove(&id);
-    state.live.object_lock_transactions.remove(&id);
-    state.live.transient_object_locks.remove(&id);
     let entry = state.transactions.get_mut(&id).unwrap();
     entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
     let mut retired = entry.workspace.take();
@@ -2702,7 +2694,7 @@ fn release_decision_resources(
         }
     }
     state.live.tablet_write_reservations.retain(|_, reservation| reservation.owner != id);
-    state.live.lock_waits.finish(id, wait_end);
+    state.live.locks.finish(id, wait_end);
     retired
 }
 
@@ -2927,7 +2919,7 @@ impl Drop for Engine {
             self.fence_unpublished_effects();
         }
         self.deadlines.stop();
-        self.reader.state.write().unwrap().live.lock_waits.wake_all();
+        self.reader.state.write().unwrap().live.locks.wake_all();
     }
 }
 
@@ -3826,8 +3818,8 @@ impl Engine {
             || read.reservation.is_some() || read.savepoints.is_some() || read.has_write_locks()
             || entry.workspace().effects.is_some()
             || state.transactions[&tx.id].grant_count() != 0
-            || state.live.schema_locks.contains_key(&tx.id)
-            || state.live.transient_object_locks.contains_key(&tx.id)
+            || state.live.locks.holds_schema(tx.id)
+            || state.live.locks.transient_object_locks.contains_key(&tx.id)
             || state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id))
         {
             return Ok(false);
@@ -4053,32 +4045,6 @@ impl Engine {
         mode: SchemaLockMode,
     ) -> Result<()> {
         self.wait_for_schema_lock(tx, resource, mode, std::time::Duration::ZERO)
-    }
-
-    fn acquire_schema_lock(
-        state: &mut State,
-        tx: TxId,
-        resource: SchemaResource,
-        mode: SchemaLockMode,
-    ) -> Result<()> {
-        if state.live.schema_locks.iter().any(|(&owner, locks)| {
-            owner != tx
-                && locks.get(&resource).is_some_and(|&held| {
-                    mode == SchemaLockMode::Exclusive || held == SchemaLockMode::Exclusive
-                })
-        }) {
-            return Err(TxFailure::Conflict.into());
-        }
-        let held = state
-            .live.schema_locks
-            .entry(tx)
-            .or_default()
-            .entry(resource)
-            .or_insert(mode);
-        if mode == SchemaLockMode::Exclusive {
-            *held = mode;
-        }
-        Ok(())
     }
 
     // Recheck a rejected batch and observe a live blocker, if one still exists.
@@ -4552,12 +4518,12 @@ impl Engine {
                     }
                     if let Some(old) = previous { writer.tablets.insert(tablet, old); } else { writer.tablets.remove(&tablet); }
                     if installed {
-                        state.live.lock_waits.notify_release(tx.id);
+                        state.live.locks.notify_release(tx.id);
                     } else {
                         // Batch validation installed no row versions. Losing a
                         // row wait edge here can hide a deadlock between writers
                         // that still hold rows from earlier statements.
-                        state.live.lock_waits.notify_write_admission_waiters(tx.id);
+                        state.live.locks.notify_write_admission_waiters(tx.id);
                     }
                     return Err(error);
                 }
@@ -4577,7 +4543,7 @@ impl Engine {
                 state.rows.remove_staged(tablet, tx.id, first, mutations);
                 drop(write_pin);
                 state.rows.forget_empty_tablet(tablet);
-                state.live.lock_waits.notify_release(tx.id);
+                state.live.locks.notify_release(tx.id);
                 return Err(error);
             }
             result => result?,
@@ -4799,7 +4765,7 @@ impl Engine {
             }
         }
         if object_lock_update.is_some() {
-            state.live.object_lock_transactions.insert(id);
+            state.live.locks.object_lock_transactions.insert(id);
         }
         Ok(())
     }
@@ -4831,7 +4797,7 @@ impl Engine {
             if entry.has_relation_lock(object, |held| held == mode) {
                 continue;
             }
-            let current = state.live.transient_object_locks.entry(id).or_default();
+            let current = state.live.locks.transient_object_locks.entry(id).or_default();
             if !current.contains(&lock) {
                 current.push(lock);
             }
@@ -5036,7 +5002,7 @@ impl Engine {
                 let entry = &state.transactions[&tx.id];
                 if entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
                     && !entry.visibility.exposed.load(Ordering::Acquire)
-                    && !state.live.lock_waits.needs_finish(tx.id)
+                    && !state.live.locks.needs_finish(tx.id)
                 {
                     if let Err(error) = self.wal.check_local_append_enabled() {
                         drop(state);

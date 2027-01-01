@@ -183,9 +183,9 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|points| !points.boundaries.is_empty())
             || state.transactions[&tx.id].grant_count() != 0
-            || state.live.schema_locks.contains_key(&tx.id)
-            || state.live.transient_object_locks.contains_key(&tx.id)
-            || state.live.lock_waits.advisory.count(tx.id) != 0
+            || state.live.locks.holds_schema(tx.id)
+            || state.live.locks.transient_object_locks.contains_key(&tx.id)
+            || state.live.locks.advisory.count(tx.id) != 0
             || state
                 .live
                 .tablet_write_reservations
@@ -378,11 +378,11 @@ impl Engine {
             SavepointEntry {
                 sequence: entry.current_sequence(),
                 row_lock_count: entry.grant_count(),
-                advisory_lock_count: state.live.lock_waits.advisory.count(tx.id),
+                advisory_lock_count: state.live.locks.advisory.count(tx.id),
                 relation_lock_count,
                 object_lock_count: state
                     .live
-                    .transient_object_locks
+                    .locks.transient_object_locks
                     .get(&tx.id)
                     .map_or(0, Vec::len),
                 effect_count: entry
@@ -531,13 +531,13 @@ impl Engine {
                             .is_none_or(|first| first < effect_count)
                 });
         }
-        state.live.lock_waits.advisory.rollback(tx.id, advisory_lock_count);
+        state.live.locks.advisory.rollback(tx.id, advisory_lock_count);
         let released_object_locks =
-            if let Some(locks) = state.live.transient_object_locks.get_mut(&tx.id) {
+            if let Some(locks) = state.live.locks.transient_object_locks.get_mut(&tx.id) {
                 let released = locks.len() > object_lock_count;
                 locks.truncate(object_lock_count);
                 if locks.is_empty() {
-                    state.live.transient_object_locks.remove(&tx.id);
+                    state.live.locks.transient_object_locks.remove(&tx.id);
                 }
                 released
             } else {
@@ -545,7 +545,7 @@ impl Engine {
             };
         let released_locks = state.release_row_locks(tx.id, row_lock_count);
         if after < through || released_locks || released_object_locks || released_relations || discarded_effects {
-            state.live.lock_waits.notify_release(tx.id);
+            state.live.locks.notify_release(tx.id);
         }
         drop(state);
         match apply {
