@@ -556,6 +556,14 @@ impl Sstable {
         self.macros.len()
     }
 
+    pub fn last_row_key(&self) -> Option<Vec<u8>> {
+        let last = self.macros.last();
+        if last.len() > 256 || !last.starts_with(&row_namespace(self.tablet)) {
+            return None;
+        }
+        decode_key(last).ok().map(|(key, _)| key)
+    }
+
     pub fn span_bytes(&self) -> usize {
         self.spans.capacity() * size_of::<(Vec<u8>, Vec<u8>)>()
             + self.spans.iter().map(|(lo, hi)| lo.capacity() + hi.capacity()).sum::<usize>()

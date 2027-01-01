@@ -40,7 +40,7 @@ use std::{
     num::NonZeroUsize,
     ops::Bound,
     path::Path,
-    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering as AtomicOrdering}},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering as AtomicOrdering}},
 };
 
 use metadata::Key;
@@ -232,6 +232,7 @@ impl std::ops::Deref for PhysicalTablet {
 
 /// One published tablet generation, shared by its active readers.
 pub(crate) struct TabletView {
+    last_row: OnceLock<Option<Vec<u8>>>,
     tables: Vec<PinnedTable>,
     tablet: TabletId,
     coverage: Option<TabletPublication>,
@@ -1138,7 +1139,17 @@ impl TabletStore {
             // Admission still validates coverage and checks the live chains.
             let absent = match mutations {
                 [row] if !view.tables.is_empty() => {
-                    view.tables.iter().all(|table| !table.may_contain_row(row.key()))
+                    // Decode the maximum fence once per immutable view, even
+                    // when older runs have been reopened without logical spans.
+                    let last = view.last_row.get_or_init(|| {
+                        let mut high = Vec::new();
+                        for table in &view.tables {
+                            high = high.max(table.last_row_key()?);
+                        }
+                        Some(high)
+                    });
+                    last.as_ref().is_some_and(|key| row.key() > key.as_slice())
+                        || view.tables.iter().all(|table| !table.may_contain_row(row.key()))
                 }
                 _ => false,
             };
@@ -1213,7 +1224,7 @@ impl TabletStore {
                 }
                 // The only rows so far are in the creating transaction's overlay.
                 Ok(Some(Arc::new(TabletView {
-                    tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+                    last_row: OnceLock::new(), tablet, tables: Vec::new(), coverage: None, history_floor: 0,
                     backfill: None, major_baseline: None,
                 })))
             })?;
@@ -1296,7 +1307,7 @@ impl TabletStore {
 
 impl TabletView {
     fn initial(tablet: TabletId, backfill: Option<Backfill>) -> Self {
-        Self { tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+        Self { last_row: OnceLock::new(), tablet, tables: Vec::new(), coverage: None, history_floor: 0,
                backfill, major_baseline: None }
     }
 
@@ -1314,7 +1325,7 @@ impl TabletView {
             let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
             Ok(u64::from_be_bytes(bytes))
         }).transpose()?;
-        let view = Self { tables, tablet, coverage, history_floor, backfill, major_baseline };
+        let view = Self { last_row: OnceLock::new(), tables, tablet, coverage, history_floor, backfill, major_baseline };
         view.validate()?;
         Ok(Some(view))
     }
@@ -1336,6 +1347,7 @@ impl TabletView {
 
     fn with_tables(&self, tables: Vec<PinnedTable>) -> Self {
         Self {
+            last_row: OnceLock::new(),
             tables,
             tablet: self.tablet,
             coverage: self.coverage,
