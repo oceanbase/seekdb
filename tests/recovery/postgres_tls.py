@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Verify configurable PostgreSQL TLS with ephemeral local certificates."""
+from contextlib import closing
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import ssl
 import struct
@@ -163,6 +165,68 @@ def wire_proxy(target_port: int):
     return listener.getsockname()[1], captured, lambda: (stop.set(), listener.close())
 
 
+def check_slow_reader(port: int, certs: Path | None) -> None:
+    """Force synchronous output to block, resume before the server's 30s deadline."""
+    connect_options = {"sslmode": "disable"} if certs is None else {
+        "sslmode": "verify-full", "sslrootcert": str(certs / "ca.crt"),
+    }
+    with closing(psycopg.connect(
+        host="127.0.0.1", port=port, user="root", password="tls_test_pw",
+        dbname="test", autocommit=True, connect_timeout=5, **connect_options,
+    )) as conn:
+        pgconn = conn.pgconn
+        assert pgconn.ssl_in_use == (certs is not None)
+        assert pgconn.nonblocking, "slow-reader fixture requires nonblocking libpq"
+        # Borrow the socket solely for SO_RCVBUF, never read the wire/SSL bytes
+        # outside libpq. Detach on exit; libpq remains the descriptor owner.
+        client = socket.socket(fileno=pgconn.socket)
+        try:
+            old_buffer = client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+            assert client.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) < 128 * 1024
+            row_count = 2048
+            payload = b"x" * 8192  # 16 MiB total, far larger than a socket window.
+            pgconn.send_query(
+                f"SELECT g, repeat('x', {len(payload)}) FROM generate_series(1, {row_count}) g ORDER BY g".encode()
+            )
+            deadline = time.monotonic() + 10.0
+            while pgconn.flush() != 0:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0 and select.select([], [client], [], remaining)[1], "query write timed out"
+            assert select.select([client], [], [], 10.0)[0], "server did not start sending rows"
+            # Keep libpq idle with a deliberately small receive window so the
+            # server encounters WouldBlock. Then restore the ordinary window
+            # and drain promptly, still well inside the server's 30s deadline.
+            time.sleep(1.0)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, old_buffer)
+            deadline = time.monotonic() + 20.0
+            results = []
+            while True:
+                while pgconn.is_busy():
+                    remaining = deadline - time.monotonic()
+                    assert remaining > 0 and select.select([client], [], [], remaining)[0], (
+                        "large result did not resume after socket backpressure"
+                    )
+                    pgconn.consume_input()
+                result = pgconn.get_result()
+                if result is None:
+                    break
+                results.append(result)
+            assert len(results) == 1 and results[0].status == psycopg.pq.ExecStatus.TUPLES_OK
+            rows = results[0]
+            assert rows.ntuples == row_count
+            for index in range(row_count):
+                assert rows.get_value(index, 0) == str(index + 1).encode()
+                assert rows.get_value(index, 1) == payload
+            # Libpq reaches IDLE only after ReadyForQuery. A subsequent query
+            # also proves the shared sync/async transport remains usable.
+            assert pgconn.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            assert conn.execute("SELECT 42").fetchone() == (42,)
+            print(f"slow reader ({connect_options['sslmode']}): {row_count} rows and ReadyForQuery OK", flush=True)
+        finally:
+            client.detach()
+
+
 def main(binary: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="postgres_tls_") as tmp:
         base = Path(tmp)
@@ -244,6 +308,7 @@ def main(binary: Path) -> None:
                 stop_proxy()
             assert sentinel.encode() not in captured
             assert captured.startswith(b"S\x16")
+            check_slow_reader(port, certs)
 
             try:
                 psycopg.connect(
@@ -342,6 +407,7 @@ def main(binary: Path) -> None:
                 assert conn.execute("SHOW ssl").fetchone() == ("off",)
                 assert conn.execute("SHOW ssl_required").fetchone() == ("off",)
                 assert conn.execute("SELECT 1").fetchone() == (1,)
+            check_slow_reader(port, None)
         finally:
             proc.terminate()
             proc.wait(timeout=10)

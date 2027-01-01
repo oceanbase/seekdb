@@ -340,13 +340,20 @@ impl Transport {
     pub(super) fn write_all(&self, mut frame: &[u8]) -> io::Result<()> {
         let mut inner = self.inner.lock().unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
+        // SQL output callbacks run synchronously on the connection's current-thread
+        // runtime. If Tokio try_write observes WouldBlock, its cached readiness
+        // is cleared until that reactor runs again. Raw polling alone cannot
+        // refresh the cache. Write on the nonblocking std descriptor instead;
+        // it refers to the same socket, and the transport mutex serializes these
+        // writes (including TLS records) with every async protocol operation.
+        let mut peer = self.peer.as_ref();
         match &mut *inner {
-            TransportInner::Plain { stream, .. } => {
+            TransportInner::Plain { .. } => {
                 while !frame.is_empty() {
                     if crate::shutdown::requested() {
                         return Err(io::ErrorKind::BrokenPipe.into());
                     }
-                    match stream.try_write(frame) {
+                    match peer.write(frame) {
                         Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                         Ok(written) => frame = &frame[written..],
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -357,7 +364,7 @@ impl Transport {
                     }
                 }
             }
-            TransportInner::Tls { stream, conn, .. } => {
+            TransportInner::Tls { conn, .. } => {
                 while !frame.is_empty() || conn.wants_write() {
                     if !frame.is_empty() {
                         let written = conn.writer().write(frame)?;
@@ -367,7 +374,7 @@ impl Transport {
                         if crate::shutdown::requested() {
                             return Err(io::ErrorKind::BrokenPipe.into());
                         }
-                        match conn.write_tls(&mut TryStream(stream)) {
+                        match conn.write_tls(&mut peer) {
                             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                             Ok(_) => {}
                             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

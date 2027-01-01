@@ -95,8 +95,9 @@ impl Server {
     pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        // Tokio owns one descriptor inside Transport. The cloned descriptor is
-        // reserved for non-consuming disconnect probes and listener shutdown.
+        // Tokio owns one descriptor inside Transport. The other descriptor is
+        // used for synchronous transport writes, non-consuming disconnect
+        // probes and listener shutdown; both refer to the same socket.
         let reader = stream.try_clone()?;
         let addr = reader.peer_addr()?;
         let probe = Arc::clone(&stream);
