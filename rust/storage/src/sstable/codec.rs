@@ -185,6 +185,8 @@ impl Scratch {
 
 pub(super) enum Row<'b, 'a> {
     Flat(FlatRow<'a>),
+    // A key, tag and value share one cluster on narrow index rows.
+    Triple([Cell<'a>; 3]),
     Encoded(&'b Block<'a>, RowRef<'a>, &'b mut Scratch),
 }
 
@@ -193,6 +195,7 @@ impl<'a> Row<'_, 'a> {
     pub(super) fn project(&mut self, column: usize) -> Result<ProjectionCell<'a>> {
         match self {
             Self::Flat(row) => row.cell(column).map(ProjectionCell::Borrowed),
+            Self::Triple(cells) => Ok(ProjectionCell::Borrowed(cells.get(column).copied().unwrap_or(Cell::Nop))),
             Self::Encoded(block, row, scratch) => block.project_cell_with_scratch(
                 *row, column, &mut scratch.decoded, &mut scratch.visiting,
             ),
@@ -203,7 +206,7 @@ impl<'a> Row<'_, 'a> {
     pub(super) fn cell(&mut self, column: usize) -> Result<Cell<'_>> {
         let cell = self.project(column)?;
         cell.resolve(match self {
-            Self::Flat(_) => &[],
+            Self::Flat(_) | Self::Triple(_) => &[],
             Self::Encoded(_, _, scratch) => scratch.decoded(),
         })
     }
@@ -315,23 +318,23 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     pub(super) fn row<'b>(&'b self, id: usize, scratch: &'b mut Scratch) -> Result<Row<'b, 'a>> {
         match self {
+            Self::Flat(block) if block.column_count() == 3 => Ok(Row::Triple(block.cells(id)?)),
             Self::Flat(block) => Ok(Row::Flat(block.row(id)?)),
             Self::Encoded(block) => Ok(Row::Encoded(block, block.row(id)?, scratch)),
         }
     }
 
     pub(super) fn positions(&self, selection: Selection<'_>) -> Result<std::ops::Range<usize>> {
-        let Self::Encoded(block) = self else {
-            // The cursor applies both exact bounds to flat rows.
-            return Ok(0..self.row_count());
-        };
-        let count = block.row_count();
-        // Native SSTables store the full physical key in one binary column.
+        let count = self.row_count();
+        // Both layouts store the complete physical key in the first binary
+        // column. Restrict the boundary blocks before decoding payload cells.
         let bound = |key: &[u8], lower, start| {
             let range = RowRange::new(start, count)?;
-            block.find_rowkey_bound_by::<Error>(1, lower, range, |row| {
-                Ok(key.cmp(row.get(0)?.bytes()?))
-            }).map(|bound| bound.row)
+            let compare = |row: &crate::sstable::micro_block::RowkeyCells<'_>| Ok::<_, Error>(key.cmp(row.get(0)?.bytes()?));
+            match self {
+                Self::Flat(block) => block.find_rowkey_bound_by(1, lower, range, compare),
+                Self::Encoded(block) => block.find_rowkey_bound_by(1, lower, range, compare),
+            }.map(|bound| bound.row)
         };
         let (lo, hi) = match selection {
             Selection::First(key) => {
