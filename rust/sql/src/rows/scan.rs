@@ -1059,8 +1059,8 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn covered_postings<'a>(
-        &'a self, base: &'a BaseRead, probe: &'a Probe, term: &ScalarValue,
-        witness: &'a [u8], count: &'a mut u64,
+        &'a self, base: &'a BaseRead, probe: &'a Probe,
+        proofs: &'a [physical_plan::PostingProof], count: &'a mut u64,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<executor::PostingRows<'a, error::Error>> {
         use executor::PostingHit;
@@ -1069,12 +1069,13 @@ impl<'tx> IndexReader for Access<'tx> {
         let leaf = index_leaf(table, reads)?;
         let Probe::Secondary(index, IndexEncoding::JsonbOps | IndexEncoding::JsonbPath, id, _) = probe
             else { return Err(sql_error::invalid_row()) };
-        if table.has_row_security() || !leaf.codec().compact_primary() || witness.is_empty() {
+        let [proof] = proofs else { return Err(sql_error::invalid_row()) };
+        if table.has_row_security() || !leaf.codec().compact_primary() || proof.witness.is_empty() {
             return Err(sql_error::invalid_row());
         }
         let width = extended.as_ref().unwrap_or_else(|| table.codec().layout()).len();
-        let entries = super::postings::entries(index, leaf.index_target(*id)?, term)?;
-        let postings = super::postings::verified(entries, witness, count);
+        let entries = super::postings::entries(index, leaf.index_target(*id)?, &proof.term)?;
+        let postings = super::postings::verified(entries, &proof.witness, count);
         let codec = leaf.codec();
         let mut charge = self.memory.reserve();
         charge.grow(DenseLocators::MASK_BYTES)?;

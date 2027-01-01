@@ -674,8 +674,8 @@ pub trait IndexReader: ScanReader {
     }
 
     fn covered_postings<'a>(
-        &'a self, base: &'a Self::Storage, probe: &'a Self::Probe, term: &ScalarValue,
-        witness: &'a [u8], count: &'a mut u64,
+        &'a self, base: &'a Self::Storage, probe: &'a Self::Probe,
+        proofs: &'a [physical_plan::PostingProof], count: &'a mut u64,
         check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<PostingRows<'a, Self::Error>, Self::Error>;
 

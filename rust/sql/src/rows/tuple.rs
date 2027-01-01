@@ -1038,20 +1038,19 @@ pub(super) fn choose(
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial) {
                 let encoding = relation.index_target(index.oid)?.encoding;
-                if let Some((slot, query)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
+                if let Some((slot, query, class)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
                     let codec = relation.codec();
-                    let witness = if covering && index.column != 0 && codec.compact_primary()
-                        && matches!(query, physical_plan::PostingQuery::Term(_))
+                    let proofs = if covering && index.column != 0 && codec.compact_primary()
                         && filter.len() == 1 && output.is_some_and(|columns| {
                             columns.iter().all(|id| *id == codec.columns()[codec.primary_slot()].id)
                         })
                     {
-                        path_probe(&filter[slot]).and_then(|probe| probe.witness())
+                        path_probe(&filter[slot]).and_then(|probe| probe.proofs(class))
                     } else { None };
                     // Recheck lossy hits before residual filters, regardless of SQL order.
                     filter[..=slot].rotate_right(1);
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(physical_plan::HeapFetch::Inverted { predicate: 0, query: Box::new(query), witness }),
+                        heap: Some(physical_plan::HeapFetch::Inverted { predicate: 0, query: Box::new(query), proofs }),
                         bound: Vec::new(),
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -1292,23 +1291,33 @@ fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
     })
 }
 
+fn posting_term(key: json::postgres::gin::Key) -> ScalarValue {
+    use json::postgres::gin::Key;
+    match key {
+        Key::Token(bytes) => ScalarValue::binary(bytes.into()),
+        Key::Hash(hash) => ScalarValue::integer(hash),
+    }
+}
+
 impl PathProbe<'_> {
-    fn witness(&self) -> Option<Box<[u8]>> {
-        use json::postgres::gin;
-        match self.operator {
-            "@@" | "@?" => gin::path_witness(&self.query.json_storage(Oid::JSONPATH).ok()?, self.operator == "@?"),
-            "@>" => gin::containment_witness(&self.query.json_storage(Oid::JSONB).ok()?),
-            _ => None,
-        }.map(Vec::into_boxed_slice)
+    fn proofs(&self, class: json::postgres::gin::Class) -> Option<Box<[physical_plan::PostingProof]>> {
+        let proofs = match self.operator {
+            "@@" | "@?" => vec![class.path_proof(&self.query.json_storage(Oid::JSONPATH).ok()?, self.operator == "@?")?],
+            "@>" => class.containment_proofs(&self.query.json_storage(Oid::JSONB).ok()?, 1)?,
+            _ => return None,
+        };
+        Some(proofs.into_iter().map(|proof| physical_plan::PostingProof {
+            term: posting_term(proof.key),
+            witness: proof.witness,
+        }).collect())
     }
 
     fn postings(&self, class: json::postgres::gin::Class) -> Option<physical_plan::PostingQuery> {
-        use json::postgres::gin::{Key, Query};
+        use json::postgres::gin::Query;
         use physical_plan::PostingQuery;
         fn lower(query: Query) -> PostingQuery {
             match query {
-                Query::Term(Key::Token(bytes)) => PostingQuery::Term(ScalarValue::binary(bytes.into())),
-                Query::Term(Key::Hash(hash)) => PostingQuery::Term(ScalarValue::integer(hash)),
+                Query::Term(key) => PostingQuery::Term(posting_term(key)),
                 Query::Range(lo, hi) => PostingQuery::Range(
                     ScalarValue::binary(lo.into()), ScalarValue::binary(hi.into()),
                 ),
@@ -1335,7 +1344,7 @@ fn jsonb_probe(
     index: &catalog::IndexDescriptor,
     encoding: row_store::IndexEncoding,
     predicates: &[Predicate],
-) -> error::Result<Option<(usize, physical_plan::PostingQuery)>> {
+) -> error::Result<Option<(usize, physical_plan::PostingQuery, json::postgres::gin::Class)>> {
     use json::postgres::gin::Class;
     let class = match encoding {
         row_store::IndexEncoding::JsonbOps => Class::Ops,
@@ -1351,7 +1360,7 @@ fn jsonb_probe(
         };
         if matches {
             if let Some(query) = probe.postings(class) {
-                return Ok(Some((slot, query)));
+                return Ok(Some((slot, query, class)));
             }
         }
     }

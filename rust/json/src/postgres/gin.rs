@@ -109,12 +109,24 @@ impl Class {
         self,
         data: &[u8],
         cover: bool,
-        mut emit: impl FnMut(Key, Option<&[u8]>),
+        emit: impl FnMut(Key, Option<&[u8]>),
     ) -> Result<(), Error> {
+        self.walk(data, cover, emit).map(drop)
+    }
+
+    /// Only nonempty object subtrees can be proved by their scalar leaves.
+    /// Empty objects and arrays impose constraints with no scalar witness.
+    fn walk(
+        self,
+        data: &[u8],
+        cover: bool,
+        mut emit: impl FnMut(Key, Option<&[u8]>),
+    ) -> Result<bool, Error> {
         let root = Node::root(data)?;
+        let mut complete = cover && root.kind() == "object" && root.count() != 0;
         if let Some(raw) = root.scalar()? {
             emit(self.scalar(ROOT, raw, true)?, None);
-            return Ok(());
+            return Ok(false);
         }
         let mut path = Vec::new();
         let mut stack = vec![(root, 0, ROOT, cover.then_some(0))];
@@ -147,13 +159,43 @@ impl Class {
             let child = container.child(index)?;
             if let Some(raw) = child.scalar()? {
                 let witness = child_length.and_then(|_| finish_path(&mut path, raw));
+                complete &= witness.is_some();
                 emit(self.scalar(prefix, raw, array)?, witness);
             } else {
+                complete &= child.kind() == "object" && child.count() != 0;
                 stack.push((child, 0, prefix, child_length));
             }
         }
-        Ok(())
+        Ok(complete)
     }
+
+    /// Each witness binds its full path, including every ancestor key. In a
+    /// JSONB object keys are unique, so proving all leaves on the same row
+    /// also proves the corresponding hierarchy of nonempty objects.
+    pub fn containment_proofs(self, data: &[u8], limit: usize) -> Option<Vec<Proof>> {
+        let mut proofs = Vec::new();
+        let mut overflow = false;
+        let complete = self
+            .walk(data, true, |key, witness| {
+                if let Some(bytes) = witness {
+                    if proofs.len() < limit {
+                        proofs.push(Proof {
+                            key,
+                            witness: bytes.into(),
+                        });
+                    } else {
+                        overflow = true;
+                    }
+                }
+            })
+            .ok()?;
+        (complete && !overflow).then_some(proofs)
+    }
+}
+
+pub struct Proof {
+    pub key: Key,
+    pub witness: Box<[u8]>,
 }
 
 // A short exact path followed by a typed JSON scalar. JSONB keys exclude
@@ -190,53 +232,54 @@ fn equality(expr: Expr<'_>) -> Option<(Expr<'_>, &str)> {
     }
 }
 
-/// Require the entire expression to follow from one object-only path.
-/// In particular, a bare predicate under @? tests for a boolean item,
-/// even when its value is false.
-pub fn path_witness(program: &[u8], exists: bool) -> Option<Vec<u8>> {
-    let expr = Program::read(program).ok()?.expr;
-    let (chain, mut literal) = if exists {
-        (expr, None)
-    } else {
-        let (chain, value) = equality(expr)?;
-        (chain, Some(value))
-    };
-    let Op::Chain(base, mut steps) = chain.read().ok()? else {
-        return None;
-    };
-    if !matches!(base.read().ok()?, Op::Root) {
-        return None;
-    }
-    let mut path = Vec::new();
-    while let Some((step, tail)) = steps.split_first().ok()? {
-        match step {
-            Access::Field(name) => {
-                push_name(&mut path, name)?;
-            }
-            Access::Filter(test) if exists && tail.split_first().ok()?.is_none() => {
-                let (item, value) = equality(test)?;
-                if !matches!(item.read().ok()?, Op::Current) {
-                    return None;
-                }
-                literal = Some(value);
-            }
-            _ => return None,
+impl Class {
+    /// Require the entire expression to follow from one object-only path.
+    /// In particular, a bare predicate under @? tests for a boolean item,
+    /// even when its value is false.
+    pub fn path_proof(self, program: &[u8], exists: bool) -> Option<Proof> {
+        let expr = Program::read(program).ok()?.expr;
+        let (chain, mut literal) = if exists {
+            (expr, None)
+        } else {
+            let (chain, value) = equality(expr)?;
+            (chain, Some(value))
+        };
+        let Op::Chain(base, mut steps) = chain.read().ok()? else {
+            return None;
+        };
+        if !matches!(base.read().ok()?, Op::Root) {
+            return None;
         }
-        steps = tail;
+        let mut path = Vec::new();
+        let mut prefix = ROOT;
+        while let Some((step, tail)) = steps.split_first().ok()? {
+            match step {
+                Access::Field(name) => {
+                    prefix = field(if self == Self::Path { prefix } else { ROOT }, name);
+                    push_name(&mut path, name)?;
+                }
+                Access::Filter(test) if exists && tail.split_first().ok()?.is_none() => {
+                    let (item, value) = equality(test)?;
+                    if !matches!(item.read().ok()?, Op::Current) {
+                        return None;
+                    }
+                    literal = Some(value);
+                }
+                _ => return None,
+            }
+            steps = tail;
+        }
+        let raw = literal?;
+        // Ops needs a union of key and value tokens for lax array strings.
+        if self == Self::Ops && raw.starts_with('"') {
+            return None;
+        }
+        finish_path(&mut path, raw)?;
+        Some(Proof {
+            key: self.scalar(prefix, raw, false).ok()?,
+            witness: path.into(),
+        })
     }
-    finish_path(&mut path, literal?)?;
-    Some(path)
-}
-
-pub fn containment_witness(data: &[u8]) -> Option<Vec<u8>> {
-    let mut node = Node::root(data).ok()?;
-    let mut path = Vec::new();
-    while node.kind() == "object" && node.count() == 1 {
-        push_name(&mut path, node.key(0).ok()?)?;
-        node = node.child(0).ok()?;
-    }
-    finish_path(&mut path, node.scalar().ok()??)?;
-    Some(path)
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]

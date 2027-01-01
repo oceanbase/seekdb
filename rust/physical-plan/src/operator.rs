@@ -62,6 +62,13 @@ pub enum PostingQuery {
     Any(Vec<Self>),
 }
 
+/// A necessary scalar term and the full object path/value it must prove.
+#[derive(Clone)]
+pub struct PostingProof {
+    pub term: values::ScalarValue,
+    pub witness: Box<[u8]>,
+}
+
 #[derive(Clone)]
 pub enum HeapFetch {
     Inverted {
@@ -69,7 +76,7 @@ pub enum HeapFetch {
         query: Box<PostingQuery>,
         /// Only a complete predicate on an otherwise covered scan may
         /// accept a matching posting payload without fetching the heap.
-        witness: Option<Box<[u8]>>,
+        proofs: Option<Box<[PostingProof]>>,
     },
     Condition(usize),
     /// The two bounds are inclusive endpoints of the same signed tuple key.

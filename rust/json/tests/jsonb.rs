@@ -122,9 +122,9 @@ fn gin_numeric_candidates_respect_explicit_members_and_wildcards() {
     fn candidate(query: &Query, entries: &[Key]) -> bool {
         match query {
             Query::Term(term) => entries.contains(term),
-            Query::Range(lo, hi) => entries.iter().any(|key| {
-                matches!(key, Key::Token(value) if lo <= value && value <= hi)
-            }),
+            Query::Range(lo, hi) => entries
+                .iter()
+                .any(|key| matches!(key, Key::Token(value) if lo <= value && value <= hi)),
             Query::All(items) => items.iter().all(|item| candidate(item, entries)),
             Query::Any(items) => items.iter().any(|item| candidate(item, entries)),
         }
@@ -141,7 +141,9 @@ fn gin_numeric_candidates_respect_explicit_members_and_wildcards() {
         ("$.* == 7", [true, true, true, false]),
         ("$.** == 7", [true, true, true, false]),
     ] {
-        let query = Class::Ops.path(&jsonpath::parse(path).unwrap(), false).unwrap();
+        let query = Class::Ops
+            .path(&jsonpath::parse(path).unwrap(), false)
+            .unwrap();
         for (doc, wanted) in documents.iter().zip(expected) {
             let entries = Class::Ops.entries(&jsonb::encode(doc).unwrap()).unwrap();
             assert_eq!(candidate(&query, &entries), wanted, "{doc} {path}");
@@ -151,9 +153,13 @@ fn gin_numeric_candidates_respect_explicit_members_and_wildcards() {
 
 #[test]
 fn gin_witness_proves_a_whole_scalar_predicate_only() {
-    use json::postgres::gin::{containment_witness, path_witness, Class, Key, Query};
+    use json::postgres::gin::{Class, Key, Query};
     use json::postgres::jsonpath;
-    let witness = |path: &str, exists| path_witness(&jsonpath::parse(path).unwrap(), exists);
+    let witness = |path: &str, exists| {
+        Class::Path
+            .path_proof(&jsonpath::parse(path).unwrap(), exists)
+            .map(|proof| proof.witness.to_vec())
+    };
     let doc =
         jsonb::encode(r#"{"a":{"b":7.00},"a.b":8,"id":7,"arr":[{"id":7}],"z":false}"#).unwrap();
     for class in [Class::Ops, Class::Path] {
@@ -166,9 +172,23 @@ fn gin_witness_proves_a_whole_scalar_predicate_only() {
         assert!(proven(witness("strict $.a.b == 7", false)));
         assert!(proven(witness("7 == $.id", false)));
         assert!(proven(witness("$.z ? (@ == false)", true)));
-        assert!(proven(containment_witness(
-            &jsonb::encode(r#"{"a":{"b":7}}"#).unwrap()
-        )));
+        for path in ["strict $.a.b == 7", "7 == $.id", "$.z ? (@ == false)"] {
+            let proof = class
+                .path_proof(&jsonpath::parse(path).unwrap(), path.contains('?'))
+                .unwrap();
+            assert!(postings
+                .iter()
+                .any(|(key, bytes)| *key == proof.key && bytes.as_deref() == Some(&proof.witness)));
+        }
+        let query = jsonb::encode(r#"{"a":{"b":7},"id":7.0,"z":false}"#).unwrap();
+        let proofs = class.containment_proofs(&query, 3).unwrap();
+        assert_eq!(proofs.len(), 3);
+        for proof in proofs {
+            assert!(postings
+                .iter()
+                .any(|(key, bytes)| *key == proof.key && bytes.as_deref() == Some(&proof.witness)));
+        }
+        assert!(class.containment_proofs(&query, 2).is_none());
         assert!(!proven(witness("$.arr.id == 7", false)));
         assert!(!proven(witness(r#"$."a.b" == 7"#, false)));
         assert!(!proven(witness("$.z == null", false)));
@@ -199,7 +219,19 @@ fn gin_witness_proves_a_whole_scalar_predicate_only() {
     }
     assert!(witness(&format!("$.{} == 7", "x".repeat(63)), false).is_none());
     assert!(witness(&format!("$.{} == 7", "x".repeat(62)), false).is_some());
-    for doc in [r#"{"a":1,"b":2}"#, r#"{"a":[]}"#, r#"{"a":[7]}"#, "null"] {
-        assert!(containment_witness(&jsonb::encode(doc).unwrap()).is_none());
+    for doc in [
+        r#"{"a":1,"b":{}}"#,
+        r#"{"a":1,"b":[]}"#,
+        r#"{"a":[{"b":2}]}"#,
+        "{}",
+        r#"{"a":[]}"#,
+        r#"{"a":[7]}"#,
+        "null",
+    ] {
+        for class in [Class::Path, Class::Ops] {
+            assert!(class
+                .containment_proofs(&jsonb::encode(doc).unwrap(), 8)
+                .is_none());
+        }
     }
 }

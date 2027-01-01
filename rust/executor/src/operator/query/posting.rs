@@ -12,20 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A single posting can cover a key-only projection if its payload
-//! proves the entire predicate. Keep the adjacent filter for candidates.
+//! Posting payloads can cover a key-only projection if they prove
+//! the entire predicate. Keep the adjacent filter for candidates.
 use super::{send_rows, Context, Invocation, Run, Scan};
 use crate::operator::{PostingHit, ProbeStats, StatementReader};
 use physical_expr::ExpressionGroup;
-use physical_plan::{HeapFetch, IndexSearch, Operator, PostingQuery, ScanAccess};
-use values::ScalarValue;
+use physical_plan::{HeapFetch, IndexSearch, Operator, PostingProof, ScanAccess};
 
 pub(super) struct Source<'a, T, I> {
     input: &'a Operator<T, I>,
     table: &'a T,
     index: &'a I,
-    term: &'a ScalarValue,
-    witness: &'a [u8],
+    proofs: &'a [PostingProof],
     predicates: &'a ExpressionGroup,
 }
 
@@ -47,21 +45,17 @@ impl<'a, T, I> Source<'a, T, I> {
         };
         let HeapFetch::Inverted {
             predicate: 0,
-            query,
-            witness: Some(witness),
+            proofs: Some(proofs),
+            ..
         } = bounds.heap.as_ref()?
         else {
-            return None;
-        };
-        let PostingQuery::Term(term) = query.as_ref() else {
             return None;
         };
         (predicates.len() == 1).then_some(Self {
             input,
             table,
             index,
-            term,
-            witness,
+            proofs,
             predicates,
         })
     }
@@ -93,8 +87,7 @@ impl<'a, T, I> Source<'a, T, I> {
         let mut rows = reader.covered_postings(
             &storage,
             &probe,
-            self.term,
-            self.witness,
+            self.proofs,
             &mut probes,
             &mut check,
         )?;
