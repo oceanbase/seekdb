@@ -300,37 +300,42 @@ fn write_number(raw: &str, out: &mut String) -> Result<(), Error> {
         Some((s, exp)) => (s, exp.parse::<i32>().map_err(|_| Error::NumberRange)?),
         None => (unsigned, 0),
     };
-    let (_, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let scale = fraction.len() as i64 - i64::from(exp);
-    let digits = mantissa.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let point = significant.len() as i64 - scale;
-    if scale > 16_383 || (!significant.is_empty() && point > 131_072) {
+    // Keep the significant digits in the two original slices. The scale
+    // includes leading fractional zeroes even when the integer part is zero.
+    let whole = whole.trim_start_matches('0');
+    let fraction = if whole.is_empty() { fraction.trim_start_matches('0') } else { fraction };
+    let digits = whole.len() + fraction.len();
+    let point = digits as i64 - scale;
+    if scale > 16_383 || (digits != 0 && point > 131_072) {
         return Err(Error::NumberRange);
     }
-    if significant.is_empty() {
+    if digits != 0 && raw.starts_with('-') {
+        out.push('-');
+    }
+    if digits == 0 || point <= 0 {
         out.push('0');
         if scale > 0 {
             out.push('.');
-            out.extend(std::iter::repeat_n('0', scale as usize));
+            out.extend(std::iter::repeat_n('0', (scale - digits as i64) as usize));
+            out.push_str(whole);
+            out.push_str(fraction);
         }
-        return Ok(());
-    }
-    if raw.starts_with('-') {
-        out.push('-');
-    }
-    if point <= 0 {
-        out.push_str("0.");
-        out.extend(std::iter::repeat_n('0', (-point) as usize));
-        out.push_str(significant);
     } else if scale <= 0 {
-        out.push_str(significant);
+        out.push_str(whole);
+        out.push_str(fraction);
         out.extend(std::iter::repeat_n('0', (-scale) as usize));
     } else {
-        let (before, after) = significant.split_at(point as usize);
-        out.push_str(before);
+        // The new point can fall on either side of the input point.
+        let point = point as usize;
+        let (left, right) = whole.split_at(point.min(whole.len()));
+        let (prefix, suffix) = fraction.split_at(point.saturating_sub(whole.len()));
+        out.push_str(left);
+        out.push_str(prefix);
         out.push('.');
-        out.push_str(after);
+        out.push_str(right);
+        out.push_str(suffix);
     }
     Ok(())
 }
