@@ -1254,6 +1254,7 @@ pub struct Savepoint {
 
 /// Read view and implicit rollback boundary of one write statement.
 pub struct Statement {
+    assist: AtomicU64,
     snapshot: Snapshot,
     boundary: Savepoint,
     temporary: Mutex<BTreeSet<TabletId>>,
@@ -2944,9 +2945,20 @@ pub struct ResidentPressure {
     threshold: Arc<AtomicUsize>,
 }
 
+const STOP_MULTIPLE: usize = 8;
+
 impl ResidentPressure {
     pub fn threshold(&self) -> usize {
         self.threshold.load(Ordering::Relaxed)
+    }
+
+    pub fn at_write_stop(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) >= self.threshold().saturating_mul(STOP_MULTIPLE)
+    }
+
+    // Leave one watermark of headroom for writes racing the next flush.
+    pub fn near_write_stop(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) >= self.threshold().saturating_mul(STOP_MULTIPLE - 1)
     }
 
     pub fn is_high(&self) -> bool {
@@ -3543,6 +3555,18 @@ impl Engine {
         self.pressure.threshold.store(bytes.get(), Ordering::Relaxed);
     }
 
+    /// Check between insert probes, before the next physical lease can
+    /// prevent publication. At the stop threshold, do not wait for a sample.
+    pub fn insert_assist_due(&self, statement: &Statement) -> bool {
+        self.pressure.near_write_stop()
+            && (self.pressure.at_write_stop()
+                || statement.assist.fetch_add(1, Ordering::Relaxed).wrapping_add(1).is_multiple_of(4096))
+    }
+
+    pub fn has_frozen_backlog(&self, tablet: TabletId) -> bool {
+        self.reader.state.read().unwrap().rows.frozen_count(tablet) >= 2
+    }
+
     pub fn resident_pressure(&self) -> &ResidentPressure {
         &self.pressure
     }
@@ -3550,7 +3574,6 @@ impl Engine {
     fn start_write<'a, 't>(
         &'a self, tx: &'t Transaction, tablet: TabletId, parallel: Option<&Arc<ParallelScope>>,
     ) -> Result<(MutexGuard<'t, TransactionOperation>, StateRead<'a>)> {
-        const STOP_MULTIPLE: usize = 8;
         let watermark = self.pressure.threshold();
         let pressure = |state: &State| {
             let bytes = self.pressure.bytes.load(Ordering::Relaxed);
@@ -4262,7 +4285,7 @@ impl Engine {
                 Err(busy) => {
                     drop(chains.pin);
                     drop(state);
-                    drop(busy.lock().unwrap());
+                    drop(busy.active().lock().unwrap());
                     self.check_deadline_locked(tx)?;
                     continue;
                 }
@@ -4491,7 +4514,7 @@ impl Engine {
                     // A row latch can outlive State. Sleeping under State would block
                     // unrelated transactions that need to publish a commit.
                     drop(state);
-                    drop(busy.lock().unwrap());
+                    drop(busy.active().lock().unwrap());
                     let mut state = self.reader.state.write().unwrap();
                     for row in mutations { state.rows.cancel_reservation(tablet, row); }
                     drop(pin);

@@ -600,6 +600,7 @@ impl Engine {
                 operation: Arc::clone(&tx.operation),
             },
             statement: Statement {
+                assist: Default::default(),
                 temporary: Default::default(),
                 snapshot: statement.snapshot.clone(),
                 boundary: Savepoint {

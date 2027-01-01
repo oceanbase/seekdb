@@ -551,6 +551,11 @@ impl Sstable {
         self.macros.len()
     }
 
+    /// Compare against the encoded upper fence without loading index leaves.
+    pub fn ends_before(&self, key: &[u8]) -> bool {
+        self.macros.last() < key
+    }
+
     /// The first macroblock whose end key can cover the search key.
     pub fn lower_bound(&self, key: &[u8]) -> Result<Option<usize>> {
         self.macros.seek(key, &mut None)

@@ -1128,13 +1128,25 @@ impl TabletStore {
     ) -> Result<(), Error> {
         let snapshot = engine.statement_snapshot_ref(statement).map_err(Error::transaction)?;
         let version = snapshot.version();
+        if engine.insert_assist_due(statement) {
+            self.assist_insert(engine, tx, target.tablet);
+        }
         // An immutable view suffices for committed images. Pending images
         // need the transaction overlay, as does a retry after publication.
         if let Some(view) = self.tables.cached_view(target.tablet)? {
-            if view.backfill.is_none() && !view.tables.iter().any(|table| table.has_pending()) {
+            // An append beyond every upper fence cannot hit a pending image.
+            // Admission still validates coverage and checks the live chains.
+            let append = match mutations {
+                [row] if !view.tables.is_empty() => {
+                    let prefix = row_prefix(target.tablet, row.key());
+                    view.tables.iter().all(|table| table.ends_before(&prefix))
+                }
+                _ => false,
+            };
+            if view.backfill.is_none() && (append || !view.tables.iter().any(|table| table.has_pending())) {
                 view.check_history(version)?;
                 let rows = Self::probe_insert_rows(mutations, |key| {
-                    if view.coverage.is_none() { return Ok(None); }
+                    if append || view.coverage.is_none() { return Ok(None); }
                     view.read_version_at(key, version)
                 })?;
                 let base = view.insert_base(version, &rows);

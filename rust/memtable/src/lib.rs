@@ -662,7 +662,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
         &mut self,
         key: &[u8],
         mut count: usize,
-        mut join: impl FnMut(&C, C),
+        mut join: impl FnMut(&mut C, C),
     ) -> usize
     where
         C: Clone,
@@ -675,7 +675,18 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             .rows
             .write()
             .unwrap();
-        let (target, new_key) = published.reserve(key, false);
+        let published = &mut *published;
+        *published.writes_since_sample.get_mut() = true;
+        let (slot, new_key) = match published.by_key.entry(IndexKey::new(Arc::from(key))) {
+            Entry::Occupied(entry) => (*entry.get(), false),
+            Entry::Vacant(entry) => {
+                let slot = published.slots.len();
+                published.slots.push((Arc::clone(&entry.key().bytes), C::default()));
+                entry.insert(slot);
+                (slot, true)
+            }
+        };
+        let target = &mut published.slots[slot].1;
         let mut removed = 0;
         for generation in self
             .frozen
@@ -689,7 +700,7 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             }
             let mut rows = m.rows.write().unwrap();
             if rows.get(key).is_some() {
-                join(&target, rows.remove(key).1);
+                join(target, rows.remove(key).1);
                 count -= 1;
                 removed += 1;
             }
@@ -707,7 +718,14 @@ impl<C: Default, Cut> Tablet<C, Cut> {
             self.invalidate_points();
             self.frozen.push((std::mem::take(&mut self.active), cut()));
         }
-        Ok(Cursor::new(self.older()))
+        // Published-only keys cannot produce a new image. Preserve the
+        // older chain for keys with a newer mutation (notably deltas).
+        let mut cursor = Cursor::new(self.generations().flat_map(Generation::parts));
+        if let (Some(cursor), Some(prefix)) = (&mut cursor, &self.published) {
+            prefix.exports.fetch_add(1, Ordering::Relaxed);
+            cursor.prefix = Some(Arc::clone(prefix));
+        }
+        Ok(cursor)
     }
 }
 
@@ -1030,6 +1048,7 @@ impl<C> Drop for ReclaimGuard<'_, C> {
 }
 
 pub struct Cursor<C> {
+    prefix: Option<Arc<MemTable<C>>>,
     sources: Vec<Arc<MemTable<C>>>,
     last: Arc<[u8]>,
     next: Option<Arc<[u8]>>,
@@ -1037,7 +1056,7 @@ pub struct Cursor<C> {
 
 impl<C> Drop for Cursor<C> {
     fn drop(&mut self) {
-        for table in &self.sources {
+        for table in self.prefix.iter().chain(&self.sources) {
             table.exports.fetch_sub(1, Ordering::Release);
         }
     }
@@ -1064,6 +1083,7 @@ impl<C> Cursor<C> {
         }
         drop(rows);
         Some(Self {
+            prefix: None,
             sources,
             last,
             next: Some(first),
@@ -1076,6 +1096,7 @@ impl<C> Cursor<C> {
     {
         assert!(max_keys > 0);
         let start = self.next.take()?;
+        let prefix = self.prefix.as_ref().map(|table| table.read().unwrap());
         let rows = Read::new(self.sources.iter());
         let mut keys = rows.range(
             (Bound::Included(&start), Bound::Included(&self.last)),
@@ -1084,7 +1105,10 @@ impl<C> Cursor<C> {
         let batch = keys
             .by_ref()
             .take(max_keys)
-            .map(|(k, c)| (k.clone(), c.into_iter().cloned().collect()))
+            .map(|(k, c)| {
+                let older = prefix.as_ref().and_then(|rows| rows.get(k));
+                (k.clone(), older.into_iter().chain(c).cloned().collect())
+            })
             .collect();
         self.next = keys.next().map(|(key, _)| key.clone());
         Some(batch)

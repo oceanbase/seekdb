@@ -1837,6 +1837,50 @@ fn workers_keep_the_pinned_reader_across_checkpoint() {
 }
 
 #[test]
+fn flushed_insert_prefix_preserves_visibility_undo_and_duplicate_checks() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    test_support::set_memory_budget(&db, 0);
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let keys = (0u32..512).map(u32::to_be_bytes).collect::<Vec<_>>();
+    let owner = begin(&db);
+    write_rows(&db, &owner, id, keys.iter().map(|key| Mutation::insert(key, key)));
+    let before = test_support::resident_bytes(&db) - initial;
+    flush(&db, id);
+    let after = test_support::resident_bytes(&db) - initial;
+    // A short payload alone cannot account for this reduction.
+    assert!(after > 0 && before - after > keys.len() * 4);
+    let first = &keys[0];
+    let last = keys.last().unwrap();
+    let other = db.snapshot(None).unwrap();
+    assert!(db.read(id, &other, None).unwrap().get_many(&[first, last]).unwrap().iter().all(Option::is_none));
+    drop(other);
+    db.savepoint_named(&owner, b"prefix").unwrap();
+    let next = 512u32.to_be_bytes();
+    write_rows(&db, &owner, id, [Mutation::put(first, b"changed"), Mutation::insert(&next, b"tail")]);
+    flush(&db, id);
+    db.rollback_to_named(&owner, b"prefix").unwrap();
+    let snapshot = db.snapshot(Some(&owner)).unwrap();
+    let rows = db.read(id, &snapshot, None).unwrap().get_many(&[first, last, &next]).unwrap();
+    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), first);
+    assert_eq!(rows[1].as_ref().unwrap().value.as_ref(), last);
+    assert!(rows[2].is_none());
+    drop(snapshot);
+    db.commit(&owner).unwrap();
+    let rival = begin(&db);
+    let error = db.write(&rival, id, Mutation::insert(last, b"duplicate")).unwrap_err();
+    assert!(matches!(error, engine::TabletError::Transaction(
+        engine::TransactionError::Outcome(TxFailure::DuplicateKey { .. }))));
+    db.abort(&rival).unwrap();
+    test_support::flush_and_reclaim(&db, id, Instant::now() + Duration::from_secs(10));
+    // Savepoint undo ranges are collected during checkpoint.
+    db.checkpoint().unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+}
+
+#[test]
 fn published_pending_versions_keep_conflicts_and_savepoints_without_frozen_indexes() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

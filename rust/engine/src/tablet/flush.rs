@@ -240,6 +240,25 @@ impl TabletStore {
         }
     }
 
+    // At a generation boundary the export may still pin the previous
+    // publication. Wait only between leases, bounded by the query deadline.
+    pub(super) fn assist_insert(&self, engine: &Engine, tx: &transaction::Transaction, tablet: TabletId) {
+        let pressure = engine.resident_pressure();
+        let budget = if pressure.at_write_stop() { 1500 } else { 100 };
+        let mut deadline = Instant::now() + Duration::from_millis(budget);
+        for limit in [tx.deadline(), tx.statement_deadline()].into_iter().flatten() {
+            deadline = deadline.min(limit);
+        }
+        while engine.has_frozen_backlog(tablet) && Instant::now() < deadline {
+            if self.resume_resident_eviction(engine, tablet, deadline).is_err()
+                || !pressure.near_write_stop()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Help with one already installed batch without opening cold metadata.
     /// The maintenance pass owns retries, including cache misses and busy roots.
     pub(crate) fn assist_resident_eviction(&self, engine: &Engine, tablet: TabletId) {
