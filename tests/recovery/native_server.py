@@ -2711,24 +2711,96 @@ def run_terminate_backend(binary, work):
                     "22003", '"timeout" must not be negative',
                 )
 
-                # 3. Active pg_sleep termination
+                # 3. Active pg_sleep termination, including when row 2 sits in the 32 KiB row buffer
+                #    while row 3 sleeps (must flush complete row 2 and still deliver FATAL 57P01!)
                 with ThreadPoolExecutor(max_workers=1) as pool:
-                    with closing(role_connect(port, "alice", "alicepw")) as sleeper:
-                        pid = sleeper.info.backend_pid
-                        pending = pool.submit(sleeper.execute, "SELECT pg_sleep(30)")
-                        wait_until(
-                            lambda: iso.execute(
-                                "SELECT state, wait_event FROM pg_stat_activity WHERE pid=%s", (pid,)
-                            ).fetchone() == ("active", "PgSleep"),
-                            "sleeper did not enter PgSleep",
-                        )
-                        assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
-                        try:
-                            pending.result(timeout=5)
-                        except psycopg.OperationalError as error:
-                            assert "57P01" in str(error) or "administrator command" in str(error), error
-                        else:
-                            raise AssertionError("active pg_sleep was not terminated")
+                    for sql in (
+                        "SELECT pg_sleep(30)",
+                        "SELECT i, pg_sleep(CASE WHEN i=2 THEN 30 ELSE 0 END) FROM generate_series(1,3) AS g(i)",
+                        "SELECT i, pg_sleep(CASE WHEN i=3 THEN 30 ELSE 0 END) FROM generate_series(1,3) AS g(i)",
+                        "SELECT i, pg_sleep(CASE WHEN i=3 THEN 30 ELSE 0 END) FROM (VALUES (1),(2),(3)) AS g(i)",
+                    ):
+                        with closing(role_connect(port, "alice", "alicepw")) as sleeper:
+                            pid = sleeper.info.backend_pid
+                            pending = pool.submit(sleeper.execute, sql)
+                            wait_until(
+                                lambda: iso.execute(
+                                    "SELECT state, wait_event FROM pg_stat_activity WHERE pid=%s", (pid,)
+                                ).fetchone() == ("active", "PgSleep"),
+                                f"sleeper did not enter PgSleep for {sql}",
+                            )
+                            assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                            try:
+                                pending.result(timeout=5)
+                            except psycopg.Error as error:
+                                assert error.sqlstate == "57P01", (sql, type(error), error.sqlstate, error)
+                                assert error.diag.severity == "FATAL", (sql, error.diag.severity)
+                            else:
+                                raise AssertionError(f"active pg_sleep was not terminated: {sql}")
+
+                # 3b. Oversized (>64 KiB) CopyData frames in COPY TO STDOUT preserve frame boundaries,
+                #     and termination mid-COPY TO STDOUT (both active export and stalled >64 KiB frame) works cleanly
+                with closing(role_connect(port, "root", password)) as copier, socket.socket(
+                    fileno=os.dup(copier.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(5)
+                    sock.sendall(
+                        frame(b"Q", b"COPY (SELECT repeat('x', 70000) FROM generate_series(1, 3)) TO STDOUT\0")
+                    )
+                    seen_tags = []
+                    with sock.makefile("rb") as source:
+                        while True:
+                            tag, length = struct.unpack("!cI", source.read(5))
+                            payload = source.read(length - 4)
+                            assert len(payload) == length - 4
+                            seen_tags.append((tag, length + 1))
+                            if tag == b"Z":
+                                break
+                    assert [t for t, _ in seen_tags] == [b"H", b"d", b"d", b"d", b"c", b"C", b"Z"], seen_tags
+                    assert [n for t, n in seen_tags if t == b"d"] == [70006, 70006, 70006], seen_tags
+
+                with ThreadPoolExecutor(max_workers=1) as pool, closing(
+                    role_connect(port, "root", password)
+                ) as copy_sleeper:
+                    pid = copy_sleeper.info.backend_pid
+                    copy_sql = (
+                        "COPY (SELECT repeat('x', 70000), pg_sleep(CASE WHEN i=2 THEN 30 ELSE 0 END) "
+                        "FROM generate_series(1, 3) AS g(i)) TO STDOUT"
+                    )
+
+                    def drain_copy():
+                        with copy_sleeper.cursor() as cur, cur.copy(copy_sql) as stream:
+                            for _ in stream:
+                                pass
+
+                    pending = pool.submit(drain_copy)
+                    wait_until(
+                        lambda: iso.execute(
+                            "SELECT tuples_processed FROM pg_stat_progress_copy WHERE pid=%s AND command='COPY TO'",
+                            (pid,),
+                        ).fetchone() == (1,),
+                        "COPY TO STDOUT sleeper did not export row 1 before sleeping on row 2",
+                    )
+                    assert iso.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone() == (True,)
+                    try:
+                        pending.result(timeout=5)
+                    except psycopg.Error as error:
+                        assert error.sqlstate == "57P01" and error.diag.severity == "FATAL", error
+                    else:
+                        raise AssertionError("active COPY TO STDOUT was not terminated")
+
+                with closing(role_connect(port, "root", password)) as stalled_copy:
+                    with socket.socket(fileno=os.dup(stalled_copy.pgconn.socket)) as sock:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    stalled_copy.pgconn.send_query(
+                        b"COPY (SELECT repeat('x', 70000) FROM generate_series(1, 200)) TO STDOUT"
+                    )
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (stalled_copy.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
 
                 # 4. Rollback, row lock release, advisory lock release, temp table cleanup
                 iso.execute("CREATE TABLE term_accounts(id INT PRIMARY KEY, bal INT)")

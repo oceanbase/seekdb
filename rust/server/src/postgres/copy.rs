@@ -132,7 +132,13 @@ impl QueryHandler {
                 }
             };
             let export = session.copy_to(request, &mut file).map_err(errors::query_error)?;
-            let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            );
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
@@ -154,18 +160,53 @@ impl QueryHandler {
             let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
             let mut file = spool.0.into_inner().map_err(|err| err.into_error())?;
             file.rewind()?;
-            let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            );
             for notice in export.leading_notices {
                 output.notice(notice).map_err(errors::query_error)?;
             }
             let columns = i16::try_from(export.columns).map_err(|_| unexpected())?;
             output.send(&CopyOutResponse::new(format, columns, vec![i16::from(format); export.columns]))
                 .map_err(errors::query_error)?;
-            let mut buffer = vec![0; 64 * 1024];
+            // Replay whole CopyData frames so termination between batches never
+            // splits a >64 KiB CopyData frame before ErrorResponse.
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut batch = Vec::with_capacity(64 * 1024);
+            let mut header = [0_u8; 5];
             loop {
-                let count = file.read(&mut buffer)?;
-                if count == 0 { break; }
-                output::write_frame(&self.output, &self.terminated, &buffer[..count])?;
+                if self.terminated.load(Ordering::Acquire) {
+                    if !batch.is_empty() {
+                        output::write_frame(&self.output, &self.terminated, &self.output_closed, &batch)?;
+                    }
+                    return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+                }
+                match reader.read_exact(&mut header) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+                    Err(error) => return Err(error.into()),
+                }
+                let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+                let payload_len = len.checked_sub(4).ok_or_else(unexpected)?;
+                let frame_len = 5 + payload_len;
+                if !batch.is_empty() && batch.len() + frame_len > 64 * 1024 {
+                    output::write_frame(&self.output, &self.terminated, &self.output_closed, &batch)?;
+                    batch.clear();
+                    if self.terminated.load(Ordering::Acquire) {
+                        return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+                    }
+                }
+                let start = batch.len();
+                batch.resize(start + frame_len, 0);
+                batch[start..start + 5].copy_from_slice(&header);
+                reader.read_exact(&mut batch[start + 5..])?;
+            }
+            if !batch.is_empty() {
+                output::write_frame(&self.output, &self.terminated, &self.output_closed, &batch)?;
             }
             output.send(&CopyDone::new()).map_err(errors::query_error)?;
             return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
@@ -204,7 +245,13 @@ impl QueryHandler {
 
     pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
         let rows = self.finish_input();
-        let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
+        let mut output = output::Rows::new(
+            &self.output,
+            &self.terminated,
+            &self.output_closed,
+            &Format::UnifiedText,
+            None,
+        );
         for notice in self.session.lock().drain_notices() {
             output.notice(notice).map_err(errors::query_error)?;
         }

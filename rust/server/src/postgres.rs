@@ -136,6 +136,7 @@ impl Server {
             registration: Arc::new(OnceLock::new()),
             signal,
             terminated,
+            output_closed: AtomicBool::new(false),
             session: Arc::new(ProtocolSession::new(session)),
             output: stream,
         });
@@ -304,6 +305,7 @@ struct QueryHandler {
     registration: Arc<OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>>,
     signal: CancelSignal,
     terminated: Arc<AtomicBool>,
+    output_closed: AtomicBool,
     session: Arc<ProtocolSession>,
     output: Arc<TcpStream>,
 }
@@ -318,16 +320,18 @@ impl QueryHandler {
         use tokio::time::{Duration, timeout};
 
         self.input.lock().unwrap().take();
-        let mut error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
-        errors::ProtocolErrors.on_error(socket, &mut error);
-        let info: pgwire::error::ErrorInfo = error.into();
-        // Bound the error write so a stalled client that stopped reading cannot
-        // hold locks or delay backend exit.
-        let _ = timeout(Duration::from_secs(2), async {
-            let _ = socket.send(PgWireBackendMessage::ErrorResponse(info.into())).await;
-            let _ = socket.close().await;
-        })
-        .await;
+        if !self.output_closed.load(Ordering::Acquire) {
+            let mut error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
+            errors::ProtocolErrors.on_error(socket, &mut error);
+            let info: pgwire::error::ErrorInfo = error.into();
+            // Bound the error write so a stalled client that stopped reading cannot
+            // hold locks or delay backend exit.
+            let _ = timeout(Duration::from_secs(2), async {
+                let _ = socket.send(PgWireBackendMessage::ErrorResponse(info.into())).await;
+                let _ = socket.close().await;
+            })
+            .await;
+        }
         let _ = self.output.shutdown(std::net::Shutdown::Both);
     }
 
@@ -504,7 +508,13 @@ impl ErrorHandler for QueryHandler {
             if let Err(failure) = session.abort_failed_scope() {
                 *error = errors::query_error(failure);
             }
-            let mut output = output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None);
+            let mut output = output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            );
             if let Err(failure) = output.report(&mut session) {
                 *error = errors::query_error(failure);
             }
@@ -583,7 +593,13 @@ impl QueryHandler {
         for (index, &sql) in statements.iter().enumerate() {
             if let Some(tag) = pending.take() {
                 let message = pgwire::messages::response::CommandComplete::from(tag);
-                output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None)
+                output::Rows::new(
+                    &self.output,
+                    &self.terminated,
+                    &self.output_closed,
+                    &Format::UnifiedText,
+                    None,
+                )
                     .send(&message).map_err(errors::query_error)?;
             }
             self.resume_transaction(client, sql);
@@ -634,7 +650,13 @@ impl QueryHandler {
         if client.transaction_status() == TransactionStatus::Idle {
             let mut session = self.session.lock();
             session.finish_simple_block(result.is_ok()).map_err(errors::query_error)?;
-            output::Rows::new(&self.output, &self.terminated, &Format::UnifiedText, None)
+            output::Rows::new(
+                &self.output,
+                &self.terminated,
+                &self.output_closed,
+                &Format::UnifiedText,
+                None,
+            )
                 .report(&mut session).map_err(errors::query_error)?;
         }
         let Batch::Complete(tag) = result? else { unreachable!() };
@@ -654,7 +676,13 @@ impl QueryHandler {
         store: &impl PortalStore,
     ) -> PgWireResult<Response> {
         let expected = prepared.map(|portal| portal.statement.statement.metadata.columns.as_slice());
-        let mut output = output::Rows::new(&self.output, &self.terminated, format, expected);
+        let mut output = output::Rows::new(
+            &self.output,
+            &self.terminated,
+            &self.output_closed,
+            format,
+            expected,
+        );
         let mut session = self.session.lock();
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
@@ -738,7 +766,13 @@ impl QueryHandler {
         } else {
             Format::UnifiedText
         };
-        let mut output = output::Rows::new(&self.output, &self.terminated, &format, Some(&columns));
+        let mut output = output::Rows::new(
+            &self.output,
+            &self.terminated,
+            &self.output_closed,
+            &format,
+            Some(&columns),
+        );
         output.set_format(&session);
         let reply = session.execute_cursor_portal(portal, max_rows, &mut |cols, batch, names| {
             output.write(cols, batch, names)
