@@ -23,26 +23,8 @@ import statistics
 import subprocess
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--psql", default="psql")
-    parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
-    parser.add_argument(
-        "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained"),
-        default="filters",
-    )
-    parser.add_argument(
-        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained and controls, 100000 otherwise"
-    )
-    parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
-    parser.add_argument("--samples", type=int, default=7)
-    args = parser.parse_args()
-    if args.items is None:
-        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096, "chained": 4096}.get(args.workload, 100000)
-    if args.items < 4 or args.samples < 1:
-        parser.error("expected at least four items and one measured sample")
-
+def workload(args):
+    """Return the transaction setup and checked queries for repeated or paired runs."""
     setup = f"""BEGIN;
 CREATE TABLE json_stream_sample(doc jsonb, path jsonpath);
 INSERT INTO json_stream_sample
@@ -221,11 +203,34 @@ FROM generate_series(1,256) s(i);
             "table_filter_all": ("SELECT count(*) " + filtered, args.items - 3),
             "path_lateral_all": ("SELECT count(*) " + lateral, args.items - 3),
         }
+    return setup + "SET LOCAL work_mem = '64kB';\n", queries
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--psql", default="psql")
+    parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
+    parser.add_argument(
+        "--workload",
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained"),
+        default="filters",
+    )
+    parser.add_argument(
+        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained and controls, 100000 otherwise"
+    )
+    parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
+    parser.add_argument("--samples", type=int, default=7)
+    args = parser.parse_args()
+    if args.items is None:
+        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096, "chained": 4096}.get(args.workload, 100000)
+    if args.items < 4 or args.samples < 1:
+        parser.error("expected at least four items and one measured sample")
+
+    setup, queries = workload(args)
     if args.query is not None:
         if args.query not in queries:
             parser.error(f"choose a query from {', '.join(queries)} for {args.workload}")
         queries = {args.query: queries[args.query]}
-    setup += "SET LOCAL work_mem = '64kB';\n"
     block = "".join(query + ";\n" for query, _ in queries.values())
     script = setup + "\\timing on\n" + block * (args.samples + 1) + "\\timing off\nROLLBACK;\n"
     result = subprocess.run(
