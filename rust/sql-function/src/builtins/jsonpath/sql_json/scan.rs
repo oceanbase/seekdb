@@ -55,10 +55,49 @@ enum Tail {
     Emit,
     Compare {
         op: &'static str,
-        fields: Option<StepPosition>,
+        fields: FilterInput,
         literal: std::ops::Range<usize>,
     },
     Walk,
+}
+
+// Keep short member chains in the space previously occupied by an
+// optional program position. Longer paths still use the checked walker.
+enum FilterInput {
+    Current,
+    Fields {
+        keys: [std::ops::Range<u32>; 2],
+        len: u8,
+    },
+    Chain(StepPosition),
+}
+
+impl FilterInput {
+    #[inline]
+    fn project<'a>(&self, mut node: Document<'a>, code: &[u8]) -> Result<Option<Document<'a>>> {
+        match self {
+            Self::Current => {}
+            Self::Fields { keys, len } => {
+                for key in &keys[..*len as usize] {
+                    let name = code
+                        .get(key.start as usize..key.end as usize)
+                        .ok_or(Error::InvalidProgram)?;
+                    let Some(value) = node.member(name).map_err(invalid)? else {
+                        return Ok(None);
+                    };
+                    node = value;
+                }
+            }
+            Self::Chain(position) => {
+                let steps = position.resume(code).map_err(invalid)?;
+                let Some(Projection::Single(value)) = walk::project(node, Some(steps), 1)? else {
+                    return Ok(None);
+                };
+                node = value;
+            }
+        }
+        Ok(Some(node))
+    }
 }
 
 impl Tail {
@@ -81,16 +120,35 @@ impl Tail {
             return Ok(Self::Walk);
         };
         let fields = match a.read().map_err(invalid)? {
-            Op::Current => None,
+            Op::Current => FilterInput::Current,
             Op::Chain(base, steps) if matches!(base.read().map_err(invalid)?, Op::Current) => {
+                let mut keys = [0..0, 0..0];
+                let mut len = 0;
                 let mut rest = steps;
                 while let Some((step, tail)) = rest.split_first().map_err(invalid)? {
-                    if !matches!(step, Access::Field(_)) {
+                    let Access::Field(key) = step else {
                         return Ok(Self::Walk);
+                    };
+                    if let Some(slot) = keys.get_mut(len) {
+                        let span = code
+                            .subslice_range(key.as_bytes())
+                            .ok_or(Error::InvalidProgram)?;
+                        let Ok(end) = u32::try_from(span.end) else {
+                            return Ok(Self::Walk);
+                        };
+                        *slot = span.start as u32..end;
                     }
+                    len += 1;
                     rest = tail;
                 }
-                Some(steps.position(code).map_err(invalid)?)
+                if len <= keys.len() {
+                    FilterInput::Fields {
+                        keys,
+                        len: len as u8,
+                    }
+                } else {
+                    FilterInput::Chain(steps.position(code).map_err(invalid)?)
+                }
             }
             _ => return Ok(Self::Walk),
         };
@@ -138,17 +196,13 @@ impl Branch {
         let rhs = charset::decode_utf8(code.get(literal.clone()).ok_or(Error::InvalidProgram)?)
             .map_err(|_| Error::InvalidText)?;
         let kind = Item::new(rhs).kind();
-        let steps = fields
-            .map(|pos| pos.resume(code))
-            .transpose()
-            .map_err(invalid)?;
         while !self.indices.is_empty() {
             let index = self.indices.start;
             let child = self.child(parent, index)?;
             // Match the depth of Execution::test_op. Only consume a
             // proven scalar comparison. A miss or lax array expansion
             // must resume at this child, not at its following sibling.
-            let Some(Projection::Single(value)) = walk::project(child, steps, 1)? else {
+            let Some(value) = fields.project(child, code)? else {
                 break;
             };
             if value.kind() != kind {
