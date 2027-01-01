@@ -182,6 +182,58 @@ fn relation_readers_block_ddl_on_each_table_and_respect_savepoints() {
 }
 
 #[test]
+fn relation_lock_upgrades_obey_ddl_queue_and_rollback() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+    use ObjectLockMode::{AccessShare, Exclusive, RowExclusive, RowShare, Share, ShareUpdateExclusive};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let table = LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(1).unwrap() };
+    let lock = |tx: &Transaction, mode, timeout| {
+        engine.wait_for_object_locks(
+            tx, vec![(table, mode)], ObjectLockOwner { category: 0, id: 0 },
+            false, None, 0, timeout,
+        )
+    };
+    let writer = begin(1);
+    let ddl = begin(2);
+    let other = begin(3);
+    let now = Duration::ZERO;
+    let conflict = Err(TxFailure::Conflict.into());
+    lock(&writer, AccessShare, now).unwrap();
+    lock(&writer, RowShare, now).unwrap();
+    assert_eq!(lock(&ddl, Exclusive, now), conflict);
+    let save = engine.savepoint(&writer).unwrap();
+    lock(&writer, RowExclusive, now).unwrap();
+    lock(&other, RowExclusive, now).unwrap();
+    lock(&other, ShareUpdateExclusive, now).unwrap();
+    engine.abort(&other).unwrap();
+
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| lock(&ddl, Share, Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(engine.blocking_clients(2), [1].into());
+        lock(&writer, RowExclusive, now).unwrap();
+        let newcomer = begin(4);
+        assert_eq!(lock(&newcomer, RowExclusive, now), conflict);
+        lock(&newcomer, RowShare, now).unwrap();
+        engine.abort(&newcomer).unwrap();
+        engine.rollback_to(&writer, &save).unwrap();
+        waiter.join().unwrap().unwrap();
+    });
+    assert_eq!(lock(&writer, RowExclusive, now), conflict);
+    assert_eq!(lock(&ddl, Exclusive, now), conflict);
+    engine.abort(&writer).unwrap();
+    lock(&ddl, Exclusive, now).unwrap();
+    engine.abort(&ddl).unwrap();
+}
+
+#[test]
 fn shared_reads_follow_the_current_transaction_and_visible_rows() {
     let (_dir, engine) = new_engine();
     let tablet = TabletId(1);
