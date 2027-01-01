@@ -526,6 +526,27 @@ impl LocatorBitmap {
 
 pub struct DenseLocators(std::collections::BTreeMap<i64, u64>);
 
+/// An exact posting supplies the primary key directly. A lossy one
+/// produces the visible heap row for the original predicate.
+pub enum PostingHit {
+    Covered(i64),
+    Candidate(Row, Option<u32>),
+}
+
+impl PostingHit {
+    fn into_heap(self) -> Result<(Row, Option<u32>), Error> {
+        match self {
+            Self::Candidate(row, writer) => Ok((row, writer)),
+            Self::Covered(_) => Err(Error::InvalidRow),
+        }
+    }
+}
+
+enum Window {
+    Covered(i64),
+    Heap(i64, Vec<u64>),
+}
+
 impl DenseLocators {
     const WORDS: usize = 256;
     pub const MASK_BYTES: usize = Self::WORDS * size_of::<u64>();
@@ -538,12 +559,28 @@ impl DenseLocators {
         postings: impl Iterator<Item = Result<i64, Error>> + 'a,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
+        let postings = postings.map(|entry| entry.map(|id| (id, false)));
+        Self::scan_postings(codec, read, postings, check)
+            .map(|hit| hit.and_then(PostingHit::into_heap))
+    }
+
+    /// Reconsider coverage at each window boundary. One ambiguous posting
+    /// must not force an unbounded suffix of otherwise exact matches to read
+    /// the heap. Inside a lossy window keep the normal density heuristic.
+    pub fn scan_postings<'a, R: RowRead>(
+        codec: &'a RowCodec, read: &'a R,
+        postings: impl Iterator<Item = Result<(i64, bool), Error>> + 'a,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
+    ) -> impl Iterator<Item = Result<PostingHit, Error>> + 'a {
         // A short first window bounds startup work even for LIMIT 1.
         let mut words = 8;
         let mut postings = postings.peekable();
         Self::scan_windows(codec, read, check, move |check| {
             check().map_err(Error::Engine)?;
-            let Some(first) = postings.next().transpose()? else { return Ok(None); };
+            let Some((first, covered)) = postings.next().transpose()? else { return Ok(None); };
+            if covered {
+                return Ok(Some(Window::Covered(first)));
+            }
             let base = first >> 6;
             // Geometric growth across sparse jumps could exceed MASK_BYTES.
             let mut mask = Vec::with_capacity(words);
@@ -553,10 +590,10 @@ impl DenseLocators {
                 check().map_err(Error::Engine)?;
                 // Leave the first locator beyond this window for the next pull.
                 let next = postings.next_if(|item| match item {
-                    Ok(id) => (id >> 6) - base < words as i64,
+                    Ok((id, _)) => (id >> 6) - base < words as i64,
                     Err(_) => true,
                 });
-                let Some(id) = next.transpose()? else { break; };
+                let Some((id, _)) = next.transpose()? else { break; };
                 if id < previous { return Err(Error::InvalidRow); }
                 previous = id;
                 let slot = ((id >> 6) - base) as usize;
@@ -564,7 +601,7 @@ impl DenseLocators {
                 mask[slot] |= 1 << (id & 63);
             }
             words = Self::WORDS;
-            Ok(Some((base, mask)))
+            Ok(Some(Window::Heap(base, mask)))
         })
     }
 
@@ -583,15 +620,15 @@ impl DenseLocators {
                 mask.resize((block - base) as usize, 0);
                 mask.push(bits);
             }
-            Ok(Some((base, mask)))
-        })
+            Ok(Some(Window::Heap(base, mask)))
+        }).map(|hit| hit.and_then(PostingHit::into_heap))
     }
 
     fn scan_windows<'a, R: RowRead>(
         codec: &'a RowCodec, read: &'a R,
         check: &'a mut dyn FnMut() -> error::Result<()>,
-        mut next: impl FnMut(&mut dyn FnMut() -> error::Result<()>) -> Result<Option<(i64, Vec<u64>)>, Error> + 'a,
-    ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
+        mut next: impl FnMut(&mut dyn FnMut() -> error::Result<()>) -> Result<Option<Window>, Error> + 'a,
+    ) -> impl Iterator<Item = Result<PostingHit, Error>> + 'a {
         use std::sync::Arc;
         let mut batch: Option<(Option<RowCursor<'a, R::Rows>>, Targets)> = None;
         std::iter::from_fn(move || loop {
@@ -601,12 +638,13 @@ impl DenseLocators {
                         Some(heap) => heap.advance_to(&key(id), check),
                         None => scan(codec, read, Some(id), Some(id))
                             .and_then(|mut point| point.advance_to(&key(id), check)),
-                    });
+                    }.map(|(row, writer)| PostingHit::Candidate(row, writer)));
                 }
             }
             drop(batch.take());
             let (base, mask) = match next(check).transpose()? {
-                Ok(window) => window,
+                Ok(Window::Covered(id)) => return Some(Ok(PostingHit::Covered(id))),
+                Ok(Window::Heap(base, mask)) => (base, mask),
                 Err(err) => return Some(Err(err)),
             };
             let head = mask[0];

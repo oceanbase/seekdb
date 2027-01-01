@@ -249,10 +249,8 @@ pub(super) fn scan<R: storage_row::RowRead>(
     Ok((hits.bitmap, hits.charge))
 }
 
-/// A compact posting is already MVCC-visible on the statement snapshot.
-/// Stream proven keys until the first inconclusive entry. Hand that entry
-/// and the unread suffix to the normal bounded heap reader, so a run of
-/// lossy postings never degenerates into one random lookup per document.
+/// A compact posting is MVCC-visible on the statement snapshot. Its
+/// witness proves only the matching scalar predicate, never another field.
 pub(super) fn covered<'a>(
     mut entries: impl RowScan + 'a,
     heap: &'a engine::TabletRead,
@@ -278,31 +276,21 @@ pub(super) fn covered<'a>(
             .transpose()
             .map(Result::flatten)
     });
-    let mut prefix = Some((postings, check));
-    let mut suffix = None;
-    Ok(Box::new(std::iter::from_fn(move || {
-        if let Some((postings, _)) = &mut prefix {
-            let (id, proven) = match postings.next()? {
-                Ok(pair) => pair,
-                Err(error) => return Some(Err(error.into())),
-            };
-            if proven {
+    charge.grow(DenseLocators::MASK_BYTES)?;
+    let rows = DenseLocators::scan_postings(codec, heap, postings, check);
+    Ok(Box::new(rows.map(move |row| {
+        let _keep = &charge;
+        match row? {
+            row_store::PostingHit::Covered(id) => {
                 let mut values = vec![values::ScalarValue::NULL; width];
                 values[codec.primary_slot()] = values::ScalarValue::bigint(id);
-                return Some(Ok(PostingHit::Covered(values)));
+                Ok(PostingHit::Covered(values))
             }
-            if let Err(error) = charge.grow(DenseLocators::MASK_BYTES) {
-                return Some(Err(error.into()));
+            row_store::PostingHit::Candidate(row, _) => {
+                let mut values = row.into_values();
+                values.resize(width, values::ScalarValue::NULL);
+                Ok(PostingHit::Candidate(values))
             }
-            let (postings, check) = prefix.take().unwrap();
-            let ids = std::iter::once(Ok(id)).chain(postings.map(|entry| entry.map(|(id, _)| id)));
-            suffix = Some(DenseLocators::scan_ordered(codec, heap, ids, check));
         }
-        suffix.as_mut()?.next().map(|row| {
-            let (row, _) = row?;
-            let mut values = row.into_values();
-            values.resize(width, values::ScalarValue::NULL);
-            Ok(PostingHit::Candidate(values))
-        })
     })))
 }
