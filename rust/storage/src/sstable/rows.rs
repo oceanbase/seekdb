@@ -33,6 +33,8 @@ const MAX_INLINE_PAYLOAD: usize = 256 * 1024;
 
 pub struct RowWriter<'a> {
     table: Writer<'a>,
+    spans: Option<Vec<(Vec<u8>, Vec<u8>)>>,
+    last_owner: Option<storage_row::TxId>,
     microblock: FlatWriter,
     microblock_limit: usize,
     last_key: Option<Vec<u8>>,
@@ -45,13 +47,16 @@ pub struct RowWriter<'a> {
 
 impl<'a> RowWriter<'a> {
     pub fn new(mut table: Writer<'a>, microblock_limit: usize) -> Result<Self> {
-        if table.macros.is_empty() && table.pending.end_key().is_empty() {
+        let empty = table.leaves.is_empty() && table.macros.is_empty() && table.pending.end_key().is_empty();
+        if empty {
             table.single_through = 0;
         }
         if microblock_limit > table.limit / 2 {
             return Err(micro_block::Error::InvalidArgument.into());
         }
         Ok(Self {
+            spans: empty.then(Vec::new),
+            last_owner: None,
             table,
             microblock: index_writer(COLUMNS, microblock_limit)?,
             microblock_limit,
@@ -86,6 +91,22 @@ impl<'a> RowWriter<'a> {
     pub fn append_version(&mut self, key: &[u8], version: FrozenRowVersion, data: &FrozenTabletData) -> Result<()> {
         if self.table.failed {
             return Err(micro_block::Error::InvalidData.into());
+        }
+        // Sorted streams from concurrent writers may leave large gaps.
+        // Coalesce the tail when owner changes are frequent.
+        if key.len() > 256 { self.spans = None; }
+        if let Some(spans) = &mut self.spans {
+            let owner = match version {
+                FrozenRowVersion::Pending { transaction, .. } => Some(transaction),
+                _ => None,
+            };
+            if spans.is_empty() || (owner != self.last_owner && spans.len() < 8) {
+                spans.push((key.to_vec(), key.to_vec()));
+            } else if let Some((_, hi)) = spans.last_mut() {
+                hi.clear();
+                hi.extend_from_slice(key);
+            }
+            self.last_owner = owner;
         }
         let result = self.append_row(key, version, data);
         self.table.failed = result.is_err();
@@ -223,7 +244,13 @@ impl<'a> RowWriter<'a> {
                 },
                 &[],
             )?;
-            let stored = self.policy.seal(&bytes, self.table.layout.as_deref())?;
+            // Private row images have no column layout yet. Compress the
+            // flat payload directly and leave column encoding to compaction.
+            let mut policy = self.policy;
+            if self.has_pending && self.table.layout.is_none() {
+                policy.encoding = None;
+            }
+            let stored = policy.seal(&bytes, self.table.layout.as_deref())?;
             self.table.append(&bytes, &stored, self.micro_through)?;
             // Weight by the encoded size of this block. Out-of-row values
             // are deliberately excluded, and no per-key state survives sealing.
@@ -245,7 +272,9 @@ impl<'a> RowWriter<'a> {
             return Err(micro_block::Error::InvalidData.into());
         }
         self.seal_microblock()?;
-        self.table.finish()
+        let mut table = self.table.finish()?;
+        if let Some(run) = &mut table { run.spans = self.spans.unwrap_or_default(); }
+        Ok(table)
     }
 }
 

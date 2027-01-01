@@ -34,6 +34,7 @@ impl Sstable {
             let root = self.root.relocate_before(file, limit)?;
             let macros = Index::small(Page::single(self.macros.last(), root.clone())?);
             return Ok(Some(Self {
+                spans: self.spans.clone(),
                 high: root.physical_end(),
                 tablet: self.tablet,
                 root,
@@ -78,7 +79,8 @@ impl Sstable {
         for value in &self.overflow {
             writer.overflow.push(relocate(value)?);
         }
-        let table = writer.finish()?.ok_or(micro_block::Error::InvalidData)?;
+        let mut table = writer.finish()?.ok_or(micro_block::Error::InvalidData)?;
+        table.spans.clone_from(&self.spans);
         if table.root.physical_end() > limit || table.macros.index_past(limit) {
             return Err(BlockError::Exhausted.into());
         }

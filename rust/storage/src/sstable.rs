@@ -113,6 +113,8 @@ use index::{Index, Leaf, Page, PageBuilder};
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
+    // Volatile logical fences. Reopened or linked runs use the physical index.
+    spans: Vec<(Vec<u8>, Vec<u8>)>,
     inline: Option<std::ops::Range<usize>>,
     tablet: TabletId,
     root: BlockObject,
@@ -330,6 +332,7 @@ impl<'a> Writer<'a> {
             history: self.history,
             transactions: self.transactions,
             retirement: OnceLock::new(),
+            spans: Vec::new(),
             macros,
             overflow: self.overflow,
         }))
@@ -493,6 +496,7 @@ impl Sstable {
                 history,
                 transactions,
                 retirement: OnceLock::new(),
+                spans: Vec::new(),
                 inline: Some(start..start + index.len()),
                 macros,
                 overflow: Vec::new(),
@@ -527,6 +531,7 @@ impl Sstable {
             history,
             transactions,
             retirement: OnceLock::new(),
+            spans: Vec::new(),
             inline: None,
             macros,
             overflow,
@@ -549,6 +554,19 @@ impl Sstable {
 
     pub fn macroblock_count(&self) -> usize {
         self.macros.len()
+    }
+
+    pub fn span_bytes(&self) -> usize {
+        self.spans.capacity() * size_of::<(Vec<u8>, Vec<u8>)>()
+            + self.spans.iter().map(|(lo, hi)| lo.capacity() + hi.capacity()).sum::<usize>()
+    }
+
+    /// A negative result proves absence across all versions in this run.
+    pub fn may_contain_row(&self, key: &[u8]) -> bool {
+        if self.spans.is_empty() {
+            return !self.ends_before(&row_prefix(self.tablet, key));
+        }
+        self.spans.iter().rev().any(|(lo, hi)| key <= hi.as_slice() && key >= lo.as_slice())
     }
 
     /// Compare against the encoded upper fence without loading index leaves.

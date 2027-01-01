@@ -53,7 +53,7 @@ impl PinnedTable {
     }
 
     pub fn metadata_size(&self) -> usize {
-        size_of::<Inner>() + self.reference().length.get() as usize
+        size_of::<Inner>() + self.span_bytes() + self.reference().length.get() as usize
     }
 
     pub fn same_root(&self, other: &Self) -> bool {

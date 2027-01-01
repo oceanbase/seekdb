@@ -1134,22 +1134,27 @@ impl TabletStore {
         // An immutable view suffices for committed images. Pending images
         // need the transaction overlay, as does a retry after publication.
         if let Some(view) = self.tables.cached_view(target.tablet)? {
-            // An append beyond every upper fence cannot hit a pending image.
+            // A gap in every immutable run cannot contain a pending image.
             // Admission still validates coverage and checks the live chains.
-            let append = match mutations {
+            let absent = match mutations {
                 [row] if !view.tables.is_empty() => {
-                    let prefix = row_prefix(target.tablet, row.key());
-                    view.tables.iter().all(|table| table.ends_before(&prefix))
+                    view.tables.iter().all(|table| !table.may_contain_row(row.key()))
                 }
                 _ => false,
             };
-            if view.backfill.is_none() && (append || !view.tables.iter().any(|table| table.has_pending())) {
+            if view.backfill.is_none() && (absent || !view.tables.iter().any(|table| table.has_pending())) {
                 view.check_history(version)?;
-                let rows = Self::probe_insert_rows(mutations, |key| {
-                    if append || view.coverage.is_none() { return Ok(None); }
-                    view.read_version_at(key, version)
-                })?;
-                let base = view.insert_base(version, &rows);
+                let probed;
+                let rows = if absent {
+                    &[transaction::BaseRow::Absent][..]
+                } else {
+                    probed = Self::probe_insert_rows(mutations, |key| {
+                        if view.coverage.is_none() { return Ok(None); }
+                        view.read_version_at(key, version)
+                    })?;
+                    &probed
+                };
+                let base = view.insert_base(version, rows);
                 match engine.insert_statement_batch(tx, statement, target, mutations, base) {
                     Err(transaction::Error::PhysicalMergeRequired) => {}
                     Err(transaction::Error::WriteBacklog) => self.publish_insert_backlog(engine, tx, target.tablet)?,

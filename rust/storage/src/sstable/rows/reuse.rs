@@ -151,6 +151,8 @@ impl RowWriter<'_> {
                 if let Some(start) = gap.take() {
                     merge(writer, lower(&start), Bound::Included(cursor.as_deref().unwrap()))?;
                 }
+                // A reused block bypasses append_version and its logical fences.
+                writer.spans = None;
                 writer.table.single_through = writer.table.single_through.max(source.single_through);
                 if let Some((key, bytes, filter)) = child {
                     writer.copy_child(key, bytes, filter)?;
