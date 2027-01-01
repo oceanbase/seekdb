@@ -616,10 +616,17 @@ pub struct PhysicalPlan<T, I> {
 }
 
 impl<T, I> PhysicalPlan<T, I> {
-    /// Only read ahead on a streaming range scan. A limit, point lookup,
-    /// ordered diagnostic stage or blocking operator keeps control of pulls.
-    pub fn streaming_scan(&self) -> Option<&T> {
+    /// Return the scan whose input width bounds a batch of results.
+    /// A final sort consumes all rows before emitting any. DISTINCT can
+    /// only shrink that output. Leave limits and prefix sorts demand driven.
+    pub fn batch_scan(&self) -> Option<&T> {
         let mut node = &self.root;
+        if let Operator::Distinct { input, .. } = node {
+            node = input;
+        }
+        if let Operator::Sort { input, presorted: 0, .. } = node {
+            node = input;
+        }
         loop {
             match node {
                 Operator::Scan {
@@ -1306,6 +1313,15 @@ pub fn scan_slots<T, I>(mut node: &crate::Operator<T, I>) -> Option<Vec<usize>> 
 pub fn integer_slot_comparison(
     expr: &PhysicalExpr,
 ) -> Option<(sql_types::postgres::Comparison, InputSlot, InputSlot)> {
+    let (comparison, left, right) = integer_comparison(expr)?;
+    Some((comparison, left.input_slot()?, right.input_slot()?))
+}
+
+// Recognize the same strict built-in comparison whether binding selected
+// a native comparison node or a regular SQL operator call.
+fn integer_comparison(
+    expr: &PhysicalExpr,
+) -> Option<(sql_types::postgres::Comparison, &PhysicalExpr, &PhysicalExpr)> {
     use sql_types::{postgres::{Comparison, routines::Volatility}, Oid};
     let (comparison, left, right) = match expr.kind() {
         PhysicalExprKind::NativeCompare(op, _, left, right) => (*op, left, right),
@@ -1320,15 +1336,16 @@ pub fn integer_slot_comparison(
     if comparison == Comparison::NullSafeEq || !integer(left) || !integer(right) {
         return None;
     }
-    Some((comparison, left.input_slot()?, right.input_slot()?))
+    Some((comparison, left, right))
 }
 
 pub fn simple_predicate(expr: &PhysicalExpr) -> bool {
     use PhysicalExprKind::*;
-    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
+    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_) | Parameter { .. });
     match expr.kind() {
         Input(_) | Constant(_) => true,
         NativeCompare(_, _, l, r) => operand(l) && operand(r),
+        Call { .. } => integer_comparison(expr).is_some_and(|(_, l, r)| operand(l) && operand(r)),
         IsNull(e) | IsNotNull(e) => operand(e),
         Truth(e) | Not(e) => simple_predicate(e),
         And(args) | Or(args) => args.iter().all(|arg| simple_predicate(arg)),

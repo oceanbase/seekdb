@@ -156,7 +156,7 @@ pub enum Reply {
 // Bound the input and output rows held before the next socket write.
 // Large or unknown payloads and ordered diagnostics stay row-at-a-time.
 fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZeroUsize> {
-    let Some(table) = plan.streaming_scan().filter(|table| !table.is_virtual()) else {
+    let Some(table) = plan.batch_scan().filter(|table| !table.is_virtual()) else {
         return Ok(NonZeroUsize::MIN);
     };
     let relation = access.resolve(table)?;

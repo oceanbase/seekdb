@@ -369,8 +369,8 @@ impl<T, I> CompiledQuery<T, I> {
         (0..count).map(|slot| self.parameter_type(slot).cloned()).collect()
     }
 
-    pub(crate) fn streaming_scan(&self) -> Option<&T> {
-        self.plan.streaming_scan()
+    pub(crate) fn batch_scan(&self) -> Option<&T> {
+        self.plan.batch_scan()
     }
 
     /// Specialize a fresh plan only. A NULL key must retain the executor's
