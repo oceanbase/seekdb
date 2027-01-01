@@ -113,3 +113,17 @@ SELECT * FROM JSON_TABLE(
  '$[*]' COLUMNS(i FOR ORDINALITY,
    NESTED '$.a[*]' COLUMNS(j FOR ORDINALITY, NESTED '$.b[*]' COLUMNS(n int PATH '$')),
    NESTED '$.c[*]' COLUMNS(k FOR ORDINALITY, NESTED '$.d[*]' COLUMNS(m int PATH '$')))) jt;
+CREATE TEMP TABLE jt_project (k int, doc jsonb);
+INSERT INTO jt_project SELECT 10, jsonb_agg(jsonb_build_object('n', i, 's', repeat('x', i)) ORDER BY i)
+ FROM generate_series(1, 129) t(i);
+INSERT INTO jt_project VALUES (2, '[]'), (7, '[{"n":-2,"s":"a"}, {"n":null}, {"n":5,"s":"bbb"}]');
+SELECT count(*) AS rows_seen, sum(k + n) AS total, sum(n + n) AS doubled,
+ sum(length(s)) AS bytes_seen, max(k - n) AS largest
+ FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int, s text)) jt;
+SELECT count(k + n) AS rows_seen, sum(k + n) AS total, max(k - n) AS largest
+ FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]?(@.n > 1000)' COLUMNS(n int)) jt;
+--error 22012
+SELECT sum(100 / (n - 65)) FROM jt_project t,
+ LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
+SELECT sum(n + k) AS total FROM jt_project t, LATERAL JSON_TABLE(t.doc, '$[*]' COLUMNS(n int)) jt;
+DROP TABLE jt_project;

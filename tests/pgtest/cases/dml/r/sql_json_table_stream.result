@@ -162,3 +162,9 @@ i	j	n	k	m
 1	NULL	NULL	1	2
 2	1	NULL	NULL	NULL
 3	NULL	NULL	1	3
+rows_seen	total	doubled	bytes_seen	largest
+132	9692	16776	8389	9
+rows_seen	total	largest
+0	NULL	NULL
+total
+9692
