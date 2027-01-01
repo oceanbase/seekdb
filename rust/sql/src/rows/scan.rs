@@ -1062,7 +1062,9 @@ impl<'tx> IndexReader for Access<'tx> {
         &'a self, base: &'a BaseRead, probe: &'a Probe, term: &ScalarValue,
         witness: &'a [u8], count: &'a mut u64,
         check: &'a mut dyn FnMut() -> error::Result<()>,
-    ) -> error::Result<Box<dyn Iterator<Item = error::Result<executor::PostingHit>> + 'a>> {
+    ) -> error::Result<executor::PostingRows<'a, error::Error>> {
+        use executor::PostingHit;
+        use row_store::DenseLocators;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
         let Probe::Secondary(index, IndexEncoding::JsonbOps | IndexEncoding::JsonbPath, id, _) = probe
@@ -1072,7 +1074,26 @@ impl<'tx> IndexReader for Access<'tx> {
         }
         let width = extended.as_ref().unwrap_or_else(|| table.codec().layout()).len();
         let entries = super::postings::entries(index, leaf.index_target(*id)?, term)?;
-        super::postings::covered(entries, &reads[0].1, leaf.codec(), width, witness, count, self.memory, check)
+        let postings = super::postings::verified(entries, witness, count);
+        let codec = leaf.codec();
+        let mut charge = self.memory.reserve();
+        charge.grow(DenseLocators::MASK_BYTES)?;
+        let rows = DenseLocators::scan_postings(codec, &reads[0].1, postings, check);
+        Ok(Box::new(rows.map(move |row| {
+            let _keep = &charge;
+            match row? {
+                row_store::PostingHit::Covered(id) => {
+                    let mut values = vec![ScalarValue::NULL; width];
+                    values[codec.primary_slot()] = ScalarValue::bigint(id);
+                    Ok(PostingHit::Covered(values))
+                }
+                row_store::PostingHit::Candidate(row, _) => {
+                    let mut values = row.into_values();
+                    values.resize(width, ScalarValue::NULL);
+                    Ok(PostingHit::Candidate(values))
+                }
+            }
+        })))
     }
 
     fn tuple_rows<'a>(

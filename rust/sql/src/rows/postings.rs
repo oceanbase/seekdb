@@ -249,48 +249,22 @@ pub(super) fn scan<R: storage_row::RowRead>(
     Ok((hits.bitmap, hits.charge))
 }
 
-/// A compact posting is MVCC-visible on the statement snapshot. Its
-/// witness proves only the matching scalar predicate, never another field.
-pub(super) fn covered<'a>(
+/// Match the entire witness while the storage row is borrowed. A missing
+/// or different witness remains a candidate for the original SQL predicate.
+pub(super) fn verified<'a>(
     mut entries: impl RowScan + 'a,
-    heap: &'a engine::TabletRead,
-    codec: &'a row_store::RowCodec,
-    width: usize,
     witness: &'a [u8],
     count: &'a mut u64,
-    memory: &'a MemoryBudget,
-    check: &'a mut dyn FnMut() -> error::Result<()>,
-) -> error::Result<Box<dyn Iterator<Item = error::Result<executor::PostingHit>> + 'a>> {
-    use executor::PostingHit;
-    use row_store::{DenseLocators, RowCodec};
-    let mut charge = memory.reserve();
-    let postings = std::iter::from_fn(move || {
+) -> impl Iterator<Item = Result<(i64, bool), row_store::Error>> + 'a {
+    std::iter::from_fn(move || {
         entries
             .next_with(|key, value| {
-                let payload = value.bytes();
-                let id = RowCodec::signed_posting(key)?;
+                let id = row_store::RowCodec::signed_posting(key)?;
                 *count += 1;
-                Ok((id, payload == witness))
+                Ok((id, value.bytes() == witness))
             })
             .map_err(row_store::Error::Engine)
             .transpose()
             .map(Result::flatten)
-    });
-    charge.grow(DenseLocators::MASK_BYTES)?;
-    let rows = DenseLocators::scan_postings(codec, heap, postings, check);
-    Ok(Box::new(rows.map(move |row| {
-        let _keep = &charge;
-        match row? {
-            row_store::PostingHit::Covered(id) => {
-                let mut values = vec![values::ScalarValue::NULL; width];
-                values[codec.primary_slot()] = values::ScalarValue::bigint(id);
-                Ok(PostingHit::Covered(values))
-            }
-            row_store::PostingHit::Candidate(row, _) => {
-                let mut values = row.into_values();
-                values.resize(width, values::ScalarValue::NULL);
-                Ok(PostingHit::Candidate(values))
-            }
-        }
-    })))
+    })
 }

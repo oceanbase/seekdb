@@ -103,3 +103,14 @@ id
 id
 1
 4
+QUERY PLAN
+Bitmap Heap Scan on covered_docs (actual rows=3.00 loops=1)
+  Recheck Cond: (doc @@ 'strict ($."id" == 19)'::jsonpath)
+  Heap Fetches: 4
+  Rows Removed by Index Recheck: 2
+  ->  Bitmap Index Scan on covered_paths (actual rows=5.00 loops=1)
+        Index Cond: (doc @@ 'strict ($."id" == 19)'::jsonpath)
+id
+1
+4
+1000000

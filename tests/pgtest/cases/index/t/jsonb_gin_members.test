@@ -62,4 +62,10 @@ SELECT id FROM covered_docs WHERE doc @@ '$.id == 19' ORDER BY id;
 SET enable_indexonlyscan=off;
 SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
 RESET enable_indexonlyscan;
+-- The array-valued first candidate requires a heap window. A later
+-- scalar with a distant locator is covered again.
+INSERT INTO covered_docs VALUES (1000000, '{"id":19}');
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF)
+ SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19';
+SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
 DROP TABLE covered_docs;

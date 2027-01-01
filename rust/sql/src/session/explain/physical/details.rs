@@ -100,6 +100,9 @@ impl Step {
                     if let Some(test) = &index.condition {
                         if index.bitmap {
                             emit(Text("Recheck Cond", test));
+                            if let Some(n) = index.heap_fetches {
+                                emit(Count("Heap Fetches", n));
+                            }
                             if let Some(n) = index.recheck_removed {
                                 emit(Removed("Rows Removed by Index Recheck", n));
                             }

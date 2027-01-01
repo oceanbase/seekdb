@@ -88,6 +88,7 @@ impl<'a, T, I> Source<'a, T, I> {
         let mut check = || Ok(control.check()?);
         let mut probes = 0;
         let mut removed = 0;
+        let mut fetched = 0;
         let mut sample = control.metrics.map(|m| Invocation::new(m, self.input));
         let mut rows = reader.covered_postings(
             &storage,
@@ -106,6 +107,7 @@ impl<'a, T, I> Source<'a, T, I> {
                     None => return Ok(None),
                     Some(PostingHit::Covered(row)) => return Ok(Some(row)),
                     Some(PostingHit::Candidate(row)) => {
+                        fetched += 1;
                         if self
                             .predicates
                             .matches(&row, inputs.parameters, eval, &workspace)?
@@ -127,6 +129,7 @@ impl<'a, T, I> Source<'a, T, I> {
                     rows: probes,
                 },
             );
+            metrics.record_heap_fetches(node, fetched);
             metrics.record_filter(node, removed);
             metrics.record_recheck(node, removed);
         }

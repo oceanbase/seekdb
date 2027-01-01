@@ -132,6 +132,8 @@ pub struct NodeStats {
     pub rows_removed: Option<u64>,
     /// Subset of rows_removed first rejected by the bitmap recheck.
     pub recheck_removed: Option<u64>,
+    /// Total heap rows actually fetched by a witness-capable posting scan.
+    pub heap_fetches: Option<u64>,
     pub build: Option<BuildStats>,
     pub probes: Option<ProbeStats>,
     pub cache: Option<CacheStats>,
@@ -335,6 +337,10 @@ impl PlanMetrics {
 
     pub(crate) fn record_filter<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
         self.update(node, |stats| *stats.rows_removed.get_or_insert(0) += removed);
+    }
+
+    pub(crate) fn record_heap_fetches<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64) {
+        self.update(node, |stats| *stats.heap_fetches.get_or_insert(0) += rows);
     }
 
     pub(crate) fn record_recheck<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
@@ -633,8 +639,7 @@ pub trait ScanReader: ReadTypes {
     }
 }
 
-/// Lookup returns candidate primary keys. SQL fetches base rows from the
-/// same snapshot and rechecks the index predicate or join conditions.
+/// A posting scan distinguishes a proven key from a row to recheck.
 pub enum PostingHit {
     /// The complete predicate is proven. Only the projected key is needed.
     Covered(Vec<ScalarValue>),
@@ -642,6 +647,10 @@ pub enum PostingHit {
     Candidate(Vec<ScalarValue>),
 }
 
+pub type PostingRows<'a, E> = Box<dyn Iterator<Item = Result<PostingHit, E>> + 'a>;
+
+/// Lookup returns candidate primary keys. SQL fetches base rows from the
+/// same snapshot and rechecks the index predicate or join conditions.
 pub trait IndexReader: ScanReader {
     type Index;
     type Probe;
@@ -668,7 +677,7 @@ pub trait IndexReader: ScanReader {
         &'a self, base: &'a Self::Storage, probe: &'a Self::Probe, term: &ScalarValue,
         witness: &'a [u8], count: &'a mut u64,
         check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
-    ) -> Result<Box<dyn Iterator<Item = Result<PostingHit, Self::Error>> + 'a>, Self::Error>;
+    ) -> Result<PostingRows<'a, Self::Error>, Self::Error>;
 
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
