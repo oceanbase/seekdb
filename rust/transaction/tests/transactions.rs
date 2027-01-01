@@ -2710,3 +2710,33 @@ fn checkpoint_selection_rejects_stale_cuts_and_keeps_later_changes_dirty() {
         [Some(b"late".to_vec())],
     );
 }
+
+#[test]
+fn read_only_commit_wakes_concurrent_ddl_waiting_for_previous_holders() {
+    use transaction::{LockObject, ObjectLockKind, ObjectLockMode, ObjectLockOwner};
+
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let begin = |client| engine.begin_for_client(Isolation::ReadCommitted, false, None, client, true).unwrap();
+    let reader = begin(1);
+    let mut ddl = begin(2);
+    ddl.set_wait_limits(None, Some(Duration::from_secs(3)));
+    let table = LockObject { kind: ObjectLockKind::Table, id: NonZeroU64::new(1).unwrap() };
+    engine.wait_for_object_locks(
+        &reader, vec![(table, ObjectLockMode::AccessShare)],
+        ObjectLockOwner { category: 0, id: 0 }, false, None, 0, Duration::ZERO,
+    ).unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            engine.wait_for_relation_holders(&ddl, table.id, ObjectLockMode::AccessExclusive)
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !engine.lock_waiting_clients().contains_key(&2) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(matches!(engine.commit_with_storage(&reader).unwrap(), CommitProgress::Published(_)));
+        waiter.join().unwrap().unwrap();
+    });
+    engine.commit(&ddl).unwrap();
+}

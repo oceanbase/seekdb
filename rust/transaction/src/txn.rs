@@ -1401,6 +1401,9 @@ struct TransactionWorkspace {
 
 #[derive(Default)]
 struct TransactionReadState {
+    // Once a waiter has registered, the decision must retire its release
+    // watch even if the transaction never wrote a row.
+    watched: bool,
     // Append upgrades separately so rollback can restore the previous mode.
     relations: smallvec::SmallVec<[(NonZeroU64, ObjectLockMode); 1]>,
     reservation: Option<Arc<SnapshotReservation>>,
@@ -5013,17 +5016,22 @@ impl Engine {
                 let state = self.reader.state.read().unwrap();
                 state.running()?;
                 let entry = &state.transactions[&tx.id];
-                if entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
+                // Serialize with registration on this holder. A later
+                // observer must see the decision before adding a wait edge.
+                let mut read = tx.operation.read.lock().unwrap();
+                if !read.watched && entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
                     && !entry.visibility.exposed.load(Ordering::Acquire)
                     && !state.locks.needs_finish(tx.id)
                 {
                     if let Err(error) = self.wal.check_local_append_enabled() {
+                        drop(read);
                         drop(state);
                         return Err(self.handle_append_error(error));
                     }
                     let version = state.latest_version;
-                    *entry.read_state() = TransactionReadState::default();
+                    *read = TransactionReadState::default();
                     entry.visibility.publish(Outcome::Committed { version }, None);
+                    drop(read);
                     state.transactions.finish();
                     drop(state);
                     if let Some(deadline) = tx.deadline {

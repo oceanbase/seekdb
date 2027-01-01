@@ -269,7 +269,7 @@ impl LockManager {
 
     pub(super) fn needs_finish(&self, tx: TxId) -> bool {
         // Row waits and schema requests consume Unmodified before registering.
-        // An unmodified transaction cannot own a conflicting row either.
+        // Incoming watches are checked under the holder’s read mutex.
         !self.object_lock_waiters.is_empty()
             || self.advisory.count(tx) != 0
     }
@@ -687,6 +687,15 @@ impl Engine {
             self.decide_locked(tx.id, Decision::Abort, WaitEnd::Cancelled)?;
             return Err(TxFailure::Deadlock.into());
         }
+        // DDL can wait for an unmodified relation reader. Its fast commit
+        // shares the publication barrier with us. Either it has published
+        // already, or it must go through normal release and wake this edge.
+        let entry = &state.transactions[&holder];
+        let mut read = entry.read_state();
+        if entry.outcome() != Outcome::Active {
+            return Ok(None);
+        }
+        read.watched = true;
         Ok(Some(rows.register(tx, holder)))
     }
 
