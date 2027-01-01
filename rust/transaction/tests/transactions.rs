@@ -204,6 +204,14 @@ fn relation_lock_upgrades_obey_ddl_queue_and_rollback() {
     lock(&writer, AccessShare, now).unwrap();
     lock(&writer, RowShare, now).unwrap();
     assert_eq!(lock(&ddl, Exclusive, now), conflict);
+    // An atomic multi-object request can include a previously granted mode.
+    let second = LockObject { id: NonZeroU64::new(2).unwrap(), ..table };
+    engine.wait_for_object_locks(
+        &writer, vec![(table, RowShare), (second, AccessShare)],
+        ObjectLockOwner { category: 0, id: 0 }, false, None, 0, now,
+    ).unwrap();
+    let activity = engine.snapshot(None).unwrap().lock_activity().unwrap();
+    assert_eq!(activity.objects.iter().filter(|l| l.object == table && l.mode == RowShare).count(), 1);
     let save = engine.savepoint(&writer).unwrap();
     lock(&writer, RowExclusive, now).unwrap();
     lock(&other, RowExclusive, now).unwrap();

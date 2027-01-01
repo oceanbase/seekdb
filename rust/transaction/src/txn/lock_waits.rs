@@ -234,17 +234,20 @@ impl LockWaits {
 impl State {
     // A transaction can be waiting for either a row or a batch of objects.
     // Follow live owners and earlier incompatible queue entries under State.
-    fn reader_blockers<'a>(
+    fn local_blockers<'a>(
         &'a self,
         requests: &'a [(LockObject, ObjectLockMode)],
     ) -> impl Iterator<Item = TxId> + 'a {
         requests
             .iter()
-            .filter_map(|&(obj, mode)| {
-                (obj.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive)
-                    .then_some(obj)
+            .flat_map(|&(obj, mode)| self.relation_blockers(obj, mode))
+    }
+
+    fn already_holds(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> bool {
+        self.transactions[&tx].has_relation_lock(object, |held| held.covers(mode))
+            || self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
+                locks.iter().any(|&(target, held)| target == object && held.covers(mode))
             })
-            .flat_map(|obj| self.relation_readers(obj))
     }
 
     // Report immediate owners from the same graph used by deadlock detection.
@@ -269,7 +272,7 @@ impl State {
                         .any(|&(other, granted)| obj == other && !mode.compatible(granted))
                 })
             };
-            owners.extend(self.reader_blockers(requests).filter(|&owner| owner != id));
+            owners.extend(self.local_blockers(requests).filter(|&owner| owner != id));
             for (&owner, held) in &self.live.transient_object_locks {
                 if owner != id && conflicts(held) {
                     owners.push(owner);
@@ -338,9 +341,9 @@ impl super::Snapshot {
                     id, client_id, object, mode, fast_path, waiting_since,
                 });
             };
-            for &key in &entry.read_state().relations {
+            for &(key, mode) in &entry.read_state().relations {
                 let object = LockObject { kind: ObjectLockKind::Table, id: key };
-                record(object, ObjectLockMode::AccessShare, true, None);
+                record(object, mode, true, None);
             }
             if let Some(locks) = state.live.transient_object_locks.get(&id) {
                 for &(object, mode) in locks {
@@ -530,15 +533,14 @@ impl Engine {
         let start = Instant::now();
         self.reader.check_owner(&tx.owner)?;
         let object = LockObject { kind: ObjectLockKind::Table, id: relation };
-        let wait_for_readers = !mode.compatible(ObjectLockMode::AccessShare);
         let conflicts = |&(held, granted): &(LockObject, ObjectLockMode)| held == object && !mode.compatible(granted);
         let holders = {
-            let state = self.reader.state.read().unwrap();
+            // Take one snapshot of both local and shared grants. Drop the
+            // exclusive guard before waiting so new writers can proceed.
+            let state = self.reader.state.write().unwrap();
             state.running()?;
             let mut holders = BTreeSet::new();
-            if wait_for_readers {
-                holders.extend(state.relation_readers(object));
-            }
+            holders.extend(state.relation_blockers(object, mode));
             for (&owner, locks) in &state.live.transient_object_locks {
                 if locks.iter().any(conflicts) {
                     holders.insert(owner);
@@ -564,9 +566,9 @@ impl Engine {
                         entry.outcome() == Outcome::Active &&
                             entry.workspace().writer.lock().unwrap().tablets.contains_key(&tablet)
                     }))
-                    || wait_for_readers && state.transactions.get(&holder).is_some_and(|entry| {
+                    || state.transactions.get(&holder).is_some_and(|entry| {
                         entry.outcome() == Outcome::Active
-                            && entry.read_state().relations.contains(&relation)
+                            && entry.has_relation_lock(object, |held| !mode.compatible(held))
                     })
             })?;
         }
@@ -618,11 +620,15 @@ impl Engine {
         Ok(Some(state.live.lock_waits.register(tx, holder)))
     }
 
-    // The shared state guard excludes a conflicting grant or queue change.
+    // The local list is append-only between savepoints, including upgrades.
     // Reacquiring a held lock must not queue behind a waiting exclusive lock.
-    // Grants that need savepoint undo or an upgrade use the ordinary queue.
-    fn try_relation_read(&self, tx: &Transaction, object: LockObject) -> Result<bool> {
-        let operation = tx.operation.state.lock().unwrap();
+    fn try_relation_lock(
+        &self,
+        tx: &Transaction,
+        object: LockObject,
+        mode: ObjectLockMode,
+    ) -> Result<bool> {
+        let mut operation = tx.operation.state.lock().unwrap();
         if !matches!(
             *operation,
             TransactionOperation::Unmodified(_) | TransactionOperation::Idle
@@ -637,25 +643,24 @@ impl Engine {
             return Err(Error::Finished);
         }
         let mut read = entry.read_state();
-        if read.relations.contains(&object.id) {
+        if read.relations.contains(&(object.id, mode)) {
             return Ok(true);
         }
-        if !matches!(*operation, TransactionOperation::Unmodified(_))
-            || read.savepoints.is_some()
-            || state.live.lock_waits.has_conflicting_request(
-                tx.id,
-                object,
-                ObjectLockMode::AccessShare,
-            )
-            || !state.held_object_locks.is_empty()
+        // Strong grants and queue changes require exclusive State. Keep the
+        // shared guard from the conflict check through publication of the grant.
+        if !state.held_object_locks.is_empty()
             || !state.live.object_lock_transactions.is_empty()
-            || state
-                .check_live_object_locks(tx.id, object, ObjectLockMode::AccessShare)
-                .is_err()
+            || state.live.lock_waits.has_conflicting_request(tx.id, object, mode)
+            || state.check_live_object_locks(tx.id, object, mode).is_err()
+            || state.live.transient_object_locks.get(&tx.id)
+                .is_some_and(|held| held.contains(&(object, mode)))
         {
             return Ok(false);
         }
-        read.relations.push(object.id);
+        if mode != ObjectLockMode::AccessShare {
+            *operation = TransactionOperation::Idle;
+        }
+        read.relations.push((object.id, mode));
         Ok(true)
     }
 
@@ -683,10 +688,11 @@ impl Engine {
         if locks.is_empty() {
             return Err(Error::InvalidBatch);
         }
-        if let [(object, ObjectLockMode::AccessShare)] = locks.as_slice() {
+        if let [(object, mode)] = locks.as_slice() {
             if durable.is_none()
                 && object.kind == ObjectLockKind::Table
-                && self.try_relation_read(tx, *object)?
+                && mode.local_relation_mode()
+                && self.try_relation_lock(tx, *object, *mode)?
             {
                 return Ok(());
             }
@@ -725,15 +731,7 @@ impl Engine {
                             wait.tx != tx.id
                                 && locks.iter().any(|&(object, mode)| {
                                     let already_held = durable.is_none()
-                                        && state
-                                            .live
-                                            .transient_object_locks
-                                            .get(&tx.id)
-                                            .is_some_and(|held| {
-                                                held.iter().any(|&(target, granted)| {
-                                                    target == object && granted.covers(mode)
-                                                })
-                                            });
+                                        && state.already_holds(tx.id, object, mode);
                                     !already_held
                                         && wait.claims.iter().any(|&(target, requested)| {
                                             target == object && !mode.compatible(requested)
@@ -769,7 +767,7 @@ impl Engine {
                     })
                 };
                 let cycle = state
-                    .reader_blockers(&locks)
+                    .local_blockers(&locks)
                     .any(|other| other != tx.id && state.reaches_waiter(tx.id, other))
                     || state
                         .live

@@ -1345,6 +1345,7 @@ struct SavepointEntry {
     row_lock_count: usize,
     effect_count: usize,
     object_lock_count: usize,
+    relation_lock_count: usize,
     advisory_lock_count: usize,
     name: Option<Box<[u8]>>,
 }
@@ -1500,14 +1501,17 @@ struct TransactionWorkspace {
 
 #[derive(Default)]
 struct TransactionReadState {
-    // AccessShare grants made before any savepoint cannot be undone separately.
-    // Keep a single-table read inline and release all grants with the read state.
-    relations: smallvec::SmallVec<[NonZeroU64; 1]>,
+    // Append upgrades separately so rollback can restore the previous mode.
+    relations: smallvec::SmallVec<[(NonZeroU64, ObjectLockMode); 1]>,
     reservation: Option<Arc<SnapshotReservation>>,
     savepoints: Option<Box<Savepoints>>,
 }
 
 impl TransactionReadState {
+    fn has_write_locks(&self) -> bool {
+        self.relations.iter().any(|&(_, mode)| mode != ObjectLockMode::AccessShare)
+    }
+
     fn version(&self) -> Option<u64> {
         self.reservation.as_ref().map(|reservation| reservation.version)
     }
@@ -1600,6 +1604,11 @@ impl TxEntry {
 
     pub(crate) fn current_sequence(&self) -> u64 {
         self.sequence + self.visibility.buffered_rows.load(Ordering::Acquire)
+    }
+
+    fn has_relation_lock(&self, object: LockObject, matches: impl Fn(ObjectLockMode) -> bool) -> bool {
+        object.kind == ObjectLockKind::Table && self.read_state().relations.iter()
+            .any(|&(id, held)| id == object.id && matches(held))
     }
 
     fn read_state(&self) -> MutexGuard<'_, TransactionReadState> {
@@ -2204,16 +2213,20 @@ impl State {
                 }))
     }
 
-    fn relation_readers(&self, object: LockObject) -> impl Iterator<Item = TxId> + '_ {
-        self.transactions.active_entries().filter_map(move |(&owner, entry)| {
-            entry.read_state().relations.contains(&object.id).then_some(owner)
-        })
+    fn relation_blockers(&self, object: LockObject, mode: ObjectLockMode) -> impl Iterator<Item = TxId> + '_ {
+        // RowExclusive is the strongest local grant. Only stronger requests
+        // need to visit transaction workspaces, under the exclusive State guard.
+        let scan = object.kind == ObjectLockKind::Table && !mode.compatible(ObjectLockMode::RowExclusive);
+        scan.then(|| self.transactions.active_entries()).into_iter().flatten()
+            .filter_map(move |(&owner, entry)| {
+                entry.has_relation_lock(object, |held| !mode.compatible(held)).then_some(owner)
+            })
     }
 
     fn check_live_object_locks(&self, tx: TxId, object: LockObject, mode: ObjectLockMode) -> Result<()> {
-        if object.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive
-            && (self.relation_readers(object).any(|owner| owner != tx)
-                || self.live.statement_readers.iter().any(|s| s.lock().unwrap().contains(&object.id)))
+        if self.relation_blockers(object, mode).any(|owner| owner != tx)
+            || (object.kind == ObjectLockKind::Table && mode == ObjectLockMode::AccessExclusive
+                && self.live.statement_readers.iter().any(|s| s.lock().unwrap().contains(&object.id)))
         {
             return Err(Error::Outcome(TxFailure::Conflict));
         }
@@ -3917,7 +3930,7 @@ impl Engine {
             }
         }
         if !tightening && (entry.part != 0 || entry.current_sequence() != 0
-            || read.reservation.is_some() || read.savepoints.is_some()
+            || read.reservation.is_some() || read.savepoints.is_some() || read.has_write_locks()
             || entry.workspace().effects.is_some()
             || state.transactions[&tx.id].grant_count() != 0
             || state.live.schema_locks.contains_key(&tx.id)
@@ -4920,8 +4933,12 @@ impl Engine {
                 return Err(TxFailure::Conflict.into());
             }
         }
-        let current = state.live.transient_object_locks.entry(id).or_default();
-        for &lock in locks {
+        let entry = &state.transactions[&id];
+        for &lock @ (object, mode) in locks {
+            if entry.has_relation_lock(object, |held| held == mode) {
+                continue;
+            }
+            let current = state.live.transient_object_locks.entry(id).or_default();
             if !current.contains(&lock) {
                 current.push(lock);
             }

@@ -104,6 +104,12 @@ impl ObjectLockMode {
         }
     }
 
+    // These modes never conflict with one another. With State held shared,
+    // they can be granted concurrently without inspecting other local grants.
+    pub(super) fn local_relation_mode(self) -> bool {
+        matches!(self, Self::AccessShare | Self::RowShare | Self::RowExclusive)
+    }
+
     pub(super) fn covers(self, requested: Self) -> bool {
         use ObjectLockMode::*;
         self == requested

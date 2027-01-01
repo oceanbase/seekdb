@@ -176,6 +176,7 @@ impl Engine {
                 .with_undo_ranges(|undo| undo.get(&0) != Some(&entry.current_sequence()));
         let mut read = entry.read_state();
         if live_rows
+            || read.has_write_locks()
             || entry.workspace().effects.is_some()
             || read
                 .savepoints
@@ -366,6 +367,7 @@ impl Engine {
             return Err(Error::Finished);
         }
         let mut read = entry.read_state();
+        let relation_lock_count = read.relations.len();
         let points = read.savepoints.get_or_insert_with(Default::default);
         let index = points.view_clock.checked_add(1).ok_or(Error::Exhausted)?;
         // A new SAVEPOINT shadows earlier boundaries with this name.
@@ -377,6 +379,7 @@ impl Engine {
                 sequence: entry.current_sequence(),
                 row_lock_count: entry.grant_count(),
                 advisory_lock_count: state.live.lock_waits.advisory.count(tx.id),
+                relation_lock_count,
                 object_lock_count: state
                     .live
                     .transient_object_locks
@@ -418,6 +421,7 @@ impl Engine {
             through,
             row_lock_count,
             object_lock_count,
+            relation_lock_count,
             advisory_lock_count,
             effect_count,
             next_view_clock,
@@ -446,6 +450,7 @@ impl Engine {
                 entry.current_sequence(),
                 point.row_lock_count,
                 point.object_lock_count,
+                point.relation_lock_count,
                 point.advisory_lock_count,
                 point.effect_count,
                 next_view_clock,
@@ -495,6 +500,8 @@ impl Engine {
         // Views issued after the target inherit at least its clock. Views
         // issued after this rollback use a new clock outside the invalid range.
         let mut read = entry.read_state();
+        let released_relations = read.relations.len() > relation_lock_count;
+        read.relations.truncate(relation_lock_count);
         let points = read.savepoints.as_deref_mut().unwrap();
         insert_range(&mut points.invalid_views, index - 1, points.view_clock);
         points.view_clock = next_view_clock;
@@ -537,7 +544,7 @@ impl Engine {
                 false
             };
         let released_locks = state.release_row_locks(tx.id, row_lock_count);
-        if after < through || released_locks || released_object_locks || discarded_effects {
+        if after < through || released_locks || released_object_locks || released_relations || discarded_effects {
             state.live.lock_waits.notify_release(tx.id);
         }
         drop(state);
