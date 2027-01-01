@@ -895,6 +895,161 @@ All 31 output files matched the earlier baseline. No downstream JSON
 assertions need changes. External pipeline and maintainer review remain
 pending. This run does not certify the unmodified upstream schedule.
 
+### Bounded JSON batches in lateral joins
+
+For a bare count over one parameterized JSON function, 8b9f1205f6 feeds
+the existing counting aggregate directly. The path cursor still visits
+each matching item, including duplicates, but does not construct an
+outgoing JSONB value. JSON_TABLE produces and validates columns even if
+the caller discards them. Explicit error policies and defaults still
+complete before publishing a row. A join predicate, outer join, zipped
+member, scan ordinality or computed count input disqualifies this shortcut.
+
+For a projected aggregate input, 533d509b48 retains the left tuple once
+and stores at most 64 right rows in a contiguous buffer. The existing
+projection reads slots from the two slices after the batch completes.
+This keeps errors from the producing function ahead of errors from the
+projection in the same batch. The join and projection track their own
+row counts and elapsed times. The buffer is local to one pull. This
+work leaves plan caching and expression compilation unchanged.
+
+The streaming row cursor checks cancellation at entry, every 64 traversal
+steps and during wide column lists. Rejected siblings have their own
+checks. With a single nested branch, cb006d310f clears the whole child
+range for an empty array and evaluates a singleton leaf directly with
+ordinality one. Other arrays keep a resumable cursor. In ae6b8325d6
+a terminal comparison retains byte ranges for up to two member names.
+Longer chains use the original walker. An ambiguous match falls back
+at the same array element so a lax expansion cannot lose a match.
+
+#### Reproducing the Release comparison
+
+[Raw CPU and elapsed milliseconds](json-lateral-batches.json) include
+six starts per workload on Linux. Use three local servers on the same
+CPU with the PG19 reference 154617c64f, the same client and database
+settings as the preceding interleaved comparison, and 64 KiB work_mem.
+Use one connection per server. Start fresh servers for each command.
+Run both groups in all six server orders. For labels A (r171), B (r180)
+and P (pg) the sequence was ABP, PBA, BAP, PAB, APB and BPA. Reverse
+the workload order on even runs. This balances which server has
+consecutive samples at the forward and reverse boundary.
+
+```bash
+servers=(--server r171 "$OLD_PID" "$OLD_DSN" --server r180 "$NEW_PID" "$NEW_DSN" --server pg "$POSTMASTER_PID" "$PG_DSN")
+taskset -c 3 python3 tests/pg_regress/json_stream_compare.py --psql "$PG/psql" "${servers[@]}" \
+  --rounds 20 --workloads controls chained projection batch
+taskset -c 3 python3 tests/pg_regress/json_stream_compare.py --psql "$PG/psql" "${servers[@]}" \
+  --rounds 8 --workloads filters ranges
+```
+
+Each statement has one checked warmup followed by forward and reverse
+visits in every round. The first four groups provide 240 samples per
+server per query. The remaining two provide 96, using 100000 items for
+the scalar arrays. The nested wide control always uses 256 parents.
+The additional `pairs` arrays repeat the latter two workloads with just
+the two SeekDB versions in both orders and 16 rounds, giving 64 samples
+per query. Python times each round trip through an open psql process
+with `perf_counter_ns`. The CPU arrays measure changes in per-thread Linux
+scheduler run time.
+
+The table shows median round-trip milliseconds. The baseline is
+20b623637b and the new measurement is ae6b8325d6. Relative speed is
+the PG19 median divided by the new median. The last column is the
+change in elapsed time from baseline. The ordinary sum is a non-JSON
+control and includes a separate table scan.
+
+| Query | Baseline | New | PG19 | Relative speed | Elapsed change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `controls-cast` | 6.626 | 6.520 | 8.398 | 128.8% | -1.6% |
+| `controls-sum` | 6.233 | 6.225 | 0.647 | 10.4% | -0.1% |
+| `chained-order_ids` | 3.771 | 2.792 | 2.821 | 101.0% | -26.0% |
+| `chained-order_lines` | 7.501 | 5.993 | 4.678 | 78.1% | -20.1% |
+| `chained-orders_half` | 3.027 | 1.874 | 2.526 | 134.8% | -38.1% |
+| `chained-order_sum_half` | 3.949 | 2.944 | 2.723 | 92.5% | -25.4% |
+| `chained-orders_none` | 1.696 | 1.532 | 1.207 | 78.8% | -9.7% |
+| `chained-order_sum_none` | 1.828 | 1.624 | 1.236 | 76.1% | -11.2% |
+| `projection-small_length` | 0.624 | 0.627 | 0.350 | 55.9% | +0.4% |
+| `projection-small_first` | 0.851 | 0.861 | 3.926 | 456.1% | +1.2% |
+| `projection-small_sum` | 7.557 | 6.192 | 4.981 | 80.4% | -18.1% |
+| `projection-parent_sum` | 3.554 | 2.484 | 2.541 | 102.3% | -30.1% |
+| `projection-children_sum` | 6.439 | 5.555 | 3.623 | 65.2% | -13.7% |
+| `batch-batch_sum` | 7.393 | 5.666 | 3.612 | 63.8% | -23.4% |
+| `filters-table_first` | 1.325 | 1.420 | 157.450 | 11090.6% | +7.2% |
+| `filters-table_filter_first` | 1.359 | 1.407 | 177.284 | 12602.4% | +3.5% |
+| `filters-path_target_first` | 1.307 | 1.332 | 17.790 | 1336.1% | +1.9% |
+| `filters-path_lateral_first` | 1.415 | 1.478 | 59.927 | 4053.6% | +4.5% |
+| `filters-table_filter_all` | 82.502 | 31.588 | 178.812 | 566.1% | -61.7% |
+| `filters-path_lateral_all` | 86.503 | 20.995 | 62.210 | 296.3% | -75.7% |
+| `ranges-table_range_first` | 1.383 | 1.453 | 161.576 | 11122.4% | +5.1% |
+| `ranges-path_range_first` | 1.490 | 1.568 | 43.139 | 2751.4% | +5.2% |
+| `ranges-table_range_all` | 66.936 | 22.039 | 145.804 | 661.6% | -67.1% |
+| `ranges-path_range_all` | 75.096 | 8.633 | 58.072 | 672.7% | -88.5% |
+| `ranges-nested_sum` | 2.569 | 2.385 | 2.429 | 101.9% | -7.2% |
+
+Counting a filtered 100000-item array reduced median latency by 61.7%
+for JSON_TABLE and 75.7% for jsonb_path_query. A range with repeated
+subscripts reduced it by 67.1% and 88.5% respectively. These figures
+cover the entire statement with a small work_mem. They do not isolate
+the cost of matching a single item.
+
+All six large first-row queries were still faster than PG19. Their
+medians increased by 0.025 to 0.095 ms against the earlier SeekDB
+build. With just the two SeekDB builds, the differences ranged from
+−0.001 to +0.022 ms. The first two three-server orders put the new
+build in the middle on every pass. Changing that position reversed the
+direction of the difference for some queries. The table includes all
+six orders. No consistent first-row improvement is claimed.
+
+Eighteen of 24 JSON statements reached 80% of PG19 throughput by the
+median ratio. This is an unweighted count over this fixture set, which
+includes seven first-row tests. It does not estimate the share of a
+production workload. At the same 4096 nested rows, one child per parent
+reached 80.4%, one parent with 4096 children reached 65.2%, and 16
+documents with 256 parents each reached 63.8%. Chained line extraction
+and the two empty filters reached 76.1% to 78.8%. Stored array length
+remained at 55.9%. All six are open performance gaps.
+
+The host was shared. The nearest-rank P95 of the 16-document sum was
+24.183 ms on the baseline, 8.910 ms on the new build and 6.042 ms on
+PG19. The JSON_TABLE filter count had a P95 of 106.999 ms on the new
+build, over three times its median. These samples do not establish a
+latency bound.
+
+#### Validation and remaining gaps
+
+The final source c3e746c753 replaces the manual slice byte calculation
+with `size_of_val`. The optimized executable's .text section matched
+ae6b8325d6 byte for byte. The 26 Rust tests passed. Clippy completed
+with existing warnings and the workspace architecture check passed.
+The Release builds passed the nine adapted core suites, seven focused
+pgtest cases, 169 integration cases and a separate selection of 106
+function, lateral, ordinality and aggregate cases. Case selections can
+overlap. The original upstream schedule was not rerun in this batch.
+
+Both PG19 differential seeds (190731 and 194820) matched all 3084
+statements, including the JSON_TABLE scan identity and execution count
+checks. A 480-query matrix matched. Another 133 queries with seed
+3102027 matched 249 output rows across eleven documents of 0 to 1025
+parents. The fixtures mixed singleton and empty arrays, scalar and array
+coercions, invalid integers, nulls, sibling branches and grouped sums.
+The committed cases include boundary offsets, rescans, a conversion
+failure after 1024 matches, empty keys and multibyte names.
+
+Both a table count and a long rejecting path scan hit SQLSTATE 57014
+under a 2 ms timeout. After a failed statement the transaction reported
+25P02. Rolling back to a savepoint restored the expected counts of
+100000 and 1. A mutation dropping the last match of a short batch failed
+the cursor test. Removing empty-branch clearing leaked a previous child
+into a null-extended row and failed pgtest. Both changes were reverted
+before the final checks.
+
+The local Linux seekdb_test replay passed all 26 JSON cases and 30 of
+31 selected cases in total. The existing pg024 trigger snapshot failure
+remained. All 31 output files matched the previous baseline and the
+JSON assertions still apply. External pipeline and maintainer verification
+remain pending. These single-client results do not establish concurrent
+throughput, GIN performance or full upstream compatibility.
+
 ### SQL/JSON response handling
 
 The [format tests](../../../tests/pgtest/cases/dml/t/sql_json_format.test)
