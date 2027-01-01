@@ -332,3 +332,53 @@ fn point_reads_preserve_long_keys_across_macroblocks() {
     let (_, before) = row_point_bounds(tablet, b"", 1);
     assert!(!table.may_overlap(&Unbounded, &Excluded(before)));
 }
+
+#[test]
+fn projected_strings_preserve_packed_runs_and_nulls() {
+    use storage::sstable::micro_block::{
+        Block, BlockWriter, Cell, ColumnSpec, OwnedDatum, WriterConfig,
+    };
+
+    let mut writer =
+        BlockWriter::new(WriterConfig::new(vec![ColumnSpec::variable(22); 5], 1)).unwrap();
+    let rows: Vec<_> = (0u8..80)
+        .map(|i| {
+            // An odd run leaves the next run starting in the low half of a byte.
+            let key = format!("prefix-{}-middle-{i:02}-tail", i % 10).into_bytes();
+            let digits: Vec<_> = (0..31)
+                .map(|j| b'0' + if j % 2 == 0 { i % 10 } else { i / 10 })
+                .collect();
+            let text = format!("a variable string with a shared prefix {i}").into_bytes();
+            let nullable = if i % 3 == 0 {
+                OwnedDatum::Null
+            } else {
+                OwnedDatum::Bytes(digits.clone())
+            };
+            vec![
+                OwnedDatum::Bytes(key.clone()),
+                OwnedDatum::Bytes(digits),
+                OwnedDatum::Bytes(text),
+                nullable,
+                OwnedDatum::Bytes(key),
+            ]
+        })
+        .collect();
+    for row in &rows {
+        writer.append_row(row).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    let block = Block::new(&bytes).unwrap();
+    let ids = [79, 0, 33, 1, 52, 79];
+    let columns = [4, 1, 2, 3, 0];
+    let result = block.project(&ids, &columns).unwrap();
+    for (row, &i) in ids.iter().enumerate() {
+        for (column, &j) in columns.iter().enumerate() {
+            let value = result.get(row, column).unwrap();
+            match &rows[i as usize][j as usize] {
+                OwnedDatum::Null => assert_eq!(value, Cell::Null),
+                OwnedDatum::Bytes(expected) => assert_eq!(value.bytes().unwrap(), expected),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
