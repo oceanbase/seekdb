@@ -1,0 +1,40 @@
+null_pid	null_timeout
+t	t
+zero
+f
+Warnings:
+WARNING	01000	PID 0 is not a PostgreSQL backend process
+negative
+f
+Warnings:
+WARNING	01000	PID -1 is not a PostgreSQL backend process
+waited
+f
+Warnings:
+WARNING	01000	PID 0 is not a PostgreSQL backend process
+locked
+t
+visible
+2
+terminated
+t
+listed
+0
+advisory_released
+t
+unlocked
+t
+temporary_tables
+0
+resumed
+11
+still_visible
+2
+terminated
+t
+again
+f
+Warnings:
+WARNING	01000	PID VICTIM is not a PostgreSQL backend process
+kept
+2

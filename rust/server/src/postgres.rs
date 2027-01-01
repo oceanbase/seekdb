@@ -117,8 +117,9 @@ impl Server {
             cancellations: Arc::clone(&self.cancellations),
             registration: OnceLock::new(),
             signal,
+            termination: session.termination(),
+            output: output::ClientSocket { stream, termination: session.termination() },
             session: Arc::new(ProtocolSession::new(session)),
-            output: stream,
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -134,18 +135,37 @@ impl Server {
             instance: self.instance.clone(),
             role: OnceLock::new(),
         });
+        // Challenges are per login, but both login paths must allocate
+        // unique PIDs in the listener's backend and cancellation registries.
+        let backend_ids = Arc::new(ConnectionIds {
+            ids: Arc::clone(&self.backend_ids),
+            session: Arc::clone(&session),
+        });
         Arc::new(Login {
             local_only: self.local_only,
-            // Challenges are per login, but both login paths must allocate
-            // unique PIDs in the listener's cancellation registry.
-            backend_ids: Arc::clone(&self.backend_ids),
+            backend_ids: Arc::clone(&backend_ids),
             handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-                .with_pid_secret_key_generator(self.backend_ids.clone())
+                .with_pid_secret_key_generator(backend_ids)
                 .with_scram(ScramAuth::new(account.clone())),
             account,
             session,
             scram_challenge: Default::default(),
         })
+    }
+}
+
+/// pgwire allocates the PID after authentication. Register the logged-in
+/// session under it so that an idle session can be terminated.
+struct ConnectionIds {
+    ids: Arc<RandomPidSecretKeyGenerator>,
+    session: Arc<ProtocolSession>,
+}
+
+impl PidSecretKeyGenerator for ConnectionIds {
+    fn generate(&self, client: &dyn ClientInfo) -> (i32, pgwire::messages::startup::SecretKey) {
+        let (pid, secret) = self.ids.generate(client);
+        self.session.register_backend(pid);
+        (pid, secret)
     }
 }
 
@@ -197,7 +217,7 @@ enum Batch {
 struct Login {
     account: Arc<Account>,
     local_only: bool,
-    backend_ids: Arc<RandomPidSecretKeyGenerator>,
+    backend_ids: Arc<ConnectionIds>,
     handler: SASLAuthStartupHandler<parameters::Provider>,
     session: Arc<ProtocolSession>,
     scram_challenge: std::sync::atomic::AtomicBool,
@@ -248,8 +268,9 @@ struct QueryHandler {
     cancellations: Arc<ConnectionManager>,
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
+    termination: Arc<sql::Termination>,
     session: Arc<ProtocolSession>,
-    output: Arc<TcpStream>,
+    output: output::ClientSocket,
 }
 
 impl QueryHandler {
@@ -288,24 +309,33 @@ impl QueryHandler {
                         };
                         (session.transaction_deadline(), idle)
                     };
-                    if let Some(end) = transaction.into_iter().chain(idle).min() {
-                        let next = timeout_at(Instant::from_std(end), socket.next()).await;
-                        // A buffered command can win the poll even after expiry.
-                        match next {
-                            Ok(message) if std::time::Instant::now() < end => message,
-                            _ => {
-                                let mut error = errors::diagnostic(if transaction == Some(end) {
-                                    sql_error::Diagnostic::transaction_timeout()
-                                } else {
-                                    sql_error::Diagnostic::idle_transaction_timeout()
-                                });
-                                errors::ProtocolErrors.on_error(&socket, &mut error);
-                                process_error(&mut socket, error, true).await?;
-                                break;
-                            }
-                        }
+                    let next = if let Some(end) = transaction.into_iter().chain(idle).min() {
+                        self.unless_terminated(timeout_at(Instant::from_std(end), socket.next())).await
+                            .map(|next| (next, Some(end)))
                     } else {
-                        socket.next().await
+                        self.unless_terminated(socket.next()).await.map(|next| (Ok(next), None))
+                    };
+                    let Some((next, end)) = next else {
+                        let mut error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
+                        errors::ProtocolErrors.on_error(&socket, &mut error);
+                        // A client that stopped reading must not delay teardown.
+                        let _ = tokio::time::timeout(Duration::from_millis(100), process_error(&mut socket, error, true)).await;
+                        break;
+                    };
+                    match (next, end) {
+                        (Ok(message), None) => message,
+                        // A buffered command can win the poll even after expiry.
+                        (Ok(message), Some(end)) if std::time::Instant::now() < end => message,
+                        (_, end) => {
+                            let mut error = errors::diagnostic(if transaction == end {
+                                sql_error::Diagnostic::transaction_timeout()
+                            } else {
+                                sql_error::Diagnostic::idle_transaction_timeout()
+                            });
+                            errors::ProtocolErrors.on_error(&socket, &mut error);
+                            process_error(&mut socket, error, true).await?;
+                            break;
+                        }
                     }
                 }
             };
@@ -339,9 +369,10 @@ impl QueryHandler {
                 socket.set_state(State::QueryInProgress);
                 let pending = self.complete_input().map(Some);
                 let statements: Vec<_> = rest.iter().map(String::as_str).collect();
-                self.run_batch(&mut socket, &statements, pending).await
+                self.unless_terminated(self.run_batch(&mut socket, &statements, pending)).await
+                    .unwrap_or_else(|| Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown())))
             } else {
-                process_message(
+                self.unless_terminated(process_message(
                     message,
                     &mut socket,
                     Arc::clone(&startup),
@@ -349,10 +380,23 @@ impl QueryHandler {
                     Arc::clone(&self),
                     Arc::clone(&self),
                     Arc::clone(&cancel),
-                )
+                ))
                 .await
+                .unwrap_or_else(|| Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown())))
             };
             if let Err(mut error) = result {
+                // Termination interrupts a statement as a cancellation. Keep
+                // the CONTEXT of a FATAL raised inside the statement.
+                let terminated = self.termination.requested();
+                if terminated && !errors::is_admin_shutdown(&error) {
+                    error = errors::diagnostic(sql_error::Diagnostic::admin_shutdown());
+                }
+                if terminated {
+                    // Teardown rolls back. Sending notices could delay or replace the FATAL.
+                    errors::ProtocolErrors.on_error(&socket, &mut error);
+                    let _ = tokio::time::timeout(Duration::from_millis(100), process_error(&mut socket, error, true)).await;
+                    break;
+                }
                 self.on_error(&socket, &mut error);
                 let fatal = error.is_fatal();
                 // A fatal error closes the socket without ReadyForQuery.
@@ -390,12 +434,20 @@ impl ErrorHandler for QueryHandler {
 }
 
 impl QueryHandler {
+    async fn unless_terminated<T>(&self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        use futures_util::future::{select, Either};
+        // select polls the termination first, so a pending request wins.
+        match select(std::pin::pin!(self.termination.wait()), std::pin::pin!(work)).await {
+            Either::Left(_) => None,
+            Either::Right((value, _)) => Some(value),
+        }
+    }
+
     // A dedicated connection delivers the cancel while the session worker
     // waits synchronously. Replace the signal before each frontend operation.
     async fn start_query(&self, client: &impl ClientInfo) {
         let (handle, _) = self.registration.get_or_init(|| {
             let (pid, secret) = client.pid_and_secret_key();
-            self.session.lock().register_backend(pid);
             self.cancellations.register(pid, secret)
         });
         let signal = handle.start_query().await;
@@ -457,6 +509,9 @@ impl QueryHandler {
         C::PortalStore: PortalStore,
     {
         for (index, &sql) in statements.iter().enumerate() {
+            if self.termination.requested() {
+                return Err(errors::diagnostic(sql_error::Diagnostic::admin_shutdown()));
+            }
             if let Some(tag) = pending.take() {
                 let message = pgwire::messages::response::CommandComplete::from(tag);
                 output::Rows::new(&self.output, &Format::UnifiedText, None)

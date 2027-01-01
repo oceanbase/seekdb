@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use async_trait::async_trait;
 use pgwire::api::portal::Format;
@@ -30,15 +30,27 @@ pub(super) type Prepared = Arc<PreparedStatement>;
 
 /// Login, Parse, Describe and execution share one SQL session. pgwire can
 /// request a parser without retaining COPY state or a cancellation guard.
-pub(super) struct ProtocolSession(Mutex<Session>);
+pub(super) struct ProtocolSession {
+    // Fields drop in declaration order. The session rolls back and releases
+    // its locks before the registration tells terminators that it exited.
+    session: Mutex<Session>,
+    registration: OnceLock<sql::BackendRegistration>,
+}
 
 impl ProtocolSession {
     pub(super) fn new(session: Session) -> Self {
-        Self(Mutex::new(session))
+        Self { session: Mutex::new(session), registration: OnceLock::new() }
     }
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Session> {
-        self.0.lock().expect("SQL session lock poisoned")
+        self.session.lock().expect("SQL session lock poisoned")
+    }
+
+    pub(super) fn register_backend(&self, pid: i32) {
+        let mut session = self.lock();
+        let Some(registration) = session.try_register_backend(pid) else { return };
+        // A second registration would remove the first one's PID when dropped.
+        assert!(self.registration.set(registration).is_ok(), "backend registered twice");
     }
 }
 

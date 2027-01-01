@@ -26,6 +26,7 @@ use sql_types::postgres::{Encoding, routines::SessionFunction};
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
+mod backend;
 mod format;
 mod hash_partition;
 mod input;
@@ -1158,19 +1159,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.privilege_function(function, args),
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
-            (TerminateBackend, [pid, rest @ ..]) => {
-                let pid = pid.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as i32;
-                if rest.first().and_then(|v| v.as_i64().ok().flatten()).is_some_and(|n| n < 0) {
-                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                        "\"timeout\" must not be negative").into());
-                }
-                let Some(owner) = self.access.instance.backends.owner(pid) else {
-                    return Ok(ScalarValue::boolean(false));
-                };
-                self.access.resolver()?.check_terminate_backend(owner)?;
-                // Sessions share a process. Never deliver an OS signal using a session ID.
-                Err(sql_error::unsupported())
-            }
+            (TerminateBackend, [pid, rest @ ..]) => self.terminate_backend(pid, rest.first()),
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
                 let types = function.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();

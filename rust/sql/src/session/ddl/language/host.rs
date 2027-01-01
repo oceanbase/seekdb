@@ -38,7 +38,13 @@ impl Diagnostics for Invocation<'_, '_> {
         if engine::transaction_failure(&error).is_some() {
             return Err(error);
         }
-        Ok(crate::into_diagnostic(error).map_err(crate::OutputError)?)
+        let report = crate::into_diagnostic(error).map_err(crate::OutputError)?;
+        // Termination interrupts a statement as a cancellation. An exception
+        // handler must not catch it, so report the FATAL instead.
+        if self.session.termination.requested() && report.state != sql_error::SqlState::ADMIN_SHUTDOWN {
+            return Ok(Diagnostic::admin_shutdown());
+        }
+        Ok(report)
     }
 
     fn location(&self, line: usize, statement: &'static str) {

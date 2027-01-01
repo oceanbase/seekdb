@@ -124,30 +124,42 @@ struct Backend {
     database: (sql_types::postgres::Oid, String),
     user: (sql_types::postgres::Oid, String),
     activity: Arc<BackendActivity>,
+    termination: Arc<crate::Termination>,
 }
 
 impl Backends {
+    /// Return false if another live session already uses the PID.
     pub(crate) fn register(
         &self,
         pid: i32,
         connection: &catalog::Connection,
-        user: &str,
+        user: (sql_types::postgres::Oid, &str),
         activity: Arc<BackendActivity>,
-    ) {
-        // The server currently authenticates only the bootstrap role.
-        self.0.lock().unwrap().insert(pid, Backend {
+        termination: Arc<crate::Termination>,
+    ) -> bool {
+        let mut backends = self.0.lock().unwrap();
+        let std::collections::btree_map::Entry::Vacant(entry) = backends.entry(pid) else {
+            return false;
+        };
+        entry.insert(Backend {
             database: (connection.catalog().database_oid(), connection.name().to_owned()),
-            user: (sql_types::postgres::Oid(10), user.to_owned()),
+            user: (user.0, user.1.to_owned()),
             activity,
+            termination,
         });
+        true
     }
 
-    pub(crate) fn owner(&self, pid: i32) -> Option<sql_types::postgres::Oid> {
-        self.0.lock().unwrap().get(&pid).map(|backend| backend.user.0)
+    pub(crate) fn target(&self, pid: i32) -> Option<(sql_types::postgres::Oid, Arc<crate::Termination>)> {
+        self.0.lock().unwrap().get(&pid).map(|backend| (backend.user.0, Arc::clone(&backend.termination)))
     }
 
-    pub(crate) fn remove(&self, pid: i32) {
-        self.0.lock().unwrap().remove(&pid);
+    // A reused PID belongs to a different session.
+    pub(crate) fn remove(&self, pid: i32, termination: &Arc<crate::Termination>) {
+        let mut backends = self.0.lock().unwrap();
+        if backends.get(&pid).is_some_and(|backend| Arc::ptr_eq(&backend.termination, termination)) {
+            backends.remove(&pid);
+        }
     }
 
     pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {

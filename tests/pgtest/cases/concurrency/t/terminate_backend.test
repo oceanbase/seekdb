@@ -1,0 +1,121 @@
+--disable_query_log
+CREATE TABLE term_rows(id int PRIMARY KEY, v int);
+INSERT INTO term_rows VALUES (1, 10), (2, 20);
+SELECT pg_terminate_backend(NULL) IS NULL AS null_pid, pg_terminate_backend(pg_backend_pid(), NULL) IS NULL AS null_timeout;
+--error 22003
+SELECT pg_terminate_backend(pg_backend_pid(), -1);
+--error 22003
+SELECT pg_terminate_backend(0, -1);
+SELECT pg_terminate_backend(0) AS zero;
+SELECT pg_terminate_backend(-1) AS negative;
+SELECT pg_terminate_backend(0, 100) AS waited;
+
+# An idle transaction holds a row lock, an advisory lock and a temporary table.
+--connect holder
+--let $holder_pid = `SELECT pg_backend_pid()`
+SELECT pg_advisory_lock(2953) IS NOT NULL AS locked;
+CREATE TEMP TABLE term_scratch(id int);
+BEGIN;
+UPDATE term_rows SET v=0 WHERE id=1;
+--connect bystander
+BEGIN;
+SELECT count(*) AS visible FROM term_rows;
+--connect waiter
+--let $waiter_pid = `SELECT pg_backend_pid()`
+--send
+UPDATE term_rows SET v=v+1 WHERE id=1;
+--switch default
+--let $polls = 3000
+--let $blocked = f
+while ($blocked != t) {
+  --let $blocked = `SELECT $holder_pid = ANY(pg_blocking_pids($waiter_pid))`
+  if ($blocked != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die waiter is not blocked by holder
+    }
+    --sleep 0.005
+  }
+}
+--eval SELECT pg_terminate_backend($holder_pid, 30000) AS terminated
+--eval SELECT count(*) AS listed FROM pg_stat_activity WHERE pid=$holder_pid
+SELECT pg_try_advisory_lock(2953) AS advisory_released;
+SELECT pg_advisory_unlock(2953) AS unlocked;
+SELECT count(*) AS temporary_tables FROM pg_class WHERE relname='term_scratch';
+--switch waiter
+--reap
+--switch default
+SELECT v AS resumed FROM term_rows WHERE id=1;
+--switch bystander
+SELECT count(*) AS still_visible FROM term_rows;
+COMMIT;
+--disconnect waiter
+--disconnect bystander
+
+# An active statement ends with FATAL, and a later request finds no backend.
+--connect victim
+--let $victim_pid = `SELECT pg_backend_pid()`
+--send
+SELECT pg_sleep(60);
+--switch default
+--let $polls = 3000
+--let $sleeping = f
+while ($sleeping != t) {
+  --let $sleeping = `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$victim_pid AND wait_event='PgSleep')`
+  if ($sleeping != t) {
+    --dec $polls
+    if ($polls == 0) {
+      --die missing PgSleep
+    }
+    --sleep 0.005
+  }
+}
+--eval SELECT pg_terminate_backend($victim_pid, 30000) AS terminated
+--replace_result $victim_pid VICTIM
+--eval SELECT pg_terminate_backend($victim_pid) AS again
+--switch victim
+--error 57P01
+--reap
+--switch default
+
+# Only a superuser can terminate a superuser's session.
+CREATE ROLE term_unpriv;
+--connect observer
+--let $observer_pid = `SELECT pg_backend_pid()`
+--switch default
+SET ROLE term_unpriv;
+--error 42501
+--eval SELECT pg_terminate_backend($observer_pid)
+RESET ROLE;
+DROP ROLE term_unpriv;
+--disconnect observer
+
+# An exception handler cannot catch termination, and the open transaction rolls back.
+--connect victim2
+--let $victim2_pid = `SELECT pg_backend_pid()`
+BEGIN;
+DELETE FROM term_rows;
+--delimiter //
+--error 57P01
+DO $$
+BEGIN
+  PERFORM pg_terminate_backend(pg_backend_pid());
+EXCEPTION WHEN others THEN
+  RAISE NOTICE 'survived';
+END $$//
+--delimiter ;
+--switch default
+--let $polls = 3000
+--let $listed = 1
+while ($listed != 0) {
+  --let $listed = `SELECT count(*) FROM pg_stat_activity WHERE pid=$victim2_pid`
+  if ($listed != 0) {
+    --dec $polls
+    if ($polls == 0) {
+      --die victim2 did not exit
+    }
+    --sleep 0.005
+  }
+}
+SELECT count(*) AS kept FROM term_rows;
+DROP TABLE term_rows;

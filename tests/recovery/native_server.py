@@ -2426,6 +2426,213 @@ def run_row_lock_waits(binary, work):
             holder.execute("ROLLBACK")
 
 
+def run_backend_termination(binary, work):
+    password = secrets.token_hex(16)
+
+    def login(port, user):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
+                               dbname="test", sslmode="disable", autocommit=True, connect_timeout=3)
+
+    def failure(client, sql):
+        try:
+            client.execute(sql)
+        except psycopg.Error as error:
+            return error
+        raise AssertionError(f"{sql} succeeded")
+
+    def terminated(error, client):
+        assert error.sqlstate == "57P01" and error.diag.severity == "FATAL", error
+        assert error.diag.message_primary == "terminating connection due to administrator command", error
+        assert client.closed
+
+    def listed(observer, pid):
+        return observer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone()[0]
+
+    def wait_for_sleep(observer, pid, pending):
+        deadline = time.monotonic() + 5
+        query = "SELECT count(*) FROM pg_stat_activity WHERE pid=%s AND wait_event='PgSleep'"
+        while not observer.execute(query, (pid,)).fetchone()[0]:
+            assert not pending.done(), pending.result()
+            assert time.monotonic() < deadline, f"{pid} is not sleeping"
+            time.sleep(0.005)
+
+    def terminate(caller, pid, timeout=5000):
+        return caller.execute("SELECT pg_terminate_backend(%s, %s)", (pid, timeout)).fetchone()[0]
+
+    with server(binary, work / "terminate-backend", password, work / "terminate-backend.log",
+                stop=signal.SIGTERM) as port, ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=2))
+        admin, observer = [stack.enter_context(closing(connect(port, password))) for _ in range(2)]
+        admin.execute("SET scram_iterations = 4096")
+        for role in ("term_owner", "term_member", "term_signaler", "term_other"):
+            admin.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+        admin.execute("GRANT term_owner TO term_member")
+        admin.execute("GRANT pg_signal_backend TO term_signaler")
+        admin.execute("CREATE TABLE term_rows(id bigint PRIMARY KEY, v bigint)")
+        admin.execute("INSERT INTO term_rows VALUES (1, 10), (2, 20)")
+        admin.execute("GRANT ALL ON term_rows TO PUBLIC")
+
+        # A session is a backend from login, before it runs any SQL.
+        for client in (connect(port, password), login(port, "term_owner")):
+            with closing(client):
+                pid = client.info.backend_pid
+                assert listed(observer, pid) == 1
+                assert terminate(admin, pid) is True
+                expect_idle_timeout(client, code=b"57P01")
+                assert listed(observer, pid) == 0
+
+        # Rollback releases row locks and the temporary schema before the caller returns.
+        with closing(connect(port, password)) as holder, closing(connect(port, password)) as bystander:
+            holder.execute("CREATE TEMP TABLE term_scratch(id int)")
+            holder.execute("BEGIN")
+            holder.execute("UPDATE term_rows SET v=0 WHERE id=1")
+            bystander.execute("BEGIN")
+            assert bystander.execute("SELECT v FROM term_rows WHERE id=2").fetchone() == (20,)
+            assert terminate(admin, holder.info.backend_pid) is True
+            assert observer.execute("SELECT v FROM term_rows WHERE id=1 FOR UPDATE NOWAIT").fetchone() == (10,)
+            assert listed(observer, holder.info.backend_pid) == 0
+            assert observer.execute("SELECT count(*) FROM pg_class WHERE relname='term_scratch'").fetchone() == (0,)
+            terminated(failure(holder, "SELECT 1"), holder)
+            bystander.execute("UPDATE term_rows SET v=21 WHERE id=2")
+            bystander.execute("COMMIT")
+            assert observer.execute("SELECT v FROM term_rows ORDER BY id").fetchall() == [(10,), (21,)]
+
+        # Active statements are interrupted with FATAL.
+        with closing(connect(port, password)) as sleeper:
+            pending = pool.submit(failure, sleeper, "SELECT pg_sleep(60)")
+            wait_for_sleep(observer, sleeper.info.backend_pid, pending)
+            started = time.monotonic()
+            assert terminate(admin, sleeper.info.backend_pid) is True
+            terminated(pending.result(timeout=5), sleeper)
+            assert time.monotonic() - started < 5
+        with closing(connect(port, password)) as holder, closing(connect(port, password)) as waiter:
+            holder.execute("BEGIN")
+            holder.execute("UPDATE term_rows SET v=11 WHERE id=1")
+            pending = pool.submit(failure, waiter, "UPDATE term_rows SET v=12 WHERE id=1")
+            wait_for_blocker(observer, holder, waiter, pending)
+            assert terminate(admin, waiter.info.backend_pid) is True
+            terminated(pending.result(timeout=5), waiter)
+            holder.execute("COMMIT")
+            assert observer.execute("SELECT v FROM term_rows WHERE id=1").fetchone() == (11,)
+        with closing(connect(port, password)) as builder:
+            pending = pool.submit(failure, builder, "CREATE TABLE term_copy AS SELECT g FROM generate_series(1, 50000000) g")
+            deadline = time.monotonic() + 5
+            while not observer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s AND state='active'",
+                                       (builder.info.backend_pid,)).fetchone()[0]:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+            assert terminate(admin, builder.info.backend_pid, 10000) is True
+            terminated(pending.result(timeout=5), builder)
+            assert observer.execute("SELECT count(*) FROM pg_class WHERE relname='term_copy'").fetchone() == (0,)
+
+        # An exception handler cannot catch termination. A CancelRequest stays catchable.
+        with closing(connect(port, password)) as looper:
+            caught = []
+            looper.add_notice_handler(lambda notice: caught.append(notice.message_primary))
+            pending = pool.submit(failure, looper, "DO $$ BEGIN LOOP BEGIN PERFORM pg_sleep(60); "
+                                  "EXCEPTION WHEN query_canceled THEN RAISE NOTICE 'caught %', SQLSTATE; END; END LOOP; END $$")
+            wait_for_sleep(observer, looper.info.backend_pid, pending)
+            assert terminate(admin, looper.info.backend_pid) is True
+            terminated(pending.result(timeout=5), looper)
+            assert caught == [], caught
+        with closing(connect(port, password)) as sleeper:
+            pending = pool.submit(failure, sleeper, "SELECT pg_sleep(60)")
+            wait_for_sleep(observer, sleeper.info.backend_pid, pending)
+            sleeper.cancel()
+            assert pending.result(timeout=5).sqlstate == "57014"
+            assert sleeper.execute("SELECT 1").fetchone() == (1,)
+
+        # Members of the target role and pg_signal_backend members may terminate it.
+        superuser_detail = ("Only roles with the SUPERUSER attribute may terminate processes "
+                            "of roles with the SUPERUSER attribute.")
+        role_detail = ("Only roles with privileges of the role whose process is being terminated "
+                       "or with privileges of the \"pg_signal_backend\" role may terminate this process.")
+        for caller, allowed in (("term_owner", True), ("term_member", True), ("term_signaler", True),
+                                ("term_other", False)):
+            with closing(login(port, caller)) as client, closing(login(port, "term_owner")) as target:
+                pid = target.info.backend_pid
+                if allowed:
+                    assert terminate(client, pid) is True
+                    expect_idle_timeout(target, code=b"57P01")
+                else:
+                    diag = expect_error(client.cursor(), f"SELECT pg_terminate_backend({pid})", "42501",
+                                        "permission denied to terminate process")
+                    assert diag.message_detail == role_detail, diag.message_detail
+                    assert target.execute("SELECT 1").fetchone() == (1,)
+        with closing(login(port, "term_signaler")) as client:
+            diag = expect_error(client.cursor(), f"SELECT pg_terminate_backend({admin.info.backend_pid})", "42501")
+            assert diag.message_detail == superuser_detail, diag.message_detail
+        with closing(login(port, "term_signaler")) as client, closing(login(port, "term_owner")) as target:
+            client.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            client.execute("SELECT count(*) FROM term_rows")
+            admin.execute("REVOKE pg_signal_backend FROM term_signaler")
+            expect_error(client.cursor(), f"SELECT pg_terminate_backend({target.info.backend_pid})", "42501")
+            client.execute("ROLLBACK")
+            admin.execute("GRANT pg_signal_backend TO term_signaler")
+            assert target.execute("SELECT 1").fetchone() == (1,)
+        with closing(login(port, "term_signaler")) as client, closing(login(port, "term_other")) as target:
+            admin.execute("DROP ROLE term_other")
+            assert terminate(client, target.info.backend_pid) is True
+            expect_idle_timeout(target, code=b"57P01")
+
+        # Teardown waits for the temporary schema. The caller's timeout and cancellation still apply.
+        with closing(connect(port, password)) as target, closing(connect(port, password)) as locker, \
+                closing(connect(port, password)) as waiter:
+            warnings = []
+            admin.add_notice_handler(lambda notice: warnings.append((notice.sqlstate, notice.message_primary)))
+            target.execute("CREATE TEMP TABLE slow_exit(id int)")
+            schema = observer.execute("SELECT n.nspname FROM pg_class c JOIN pg_namespace n "
+                                      "ON n.oid=c.relnamespace WHERE c.relname='slow_exit'").fetchone()[0]
+            locker.execute("BEGIN")
+            locker.execute("SELECT 1 FROM pg_namespace WHERE nspname=%s FOR UPDATE", (schema,))
+            pid = target.info.backend_pid
+            assert terminate(admin, pid, 1) is False
+            assert terminate(admin, pid, 2) is False
+            assert warnings == [
+                ("01000", f"backend with PID {pid} did not terminate within 1 millisecond"),
+                ("01000", f"backend with PID {pid} did not terminate within 2 milliseconds"),
+            ], warnings
+            assert listed(observer, pid) == 1
+            pending = pool.submit(failure, waiter, f"SELECT pg_terminate_backend({pid}, 60000)")
+            deadline = time.monotonic() + 5
+            while not observer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s AND state='active'",
+                                       (waiter.info.backend_pid,)).fetchone()[0]:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+            started = time.monotonic()
+            waiter.cancel()
+            assert pending.result(timeout=5).sqlstate == "57014"
+            assert time.monotonic() - started < 5
+            waiter.execute("SET statement_timeout = '100ms'")
+            started = time.monotonic()
+            error = failure(waiter, f"SELECT pg_terminate_backend({pid}, 60000)")
+            assert error.sqlstate == "57014", error
+            assert error.diag.message_primary == "canceling statement due to statement timeout", error
+            assert time.monotonic() - started < 5
+            waiter.execute("RESET statement_timeout")
+            pending = pool.submit(terminate, waiter, pid, 60000)
+            time.sleep(0.05)
+            locker.execute("ROLLBACK")
+            assert pending.result(timeout=10) is True
+            assert listed(observer, pid) == 0
+            assert terminate(admin, pid) is False
+            assert warnings[-1] == ("01000", f"PID {pid} is not a PostgreSQL backend process"), warnings
+
+        # A client that stopped reading cannot delay termination.
+        with closing(connect(port, password)) as reader:
+            reader.pgconn.send_query(b"SELECT repeat('x', 1000000) FROM generate_series(1, 100)")
+            deadline = time.monotonic() + 5
+            while not observer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid=%s AND state='active'",
+                                       (reader.info.backend_pid,)).fetchone()[0]:
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+            time.sleep(0.2)
+            started = time.monotonic()
+            assert terminate(admin, reader.info.backend_pid) is True
+            assert time.monotonic() - started < 5
+        assert admin.execute("SELECT v FROM term_rows ORDER BY id").fetchall() == [(11,), (21,)]
+
+
 def increment_with_retry(cursor):
     deadline = time.monotonic() + 10
     while True:
@@ -2640,6 +2847,7 @@ def main():
         run_prepared_rewrite(binary, Path(directory))
         run_catalog_contention(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
+        run_backend_termination(binary, Path(directory))
         run_prepared_path(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
@@ -2648,7 +2856,7 @@ def main():
         run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
     print("Native PostgreSQL login, streamed LOBs, catalog identity, "
-          "row lock waits, prepared statements and concurrent writes passed")
+          "row lock waits, backend termination, prepared statements and concurrent writes passed")
 
 
 if __name__ == "__main__":
