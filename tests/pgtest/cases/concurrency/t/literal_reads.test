@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TABLE bounds(id bigint PRIMARY KEY, v int);
+INSERT INTO bounds VALUES (1,10),(2,20),(3,20),(4000000000,40);
+CREATE SCHEMA other;
+CREATE TABLE other.bounds(id bigint PRIMARY KEY, v int);
+INSERT INTO other.bounds VALUES (1,99);
+CREATE ROLE restricted;
+GRANT SELECT(id) ON bounds TO restricted;
+
+SELECT v FROM bounds WHERE id BETWEEN 1 AND 1 ORDER BY v;
+SELECT v FROM bounds WHERE id BETWEEN 1 AND 2 ORDER BY v;
+--connect reader
+SELECT v FROM bounds WHERE id BETWEEN 2 AND 3 ORDER BY v;
+SELECT v FROM bounds WHERE id BETWEEN 4000000000 AND 4000000001 ORDER BY v;
+SELECT v FROM bounds WHERE id BETWEEN 3 AND 2 ORDER BY v;
+SELECT DISTINCT v FROM bounds WHERE id >= 1 AND id < 4 ORDER BY v;
+SELECT DISTINCT v FROM bounds WHERE id >= 2 AND id < 4 ORDER BY v;
+SELECT DISTINCT v FROM bounds WHERE id >= 3 AND id < 5 ORDER BY v;
+SELECT sum(v) FROM bounds WHERE id BETWEEN 1 AND 3;
+SELECT sum(v) FROM bounds WHERE id BETWEEN 2 AND 2;
+BEGIN;
+UPDATE bounds SET v=100 WHERE id=2;
+SELECT sum(v) FROM bounds WHERE id BETWEEN 1 AND 2;
+--switch default
+SELECT sum(v) FROM bounds WHERE id BETWEEN 1 AND 2;
+--switch reader
+ROLLBACK;
+SELECT sum(v) FROM bounds WHERE id BETWEEN 1 AND 2;
+SET search_path=other,public;
+SELECT v FROM bounds WHERE id BETWEEN 1 AND 2 ORDER BY v;
+RESET search_path;
+SET ROLE restricted;
+--error 42501
+SELECT v FROM bounds WHERE id BETWEEN 1 AND 2 ORDER BY v;
+RESET ROLE;
+--switch default
+ALTER TABLE bounds RENAME COLUMN v TO renamed;
+--switch reader
+--error 42703
+SELECT v FROM bounds WHERE id BETWEEN 1 AND 2 ORDER BY v;
+--disconnect reader
+--switch default
+DROP TABLE other.bounds, bounds;
+DROP SCHEMA other;
+DROP ROLE restricted;
