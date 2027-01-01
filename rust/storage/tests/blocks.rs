@@ -354,3 +354,29 @@ fn filtered_projection_keeps_each_version_and_its_writer_across_refills() {
         }
     }
 }
+
+#[test]
+fn compressed_bytes_preserve_null_markers_and_row_local_offsets() {
+    use storage::sstable::micro_block::{Block, BlockWriter, BorrowedDatum, Cell, ColumnSpec, WriterConfig};
+
+    let mut writer = BlockWriter::new(WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1)).unwrap();
+    let rows: Vec<_> = (0u8..96).map(|n| {
+        let mut value = [b'x'; 120];
+        for i in 0..12 { value[3 + i * 9] = n.wrapping_add(i as u8); }
+        value
+    }).collect();
+    for (i, bytes) in rows.iter().enumerate() {
+        let field = |skip| if skip { BorrowedDatum::Null } else { BorrowedDatum::Bytes(bytes) };
+        let row = [BorrowedDatum::Bytes(&bytes[..2]), field(i == 0), field(i % 2 == 0)];
+        assert!(!writer.append_borrowed_row(&row).unwrap().is_full);
+    }
+    let data = writer.finish().unwrap();
+    let block = Block::new(&data).unwrap();
+    let ids: Vec<_> = (0..96).rev().collect();
+    let result = block.project(&ids, &[2, 1]).unwrap();
+    for (slot, id) in ids.into_iter().enumerate() {
+        let expected = Cell::Bytes(&rows[id as usize]);
+        assert_eq!(result.get(slot, 0).unwrap(), if id % 2 == 0 { Cell::Null } else { expected });
+        assert_eq!(result.get(slot, 1).unwrap(), if id == 0 { Cell::Null } else { expected });
+    }
+}

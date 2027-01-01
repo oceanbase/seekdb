@@ -180,10 +180,15 @@ struct StringDiffMeta<'a> {
     descriptors: &'a [u8],
     alphabet: &'a [u8],
     common: &'a [u8],
-    data_offset: usize,
-    data_length: usize,
+    data: DiffData<'a>,
     string_size: usize,
-    diff_size: usize,
+    packed_width: usize,
+}
+
+#[derive(Clone, Copy)]
+enum DiffData<'a> {
+    Fixed(&'a [u8]),
+    Variable { offset: usize, length: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -217,12 +222,6 @@ struct ExceptionMeta<'a> {
     data_offset: usize,
     value_width: usize,
     bit_packed: bool,
-}
-
-impl<'a> StringDiffMeta<'a> {
-    fn packed_width(self) -> usize {
-        string_diff_width(self.diff_size, self.alphabet)
-    }
 }
 
 impl<'a> Block<'a> {
@@ -577,7 +576,10 @@ impl<'a> Block<'a> {
         validate_reference_graph(&edges, self.columns.len())
     }
 
-    fn string_diff_meta(&self, column: &ColumnHeader) -> Result<StringDiffMeta<'a>> {
+    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<StringDiffMeta<'a>> {
+        if column.is_bit_packed() {
+            return Err(Error::InvalidData);
+        }
         let meta = self.column_meta(column)?;
         if meta.len() < STRING_DIFF_META_HEADER_SIZE || meta[0] != 0 {
             return Err(Error::InvalidData);
@@ -622,14 +624,29 @@ impl<'a> Block<'a> {
         {
             return Err(Error::InvalidData);
         }
+        let alphabet = checked_slice(meta, alphabet_start, alphabet_size)?;
+        let packed_width = string_diff_width(diff_size, alphabet);
+        let data = if column.is_fixed() {
+            if data_length != packed_width {
+                return Err(Error::InvalidData);
+            }
+            let layout = self.fixed_layout(column)?;
+            let data_size = layout.data_size(packed_width, false)?;
+            let data = checked_slice(self.meta, column.offset + column.length, data_size)?;
+            DiffData::Fixed(&data[layout.extend_bytes()..])
+        } else {
+            if data_length >= self.header.var_column_count {
+                return Err(Error::InvalidData);
+            }
+            DiffData::Variable { offset: data_offset, length: data_length }
+        };
         Ok(StringDiffMeta {
             descriptors,
-            alphabet: checked_slice(meta, alphabet_start, alphabet_size)?,
+            alphabet,
             common: checked_slice(meta, common_start, common_size)?,
-            data_offset,
-            data_length,
+            data,
             string_size,
-            diff_size,
+            packed_width,
         })
     }
 
@@ -639,27 +656,6 @@ impl<'a> Block<'a> {
             self.header.extend_value_bit(),
             column.has_extend_value(),
         )
-    }
-
-    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<StringDiffMeta<'a>> {
-        if column.is_bit_packed() {
-            return Err(Error::InvalidData);
-        }
-        let meta = self.string_diff_meta(column)?;
-        let packed_width = meta.packed_width();
-        if packed_width == 0 {
-            return Err(Error::InvalidData);
-        }
-        if column.is_fixed() {
-            if meta.data_length != packed_width {
-                return Err(Error::InvalidData);
-            }
-            let data_size = self.fixed_layout(column)?.data_size(packed_width, false)?;
-            checked_slice(self.meta, column.offset + column.length, data_size)?;
-        } else if meta.data_length >= self.header.var_column_count {
-            return Err(Error::InvalidData);
-        }
-        Ok(meta)
     }
 
     fn validate_integer_diff_column(&self, column: &ColumnHeader) -> Result<()> {
@@ -1268,28 +1264,21 @@ impl<'a> Block<'a> {
         if let Some(special) = self.extended_cell(row, column)? {
             return Ok(ProjectionCell::Borrowed(special));
         }
-        let packed_width = meta.packed_width();
-        let packed = if column.is_fixed() {
-            let extend_bytes = self.fixed_layout(&column)?.extend_bytes();
-            let start = column.offset + column.length + extend_bytes + row.id * packed_width;
-            checked_slice(self.meta, start, packed_width)?
-        } else {
-            let raw = ColumnHeader {
-                kind: RAW,
-                attr: column.attr,
-                obj_type: column.obj_type,
-                extend_value_offset: column.extend_value_offset,
-                offset: meta.data_offset,
-                length: meta.data_length,
-            };
-            let Cell::Bytes(cell) = self.decode_var_raw(row, raw)? else {
-                return Err(Error::InvalidData);
-            };
-            checked_slice(cell, 0, cell.len())?
+        let packed = match meta.data {
+            DiffData::Fixed(data) => {
+                checked_slice(data, row.id * meta.packed_width, meta.packed_width)?
+            }
+            DiffData::Variable { offset, length } => {
+                let raw = ColumnHeader { kind: RAW, offset, length, ..column };
+                let Cell::Bytes(cell) = self.decode_var_raw(row, raw)? else {
+                    return Err(Error::InvalidData);
+                };
+                if cell.len() != meta.packed_width {
+                    return Err(Error::InvalidData);
+                }
+                cell
+            }
         };
-        if packed.len() != packed_width {
-            return Err(Error::InvalidData);
-        }
         let output_offset = decoded.len();
         if meta.string_size > self.decode_limit.saturating_sub(output_offset) {
             return Err(Error::SizeOverflow);
