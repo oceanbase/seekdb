@@ -1604,6 +1604,61 @@ comparison, so use the paired CPU samples above for the directory effect.
 | Nested containment | 71.21 | 134.28 | 4.85 | 29.02 |
 | All status hits | 217.66 | 1,653.18 | 289.44 | 1,709.68 |
 
+### Three-valued JSONPath matches during rechecks
+
+[Release samples](json-gin-truth.json) compare 2dfb1fa99b with dbfc93413e.
+For a predicate, `@@`, `jsonb_path_match` and its timezone variant consume
+true, false or unknown directly. Sequence consumers still get a JSON item.
+For a value path such as `strict $[*].v`, match inspects every item.
+A missing field after a single boolean must raise an error with silent
+disabled and preserve the boolean with silent enabled. The change keeps
+the GIN recheck, memory budget and cancellation checks in place.
+
+Repeat the million-row `json_gin_compare.py` procedure above with
+`--first --rounds 3`. Use separate copies of the stopped fixture, verify
+the complete ID lists with the read phase, and check the bitmap plans.
+Measure ops then path_ops and restart in reverse order. Each pair in the
+sample file lists baseline then candidate, with six observations per
+build after warmup. The following medians cover the SQL thread CPU in
+milliseconds for `doc @@ '$.status == 3'` with 250,000 matches.
+
+| Class | First run | After restart | CPU reduction |
+| --- | ---: | ---: | ---: |
+| jsonb_ops | 1,332.91 → 1,277.12 | 1,093.89 → 1,057.93 | 4.2%, 3.3% |
+| jsonb_path_ops | 1,173.70 → 1,119.95 | 1,116.08 → 1,076.99 | 4.6%, 3.5% |
+
+To isolate rechecks, temporary probes timed only the filter call after
+the child returned each batch. Run four rounds in baseline, candidate,
+candidate, baseline order in fresh sessions on CPUs 6–7. Each count
+included 3,907 batches. Excluding the first round, median accumulated
+elapsed time fell from 282.62 to 231.68 ms on ops and from 294.59 to
+242.93 ms on path_ops. Elapsed times include scheduling and probe
+overhead. The separate baseline probes record [calls, nanoseconds]
+for four counts, with sampling inside the JSONPath evaluator. After
+warmup, decompression alone took 229.64 and 207.87 ms respectively.
+It is included in the reader open interval.
+
+Sparse containment used 5–8% more CPU on the initial copies. To check
+sensitivity to fixture layout, repeat the sparse procedure above on two
+other fixtures with identical logical rows. Assign the builds to opposite
+copies, then swap them back after restart. The file records both
+assignments as `reversed` and `forward` with baseline first in each.
+The ops containment query read 3,731 pages on one copy and 4,189 on
+the other under either build. The slowdown did not repeat in either
+assignment. Sparse performance remains variable.
+
+With `--postgres-baseline --first --rounds 3` on CPUs 2–5, the first
+sample group is PostgreSQL 19.0 and the second is dbfc93413e. Median
+elapsed times in milliseconds show that full counts still fall well
+short of the throughput target.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| First status hit | 60.62 | 4.31 | 24.23 | 2.53 |
+| Nested filter | 28.11 | 60.96 | 3.17 | 27.03 |
+| Nested containment | 45.79 | 88.92 | 5.56 | 35.94 |
+| All status hits | 325.04 | 1,453.07 | 294.45 | 1,993.89 |
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
