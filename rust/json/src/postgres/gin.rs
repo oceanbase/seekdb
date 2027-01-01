@@ -257,6 +257,23 @@ pub fn proves(payload: &[u8], witness: &[u8]) -> bool {
                 .any(|part| part == witness))
 }
 
+/// In an object-only containment query, a different scalar on the
+/// *same complete path* rules out a match. Missing evidence says nothing:
+/// a field may have been omitted to stay within the payload budget.
+pub fn contains_field(payload: &[u8], witness: &[u8]) -> Option<bool> {
+    let boundary = |field: &[u8]| field.iter().rposition(|&b| b == 0);
+    let end = boundary(witness)?;
+    for field in payload.split(|&b| b == SEPARATOR) {
+        if field == witness {
+            return Some(true);
+        }
+        if field.starts_with(&witness[..=end]) && boundary(field) == Some(end) {
+            return Some(false);
+        }
+    }
+    None
+}
+
 fn push_name(path: &mut Vec<u8>, name: &str) -> Option<usize> {
     if path.len() + name.len() + 1 >= MAX_WITNESS || name.as_bytes().contains(&0) {
         return None;

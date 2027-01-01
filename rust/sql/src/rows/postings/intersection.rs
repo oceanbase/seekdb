@@ -17,13 +17,27 @@
 //! prove containment, even if two different paths hash to the same term.
 
 use engine::{ScannedRows, TabletRead};
-use json::postgres::gin::proves;
+use json::postgres::gin::{contains_field, proves};
 use physical_plan::PostingProof;
 use row_store::{Error, IndexTarget, RowCodec};
 use storage_row::RowScan;
 
 // Bound live storage cursors independently of the size of the query document.
 pub(in crate::rows) const MAX_TERMS: usize = 8;
+
+// A contradiction outranks an absent field. Only a positive answer
+// for every remaining leaf permits a direct return.
+fn remaining_fields(payload: &[u8], proofs: &[PostingProof]) -> Option<bool> {
+    let mut complete = Some(true);
+    for proof in proofs {
+        match contains_field(payload, &proof.witness) {
+            Some(false) => return Some(false),
+            None => complete = None,
+            Some(true) => (),
+        }
+    }
+    complete
+}
 
 struct Cursor<'a> {
     rows: ScannedRows,
@@ -123,26 +137,31 @@ impl<'a> Intersection<'a> {
             // A fresh leading locator is beyond every previously consumed
             // hit. It may prove the whole query without opening other streams.
             let first = &mut self.cursors[0];
+            let mut rejected = None;
             if first.head.is_none() {
                 let hit = first
                     .rows
                     .next_with(|key, value| {
                         *self.count += 1;
                         let id = RowCodec::signed_posting(key)?;
-                        let exact = proves(value.bytes(), first.witness);
-                        let complete = exact
-                            && self.proofs[1..]
-                                .iter()
-                                .all(|p| proves(value.bytes(), &p.witness));
-                        Ok::<_, Error>((id, exact, complete))
+                        let payload = value.bytes();
+                        let exact = proves(payload, first.witness);
+                        let verdict = if exact && payload.len() > first.witness.len() {
+                            remaining_fields(payload, &self.proofs[1..])
+                        } else {
+                            None
+                        };
+                        Ok::<_, Error>((id, exact, verdict))
                     })
                     .map_err(Error::Engine)?
                     .transpose()?;
-                let Some((id, exact, complete)) = hit else {
+                let Some((id, exact, verdict)) = hit else {
                     return Ok(None);
                 };
-                if complete {
-                    return Ok(Some((id, true)));
+                match verdict {
+                    Some(true) => return Ok(Some((id, true))),
+                    Some(false) => rejected = Some(id),
+                    None => (),
                 }
                 first.head = Some((id, exact));
             }
@@ -155,6 +174,15 @@ impl<'a> Intersection<'a> {
                     return Ok(None);
                 };
                 target = target.max(id);
+            }
+            // All heads at or below a disproved leader are spent. Still
+            // prime the other streams above so a rarer term can take over.
+            if rejected == Some(target) {
+                for cursor in &mut self.cursors {
+                    cursor.head = None;
+                    cursor.probing = false;
+                }
+                continue;
             }
             let mut exact = true;
             let mut hit = true;

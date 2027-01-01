@@ -238,7 +238,7 @@ fn gin_witness_proves_a_whole_scalar_predicate_only() {
 
 #[test]
 fn gin_nested_evidence_preserves_complete_field_boundaries_and_size_limits() {
-    use json::postgres::gin::{proves, RootFields};
+    use json::postgres::gin::{contains_field, proves, RootFields};
     let mut fields = RootFields::default();
     fields.record(b"kind\0\"item\"");
     fields.record(b"active\0true");
@@ -255,6 +255,12 @@ fn gin_nested_evidence_preserves_complete_field_boundaries_and_size_limits() {
     assert!(!proves(&leaf, b"child\0n\x001"));
     assert!(!proves(&leaf, b"n\x0012"));
     assert!(!proves(&leaf, b"child\0field\x007"));
+    assert_eq!(contains_field(&leaf, b"active\0true"), Some(true));
+    assert_eq!(contains_field(&leaf, b"active\0false"), Some(false));
+    assert_eq!(contains_field(&leaf, b"child\0n\x001"), Some(false));
+    assert_eq!(contains_field(&leaf, b"child\0null"), None);
+    assert_eq!(contains_field(&leaf, b"n\x0012"), None);
+    assert_eq!(contains_field(&leaf, b"active\0nested\0true"), None);
     let mut other = b"sibling\0n\x0012".to_vec();
     fields.attach(&mut other);
     assert!(proves(&other, b"sibling\0n\x0012"));
