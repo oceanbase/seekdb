@@ -648,6 +648,7 @@ pub struct Table {
     name: String,
     primary_name: Option<String>,
     primary_index_oid: Option<Oid>,
+    primary_rebuilds: i64,
     pub oid: Oid,
     pub tablet: TabletId,
     pub revision: NonZeroU64,

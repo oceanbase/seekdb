@@ -129,6 +129,81 @@ COMMIT;
 --switch default
 SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
+
+-- A leaf primary REINDEX replaces the base and every secondary root.
+-- Pin on a different table, then change data in the rebuilding transaction
+-- so reading the latest rows instead of the snapshot is also observable.
+CREATE TABLE pk_snap(k int PRIMARY KEY, v int) PARTITION BY RANGE(k);
+CREATE TABLE pk_lo PARTITION OF pk_snap FOR VALUES FROM (0) TO (10);
+CREATE TABLE pk_hi PARTITION OF pk_snap FOR VALUES FROM (10) TO (20);
+CREATE INDEX pk_lo_v ON pk_lo(v);
+INSERT INTO pk_snap VALUES (1,10),(2,20),(11,110);
+--switch waiter
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+BEGIN;
+UPDATE pk_lo SET v=12 WHERE k=1;
+DELETE FROM pk_lo WHERE k=2;
+INSERT INTO pk_lo VALUES (3,30);
+REINDEX INDEX pk_lo_pkey;
+COMMIT;
+--switch waiter
+SELECT k,v FROM pk_lo ORDER BY k;
+SELECT k,v FROM pk_snap ORDER BY k;
+SET LOCAL enable_seqscan=off;
+SELECT v FROM pk_lo WHERE k=1;
+SELECT k FROM pk_lo WHERE v=10;
+SELECT k FROM pk_lo WHERE v=12;
+--error 40001
+UPDATE pk_lo SET v=17 WHERE k=1;
+ROLLBACK;
+SELECT k,v FROM pk_snap ORDER BY k;
+
+-- The stale snapshot cannot insert into a root it cannot read.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+REINDEX INDEX pk_lo_pkey;
+--switch waiter
+--error 40001
+INSERT INTO pk_snap VALUES (4,40);
+ROLLBACK;
+
+-- The builder's own fixed snapshot cannot import another session's row.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+INSERT INTO pk_lo VALUES (4,40);
+--switch waiter
+--error 40001
+REINDEX INDEX pk_lo_pkey;
+ROLLBACK;
+SELECT k,v FROM pk_lo ORDER BY k;
+
+-- A secondary REINDEX alongside TRUNCATE is not a clustered rebuild.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+TRUNCATE pk_lo;
+REINDEX INDEX pk_lo_v;
+--switch waiter
+SELECT k,v FROM pk_snap ORDER BY k;
+COMMIT;
+
+-- A mixed schema change cannot safely use the snapshot's old descriptor.
+INSERT INTO pk_lo VALUES (1,10);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch default
+REINDEX INDEX pk_lo_pkey;
+ALTER TABLE pk_snap ADD COLUMN newval int DEFAULT 42;
+--switch waiter
+--error 40001
+SELECT k,v,newval FROM pk_lo ORDER BY k;
+ROLLBACK;
+--switch default
+DROP TABLE pk_snap;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;

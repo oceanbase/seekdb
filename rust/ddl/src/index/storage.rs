@@ -106,11 +106,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         // the leaf base tablet and its secondary indexes atomically. Keep the
         // catalog's missing-default metadata intact so TableChange::Storage
         // stays consistent with pg_attribute across restart.
+        self.storage.validate_rebuild_source(edit.table().tablet)?;
         let source = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
         let schema = edit.table().schema().clone();
         let retired = edit.table().tablets().collect::<Vec<_>>();
         let new = self.stage_table_roots(catalog, &schema, edit.table().indexes.len())?;
-        edit.rewrite(&new, &schema)?;
+        edit.replace_clustered_roots(&new)?;
         let target = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
         catalog.stage_table(edit, TableChange::Storage)?;
         self.apply_rows(crate::rewrite::RowWork {

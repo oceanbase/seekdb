@@ -182,6 +182,14 @@ impl CatalogEdit<'_> {
                 }
             }
             if clustered && declared {
+                // A clustered index has no private filenode. Record its
+                // rebuild independently of secondary swaps and TRUNCATE.
+                if table.primary_index_oid == Some(idx.indexrelid) && table.primary_rebuilds > old._index_revisions {
+                    let mut next = old.clone();
+                    next._revision = next._revision.checked_add(1).ok_or(Error::IdExhausted)?;
+                    next._index_revisions = table.primary_rebuilds;
+                    w.change(Some(&old), Some(&next))?;
+                }
                 primary = true;
                 continue;
             }
