@@ -35,6 +35,7 @@ pub(super) fn validate(fields: &[Field]) -> error::Result<()> {
                 | Oid::VARCHAR
                 | Oid::BPCHAR
                 | Oid::BYTEA
+                | Oid::UUID
         ) {
             return Err(Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
@@ -96,6 +97,18 @@ fn decode(
             ScalarValue::double(f64::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
         }
         Oid::BYTEA => ScalarValue::binary(data.into()),
+        Oid::UUID => {
+            if bytes.len() < 16 {
+                return Err(Diagnostic::error(
+                    SqlState::PROTOCOL_VIOLATION,
+                    "insufficient data left in message",
+                )
+                .into());
+            }
+            let id = sql_types::postgres::Uuid::from_slice(bytes).map_err(|_| invalid())?;
+            ScalarValue::from_bytes(field.logical.base_type(), id.as_bytes())
+                .map_err(|_| invalid())?
+        }
         Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
             let data = if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
                 && std::str::from_utf8(&data).is_ok()
@@ -209,6 +222,15 @@ pub(super) fn write_row(
             Oid::INT8 => out.extend(integer()?.to_be_bytes()),
             Oid::FLOAT4 => out.extend((float()? as f32).to_be_bytes()),
             Oid::FLOAT8 => out.extend(float()?.to_be_bytes()),
+            Oid::UUID => {
+                let bytes = value
+                    .as_bytes()
+                    .map_err(physical_expr::Error::from)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                let id = sql_types::postgres::Uuid::from_slice(bytes)
+                    .map_err(|_| sql_error::invalid_row())?;
+                out.extend_from_slice(id.as_bytes());
+            }
             Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
                 let bytes = value
                     .as_bytes()
