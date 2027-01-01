@@ -198,6 +198,25 @@ impl<'a> Node<'a> {
         if self.tag != OBJECT {
             return Ok(None);
         }
+        // A short directory fits in a few words. Read its end offsets
+        // sequentially and compare bytes only for keys of the right length.
+        // A larger object still needs logarithmic search.
+        if self.count <= 4 {
+            let payload = &self.data[payload_start(self.count, 2 * self.count)..];
+            let mut start = 0;
+            for index in 0..self.count {
+                let end = word(self.data, (index + 1) * 4)?;
+                let name = payload.get(start..end).ok_or(Error::Syntax)?;
+                if name.len() > key.len() {
+                    break;
+                }
+                if name == key {
+                    return self.child(index).map(Some);
+                }
+                start = end;
+            }
+            return Ok(None);
+        }
         let (mut lo, mut hi) = (0, self.count);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;

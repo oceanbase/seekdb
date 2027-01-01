@@ -295,3 +295,33 @@ fn numeric_expansion_preserves_scale_and_both_precision_limits() {
         ));
     }
 }
+
+#[test]
+fn member_lookup_distinguishes_equal_length_keys_and_missing_values() {
+    for n in [0, 1, 2, 3, 4, 5, 31, 32, 33] {
+        let keys = ["", "a", "b", "é", "zz", "名", "same1234", "same1235"];
+        let entries: Vec<_> = (0..n)
+            .map(|i| {
+                let key = keys
+                    .get(i)
+                    .map_or_else(|| format!("field{i}"), |s| s.to_string());
+                (key, i.to_string())
+            })
+            .collect();
+        let raw = entries
+            .iter()
+            .rev()
+            .map(|(k, v)| format!("{}:{v}", quote(k)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let data = jsonb::encode(&format!("{{{raw}}}")).unwrap();
+        let node = jsonb::Node::root(&data).unwrap();
+        for (key, expected) in &entries {
+            let member = node.member(key.as_bytes()).unwrap().unwrap();
+            assert_eq!(member.scalar().unwrap(), Some(expected.as_str()));
+        }
+        for missing in ["c", "ê", "zy", "same1236", "field99"] {
+            assert!(node.member(missing.as_bytes()).unwrap().is_none());
+        }
+    }
+}
