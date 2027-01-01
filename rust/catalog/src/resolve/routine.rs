@@ -194,6 +194,26 @@ impl Resolver<'_, '_> {
                 select: Some(select),
                 ..
             } => self.atomic_select(select, &definition.args, false)?,
+            query::FunctionBody::SqlQuery { .. } if proc.prosrc.is_empty() => {
+                if let Some(sqlbody) = &proc.prosqlbody {
+                    let (decoded, _) =
+                        query::codec::decode_body(sqlbody.as_bytes(), &definition.args, &self)
+                            .map_err(|_| Error::InvalidCatalog)?;
+                    match decoded.result {
+                        query::FunctionBody::Expression(expr) => format!(
+                            "SELECT {}",
+                            self.render_executable_function_expression(
+                                &expr,
+                                &proc.argument_names()?,
+                                definition.args.len(),
+                            )?
+                        ),
+                        _ => proc.prosrc.clone(),
+                    }
+                } else {
+                    proc.prosrc.clone()
+                }
+            }
             _ => proc.prosrc.clone(),
         };
         Ok(BlockFunction {
@@ -318,9 +338,10 @@ impl Resolver<'_, '_> {
         {
             return Err(Error::InvalidCatalog);
         }
-        // ALTER FUNCTION SET can turn a previously inlined quoted expression
-        // into a session-dependent call. RESET can reuse its stored expression.
-        if (p.proconfig.is_some() || (p.prosecdef != 0 && p.prosqlbody.is_none()))
+        // ALTER FUNCTION SET or SECURITY DEFINER can turn a previously inlined
+        // expression into a session-dependent call (including SQL-standard
+        // prosqlbody expressions). Switching back reuses the stored expression.
+        if (p.proconfig.is_some() || p.prosecdef != 0)
             && p.prolang == Proc::SQL
             && matches!(body, query::FunctionBody::Expression(_))
         {

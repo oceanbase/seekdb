@@ -69,9 +69,96 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+
+CREATE ROLE sec_owner;
+CREATE ROLE sec_caller;
+GRANT CREATE ON SCHEMA public TO sec_owner;
+SET ROLE sec_owner;
+CREATE TABLE sec_secret(val int);
+INSERT INTO sec_secret VALUES (42);
+CREATE FUNCTION sec_who() RETURNS text LANGUAGE sql RETURN current_user::text;
+CREATE FUNCTION sec_read() RETURNS int LANGUAGE sql RETURN (SELECT val FROM sec_secret);
+CREATE FUNCTION sec_div(d int) RETURNS int LANGUAGE sql RETURN 10 / d;
+CREATE FUNCTION sec_add(v int) RETURNS int LANGUAGE sql RETURN v + 1;
+CREATE FUNCTION sec_upper(t text) RETURNS text LANGUAGE sql IMMUTABLE RETURN upper(t);
+RESET ROLE;
+SELECT count(*) AS sec_deps_before FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+SET ROLE sec_caller;
+SELECT sec_who() AS invoker_who;
+--error 42501
+SELECT sec_read();
+--error 22012
+SELECT sec_div(0);
+SELECT current_user AS after_invoker_err;
+--error 42501
+ALTER FUNCTION sec_read() SECURITY DEFINER;
+RESET ROLE;
+SET ROLE sec_owner;
+ALTER FUNCTION sec_who() SECURITY DEFINER;
+ALTER FUNCTION sec_read() SECURITY DEFINER;
+ALTER FUNCTION sec_div(int) SECURITY DEFINER;
+ALTER FUNCTION sec_add(int) SECURITY DEFINER;
+ALTER FUNCTION sec_upper(text) SECURITY DEFINER;
+RESET ROLE;
+SELECT count(*) AS sec_deps_definer FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+SET ROLE sec_caller;
+SELECT sec_who() AS definer_who, current_user AS caller_after_who;
+SELECT sec_read() AS definer_read;
+SELECT sec_div(2) AS definer_div, current_user AS caller_after_div;
+--error 22012
+SELECT sec_div(0);
+SELECT current_user AS caller_after_err;
+RESET ROLE;
+-- Verify caller search_path cannot hijack bound operators in SECURITY DEFINER SQL-standard bodies.
+CREATE SCHEMA sec_evil;
+CREATE FUNCTION sec_evil.evil_add(int, int) RETURNS int LANGUAGE sql IMMUTABLE RETURN 999;
+CREATE OPERATOR sec_evil.+ (LEFTARG = int, RIGHTARG = int, PROCEDURE = sec_evil.evil_add);
+SET ROLE sec_caller;
+SET search_path = sec_evil, public;
+SELECT public.sec_add(5) AS no_hijack;
+RESET search_path;
+RESET ROLE;
+DROP SCHEMA sec_evil CASCADE;
+-- Verify nested owner-side EXECUTE check runs on IMMUTABLE SECURITY DEFINER bodies.
+REVOKE EXECUTE ON FUNCTION pg_catalog.upper(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_catalog.upper(text) TO sec_caller;
+SET ROLE sec_caller;
+--error 42501
+SELECT sec_upper('abc');
+RESET ROLE;
+REVOKE EXECUTE ON FUNCTION pg_catalog.upper(text) FROM sec_caller;
+GRANT EXECUTE ON FUNCTION pg_catalog.upper(text) TO PUBLIC;
+-- Revoking EXECUTE on the wrapper blocks callers even in SECURITY DEFINER mode.
+SET ROLE sec_owner;
+REVOKE EXECUTE ON FUNCTION sec_read() FROM PUBLIC;
+RESET ROLE;
+SET ROLE sec_caller;
+--error 42501
+SELECT sec_read();
+RESET ROLE;
+-- Switch back to SECURITY INVOKER and verify dependencies and enforcement.
+SET ROLE sec_owner;
+ALTER FUNCTION sec_who() SECURITY INVOKER;
+ALTER FUNCTION sec_read() SECURITY INVOKER;
+ALTER FUNCTION sec_div(int) SECURITY INVOKER;
+ALTER FUNCTION sec_add(int) SECURITY INVOKER;
+ALTER FUNCTION sec_upper(text) SECURITY INVOKER;
+GRANT EXECUTE ON FUNCTION sec_read() TO PUBLIC;
+RESET ROLE;
+SELECT count(*) AS sec_deps_invoker FROM pg_depend WHERE objid = 'sec_read()'::regprocedure OR refobjid = 'sec_read()'::regprocedure;
+SET ROLE sec_caller;
+SELECT sec_who() AS back_invoker_who;
+--error 42501
+SELECT sec_read();
+RESET ROLE;
+DROP FUNCTION sec_who(), sec_read(), sec_div(int), sec_add(int), sec_upper(text);
+DROP TABLE sec_secret;
+REVOKE CREATE ON SCHEMA public FROM sec_owner;
+DROP ROLE sec_caller, sec_owner;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

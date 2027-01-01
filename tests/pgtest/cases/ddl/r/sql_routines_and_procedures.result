@@ -32,8 +32,39 @@ pg_get_functiondef
 CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  RETURNS integer
  LANGUAGE sql
+ SECURITY DEFINER
 RETURN (v + 1)
 
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+RETURN (v + 1)
+
+sec_deps_before
+2
+invoker_who
+sec_caller
+after_invoker_err
+sec_caller
+sec_deps_definer
+2
+definer_who	caller_after_who
+sec_owner	sec_caller
+definer_read
+42
+definer_div	caller_after_div
+5	sec_caller
+caller_after_err
+sec_caller
+no_hijack
+6
+Warnings:
+NOTICE	00000	drop cascades to 2 other objects
+sec_deps_invoker
+2
+back_invoker_who
+sec_caller
 def_v1
 1
 def_v2
