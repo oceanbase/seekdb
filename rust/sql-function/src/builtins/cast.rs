@@ -630,6 +630,51 @@ pub fn convert_value(
     convert_representation(Some(context), value, source_type, source, result)
 }
 
+/// Inspect the stored tag before asking for a text view. In particular,
+/// rejecting an object or array must not render the entire document.
+fn cast_jsonb_scalar(
+    context: Option<&FunctionContext<'_>>,
+    value: &ScalarValue,
+    target: Oid,
+    result: &SqlType,
+) -> Result<ScalarValue, FunctionError> {
+    let invalid = |kind: &str| FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_PARAMETER_VALUE,
+        format!("cannot cast jsonb {kind} to type {}", target.display_name()),
+    )));
+    let json = if let Some(data) = value.packed_json(Oid::JSONB) {
+        let node = json::postgres::jsonb::Node::root(data).map_err(|_| values::Error::InvalidRow)?;
+        match node.kind() {
+            "number" | "boolean" | "null" => node.scalar().map_err(|_| values::Error::InvalidRow)?
+                .ok_or(values::Error::InvalidRow)?.as_bytes(),
+            kind => return Err(invalid(kind)),
+        }
+    } else {
+        // Computed JSONB results can already hold a scalar spelling.
+        value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?
+    };
+    match json {
+        b"null" => return Ok(ScalarValue::NULL),
+        b"true" | b"false" if target == Oid::BOOL => return Ok(ScalarValue::boolean(json == b"true")),
+        b"true" | b"false" => return Err(invalid("boolean")),
+        [b'[', ..] => return Err(invalid("array")),
+        [b'{', ..] => return Err(invalid("object")),
+        [b'"', ..] => return Err(invalid("string")),
+        _ if target == Oid::BOOL => return Err(invalid("numeric")),
+        _ => {}
+    }
+    let raw = charset::decode_utf8(json).map_err(|_| FunctionError::InvalidText)?;
+    if let Some(width) = result.integer_width() {
+        if let Ok(integer) = raw.parse::<i64>() {
+            return exact_to_integer(width, i128::from(integer), OverflowPolicy::Error);
+        }
+    }
+    // Fractional or wider numbers need Numeric's exact rounding and diagnostics.
+    let numeric = Oid::NUMERIC.sql_type();
+    let number = ScalarValue::decimal_with_type(&numeric, Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
+    convert_representation(context, number, &numeric, Oid::NUMERIC, result)
+}
+
 fn convert_representation(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValue,
@@ -638,6 +683,11 @@ fn convert_representation(
     result: &SqlType,
 ) -> Result<ScalarValue, FunctionError> {
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
+    if source == Oid::JSONB && matches!(target,
+        Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+    {
+        return cast_jsonb_scalar(context, &value, target, result);
+    }
     let view = value.output_view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     // Preserve dimensions and NULLs. Convert the stored values directly, so a
@@ -659,32 +709,6 @@ fn convert_representation(
             *slot = if converted.is_null() { None } else { Some(postgres_text(&converted, to)?) };
         }
         return Ok(text(array.to_string()));
-    }
-    if source == Oid::JSONB && matches!(target,
-        Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
-    {
-        let json = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-        let kind = match json {
-            b"null" => return Ok(ScalarValue::NULL),
-            b"true" | b"false" if target == Oid::BOOL =>
-                return Ok(ScalarValue::boolean(json == b"true")),
-            b"true" | b"false" => "boolean",
-            [b'[', ..] => "array",
-            [b'{', ..] => "object",
-            [b'"', ..] => "string",
-            _ if target == Oid::BOOL => "numeric",
-            _ => {
-                // JSONB numbers are decimal, including when converted to
-                // integers. Going through float8 would change tie rounding.
-                let raw = charset::decode_utf8(json).map_err(|_| FunctionError::InvalidText)?;
-                let number = ScalarValue::decimal_with_type(&Oid::NUMERIC.sql_type(), Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
-                return convert_representation(context, number, &Oid::NUMERIC.sql_type(), Oid::NUMERIC, result);
-            }
-        };
-        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            format!("cannot cast jsonb {kind} to type {}", target.display_name()),
-        ))));
     }
     match target {
         Oid::TIME | Oid::TIME_WITH_TIME_ZONE if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
