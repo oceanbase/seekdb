@@ -187,13 +187,22 @@ impl<T, I> super::CompiledQuery<T, I> {
                     }
                     input
                 }
-                Operator::Sort {
-                    input,
-                    input_layout,
-                    keys,
-                    ..
-                } => {
+                Operator::Sort { input, input_layout, keys, .. }
+                | Operator::Distinct { input, input_layout, keys } => {
                     bytes += size_of_val(keys.as_slice()) + input_layout.heap_bytes();
+                    input
+                }
+                Operator::Aggregate { input, input_layout, keys, sets, expressions, .. } => {
+                    use physical_plan::AggregateExpr;
+                    // Only built-in calls over input slots. User transitions,
+                    // ordered inputs and grouping sets carry additional state.
+                    if !sets.is_empty() || !expressions.iter().all(|expr| matches!(expr,
+                        AggregateExpr::Call(_) | AggregateExpr::CountAll | AggregateExpr::GroupKey(_)
+                    )) {
+                        return None;
+                    }
+                    bytes += input_layout.heap_bytes() + size_of_val(keys.as_slice())
+                        + size_of_val(expressions.as_slice());
                     input
                 }
                 Operator::OneRow => return Some((None, bytes)),
