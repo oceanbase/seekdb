@@ -1145,6 +1145,62 @@ matched runs, the path_ops nested and filtered counts took 61.378 and
 costs 11–16 times as much as PG19. Further work should measure posting
 decoding, heap access and document rechecks separately.
 
+### Dense bitmap heap reads
+
+[Read samples](json-gin-heap.json) compare 265e0e7e2f with e113aee41a.
+The mixed snapshot merge in 31449032b1 picks the latest visible version
+and statement directly. It keeps the winning tombstone for the memory
+merge. History reads still retain multiple versions.
+
+The dense GIN reader shares one mask of up to 256 words with all disk
+streams. Each bit selects a compact signed locator. The scan drops all
+versions of other keys before decoding the payload. It still reads block
+keys, checks the exact locator returned by the snapshot and rechecks the
+SQL predicate. The statement reserves 2 KiB for the mask and releases
+each window before opening the next. This adds no persistent metadata.
+Sparse and variable-width keys continue to use point probes.
+
+Use the one-million-row fixtures from the preceding REINDEX and write
+sequence, one stopped copy per trial. Repeat the read phase with
+`--samples 3`, then the status LIMIT and concurrent checks above. Run
+both classes on each build in this order, with the same CPU affinity
+and work_mem as above. Use the baseline, PG19, two product trials,
+the baseline again and PG19 again. Each read phase checks the exact
+ID lists, counts and plans. The table pools six timed counts per cell
+and reports medians in milliseconds.
+
+| Class and hits | Before | After | PG19 |
+| --- | ---: | ---: | ---: |
+| ops status, 250k | 3281.512 | 2152.557 | 234.428 |
+| path_ops status, 250k | 3002.947 | 2362.921 | 269.702 |
+| ops nested, 1k | 108.200 | 115.329 | 63.730 |
+| path_ops nested, 1k | 66.148 | 66.061 | 3.370 |
+| ops filter, 1k | 71.827 | 87.347 | 46.918 |
+| path_ops filter, 1k | 52.735 | 86.799 | 2.209 |
+
+The dense counts fell 34% and 21%. Both still take roughly nine times
+the PG19 latency. Sparse filters were slower in this run. Shared-host
+variation was substantial, including during builds and tests on other
+CPU sets. The first path_ops baseline trial took 9.744 ms for two IDs
+and the second took 0.655 ms.
+
+For a separate CPU check, use one persistent psql connection to each
+restarted copy and read the first field of the server client's Linux
+`/proc/PID/task/TID/schedstat` before sending each query and after
+receiving the result. Discard one warmup and take the median of three
+executions. Thread CPU time for the dense count fell from 2582.694 to
+1405.875 ms for ops and from 2415.613 to 1682.561 ms for path_ops.
+The sparse filter changed from 64.166 to 61.611 ms and from 42.398 to
+35.452 ms respectively. The elapsed-time regression did not repeat in
+this check. The small samples leave sparse performance unsettled.
+
+On the ops count, 349 Hz user CPU samples attributed to MixedRows
+fell from 2.19% to 0.79%. After the change, ZSTD, FSE and HUF symbols
+accounted for 11.85% and the cell projection function for 5.48%.
+These are exclusive symbol shares. Unwinding was incomplete. The next
+measurements should distinguish decoding keys in compressed blocks
+from projecting fields for the rows that survive.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
