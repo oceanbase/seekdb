@@ -17,6 +17,7 @@ mod instance;
 mod postgres;
 mod shutdown;
 mod socket_wait;
+mod tls;
 mod unlogged;
 
 use std::env;
@@ -87,6 +88,7 @@ fn configure_logging(config: &mut Config) {
 fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> {
     let settings = config.snapshot();
     let address = settings.effective.socket_address();
+    let tls = tls::ServerTls::from_settings(&settings.effective)?;
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
         Ok(value) => Some(value).filter(|value| !value.is_empty()),
         Err(env::VarError::NotPresent) => None,
@@ -101,7 +103,7 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     database.discard_orphan_namespaces()
         .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
     let running = unlogged::Running::start(data_directory, database)?;
-    let server = Arc::new(postgres::Server::new(database.clone(), config.clone())?);
+    let server = Arc::new(postgres::Server::new(database.clone(), config.clone(), tls)?);
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);

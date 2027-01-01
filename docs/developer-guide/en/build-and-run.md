@@ -36,4 +36,6 @@ In another terminal, check that the query returns `1`.
 psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
+TLS is disabled by default (`ssl = off`). To configure server certificates, `sslmode=verify-full` verification, and mandatory TLS (`ssl_required = on`), see [TLS for PostgreSQL Client Connections](tls.md).
+
 Press Ctrl+C to stop the server. Restart with the same `--base-dir`.

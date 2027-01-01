@@ -14,10 +14,11 @@ At present, the guide is composed of the following parts:
 This section helps you set up the development environment and get OceanBase seekdb running on your machine. Follow these steps in order if you're new to the project.
 
 1. [Get the code, build and run](build-and-run.md) - Clone the repository, build the project, and connect to the seekdb server
-2. [Build for Android](android.md) - Cross-compile and run seekdb on an Android arm64-v8a device
-3. [Build for iOS](ios.md) - Cross-compile seekdb into SeekDB.framework for iOS devices and simulators
-4. [Build for WebAssembly](webassembly.md) - Compile seekdb with Emscripten into a WebAssembly engine and browser SQL shell
-5. [Homebrew optimization](homebrew.md) - Configure mirrors when Homebrew downloads are slow
+2. [TLS for PostgreSQL client connections](tls.md) - Configure server certificates, key permissions, mandatory TLS, and `sslmode=verify-full`
+3. [Build for Android](android.md) - Cross-compile and run seekdb on an Android arm64-v8a device
+4. [Build for iOS](ios.md) - Cross-compile seekdb into SeekDB.framework for iOS devices and simulators
+5. [Build for WebAssembly](webassembly.md) - Compile seekdb with Emscripten into a WebAssembly engine and browser SQL shell
+6. [Homebrew optimization](homebrew.md) - Configure mirrors when Homebrew downloads are slow
 
 ### 2. Contribute to OceanBase seekdb
 

@@ -9,13 +9,15 @@ from pathlib import Path
 import os
 import re
 import secrets
+import select
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import tempfile
 import time
-from threading import Barrier
+from threading import Barrier, Thread
 from uuid import UUID
 
 import psycopg
@@ -2622,6 +2624,952 @@ def run_concurrent_clients(binary, work):
             assert cursor.execute("SELECT id FROM moving WHERE v<=10").fetchall() == []
 
 
+class TlsRelay:
+    """Forward a single TCP connection while recording raw wire bytes in both directions."""
+
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.client_to_server = bytearray()
+        self.server_to_client = bytearray()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.thread = Thread(target=self._forward, daemon=True)
+        self.thread.start()
+
+    def _forward(self):
+        client, _ = self.listener.accept()
+        with client, socket.create_connection(("127.0.0.1", self.target_port)) as backend:
+            routes = {
+                client: (backend, self.client_to_server),
+                backend: (client, self.server_to_client),
+            }
+            while True:
+                readable, _, _ = select.select(list(routes), [], [])
+                for source in readable:
+                    chunk = source.recv(65536)
+                    if not chunk:
+                        return
+                    destination, capture = routes[source]
+                    capture += chunk
+                    destination.sendall(chunk)
+
+    def close(self):
+        self.thread.join(timeout=5)
+        assert not self.thread.is_alive()
+        self.listener.close()
+
+
+def run_openssl(cwd, *args):
+    result = subprocess.run(
+        ["openssl", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"openssl {args} failed: {result.stderr}"
+
+
+def generate_test_pki(pki_dir):
+    """Build an ephemeral Root CA -> Intermediate CA -> SAN Leaf chain, untrusted CA, stranger key, and expired cert."""
+    pki_dir.mkdir(parents=True, exist_ok=True)
+    root_key, root_cert = pki_dir / "root_ca.key", pki_dir / "root_ca.crt"
+    inter_key, inter_csr, inter_cert = (
+        pki_dir / "inter_ca.key",
+        pki_dir / "inter_ca.csr",
+        pki_dir / "inter_ca.crt",
+    )
+    leaf_key, leaf_csr, leaf_cert = (
+        pki_dir / "leaf.key",
+        pki_dir / "leaf.csr",
+        pki_dir / "leaf.crt",
+    )
+    server_chain = pki_dir / "server_chain.crt"
+    untrusted_key, untrusted_cert = pki_dir / "untrusted_ca.key", pki_dir / "untrusted_ca.crt"
+    stranger_key = pki_dir / "stranger.key"
+    expired_key, expired_csr, expired_cert = (
+        pki_dir / "expired.key",
+        pki_dir / "expired.csr",
+        pki_dir / "expired.crt",
+    )
+
+    inter_ext = pki_dir / "inter.ext"
+    inter_ext.write_text(
+        "basicConstraints = critical, CA:TRUE, pathlen:0\n"
+        "keyUsage = critical, keyCertSign, cRLSign\n"
+        "subjectKeyIdentifier = hash\n"
+        "authorityKeyIdentifier = keyid:always\n"
+    )
+    leaf_ext = pki_dir / "leaf.ext"
+    leaf_ext.write_text(
+        "basicConstraints = critical, CA:FALSE\n"
+        "keyUsage = critical, digitalSignature, keyEncipherment\n"
+        "extendedKeyUsage = serverAuth\n"
+        "subjectKeyIdentifier = hash\n"
+        "authorityKeyIdentifier = keyid:always\n"
+        "subjectAltName = DNS:localhost, IP:127.0.0.1\n"
+    )
+
+    # Root CA and unrelated untrusted CA
+    for key_path, cert_path, cn in (
+        (root_key, root_cert, "seekdb Test Root CA"),
+        (untrusted_key, untrusted_cert, "seekdb Untrusted Root CA"),
+    ):
+        run_openssl(
+            pki_dir,
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-nodes", "-keyout", str(key_path), "-out", str(cert_path),
+            "-days", "3", "-subj", f"/CN={cn}",
+            "-addext", "basicConstraints = critical, CA:TRUE",
+            "-addext", "keyUsage = critical, keyCertSign, cRLSign",
+            "-addext", "subjectKeyIdentifier = hash",
+        )
+
+    # Intermediate CA signed by Root CA
+    run_openssl(
+        pki_dir,
+        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", str(inter_key), "-out", str(inter_csr),
+        "-subj", "/CN=seekdb Test Intermediate CA",
+    )
+    run_openssl(
+        pki_dir,
+        "x509", "-req", "-in", str(inter_csr),
+        "-CA", str(root_cert), "-CAkey", str(root_key), "-CAcreateserial",
+        "-out", str(inter_cert), "-days", "3", "-extfile", str(inter_ext),
+    )
+
+    # Server leaf signed by Intermediate CA
+    run_openssl(
+        pki_dir,
+        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", str(leaf_key), "-out", str(leaf_csr),
+        "-subj", "/CN=localhost",
+    )
+    run_openssl(
+        pki_dir,
+        "x509", "-req", "-in", str(leaf_csr),
+        "-CA", str(inter_cert), "-CAkey", str(inter_key), "-CAcreateserial",
+        "-out", str(leaf_cert), "-days", "3", "-extfile", str(leaf_ext),
+    )
+    server_chain.write_bytes(leaf_cert.read_bytes() + inter_cert.read_bytes())
+
+    # Unrelated private key (for cert/key mismatch startup check)
+    run_openssl(
+        pki_dir,
+        "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(stranger_key),
+    )
+
+    # Expired server certificate signed via `openssl ca` (portable across OpenSSL & LibreSSL)
+    ca_db = pki_dir / "cadb"
+    (ca_db / "newcerts").mkdir(parents=True)
+    (ca_db / "index.txt").write_text("")
+    (ca_db / "serial").write_text("1000\n")
+    ca_cnf = ca_db / "ca.cnf"
+    ca_cnf.write_text(
+        "[ ca ]\n"
+        "default_ca = local_ca\n"
+        "[ local_ca ]\n"
+        f"dir = {ca_db}\n"
+        "new_certs_dir = $dir/newcerts\n"
+        "database = $dir/index.txt\n"
+        "serial = $dir/serial\n"
+        f"certificate = {root_cert}\n"
+        f"private_key = {root_key}\n"
+        "default_md = sha256\n"
+        "policy = policy_any\n"
+        "x509_extensions = leaf_ext\n"
+        "[ policy_any ]\n"
+        "commonName = supplied\n"
+        "[ leaf_ext ]\n"
+        "basicConstraints = critical, CA:FALSE\n"
+        "keyUsage = critical, digitalSignature, keyEncipherment\n"
+        "extendedKeyUsage = serverAuth\n"
+        "subjectKeyIdentifier = hash\n"
+        "authorityKeyIdentifier = keyid:always\n"
+        "subjectAltName = DNS:localhost, IP:127.0.0.1\n"
+    )
+    run_openssl(
+        pki_dir,
+        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", str(expired_key), "-out", str(expired_csr),
+        "-subj", "/CN=localhost",
+    )
+    run_openssl(
+        pki_dir,
+        "ca", "-batch", "-notext", "-config", str(ca_cnf),
+        "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
+        "-in", str(expired_csr), "-out", str(expired_cert),
+    )
+
+    # Valid RSA-PSS leaf signed by an RSA CA (supported by rustls TLS 1.2/1.3,
+    # while pgwire 0.42.2 disables SCRAM-SHA-256-PLUS channel binding on rsassaPss)
+    pss_ca_key, pss_ca_cert = pki_dir / "pss_ca.key", pki_dir / "pss_ca.crt"
+    pss_leaf_key, pss_leaf_csr, pss_leaf_cert = (
+        pki_dir / "pss_leaf.key",
+        pki_dir / "pss_leaf.csr",
+        pki_dir / "pss_leaf.crt",
+    )
+    run_openssl(
+        pki_dir,
+        "req", "-x509", "-newkey", "rsa:2048",
+        "-nodes", "-keyout", str(pss_ca_key), "-out", str(pss_ca_cert),
+        "-days", "3", "-subj", "/CN=seekdb Test RSA-PSS CA",
+        "-addext", "basicConstraints = critical, CA:TRUE",
+        "-addext", "keyUsage = critical, keyCertSign, cRLSign",
+        "-addext", "subjectKeyIdentifier = hash",
+    )
+    run_openssl(
+        pki_dir,
+        "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", str(pss_leaf_key), "-out", str(pss_leaf_csr),
+        "-subj", "/CN=localhost",
+    )
+    run_openssl(
+        pki_dir,
+        "x509", "-req", "-in", str(pss_leaf_csr),
+        "-CA", str(pss_ca_cert), "-CAkey", str(pss_ca_key), "-CAcreateserial",
+        "-out", str(pss_leaf_cert), "-days", "3", "-extfile", str(leaf_ext),
+        "-sha256", "-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:32",
+    )
+
+    if os.name == "posix":
+        for secret in (leaf_key, stranger_key, expired_key, pss_leaf_key):
+            secret.chmod(0o600)
+
+    return {
+        "root_cert": root_cert,
+        "untrusted_cert": untrusted_cert,
+        "leaf_cert": leaf_cert,
+        "server_chain": server_chain,
+        "server_key": leaf_key,
+        "stranger_key": stranger_key,
+        "expired_cert": expired_cert,
+        "expired_key": expired_key,
+        "pss_ca_cert": pss_ca_cert,
+        "pss_leaf_cert": pss_leaf_cert,
+        "pss_leaf_key": pss_leaf_key,
+    }
+
+
+def expect_connection_refused(expected_substring, connect_fn, **kwargs):
+    try:
+        connect_fn(**kwargs).close()
+    except psycopg.OperationalError as error:
+        assert expected_substring in str(error), error
+    else:
+        raise AssertionError(f"expected connection failure ({expected_substring!r}) for {kwargs}")
+
+
+def check_tls_startup_validation(binary, work, pki):
+    chain, key = pki["server_chain"], pki["server_key"]
+    key_lines = key.read_text().splitlines()
+    scratch = work / "tls-bad-inputs"
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    def make_file(name, content, mode=0o600):
+        path = scratch / name
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+        if os.name == "posix":
+            path.chmod(mode)
+        return path
+
+    sentinel = "SENTINEL_PRIVATE_KEY_MATERIAL_98172"
+    sentinel_decimal = ", ".join(str(b) for b in sentinel.encode())
+    missing = scratch / "missing.pem"
+    invalid_cert = make_file(
+        "invalid.crt",
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    )
+    bad_intermediate_chain = make_file(
+        "bad_intermediate_chain.crt",
+        pki["leaf_cert"].read_text() + invalid_cert.read_text(),
+        mode=0o644,
+    )
+    swapped_key = make_file("swapped.key", chain.read_text())
+    encrypted_key = make_file(
+        "encrypted.key",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n",
+    )
+    multi_key = make_file("multi.key", key.read_text() + "\n" + pki["stranger_key"].read_text())
+    single_line_key = make_file("single_line.key", f"-----BEGIN PRIVATE KEY-----{sentinel}")
+    unterminated_key = make_file(
+        "unterminated.key",
+        f"-----BEGIN PRIVATE KEY-----{sentinel}-----END PRIVATE KEY-----",
+    )
+    bad_base64_key = make_file(
+        "bad_base64.key",
+        "\n".join([key_lines[0], "!!!" + sentinel, key_lines[-1]]) + "\n",
+    )
+    oversized_key = make_file("oversized.key", b"A" * (1024 * 1024 + 64))
+
+    cases = [
+        (("--ssl-required=on",), "ssl_required cannot be enabled when ssl is off"),
+        (("--ssl=on", "--ssl-cert-file=", f"--ssl-key-file={key}"), "ssl_cert_file must not be empty"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", "--ssl-key-file="), "ssl_key_file must not be empty"),
+        (("--ssl=on", f"--ssl-cert-file={missing}", f"--ssl-key-file={key}"), "ssl_cert_file"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={missing}"), "ssl_key_file"),
+        (("--ssl=on", f"--ssl-cert-file={scratch}", f"--ssl-key-file={key}"), "regular file"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={scratch}"), "regular file"),
+        (("--ssl=on", f"--ssl-cert-file={key}", f"--ssl-key-file={key}"), "no PEM certificate found"),
+        (("--ssl=on", f"--ssl-cert-file={invalid_cert}", f"--ssl-key-file={key}"), "invalid X.509 certificate #1"),
+        (("--ssl=on", f"--ssl-cert-file={bad_intermediate_chain}", f"--ssl-key-file={key}"), "invalid X.509 certificate #2"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={swapped_key}"), "no supported unencrypted PEM private key"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={encrypted_key}"), "encrypted PEM private keys are not supported"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={multi_key}"), "single PEM private key"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={single_line_key}"), "malformed PEM section header"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={unterminated_key}"), "missing PEM section end marker"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={bad_base64_key}"), "invalid base64 encoding"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={oversized_key}"), "exceeds maximum size"),
+        (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={pki['stranger_key']}"), "private key does not match"),
+    ]
+
+    if os.name == "posix":
+        for mode in (0o644, 0o640, 0o604):
+            exposed = make_file(f"exposed_{mode:o}.key", key.read_text(), mode=mode)
+            cases.append(
+                (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={exposed}"), "group or world access")
+            )
+        symlink_key = scratch / "symlink_exposed.key"
+        symlink_key.symlink_to(scratch / "exposed_644.key")
+        cases.append(
+            (("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={symlink_key}"), "group or world access")
+        )
+        # Named pipes (FIFOs) must fail immediately via O_NONBLOCK + fstat without hanging startup.
+        key_fifo = scratch / "key.fifo"
+        cert_fifo = scratch / "cert.fifo"
+        os.mkfifo(key_fifo, 0o600)
+        os.mkfifo(cert_fifo, 0o600)
+        cases.append((("--ssl=on", f"--ssl-cert-file={chain}", f"--ssl-key-file={key_fifo}"), "regular file"))
+        cases.append((("--ssl=on", f"--ssl-cert-file={cert_fifo}", f"--ssl-key-file={key}"), "regular file"))
+
+    for index, (flags, expected) in enumerate(cases):
+        instance_dir = work / f"tls-invalid-{index}"
+        result = subprocess.run(
+            [*server_command(binary, instance_dir), *flags],
+            cwd=instance_dir,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        diagnostics = result.stdout + result.stderr + "".join(
+            log_file.read_text() for log_file in instance_dir.glob("log/*")
+        )
+        assert result.returncode not in (0, None) and expected in diagnostics, (flags, diagnostics)
+        assert "listening on" not in diagnostics and not (instance_dir / "store").exists(), diagnostics
+        assert sentinel not in diagnostics and sentinel_decimal not in diagnostics, diagnostics
+        assert not any(line in diagnostics for line in key_lines[1:-1] if line), "private key leaked in output"
+
+
+def check_tls_wire_encryption(port, connect_tls):
+    """Verify at the raw TCP layer that every post-SSLRequest byte is framed inside TLS records."""
+    marker = "tls-secret-marker-9c41e2"
+    relay = TlsRelay(port)
+    notices = []
+    with closing(connect_tls(port=relay.port)) as client:
+        client.add_notice_handler(lambda diag: notices.append(diag.message_primary))
+        assert client.pgconn.ssl_in_use
+        client.execute("CREATE TEMP TABLE wire_items(id int, payload text)")
+        with client.cursor().copy("COPY wire_items FROM STDIN") as copy_in:
+            for row_id in range(1500):
+                copy_in.write_row((row_id, f"{marker}-{row_id}"))
+        for prepare in (False, True):
+            rows = client.execute(
+                "SELECT id, payload FROM wire_items WHERE id >= %s ORDER BY id",
+                (0,),
+                prepare=prepare,
+            ).fetchall()
+            assert rows == [(row_id, f"{marker}-{row_id}") for row_id in range(1500)]
+        simple = client.pgconn.exec_(b"SELECT payload FROM wire_items WHERE id = 42; SELECT 1")
+        assert simple.status == ExecStatus.TUPLES_OK
+        with client.cursor().copy("COPY (SELECT payload FROM wire_items ORDER BY id) TO STDOUT") as copy_out:
+            exported = b"".join(copy_out).splitlines()
+        assert len(exported) == 1500 and exported[-1] == f"{marker}-1499".encode()
+        client.execute(f"DO $$ BEGIN RAISE NOTICE '{marker}'; END $$")
+        assert notices == [marker]
+        diag = expect_error(client, f"SELECT '{marker}'::int", "22P02")
+        assert marker in diag.message_primary
+        client.execute(f"SET application_name = '{marker}'")
+        assert client.info.parameter_status("application_name") == marker
+    relay.close()
+
+    # First 8 client bytes = SSLRequest; first 1 server byte = 'S'; everything after = TLS records.
+    assert relay.client_to_server[:8] == struct.pack("!II", 8, 80877103)
+    assert relay.server_to_client[:1] == b"S"
+    for raw_stream in (bytes(relay.client_to_server[8:]), bytes(relay.server_to_client[1:])):
+        assert marker.encode() not in raw_stream
+        offset = 0
+        while offset < len(raw_stream):
+            content_type, major_ver, record_len = struct.unpack_from("!BBxH", raw_stream, offset)
+            assert content_type in (20, 21, 22, 23) and major_ver == 3 and record_len <= 16384 + 256, (
+                offset,
+                raw_stream[offset : offset + 16],
+            )
+            offset += 5 + record_len
+        assert offset == len(raw_stream)
+
+
+def check_tls_large_payloads_and_pipelining(connect_tls):
+    # Compare large Bind and COPY FROM STDIN uploads at two sizes (2 MiB and 8 MiB)
+    # across hundreds of 16 KiB TLS records, verifying small queries afterwards on
+    # the same connection.
+    with closing(connect_tls()) as client:
+        client.execute("CREATE TEMP TABLE tls_upload_sizes(sz int, body bytea)")
+        for mib in (2, 8):
+            blob = secrets.token_bytes(mib * 1024 * 1024)
+            digest, length = client.execute(
+                "SELECT md5(%b::bytea), octet_length(%b::bytea)",
+                (blob, blob),
+            ).fetchone()
+            assert length == len(blob) and len(digest) == 32
+            assert client.execute("SELECT 1 + %s::int", (mib,)).fetchone() == (1 + mib,)
+
+            hex_row = f"{mib}\t\\\\x{blob.hex()}\n".encode()
+            with client.cursor().copy("COPY tls_upload_sizes FROM STDIN") as copy_in:
+                copy_in.write(hex_row)
+            stored_len, stored_md5 = client.execute(
+                "SELECT octet_length(body), md5(body) FROM tls_upload_sizes WHERE sz = %s",
+                (mib,),
+            ).fetchone()
+            assert stored_len == len(blob) and stored_md5 == digest
+            assert client.execute("SELECT 'ok'::text").fetchone() == ("ok",)
+
+    payload = secrets.token_bytes(3 * 1024 * 1024)
+    query = "SELECT id, body FROM tls_blobs ORDER BY id"
+    expected = [(idx, payload) for idx in range(1, 4)]
+    with closing(connect_tls()) as client:
+        client.execute("CREATE TABLE tls_blobs(id int PRIMARY KEY, body bytea)")
+        for idx in range(1, 4):
+            client.execute("INSERT INTO tls_blobs VALUES (%b, %b)", (idx, payload))
+        assert client.execute(query, binary=True).fetchall() == expected
+        assert client.execute(query, prepare=True).fetchall() == expected
+        with client.cursor().copy(f"COPY ({query}) TO STDOUT") as stream:
+            lines = b"".join(stream).splitlines()
+        assert lines == [b"%d\t\\\\x%s" % (idx, payload.hex().encode()) for idx in range(1, 4)]
+
+    # A slow reader paused mid-stream blocks only its own connection.
+    with closing(connect_tls()) as slow, closing(connect_tls()) as peer:
+        slow.pgconn.send_query(query.encode())
+        time.sleep(0.5)
+        assert peer.execute("SELECT 1").fetchone() == (1,)
+        res = slow.pgconn.get_result()
+        assert res.ntuples == 3 and res.get_value(2, 1) == b"\\x" + payload.hex().encode()
+        assert slow.pgconn.get_result() is None
+
+    # Pipelined commands decrypted during execution-time disconnect probing must still run.
+    for value_size in (16, 4096):
+        items = [f"{i}-" + ("z" * value_size) for i in range(20)]
+        with closing(connect_tls()) as client:
+            with client.pipeline():
+                client.execute("SELECT pg_sleep(0.25)")
+                results = [client.execute("SELECT %s::text", (item,)) for item in items]
+            assert [cur.fetchone() for cur in results] == [(item,) for item in items]
+
+
+def wait_for_activity(observer, pid, predicate, should_exist):
+    deadline = time.monotonic() + 5
+    sql = f"SELECT 1 FROM pg_stat_activity WHERE pid = %s AND ({predicate})"
+    while bool(observer.execute(sql, (pid,)).fetchone()) != should_exist:
+        assert time.monotonic() < deadline, f"backend {pid} did not reach expected state ({predicate}={should_exist})"
+        time.sleep(0.02)
+
+
+def check_tls_cancel_and_disconnect(connect_tls, observer):
+    for cancel_method in ("cancel", "cancel_safe"):
+        with closing(connect_tls()) as client, ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(expect_error, client, "SELECT pg_sleep(20)", "57014")
+            wait_for_activity(observer, client.info.backend_pid, "wait_event = 'PgSleep'", True)
+            getattr(client, cancel_method)()
+            diag = future.result(timeout=5)
+            assert diag.message_primary == "canceling statement due to user request"
+            assert client.execute("SELECT 1").fetchone() == (1,)
+
+    # Closing an encrypted client sends a TLS close_notify alert before TCP FIN.
+    sleeping = connect_tls()
+    sleeping.pgconn.send_query(b"SELECT pg_sleep(20)")
+    pid = sleeping.info.backend_pid
+    wait_for_activity(observer, pid, "wait_event = 'PgSleep'", True)
+    sleeping.close()
+    wait_for_activity(observer, pid, "true", False)
+
+
+def check_tls_handshake_failures(port, connect_tls):
+    ssl_request = struct.pack("!II", 8, 80877103)
+    gss_request = struct.pack("!II", 8, 80877104)
+    startup_body = struct.pack("!I", 196608) + b"user\0root\0database\0test\0\0"
+    plaintext_startup = struct.pack("!I", len(startup_body) + 4) + startup_body
+
+    def drain_socket(sock):
+        chunks = []
+        try:
+            while data := sock.recv(4096):
+                chunks.append(data)
+        except ConnectionResetError:
+            pass
+        return b"".join(chunks)
+
+    with ExitStack() as stack:
+        def open_raw():
+            return stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=5))
+
+        # Stalled handshake on one socket must not block healthy TLS clients.
+        stalled = open_raw()
+        stalled.sendall(ssl_request)
+        assert stalled.recv(1) == b"S"
+        with closing(connect_tls()) as client:
+            assert client.execute("SELECT 1").fetchone() == (1,)
+
+        # CVE-2021-23214: cleartext pipelined behind SSLRequest must be rejected immediately.
+        injected = open_raw()
+        injected.sendall(ssl_request + plaintext_startup)
+        assert drain_socket(injected) == b"S"
+
+        # Invalid TLS ClientHello / plaintext startup after 'S' must close without plaintext fallback.
+        bad_handshake = open_raw()
+        bad_handshake.sendall(ssl_request)
+        assert bad_handshake.recv(1) == b"S"
+        bad_handshake.sendall(plaintext_startup)
+        reply = drain_socket(bad_handshake)
+        assert reply == b"" or reply[:1] == b"\x15", reply
+
+        # GSSENCRequest refusal ('N') followed by SSLRequest ('S') must negotiate properly.
+        gss_then_ssl = open_raw()
+        gss_then_ssl.sendall(gss_request)
+        assert gss_then_ssl.recv(1) == b"N"
+        gss_then_ssl.sendall(ssl_request)
+        assert gss_then_ssl.recv(1) == b"S"
+
+
+def pg_msg(tag, body=b""):
+    return tag + struct.pack("!I", len(body) + 4) + body
+
+
+def recv_exact(sock, count):
+    buf = bytearray()
+    while len(buf) < count:
+        chunk = sock.recv(count - len(buf))
+        assert chunk, f"unexpected EOF reading {count} bytes"
+        buf += chunk
+    return bytes(buf)
+
+
+def recv_pg_message(sock):
+    header = recv_exact(sock, 5)
+    tag = header[:1]
+    length = struct.unpack("!I", header[1:])[0]
+    payload = recv_exact(sock, length - 4)
+    return tag, payload
+
+
+def open_raw_pg_session(port, root_cert=None, rcvbuf=None):
+    """Negotiate optional verified TLS + passwordless root Startup on a raw socket."""
+    raw = socket.create_connection(("127.0.0.1", port), timeout=10)
+    if rcvbuf is not None:
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    if root_cert is not None:
+        raw.sendall(struct.pack("!II", 8, 80877103))
+        assert recv_exact(raw, 1) == b"S"
+        ctx = ssl.create_default_context(cafile=str(root_cert))
+        sock = ctx.wrap_socket(raw, server_hostname="localhost")
+    else:
+        sock = raw
+
+    startup_body = struct.pack("!I", 196608) + b"user\0root\0database\0test\0\0"
+    sock.sendall(struct.pack("!I", len(startup_body) + 4) + startup_body)
+
+    backend_pid = None
+    while True:
+        tag, payload = recv_pg_message(sock)
+        if tag == b"K":
+            backend_pid = struct.unpack("!I", payload[:4])[0]
+        elif tag == b"Z":
+            assert payload == b"I"
+            break
+        elif tag == b"E":
+            raise AssertionError(f"unexpected startup error: {payload!r}")
+    assert backend_pid is not None
+    return sock, backend_pid
+
+
+def measure_loopback_pipe_capacity(rcvbuf=4096):
+    listener = socket.create_server(("127.0.0.1", 0))
+    client = socket.create_connection(("127.0.0.1", listener.getsockname()[1]))
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    accepted, _ = listener.accept()
+    accepted.setblocking(False)
+    total = 0
+    try:
+        while True:
+            total += accepted.send(b"x" * 4096)
+    except BlockingIOError:
+        pass
+    finally:
+        accepted.close()
+        client.close()
+        listener.close()
+    return max(16384, total)
+
+
+def check_tls_clean_terminate_and_pipeline_disconnect(port, root_cert, observer):
+    # Finding 5: Clean PostgreSQL Terminate ('X') must send a TLS close_notify alert
+    # so strict clients calling SSLSocket.unwrap() do not hit SSLEOFError.
+    tls_sock, _ = open_raw_pg_session(port, root_cert)
+    tls_sock.sendall(pg_msg(b"Q", b"SELECT 1\0"))
+    tags = []
+    while True:
+        tag, payload = recv_pg_message(tls_sock)
+        tags.append(tag)
+        if tag == b"Z":
+            break
+    assert tags == [b"T", b"D", b"C", b"Z"], tags
+    tls_sock.sendall(pg_msg(b"X"))
+    underlying = tls_sock.unwrap()
+    assert underlying.recv(1) == b""
+    underlying.close()
+
+    # Finding 4: >16 KiB of pipelined commands followed by TLS close_notify (with
+    # the underlying TCP socket kept open) must still abort an active pg_sleep.
+    tls_sock, pid = open_raw_pg_session(port, root_cert)
+    padded_select = pg_msg(b"Q", ("SELECT '" + ("p" * 4000) + "'\0").encode())
+    tls_sock.sendall(pg_msg(b"Q", b"SELECT pg_sleep(20)\0") + (padded_select * 24))
+    wait_for_activity(observer, pid, "wait_event = 'PgSleep'", True)
+    # Send TLS close_notify via unwrap() without closing the underlying TCP socket.
+    # Use a short timeout in case server exits before replying with its own alert,
+    # then hold `raw_tcp` open while verifying backend termination in pg_stat_activity.
+    tls_sock.settimeout(2)
+    try:
+        raw_tcp = tls_sock.unwrap()
+    except (ssl.SSLError, TimeoutError, OSError):
+        raw_tcp = tls_sock
+    try:
+        wait_for_activity(observer, pid, "true", False)
+    finally:
+        raw_tcp.close()
+
+
+def check_error_rollback_under_backpressure(port, root_cert, connect_second):
+    # Finding 1: A failed pipelined Bind behind an Execute that filled the send
+    # buffer must abort the failed transaction scope (releasing row locks) before
+    # waiting for socket output, and preserve frame order once the client resumes.
+    with closing(connect_second()) as setup:
+        setup.execute("CREATE TABLE IF NOT EXISTS tls_lock_probe(id int PRIMARY KEY, v int)")
+        setup.execute("DELETE FROM tls_lock_probe")
+        setup.execute("INSERT INTO tls_lock_probe VALUES (1, 1)")
+
+    pipe_cap = measure_loopback_pipe_capacity(4096)
+    # Leave ~3 KiB of headroom after TLS record headers so Execute never blocks
+    # inside write_loop, while the ~4.1 KiB error payload hits send backpressure.
+    fill_len = max(8192, pipe_cap - 3072)
+    missing_name = ("missing_" + ("m" * 4000)).encode()
+    pg_sock, _ = open_raw_pg_session(port, root_cert, rcvbuf=4096)
+    try:
+        pg_sock.sendall(pg_msg(b"Q", b"SET application_name = 'outer_app'\0"))
+        while True:
+            tag, payload = recv_pg_message(pg_sock)
+            if tag == b"Z":
+                assert payload == b"I"
+                break
+
+        tx_sql = (
+            b"BEGIN; "
+            b"SET LOCAL application_name = 'tx_local_app'; "
+            b"UPDATE tls_lock_probe SET v = 10 WHERE id = 1;\0"
+        )
+        pg_sock.sendall(pg_msg(b"Q", tx_sql))
+        last_app = None
+        while True:
+            tag, payload = recv_pg_message(pg_sock)
+            if tag == b"S" and payload.startswith(b"application_name\0"):
+                last_app = payload.split(b"\0")[1]
+            elif tag == b"Z":
+                assert payload == b"T"
+                break
+        assert last_app == b"tx_local_app", last_app
+
+        # Pipeline Parse + Bind + Execute (filling the send buffer, with CommandComplete
+        # queued via feed) + failing Bind("missing_stmt"), without reading from pg_sock.
+        parse_fill = pg_msg(
+            b"P",
+            b"fill_stmt\0" + f"SELECT repeat('x', {fill_len})\0".encode() + struct.pack("!H", 0),
+        )
+        bind_fill = pg_msg(
+            b"B",
+            b"\0fill_stmt\0" + struct.pack("!HHH", 0, 0, 0),
+        )
+        exec_fill = pg_msg(b"E", b"\0" + struct.pack("!I", 0))
+        bind_missing = pg_msg(
+            b"B",
+            b"\0" + missing_name + b"\0" + struct.pack("!HHH", 0, 0, 0),
+        )
+        pg_sock.sendall(parse_fill + bind_fill + exec_fill + bind_missing)
+
+        # While Session 1 is completely paused (not reading), Session 2 must
+        # acquire the row lock and commit immediately.
+        with closing(connect_second()) as writer:
+            started = time.monotonic()
+            writer.execute("UPDATE tls_lock_probe SET v = 99 WHERE id = 1")
+            assert time.monotonic() - started < 5, "row lock remained held during socket backpressure"
+            assert writer.execute("SELECT v FROM tls_lock_probe WHERE id = 1").fetchone() == (99,)
+
+        # Resume reading on Session 1 and send Sync; verify exact frame ordering:
+        # ParseComplete -> BindComplete -> DataRow -> CommandComplete -> ParameterStatus -> ErrorResponse -> ReadyForQuery('E').
+        pg_sock.sendall(pg_msg(b"S"))
+        observed = []
+        restored_app = None
+        error_fields = []
+        ready_state = None
+        while True:
+            tag, payload = recv_pg_message(pg_sock)
+            observed.append(tag)
+            if tag == b"S" and payload.startswith(b"application_name\0"):
+                restored_app = payload.split(b"\0")[1]
+            elif tag == b"E":
+                error_fields = payload.split(b"\0")
+            elif tag == b"Z":
+                ready_state = payload
+                break
+
+        assert observed == [b"1", b"2", b"D", b"C", b"S", b"E", b"Z"], observed
+        assert restored_app == b"outer_app", restored_app
+        assert b"C26000" in error_fields, error_fields
+        assert ready_state == b"E", ready_state
+
+        pg_sock.sendall(pg_msg(b"Q", b"ROLLBACK\0"))
+        while True:
+            tag, payload = recv_pg_message(pg_sock)
+            if tag == b"Z":
+                assert payload == b"I"
+                break
+    finally:
+        pg_sock.close()
+
+
+def run_tls(binary, work):
+    pki = generate_test_pki(work / "tls-pki")
+    check_tls_startup_validation(binary, work, pki)
+
+    password = secrets.token_hex(16)
+    log = work / "tls.log"
+
+    def dial(
+        port,
+        mode="verify-full",
+        host="localhost",
+        root=pki["root_cert"],
+        pwd=password,
+        **extra,
+    ):
+        kwargs = dict(
+            host=host,
+            port=port,
+            user="root",
+            password=pwd,
+            dbname="test",
+            sslmode=mode,
+            autocommit=True,
+            connect_timeout=10,
+            prepare_threshold=None,
+            **extra,
+        )
+        if host != "127.0.0.1":
+            kwargs["hostaddr"] = "127.0.0.1"
+        if root is not None:
+            kwargs["sslrootcert"] = str(root)
+        return psycopg.connect(**kwargs)
+
+    # 1. Configured TLS via etc/seekdb.conf (leaf + intermediate chain, SCRAM-SHA-256-PLUS, verify-full)
+    instance_dir = work / "tls-server"
+    (instance_dir / "etc").mkdir(parents=True, exist_ok=True)
+    (instance_dir / "etc/seekdb.conf").write_text(
+        f'ssl = on\nssl_cert_file = "{pki["server_chain"]}"\nssl_key_file = "{pki["server_key"]}"\n'
+    )
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM) as port:
+        def connect_tls(port=port, **extra):
+            return dial(port, **extra)
+
+        # Verify both DNS SAN (localhost) and IP SAN (127.0.0.1) under sslmode=verify-full
+        for san_host in ("localhost", "127.0.0.1"):
+            with closing(connect_tls(host=san_host)) as client:
+                assert client.pgconn.ssl_in_use
+                assert client.execute("SELECT 1").fetchone() == (1,)
+
+        with closing(connect_tls()) as client:
+            rows = client.execute(
+                "SELECT name, setting, context FROM pg_settings WHERE name LIKE 'ssl%' ORDER BY name"
+            ).fetchall()
+            assert rows == [
+                ("ssl", "on", "postmaster"),
+                ("ssl_cert_file", str(pki["server_chain"]), "postmaster"),
+                ("ssl_key_file", str(pki["server_key"]), "postmaster"),
+                ("ssl_required", "off", "postmaster"),
+            ], rows
+
+        # TLS 1.2, TLS 1.3, SCRAM-SHA-256-PLUS (channel_binding=require), and channel_binding=disable
+        extra_variants = [
+            {"ssl_max_protocol_version": "TLSv1.2"},
+            {"ssl_min_protocol_version": "TLSv1.3"},
+            {"channel_binding": "require"},
+            {"channel_binding": "disable"},
+        ]
+        if psycopg.pq.version() >= 170000:
+            extra_variants.append({"sslnegotiation": "direct"})
+        for extra in extra_variants:
+            with closing(connect_tls(**extra)) as client:
+                assert client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,), extra
+
+        # Untrusted root CA and mismatched hostname must fail verification
+        expect_connection_refused("certificate verify failed", connect_tls, root=pki["untrusted_cert"])
+        expect_connection_refused("certificate verify failed", connect_tls, mode="verify-ca", root=pki["untrusted_cert"])
+        expect_connection_refused("does not match host name", connect_tls, host="wrong.example")
+        expect_connection_refused("authentication failed", connect_tls, mode="require", root=None, pwd="wrong-password")
+
+        # When ssl_required = off, plaintext sslmode=disable/allow work while prefer/require encrypt
+        for mode in ("disable", "allow", "prefer", "require"):
+            with closing(connect_tls(mode=mode)) as client:
+                assert client.pgconn.ssl_in_use == (mode in ("prefer", "require")), mode
+                assert client.execute("SELECT 1").fetchone() == (1,)
+
+        check_tls_wire_encryption(port, connect_tls)
+        for protocol_check in (check_copy_protocol, check_query_diagnostics, check_statement_lifecycle):
+            with closing(connect_tls()) as client:
+                protocol_check(client)
+        check_tls_large_payloads_and_pipelining(connect_tls)
+        with closing(connect_tls()) as observer:
+            check_tls_cancel_and_disconnect(connect_tls, observer)
+        check_tls_handshake_failures(port, connect_tls)
+
+        def concurrent_worker(worker_id):
+            with closing(connect_tls()) as client:
+                for _ in range(15):
+                    rows = client.execute(
+                        "SELECT %s::int + g FROM generate_series(1, 300) g",
+                        (worker_id,),
+                    ).fetchall()
+                    assert rows == [(worker_id + g,) for g in range(1, 301)]
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(concurrent_worker, range(36)))
+
+        # Verify graceful SIGTERM shutdown drains idle, streaming, and half-open TLS sockets.
+        idle_conn, stream_conn = connect_tls(), connect_tls()
+        stream_conn.pgconn.send_query(b"SELECT body FROM tls_blobs")
+        half_open = socket.create_connection(("127.0.0.1", port), timeout=5)
+        half_open.sendall(struct.pack("!II", 8, 80877103))
+        assert half_open.recv(1) == b"S"
+    assert half_open.recv(1) == b""
+    for handle in (idle_conn, stream_conn, half_open):
+        handle.close()
+
+    # 2. Mandatory TLS (ssl_required = on): reject plaintext before auth with FATAL 28000
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM, options=("--ssl-required=on",)) as port:
+        expect_connection_refused("SSL/TLS", dial, port=port, mode="disable")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw, raw.makefile("rb") as reader:
+            # Nonexistent user/database must not be probed or leaked before TLS enforcement.
+            body = struct.pack("!I", 196608) + b"user\0nonexistent_user\0database\0nonexistent_db\0\0"
+            raw.sendall(struct.pack("!I", len(body) + 4) + body)
+            tag, length = struct.unpack("!cI", reader.read(5))
+            fields = reader.read(length - 4).split(b"\0")
+            assert tag == b"E" and b"SFATAL" in fields and b"C28000" in fields, fields
+            joined = b"\n".join(fields)
+            assert b"nonexistent_user" not in joined and b"nonexistent_db" not in joined, fields
+            assert reader.read(1) == b""
+
+        for mode in ("allow", "prefer", "require", "verify-full"):
+            with closing(dial(port, mode=mode)) as client:
+                assert client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,)
+        expect_connection_refused("certificate verify failed", dial, port=port, root=pki["untrusted_cert"])
+        with closing(dial(port)) as observer:
+            check_tls_cancel_and_disconnect(lambda: dial(port), observer)
+
+    # 3. Passwordless local bootstrap instance also enforces ssl_required = on,
+    #    and exercises clean Terminate close_notify, >16 KiB pipelined close_notify,
+    #    and error rollback before backpressured socket flush.
+    local_tls_dir = work / "tls-local-bootstrap"
+    local_opts = (
+        "--ssl=on",
+        f"--ssl-cert-file={pki['server_chain']}",
+        f"--ssl-key-file={pki['server_key']}",
+        "--ssl-required=on",
+    )
+    with server(binary, local_tls_dir, None, log, stop=signal.SIGTERM, options=local_opts) as port:
+        expect_connection_refused("SSL/TLS", dial, port=port, mode="disable", pwd="")
+        with closing(dial(port, mode="verify-full", pwd="")) as observer:
+            assert observer.pgconn.ssl_in_use and observer.execute("SELECT 1").fetchone() == (1,)
+            check_tls_clean_terminate_and_pipeline_disconnect(port, pki["root_cert"], observer)
+            check_error_rollback_under_backpressure(
+                port,
+                pki["root_cert"],
+                lambda: dial(port, mode="verify-full", pwd=""),
+            )
+
+    # Also verify backpressured error rollback & frame order with TLS disabled.
+    with server(binary, local_tls_dir, None, log, stop=signal.SIGTERM, options=("--ssl=off",)) as port:
+        check_error_rollback_under_backpressure(
+            port,
+            None,
+            lambda: dial(port, mode="disable", pwd=""),
+        )
+
+    # 4. Valid RSA-PSS leaf certificate chain: TLS verify-full succeeds with
+    #    SCRAM-SHA-256 (channel_binding=prefer), while channel_binding=require is refused.
+    pss_dir = work / "tls-rsa-pss"
+    pss_opts = (
+        "--ssl=on",
+        f"--ssl-cert-file={pki['pss_leaf_cert']}",
+        f"--ssl-key-file={pki['pss_leaf_key']}",
+    )
+    with server(binary, pss_dir, password, log, stop=signal.SIGTERM, options=pss_opts) as port:
+        with closing(dial(port, root=pki["pss_ca_cert"], channel_binding="prefer")) as client:
+            assert client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,)
+        expect_connection_refused(
+            "channel binding",
+            dial,
+            port=port,
+            root=pki["pss_ca_cert"],
+            channel_binding="require",
+        )
+
+    # 5. Valid PEM preamble containing marker substrings + non-certificate PEM block
+    #    before the leaf chain must start cleanly and support SCRAM-SHA-256-PLUS.
+    preamble_cert = work / "tls-preamble-chain.crt"
+    preamble_cert.write_text(
+        "# archived marker -----END CERTIFICATE-----\n"
+        "# comment referencing -----BEGIN CERTIFICATE-----\n"
+        "-----BEGIN EC PARAMETERS-----\n"
+        "BggqhkjOPQMBBw==\n"
+        "-----END EC PARAMETERS-----\n"
+        + pki["server_chain"].read_text()
+    )
+    preamble_opts = (
+        "--ssl=on",
+        f"--ssl-cert-file={preamble_cert}",
+        f"--ssl-key-file={pki['server_key']}",
+    )
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM, options=preamble_opts) as port:
+        with closing(dial(port, channel_binding="require")) as client:
+            assert client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,)
+
+    # 6. Expired server certificate must fail client verify-full validation
+    expired_opts = (
+        "--ssl=on",
+        f"--ssl-cert-file={pki['expired_cert']}",
+        f"--ssl-key-file={pki['expired_key']}",
+    )
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM, options=expired_opts) as port:
+        expect_connection_refused("certificate verify failed", dial, port=port)
+
+    # 5. Disabled TLS (ssl = off): plaintext modes work; require/verify-full refused
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM, options=("--ssl=off",)) as port:
+        for mode in ("disable", "allow", "prefer"):
+            with closing(dial(port, mode=mode)) as client:
+                assert not client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,)
+        for mode in ("require", "verify-full"):
+            expect_connection_refused("server does not support SSL", dial, port=port, mode=mode)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -2631,6 +3579,7 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_role_login(binary, Path(directory))
+        run_tls(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))
@@ -2647,7 +3596,7 @@ def main():
         run_utf8_collations(binary, Path(directory))
         run_c_ordering(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
-    print("Native PostgreSQL login, streamed LOBs, catalog identity, "
+    print("Native PostgreSQL login, TLS, streamed LOBs, catalog identity, "
           "row lock waits, prepared statements and concurrent writes passed")
 
 

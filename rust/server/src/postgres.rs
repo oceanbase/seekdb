@@ -20,6 +20,7 @@ mod numeric;
 mod output;
 mod parameters;
 mod session;
+mod transport;
 mod types;
 
 use std::io;
@@ -64,13 +65,18 @@ type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 pub(crate) struct Server {
     instance: RowStore,
     config: Arc<dyn Configuration>,
+    tls: Option<crate::tls::ServerTls>,
     local_only: bool,
     cancellations: Arc<ConnectionManager>,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
 }
 
 impl Server {
-    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>) -> io::Result<Self> {
+    pub(crate) fn new(
+        instance: RowStore,
+        config: Arc<dyn Configuration>,
+        tls: Option<crate::tls::ServerTls>,
+    ) -> io::Result<Self> {
         let root = instance
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
@@ -78,6 +84,7 @@ impl Server {
         Ok(Self {
             instance,
             config,
+            tls,
             local_only: !root.has_password(),
             cancellations: Arc::default(),
             backend_ids: Arc::default(),
@@ -89,59 +96,81 @@ impl Server {
     }
 
     pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
+        use tokio::time::{timeout_at, Duration, Instant};
+
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
-        // probes and listener shutdown all share the original socket.
-        let reader = stream.try_clone()?;
-        let peer = Arc::clone(&stream);
-        let signal: CancelSignal = Arc::default();
-        let interrupted = Arc::clone(&signal);
-        let session = Session::new(
-            self.instance.clone(),
-            Arc::clone(&self.config),
-            move || {
-                crate::shutdown::requested()
-                    || closed(&peer)
-                    || interrupted
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
-            },
-            id,
-        )
-        .with_row_serializer(output::row_serializer);
-        let query = Arc::new(QueryHandler {
-            input: Mutex::default(),
-            cancellations: Arc::clone(&self.cancellations),
-            registration: OnceLock::new(),
-            signal,
-            session: Arc::new(ProtocolSession::new(session)),
-            output: stream,
-        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let stream = tokio::net::TcpStream::from_std(reader)?;
-            query.run(stream, self).await
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let acceptor = self.tls.as_ref().map(crate::tls::ServerTls::acceptor);
+            let Ok(negotiated) = timeout_at(deadline, transport::negotiate(stream, acceptor)).await
+            else {
+                return Ok(());
+            };
+            let Some((transport, socket)) = negotiated? else {
+                return Ok(());
+            };
+
+            let peer = Arc::clone(&transport);
+            let signal: CancelSignal = Arc::default();
+            let interrupted = Arc::clone(&signal);
+            let session = Session::new(
+                self.instance.clone(),
+                Arc::clone(&self.config),
+                move || {
+                    crate::shutdown::requested()
+                        || peer.closed()
+                        || interrupted
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
+                },
+                id,
+            )
+            .with_row_serializer(output::row_serializer);
+            let query = Arc::new(QueryHandler {
+                input: Mutex::default(),
+                cancellations: Arc::clone(&self.cancellations),
+                registration: OnceLock::new(),
+                signal,
+                session: Arc::new(ProtocolSession::new(session)),
+                output: transport,
+            });
+            query.run(socket, self, deadline).await
         })
     }
 
-    fn startup_handler(&self, session: Arc<ProtocolSession>) -> Arc<Login> {
+    fn startup_handler(&self, session: Arc<ProtocolSession>, is_secure: bool) -> Arc<Login> {
         let account = Arc::new(Account {
             instance: self.instance.clone(),
             role: OnceLock::new(),
         });
+        let mut scram = ScramAuth::new(account.clone());
+        if is_secure {
+            if let Some(pem) = self
+                .tls
+                .as_ref()
+                .and_then(crate::tls::ServerTls::channel_binding_pem)
+            {
+                let _ = scram.configure_certificate(pem);
+            }
+        }
         Arc::new(Login {
             local_only: self.local_only,
+            tls_required: self
+                .tls
+                .as_ref()
+                .is_some_and(crate::tls::ServerTls::required),
             // Challenges are per login, but both login paths must allocate
             // unique PIDs in the listener's cancellation registry.
             backend_ids: Arc::clone(&self.backend_ids),
             handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
                 .with_pid_secret_key_generator(self.backend_ids.clone())
-                .with_scram(ScramAuth::new(account.clone())),
+                .with_scram(scram),
             account,
             session,
             scram_challenge: Default::default(),
@@ -197,6 +226,7 @@ enum Batch {
 struct Login {
     account: Arc<Account>,
     local_only: bool,
+    tls_required: bool,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
     handler: SASLAuthStartupHandler<parameters::Provider>,
     session: Arc<ProtocolSession>,
@@ -215,6 +245,9 @@ impl StartupHandler for Login {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
+        if self.tls_required && !client.is_secure() {
+            return Err(errors::tls_required());
+        }
         // Acquire the database guard before pgwire can send ReadyForQuery.
         // A failed handshake drops the session along with the connection.
         if let PgWireFrontendMessage::Startup(startup) = &message {
@@ -249,25 +282,23 @@ struct QueryHandler {
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
     session: Arc<ProtocolSession>,
-    output: Arc<TcpStream>,
+    output: Arc<transport::Transport>,
 }
 
 impl QueryHandler {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
-    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
+    async fn run(
+        self: Arc<Self>,
+        mut socket: transport::Socket,
+        server: &Server,
+        deadline: tokio::time::Instant,
+    ) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
-        use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
-        use tokio::time::{Duration, Instant, timeout_at};
+        use pgwire::tokio::server::{process_error, process_message};
+        use tokio::time::{Instant, timeout, timeout_at};
 
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
-            return Ok(());
-        };
-        let Some(mut socket) = socket? else {
-            return Ok(());
-        };
-        let startup = server.startup_handler(Arc::clone(&self.session));
+        let startup = server.startup_handler(Arc::clone(&self.session), socket.is_secure());
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
             let next = match socket.state() {
@@ -300,7 +331,16 @@ impl QueryHandler {
                                     sql_error::Diagnostic::idle_transaction_timeout()
                                 });
                                 errors::ProtocolErrors.on_error(&socket, &mut error);
-                                process_error(&mut socket, error, true).await?;
+                                if !matches!(
+                                    timeout(
+                                        transport::WRITE_TIMEOUT,
+                                        process_error(&mut socket, error, true),
+                                    )
+                                    .await,
+                                    Ok(Ok(()))
+                                ) {
+                                    self.output.abort();
+                                }
                                 break;
                             }
                         }
@@ -310,7 +350,13 @@ impl QueryHandler {
                 }
             };
             let Some(Ok(message)) = next else { break };
-            if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
+            if matches!(message, PgWireFrontendMessage::Terminate(_)) {
+                // Send TLS `close_notify` (or half-close plaintext write) with a short
+                // deadline on clean PostgreSQL termination so strict clients do not
+                // observe an unexpected EOF.
+                let _ = timeout(transport::CLOSE_TIMEOUT, socket.close()).await;
+                break;
+            }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
             let start = if socket.transaction_status() == TransactionStatus::Idle
                 && matches!(socket.state(), State::ReadyForQuery)
@@ -337,6 +383,13 @@ impl QueryHandler {
                 Err(error)
             } else if let Some(rest) = resume {
                 socket.set_state(State::QueryInProgress);
+                match timeout(transport::WRITE_TIMEOUT, socket.flush()).await {
+                    Ok(Ok(())) => {}
+                    _ => {
+                        self.output.abort();
+                        break;
+                    }
+                }
                 let pending = self.complete_input().map(Some);
                 let statements: Vec<_> = rest.iter().map(String::as_str).collect();
                 self.run_batch(&mut socket, &statements, pending).await
@@ -352,12 +405,10 @@ impl QueryHandler {
                 )
                 .await
             };
-            if let Err(mut error) = result {
-                self.on_error(&socket, &mut error);
-                let fatal = error.is_fatal();
-                // A fatal error closes the socket without ReadyForQuery.
-                process_error(&mut socket, error, extended || fatal).await?;
-                if fatal { break; }
+            if let Err(error) = result {
+                if self.handle_error(&mut socket, error, extended).await {
+                    break;
+                }
             }
             if cancelling { break; }
         }
@@ -369,27 +420,71 @@ fn portal_name(name: &str) -> &str {
     if name == DEFAULT_NAME { "" } else { name }
 }
 
-impl ErrorHandler for QueryHandler {
-    fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
-        if client.transaction_status() == TransactionStatus::Idle {
-            if let Err(failure) = self.session.lock().finish_extended_block(false) {
-                *error = errors::query_error(failure);
+impl QueryHandler {
+    async fn handle_error(
+        &self,
+        socket: &mut transport::Socket,
+        mut error: PgWireError,
+        extended: bool,
+    ) -> bool {
+        use pgwire::tokio::server::process_error;
+        use tokio::time::timeout;
+
+        // Roll back implicit extended blocks or abort the failed transaction
+        // scope immediately so row/table locks release before waiting on socket I/O.
+        let report_parameters = match socket.transaction_status() {
+            TransactionStatus::Idle => {
+                if let Err(failure) = self.session.lock().finish_extended_block(false) {
+                    error = errors::query_error(failure);
+                }
+                false
             }
-        } else if client.transaction_status() == TransactionStatus::Transaction {
+            TransactionStatus::Transaction => {
+                if let Err(failure) = self.session.lock().abort_failed_scope() {
+                    error = errors::query_error(failure);
+                }
+                true
+            }
+            TransactionStatus::Error => false,
+        };
+
+        // Drain any prior pgwire frames buffered via `feed` (such as
+        // CommandComplete or PortalSuspended) under a bounded deadline before
+        // emitting restored ParameterStatus frames and ErrorResponse.
+        if !matches!(
+            timeout(transport::WRITE_TIMEOUT, socket.flush()).await,
+            Ok(Ok(()))
+        ) {
+            errors::ProtocolErrors.on_error(socket, &mut error);
+            self.output.abort();
+            return true;
+        }
+
+        if report_parameters {
             let mut session = self.session.lock();
-            if let Err(failure) = session.abort_failed_scope() {
-                *error = errors::query_error(failure);
-            }
             let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
             if let Err(failure) = output.report(&mut session) {
-                *error = errors::query_error(failure);
+                error = errors::query_error(failure);
             }
         }
-        errors::ProtocolErrors.on_error(client, error);
-    }
-}
 
-impl QueryHandler {
+        errors::ProtocolErrors.on_error(socket, &mut error);
+        let fatal = error.is_fatal();
+        // A fatal error closes the socket without ReadyForQuery.
+        match timeout(
+            transport::WRITE_TIMEOUT,
+            process_error(socket, error, extended || fatal),
+        )
+        .await
+        {
+            Ok(Ok(())) => fatal,
+            _ => {
+                self.output.abort();
+                true
+            }
+        }
+    }
+
     // A dedicated connection delivers the cancel while the session worker
     // waits synchronously. Replace the signal before each frontend operation.
     async fn start_query(&self, client: &impl ClientInfo) {
@@ -1001,19 +1096,5 @@ impl ExtendedQueryHandler for QueryHandler {
         let response = self.finish_execution(client, &statement.sql, response)?;
         *portal.state().lock().await = PortalExecutionState::Finished;
         Ok(response)
-    }
-}
-
-/// Peek without consuming the next command or changing socket configuration.
-fn closed(stream: &TcpStream) -> bool {
-    // On Linux observe a FIN even with another command in the receive queue.
-    #[cfg(target_os = "linux")]
-    if crate::socket_wait::peer_hung_up(stream) {
-        return true;
-    }
-    // serve() sets nonblocking mode before cloning the socket.
-    match stream.peek(&mut [0; 1]) {
-        Ok(n) => n == 0,
-        Err(error) => !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
     }
 }
