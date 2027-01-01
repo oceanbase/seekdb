@@ -20,6 +20,7 @@ mod numeric;
 mod output;
 mod parameters;
 mod session;
+mod tls;
 mod types;
 
 use std::io;
@@ -67,6 +68,7 @@ pub(crate) struct Server {
     local_only: bool,
     cancellations: Arc<ConnectionManager>,
     backend_ids: Arc<RandomPidSecretKeyGenerator>,
+    tls: Option<tls::Config>,
 }
 
 impl Server {
@@ -75,12 +77,14 @@ impl Server {
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
             .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
+        let tls = tls::Config::load(&config.snapshot().effective)?;
         Ok(Self {
             instance,
             config,
             local_only: !root.has_password(),
             cancellations: Arc::default(),
             backend_ids: Arc::default(),
+            tls,
         })
     }
 
@@ -91,10 +95,12 @@ impl Server {
     pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
-        // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
-        // probes and listener shutdown all share the original socket.
+        // Tokio owns one descriptor inside Transport. The other descriptor is
+        // used for synchronous transport writes, non-consuming disconnect
+        // probes and listener shutdown; both refer to the same socket.
         let reader = stream.try_clone()?;
-        let peer = Arc::clone(&stream);
+        let addr = reader.peer_addr()?;
+        let probe = Arc::clone(&stream);
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
         let session = Session::new(
@@ -102,7 +108,7 @@ impl Server {
             Arc::clone(&self.config),
             move || {
                 crate::shutdown::requested()
-                    || closed(&peer)
+                    || closed(&stream)
                     || interrupted
                         .lock()
                         .unwrap()
@@ -112,20 +118,13 @@ impl Server {
             id,
         )
         .with_row_serializer(output::row_serializer);
-        let query = Arc::new(QueryHandler {
-            input: Mutex::default(),
-            cancellations: Arc::clone(&self.cancellations),
-            registration: OnceLock::new(),
-            signal,
-            session: Arc::new(ProtocolSession::new(session)),
-            output: stream,
-        });
+        let session = Arc::new(ProtocolSession::new(session));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(async {
             let stream = tokio::net::TcpStream::from_std(reader)?;
-            query.run(stream, self).await
+            run_connection(stream, probe, addr, self, signal, session).await
         })
     }
 
@@ -249,24 +248,65 @@ struct QueryHandler {
     registration: OnceLock<(Arc<ConnectionHandle>, ConnectionGuard)>,
     signal: CancelSignal,
     session: Arc<ProtocolSession>,
-    output: Arc<TcpStream>,
+    output: tls::Transport,
+}
+
+async fn run_connection(
+    stream: tokio::net::TcpStream,
+    probe: Arc<TcpStream>,
+    addr: std::net::SocketAddr,
+    server: &Server,
+    signal: CancelSignal,
+    session: Arc<ProtocolSession>,
+) -> io::Result<()> {
+    use pgwire::api::{DefaultClient, PgWireConnectionState as State};
+    use pgwire::tokio::server::PgWireMessageServerCodec;
+    use tokio::time::{timeout_at, Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let Ok(negotiated) = timeout_at(deadline, tls::negotiate(stream, probe, server.tls.as_ref())).await else {
+        return Ok(());
+    };
+    let Some(negotiated) = negotiated? else {
+        return Ok(());
+    };
+    let mut client_info = DefaultClient::new(addr, negotiated.is_tls);
+    client_info.sni_server_name = negotiated.sni;
+    let mut socket = tokio_util::codec::Framed::new(
+        negotiated.transport.async_handle(),
+        PgWireMessageServerCodec::new(client_info),
+    );
+    socket.set_state(State::AwaitingStartup);
+    let query = Arc::new(QueryHandler {
+        input: Mutex::default(),
+        cancellations: Arc::clone(&server.cancellations),
+        registration: OnceLock::new(),
+        signal,
+        session,
+        output: negotiated.transport,
+    });
+    let tls_required = server.tls.as_ref().is_some_and(|tls| tls.required);
+    query.run(socket, server, deadline, tls_required, negotiated.is_tls).await
 }
 
 impl QueryHandler {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
-    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
+    async fn run(
+        self: Arc<Self>,
+        mut socket: tokio_util::codec::Framed<
+            tls::AsyncTransport,
+            pgwire::tokio::server::PgWireMessageServerCodec<Prepared>,
+        >,
+        server: &Server,
+        deadline: tokio::time::Instant,
+        tls_required: bool,
+        is_tls: bool,
+    ) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
-        use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
-        use tokio::time::{Duration, Instant, timeout_at};
+        use pgwire::tokio::server::{process_error, process_message};
+        use tokio::time::{timeout_at, Instant};
 
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
-            return Ok(());
-        };
-        let Some(mut socket) = socket? else {
-            return Ok(());
-        };
         let startup = server.startup_handler(Arc::clone(&self.session));
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
@@ -312,6 +352,18 @@ impl QueryHandler {
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
+            if tls_required && !is_tls && !cancelling {
+                let mut info = pgwire::error::ErrorInfo::new(
+                    "FATAL".into(),
+                    SqlState::INVALID_AUTHORIZATION_SPECIFICATION.code().into(),
+                    "TLS encryption is required for client connections".into(),
+                );
+                info.severity_nonlocalized = Some("FATAL".into());
+                let mut error = PgWireError::UserError(Box::new(info));
+                errors::ProtocolErrors.on_error(&socket, &mut error);
+                process_error(&mut socket, error, true).await?;
+                break;
+            }
             let start = if socket.transaction_status() == TransactionStatus::Idle
                 && matches!(socket.state(), State::ReadyForQuery)
                 && matches!(message, PgWireFrontendMessage::Parse(_) | PgWireFrontendMessage::Bind(_)
