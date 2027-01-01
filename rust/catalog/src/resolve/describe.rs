@@ -414,7 +414,25 @@ impl Resolver<'_, '_> {
 
     fn render_sql_body(self, p: &Proc) -> Result<String> {
         let function = self.load_function(p.clone())?;
-        Ok(match &function.body {
+        let raw = match (&function.body, &p.prosqlbody) {
+            (
+                query::FunctionBody::SqlQuery {
+                    select: None,
+                    insert: None,
+                    updates,
+                    ..
+                },
+                Some(sqlbody),
+            ) if updates.is_empty() && p.prokind != ProcedureKind::Procedure => {
+                let (decoded, _) =
+                    query::codec::decode_body(sqlbody.as_bytes(), &function.args, &self)
+                        .map_err(|_| Error::InvalidCatalog)?;
+                Some(decoded.result)
+            }
+            _ => None,
+        };
+        let body = raw.as_ref().unwrap_or(&function.body);
+        Ok(match body {
             query::FunctionBody::Expression(expr) => {
                 let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
                 if function.atomic {

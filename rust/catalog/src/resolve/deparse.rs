@@ -385,6 +385,18 @@ impl<'s> Resolver<'s, '_> {
     pub(super) fn render_function_expression(
         self, expr: &Expr, names: &[String], arity: usize,
     ) -> Result<String> {
+        self.render_function_expression_inner(expr, names, arity, false)
+    }
+
+    pub(super) fn render_executable_function_expression(
+        self, expr: &Expr, names: &[String], arity: usize,
+    ) -> Result<String> {
+        self.render_function_expression_inner(expr, names, arity, true)
+    }
+
+    fn render_function_expression_inner(
+        self, expr: &Expr, names: &[String], arity: usize, qualify_operators: bool,
+    ) -> Result<String> {
         let fields = (0..arity).map(|i| {
             let name = match names.get(i).filter(|s| !s.is_empty()) {
                 Some(name) => super::identifier::quote(name.clone()),
@@ -394,6 +406,7 @@ impl<'s> Resolver<'s, '_> {
         }).collect();
         let mut out = Definition::new(self, Some(&fields));
         out.routine = true;
+        out.qualify_operators = qualify_operators;
         out.expr(expr)
     }
 
@@ -475,6 +488,7 @@ struct Definition<'a, 's, 'p> {
     fields: Option<&'a BTreeMap<u64, String>>,
     pretty: bool,
     routine: bool,
+    qualify_operators: bool,
     keep_predicate_parens: bool,
     rebind: bool,
     expand_rows: bool,
@@ -532,6 +546,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             columns: BTreeMap::new(),
             pretty: false,
             routine: false,
+            qualify_operators: false,
             keep_predicate_parens: false,
             rebind: false,
             expand_rows: false,
@@ -1458,15 +1473,32 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(text)
     }
 
+    fn operator_spelling(&self, oid: Oid) -> Result<String> {
+        let op = self.resolver.reader.require::<Operator>(oid)?;
+        if self.qualify_operators {
+            let ns = self.resolver.reader.require::<crate::records::Namespace>(op.oprnamespace)?;
+            Ok(format!(
+                "OPERATOR({}.{})",
+                super::identifier::quote(ns.nspname),
+                op.oprname
+            ))
+        } else {
+            Ok(op.oprname)
+        }
+    }
+
     fn comparison_symbol(&self, operator: query::ComparisonOperator) -> Result<String> {
         match operator {
             query::ComparisonOperator::UserComparison(_) | query::ComparisonOperator::HashedMembership { .. } => Ok("=".into()),
+            query::ComparisonOperator::NamedComparison { operator, .. } if self.qualify_operators => {
+                self.operator_spelling(operator)
+            }
             query::ComparisonOperator::NamedComparison { operator, .. } => self.resolver.operator_symbol(operator),
             query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
             query::ComparisonOperator::BooleanTest => Ok("IS".into()),
             query::ComparisonOperator::Catalog(procedure) => {
                 let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
-                Ok(self.resolver.reader.require::<Operator>(oid)?.oprname)
+                self.operator_spelling(oid)
             }
         }
     }
@@ -1815,11 +1847,20 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { operator: Some(oid), .. } => {
                     let [left, right] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
-                    let op = self.resolver.reader.require::<Operator>(*oid)?.oprname;
+                    let op = self.operator_spelling(*oid)?;
                     format!("({} {op} {})", self.expr(left)?, self.expr(right)?)
                 }
-                Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
-                    self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::Sql { oid, supplied, .. } => {
+                    let label = if self.qualify_operators {
+                        self.resolver.qualified_function_label(*oid)?
+                    } else {
+                        self.resolver.function_label(*oid)?
+                    };
+                    format!(
+                        "{label}({})",
+                        self.call_args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?
+                    )
+                }
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
@@ -2063,10 +2104,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::NullIf(_) => format!("NULLIF({})", self.args(operands)?),
                 Function::Procedure(p) => {
                     if let Some(oid) = p.operator {
-                        let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
+                        let raw_op = self.resolver.reader.require::<Operator>(oid)?.oprname;
+                        let op = self.operator_spelling(oid)?;
                         match operands.as_ref() {
-                            [a] if self.plan_aliases.is_some() => format!("({op} {})", self.expr(a)?),
-                            [a] => format!("({op}{})", self.expr(a)?),
+                            [a] if self.plan_aliases.is_some() => format!("({raw_op} {})", self.expr(a)?),
+                            [a] => format!("({raw_op}{})", self.expr(a)?),
                             [a, b] if (self.plan_aliases.is_some() || self.write_range.is_some()) && matches!(p.oid,
                                 procedure::ANYTEXTCAT | procedure::TEXTANYCAT | procedure::TEXTCAT) => {
                                 // The polymorphic concatenation functions convert their
@@ -2085,9 +2127,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             }
                             [a, b] if self.show_operators && matches!(p.oid,
                                 procedure::JSONB_OBJECT_FIELD | procedure::JSONB_OBJECT_FIELD_TEXT) => {
-                                format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.sql_argument(b)?)
+                                format!("({} {op} {})", self.infix_operand(a, &raw_op, false)?, self.sql_argument(b)?)
                             }
-                            [a, b] => format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.infix_operand(b, &op, true)?),
+                            [a, b] => format!("({} {op} {})", self.infix_operand(a, &raw_op, false)?, self.infix_operand(b, &raw_op, true)?),
                             _ => return Err(Error::InvalidCatalog),
                         }
                     } else {
@@ -2119,8 +2161,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 _ => return Err(Error::InvalidCatalog),
                             },
                             n => {
-                                let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
-                                let name = super::identifier::quote(n.into());
+                                let callee = if self.qualify_operators {
+                                    self.resolver.qualified_function_label(p.oid)?
+                                } else {
+                                    let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
+                                    format!("{prefix}{}", super::identifier::quote(n.into()))
+                                };
                                 let args = if p.variadic_array {
                                     let (last, fixed) = operands.split_last().ok_or(Error::InvalidCatalog)?;
                                     let mut args = fixed.iter().map(|arg| self.sql_argument(arg))
@@ -2132,7 +2178,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 } else {
                                     self.procedure_args(p.oid, operands)?
                                 };
-                                format!("{prefix}{name}({args})")
+                                format!("{callee}({args})")
                             }
                         }
                     }

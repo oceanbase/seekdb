@@ -267,7 +267,7 @@ impl CatalogEdit<'_> {
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
             if needs_session {
-                self.check_session_dependencies(oid, row.prolang)?;
+                self.check_session_dependencies(oid, row.prolang, None)?;
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views
@@ -277,12 +277,8 @@ impl CatalogEdit<'_> {
                     if indexes.include_index(w.read, &dep, None)? {
                         continue;
                     }
-                    if dep.classid == DefaultExpr::DEF.oid {
-                        let expr = w.read.require::<DefaultExpr>(dep.objid)?;
-                        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
-                        if w.read.require::<Attribute>(key)?.attgenerated.is_empty() {
-                            continue;
-                        }
+                    if dep.classid == DefaultExpr::DEF.oid && self.is_column_default(dep.objid)? {
+                        continue;
                     }
                     if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid].contains(&dep.classid) {
                         return Err(Error::DependentObjects);
@@ -370,7 +366,61 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
+    fn is_column_default(&self, oid: Oid) -> Result<bool, Error> {
+        let read = self.writer().read;
+        let expr = read.require::<DefaultExpr>(oid)?;
+        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
+        Ok(read.require::<Attribute>(key)?.attgenerated.is_empty())
+    }
+
+    // Calls persist only the supplied arguments. Follow procedure defaults
+    // through pg_depend, then check the actual arguments restored by the codec.
+    fn default_callers(&self, oid: Oid) -> Result<std::collections::BTreeSet<Oid>, Error> {
+        let read = self.writer().read;
+        let mut pending = vec![oid];
+        let mut users = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !users.insert(id) { continue; }
+            for dep in read.incoming(ObjectAddress::procedure(id))? {
+                if dep.classid != Proc::DEF.oid || users.contains(&dep.objid) { continue; }
+                let caller = read.require::<Proc>(dep.objid)?;
+                if caller.proargdefaults.is_some()
+                    && read.resolver().function_program(&caller)?.2.procedures.contains(&id)
+                {
+                    pending.push(dep.objid);
+                }
+            }
+        }
+        Ok(users)
+    }
+
+    fn stored_call(&self, dep: &Dependency, target: Oid) -> Result<bool, Error> {
+        fn calls(expr: &query::Expr, target: Oid) -> bool {
+            matches!(expr, query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } if *oid == target)
+                || expr.any_child(|child| calls(child, target))
+        }
+        let read = self.writer().read;
+        if dep.classid == Constraint::DEF.oid {
+            let check = read.require::<Constraint>(dep.objid)?;
+            return Ok(calls(&read.check_expression(&check)?.0, target));
+        }
+        if dep.classid == DefaultExpr::DEF.oid {
+            let expr = read.require::<DefaultExpr>(dep.objid)?;
+            return Ok(calls(&read.resolver().generation_expression(expr.adrelid, expr.adbin.as_bytes())?, target));
+        }
+        if dep.classid == Class::DEF.oid {
+            if let Some(index) = read.get::<IndexEntry>(dep.objid)? {
+                for data in [index.indexprs, index.indpred].into_iter().flatten() {
+                    let (values, _) = crate::expression::load_expressions(&read.resolver(), index.indrelid, &data)?;
+                    if values.iter().any(|v| calls(v, target)) { return Ok(true); }
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn check_session_dependencies(&self, oid: Oid, language: Oid, security_target: Option<Oid>) -> Result<(), Error> {
         let w = self.writer();
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
             // Domain CHECKs rebind SQL functions through the row-call
@@ -380,11 +430,23 @@ impl CatalogEdit<'_> {
             {
                 continue;
             }
-            if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
+            if ![Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
                 .contains(&dep.classid)
             {
-                return Err(Error::UnsupportedConstraint);
+                continue;
             }
+            if let Some(target) = security_target {
+                // Column and domain defaults run in the inserting session.
+                if dep.classid == DefaultExpr::DEF.oid && self.is_column_default(dep.objid)? {
+                    continue;
+                }
+                if dep.classid == TypeDefinition::DEF.oid {
+                    let ty = w.read.require::<TypeDefinition>(dep.objid)?;
+                    if ty.typtype == "d" && ty.typdefaultbin.is_some() { continue; }
+                }
+                if target != oid && !self.stored_call(&dep, target)? { continue; }
+            }
+            return Err(Error::UnsupportedConstraint);
         }
         Ok(())
     }
@@ -500,7 +562,7 @@ impl CatalogEdit<'_> {
                     {
                         return Err(Error::UnsupportedConstraint);
                     }
-                    self.check_session_dependencies(oid, old.prolang)?;
+                    self.check_session_dependencies(oid, old.prolang, None)?;
                 }
                 let mut config = old.function_settings()?;
                 config.retain(|item| !item.split_once('=').is_some_and(|(key, _)| key == name));
@@ -511,9 +573,6 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
-                    return Err(Error::UnsupportedRoutineSecurity);
-                }
                 if old.prorettype != Oid::TRIGGER
                     && old.prolang != Proc::SQL
                     && old.prolang != Proc::PLPGSQL
@@ -522,6 +581,17 @@ impl CatalogEdit<'_> {
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
                 next.prosecdef = definer.into();
+                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
+                    let users = self.default_callers(oid)?;
+                    if definer {
+                        for &user in &users {
+                            self.check_session_dependencies(user, old.prolang, Some(oid))?;
+                        }
+                    }
+                    w.change(Some(&old), Some(&next))?;
+                    for user in users { self.invalidate_function_users(user)?; }
+                    return Ok(());
+                }
                 w.change(Some(&old), Some(&next))?;
             }
         }
