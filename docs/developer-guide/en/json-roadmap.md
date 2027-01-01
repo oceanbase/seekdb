@@ -1659,6 +1659,67 @@ short of the throughput target.
 | Nested containment | 45.79 | 88.92 | 5.56 | 35.94 |
 | All status hits | 325.04 | 1,453.07 | 294.45 | 1,993.89 |
 
+### Compressed keys during JSONB heap reads
+
+[Raw samples](json-gin-key-decode.json) compare `c8c793d443` and
+`35f1ca4888`. A temporary counter in the original reader saw 999,750
+physical keys in candidate-filtered batches for the million-row status
+count. The 249,984 projected fields in those batches already used
+offsets into decoder scratch. The separate column counters include
+fence probes and index reads. More than 999,000 column-zero accesses
+per class used string differences.
+
+For a single run of differing bytes without a packed alphabet, the
+reader now splits the common bytes once during block validation. Each
+row appends the prefix, its own bytes and the suffix. Other layouts
+continue to interpret the run descriptors. All paths check the same
+markers, payload widths and total decode budget. The reader borrows
+the slices from the current block. The change adds no cache and
+leaves the stored format and GIN rechecks unchanged.
+
+Use the filtered projection benchmark above on CPU 1. Run baseline,
+candidate, candidate, baseline, then the reverse assignment, then
+the original order. Each invocation checks 131,072 hits four times
+per mode. The median thread CPU over 24 observations per build fell
+from 206.68 to 172.52 ms for keys and from 226.82 to 203.05 ms for a
+single projected field. This measures one storage scan workload.
+
+For SQL, use the same two-server procedure as the three-valued match
+experiment, including complete ID checks, three ABBA rounds, and a
+restart in reverse class order. Then repeat the status count alone
+on a second pair of fixtures, swapping which server reads which copy
+after restart. Each cell gives median thread CPU in ms over six samples
+per build, baseline → candidate. Session work_mem was 128 MB.
+The file also includes the sparse procedure on the second pair
+(`reversed` and `forward`) and a four-client correctness run of
+250 indexed lookups per client on the candidate.
+
+| Class | First | Restart | Second pair | Copies exchanged |
+| --- | ---: | ---: | ---: | ---: |
+| jsonb_ops | 1,410.84 → 1,314.27 | 1,365.61 → 1,109.90 | 1,171.71 → 1,037.86 | 1,075.32 → 1,117.45 |
+| jsonb_path_ops | 1,173.27 → 1,198.82 | 1,551.74 → 1,494.28 | 1,038.28 → 993.45 | 1,104.27 → 1,124.45 |
+
+The SQL measurements vary across runs and copies. The isolated scan
+improvement does not establish a consistent reduction in query time.
+With the PG19 comparison procedure above, elapsed medians in ms were
+as follows. The full counts remain below the throughput target.
+
+| Query | PG19 ops | SeekDB ops | PG19 path_ops | SeekDB path_ops |
+| --- | ---: | ---: | ---: | ---: |
+| First status hit | 61.07 | 5.31 | 34.42 | 4.78 |
+| Nested filter | 53.43 | 51.66 | 2.18 | 21.24 |
+| Nested containment | 65.86 | 98.82 | 3.70 | 32.02 |
+| All status hits | 271.91 | 1,358.55 | 217.98 | 1,408.60 |
+
+A separate Release probe on CPU 14 took the first 48,000 Zstd frames
+from the stopped ops fixture in file order. Decode once with the storage
+decoder to obtain reference bytes. Reuse a zstd-safe DCtx with a maximum
+window log of 27. Compare every decoded byte and length on every pass.
+Warm up once per mode, then run six rounds without reset, with reset,
+with reset, without reset. The median thread CPU for decoding and
+verification was 282.27 ms with a session reset and 280.08 ms without
+one. The production decoder retains its reset and failure handling.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
