@@ -29,17 +29,17 @@ def main():
     parser.add_argument("--database", required=True, help="libpq connection for an isolated test database")
     parser.add_argument(
         "--workload",
-        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls"),
+        choices=("filters", "ranges", "members", "nested", "selectivity", "wide", "projection", "batch", "controls", "chained"),
         default="filters",
     )
     parser.add_argument(
-        "--items", type=int, help="default 256 for wide and batch, 4096 for projection and controls, 100000 otherwise"
+        "--items", type=int, help="default 256 for wide and batch, 4096 for projection, chained and controls, 100000 otherwise"
     )
     parser.add_argument("--query", help="isolate one query by its key in the workload's samples_ms")
     parser.add_argument("--samples", type=int, default=7)
     args = parser.parse_args()
     if args.items is None:
-        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096}.get(args.workload, 100000)
+        args.items = {"wide": 256, "batch": 256, "projection": 4096, "controls": 4096, "chained": 4096}.get(args.workload, 100000)
     if args.items < 4 or args.samples < 1:
         parser.error("expected at least four items and one measured sample")
 
@@ -100,6 +100,28 @@ FROM generate_series(1,{args.items}) s(i);
                 "SELECT sum(id + n) " + nested_scan("json_stream_children"),
                 total + args.items,
             )
+    elif args.workload == "chained":
+        setup = f"""BEGIN;
+CREATE TABLE json_stream_orders(doc jsonb);
+INSERT INTO json_stream_orders
+SELECT jsonb_agg(jsonb_build_object('order', jsonb_build_object(
+    'id', i, 'lines', jsonb_build_array(jsonb_build_object(
+        'product', jsonb_build_object('price', i + 1))))) ORDER BY i)
+FROM generate_series(1,{args.items}) s(i);
+"""
+        source = "FROM json_stream_orders s, LATERAL JSON_TABLE(s.doc, '$[*]' "
+        queries = {
+            "order_ids": (
+                "SELECT sum(id) " + source + "COLUMNS(id bigint PATH '$.order.id')) jt",
+                args.items * (args.items + 1) // 2,
+            ),
+            "order_lines": (
+                "SELECT sum(id + price) " + source +
+                "COLUMNS(id int PATH '$.order.id', NESTED '$.order.lines[*]' "
+                "COLUMNS(price int PATH '$.product.price'))) jt",
+                args.items * (args.items + 2),
+            ),
+        }
     elif args.workload == "controls":
         # Measure the text encoding tradeoff and the same arithmetic on
         # ordinary rows. The table scan has a different storage cost.
