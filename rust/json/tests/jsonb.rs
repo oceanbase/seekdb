@@ -266,3 +266,32 @@ fn gin_nested_evidence_preserves_complete_field_boundaries_and_size_limits() {
     assert!(proves(&other, b"sibling\0n\x0012"));
     assert!(!proves(&other, b"active\0true"));
 }
+
+#[test]
+fn numeric_expansion_preserves_scale_and_both_precision_limits() {
+    let text = |input: &str| {
+        let bytes = jsonb::encode(input)?;
+        jsonb::Node::root(&bytes)?.text()
+    };
+    let input = "[-0,-0.000,0.000E1,0.000e-2,123.4500e1,1.23e-1,-0.004500e4,9007199254740993,1e4]";
+    assert_eq!(
+        text(input).unwrap(),
+        "[0, 0.000, 0.00, 0.00000, 1234.500, 0.123, -45.00, 9007199254740993, 10000]"
+    );
+    let largest = "9".repeat(131_072);
+    assert_eq!(text(&largest).unwrap(), largest);
+    assert_eq!(
+        text("1e-16383").unwrap(),
+        format!("0.{}1", "0".repeat(16_382))
+    );
+    for raw in [
+        largest + "0",
+        "1e-16384".to_string(),
+        "0.0e-16383".to_string(),
+    ] {
+        assert!(matches!(
+            text(&raw),
+            Err(json::postgres::Error::NumberRange)
+        ));
+    }
+}
