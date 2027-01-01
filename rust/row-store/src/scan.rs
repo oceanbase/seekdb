@@ -559,8 +559,8 @@ impl DenseLocators {
         postings: impl Iterator<Item = Result<i64, Error>> + 'a,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
-        let postings = postings.map(|entry| entry.map(|id| (id, false)));
-        Self::scan_postings(codec, read, postings, check)
+        let mut postings = postings.map(|entry| entry.map(|id| (id, false)));
+        Self::scan_postings(codec, read, move |_| postings.next().transpose(), check)
             .map(|hit| hit.and_then(PostingHit::into_heap))
     }
 
@@ -569,15 +569,18 @@ impl DenseLocators {
     /// the heap. Inside a lossy window keep the normal density heuristic.
     pub fn scan_postings<'a, R: RowRead>(
         codec: &'a RowCodec, read: &'a R,
-        postings: impl Iterator<Item = Result<(i64, bool), Error>> + 'a,
+        mut next: impl FnMut(&mut dyn FnMut() -> error::Result<()>) -> Result<Option<(i64, bool)>, Error> + 'a,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> impl Iterator<Item = Result<PostingHit, Error>> + 'a {
         // A short first window bounds startup work even for LIMIT 1.
         let mut words = 8;
-        let mut postings = postings.peekable();
+        let mut pending = None;
         Self::scan_windows(codec, read, check, move |check| {
             check().map_err(Error::Engine)?;
-            let Some((first, covered)) = postings.next().transpose()? else { return Ok(None); };
+            let (first, covered) = match pending.take() {
+                Some(hit) => hit,
+                None => match next(check)? { Some(hit) => hit, None => return Ok(None) },
+            };
             if covered {
                 return Ok(Some(Window::Covered(first)));
             }
@@ -589,11 +592,11 @@ impl DenseLocators {
             loop {
                 check().map_err(Error::Engine)?;
                 // Leave the first locator beyond this window for the next pull.
-                let next = postings.next_if(|item| match item {
-                    Ok((id, _)) => (id >> 6) - base < words as i64,
-                    Err(_) => true,
-                });
-                let Some((id, _)) = next.transpose()? else { break; };
+                let Some(hit @ (id, _)) = next(check)? else { break };
+                if (id >> 6) - base >= words as i64 {
+                    pending = Some(hit);
+                    break;
+                }
                 if id < previous { return Err(Error::InvalidRow); }
                 previous = id;
                 let slot = ((id >> 6) - base) as usize;

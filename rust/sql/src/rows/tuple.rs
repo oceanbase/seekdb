@@ -1303,7 +1303,7 @@ impl PathProbe<'_> {
     fn proofs(&self, class: json::postgres::gin::Class) -> Option<Box<[physical_plan::PostingProof]>> {
         let proofs = match self.operator {
             "@@" | "@?" => vec![class.path_proof(&self.query.json_storage(Oid::JSONPATH).ok()?, self.operator == "@?")?],
-            "@>" => class.containment_proofs(&self.query.json_storage(Oid::JSONB).ok()?, 1)?,
+            "@>" => class.containment_proofs(&self.query.json_storage(Oid::JSONB).ok()?, super::postings::MAX_TERMS)?,
             _ => return None,
         };
         Some(proofs.into_iter().map(|proof| physical_plan::PostingProof {

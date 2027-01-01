@@ -249,22 +249,5 @@ pub(super) fn scan<R: storage_row::RowRead>(
     Ok((hits.bitmap, hits.charge))
 }
 
-/// Match the entire witness while the storage row is borrowed. A missing
-/// or different witness remains a candidate for the original SQL predicate.
-pub(super) fn verified<'a>(
-    mut entries: impl RowScan + 'a,
-    witness: &'a [u8],
-    count: &'a mut u64,
-) -> impl Iterator<Item = Result<(i64, bool), row_store::Error>> + 'a {
-    std::iter::from_fn(move || {
-        entries
-            .next_with(|key, value| {
-                let id = row_store::RowCodec::signed_posting(key)?;
-                *count += 1;
-                Ok((id, value.bytes() == witness))
-            })
-            .map_err(row_store::Error::Engine)
-            .transpose()
-            .map(Result::flatten)
-    })
-}
+mod intersection;
+pub(super) use intersection::{Intersection, MAX_TERMS};

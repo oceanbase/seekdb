@@ -69,3 +69,34 @@ EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF, COSTS OFF)
  SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19';
 SELECT id FROM covered_docs WHERE doc @@ 'strict $.id == 19' ORDER BY id;
 DROP TABLE covered_docs;
+-- Each scalar must be proved on the same row. Colliding field hints,
+-- array matches and constraints on empty objects require the heap.
+CREATE TABLE conjunctions(id bigint PRIMARY KEY, doc jsonb);
+INSERT INTO conjunctions VALUES
+ (-9223372036854775808, '{"id":7,"outer":{"a":true,"b":null}}'),
+ (-2, '{"f24582":7,"outer":{"a":true,"b":null}}'),
+ (-1, '{"id":7,"other":{"a":true,"b":null}}'),
+ (0, '{"id":7,"outer":{"a":true,"b":null},"f24582":7,"o":{}}'),
+ (1, '{"id":[7],"outer":{"a":true,"b":null}}'),
+ (2, '{"id":7,"outer":[{"a":true,"b":null}]}'),
+ (3, '{"id":7,"outer":{"a":true}}'),
+ (9223372036854775807, '{"id":7.000,"outer":{"a":true,"b":null}}');
+CREATE INDEX conjunction_ops ON conjunctions USING gin(doc jsonb_ops);
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"f24582":7}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"o":{}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @? '$.outer.a ? (@ == true)' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @@ 'strict $.outer.a == true' ORDER BY id;
+BEGIN;
+SAVEPOINT before_move;
+UPDATE conjunctions SET doc='{"id":7,"outer":{"a":true,"b":null}}' WHERE id=-2;
+DELETE FROM conjunctions WHERE id=0;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+ROLLBACK TO before_move;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+COMMIT;
+DROP INDEX conjunction_ops;
+CREATE INDEX conjunction_paths ON conjunctions USING gin(doc jsonb_path_ops);
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
+SELECT id FROM conjunctions WHERE doc @> '{"id":7,"o":{}}' ORDER BY id;
+DROP TABLE conjunctions;

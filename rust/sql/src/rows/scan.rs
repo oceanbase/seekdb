@@ -1069,17 +1069,15 @@ impl<'tx> IndexReader for Access<'tx> {
         let leaf = index_leaf(table, reads)?;
         let Probe::Secondary(index, IndexEncoding::JsonbOps | IndexEncoding::JsonbPath, id, _) = probe
             else { return Err(sql_error::invalid_row()) };
-        let [proof] = proofs else { return Err(sql_error::invalid_row()) };
-        if table.has_row_security() || !leaf.codec().compact_primary() || proof.witness.is_empty() {
+        if table.has_row_security() || !leaf.codec().compact_primary() {
             return Err(sql_error::invalid_row());
         }
         let width = extended.as_ref().unwrap_or_else(|| table.codec().layout()).len();
-        let entries = super::postings::entries(index, leaf.index_target(*id)?, &proof.term)?;
-        let postings = super::postings::verified(entries, &proof.witness, count);
         let codec = leaf.codec();
         let mut charge = self.memory.reserve();
         charge.grow(DenseLocators::MASK_BYTES)?;
-        let rows = DenseLocators::scan_postings(codec, &reads[0].1, postings, check);
+        let mut postings = super::postings::Intersection::open(index, leaf.index_target(*id)?, proofs, count, &mut charge)?;
+        let rows = DenseLocators::scan_postings(codec, &reads[0].1, move |check| postings.next(check), check);
         Ok(Box::new(rows.map(move |row| {
             let _keep = &charge;
             match row? {
