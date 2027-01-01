@@ -43,3 +43,22 @@ SELECT sum(v::int) AS total FROM json_outer t, LATERAL jsonb_path_query(t.d,t.p)
 --error 42804
 SELECT sum(j.n) AS total FROM json_outer t, LATERAL JSON_TABLE(t.d,'$' COLUMNS(n int PATH '$.missing' DEFAULT t.threshold ON EMPTY)) j;
 DROP TABLE json_outer;
+CREATE TABLE jt_input(id int, dropped int, doc jsonb, spare jsonb) PARTITION BY RANGE(id);
+CREATE TABLE jt_first PARTITION OF jt_input FOR VALUES FROM (0) TO (100);
+CREATE TABLE jt_second PARTITION OF jt_input FOR VALUES FROM (100) TO (200);
+INSERT INTO jt_input SELECT i,42,jsonb_build_object('n',i),to_jsonb(repeat('q',1024)) FROM generate_series(1,160) s(i);
+ALTER TABLE jt_input DROP COLUMN dropped;
+ALTER TABLE jt_input ADD COLUMN path jsonpath DEFAULT '$.n';
+SELECT sum(n) AS total,count(xmin) AS writers,count(DISTINCT tableoid) AS parts FROM jt_input t,LATERAL JSON_TABLE(t.doc, '$' COLUMNS(n integer)) j;
+SELECT sum(val::integer) AS total FROM jt_input t,LATERAL jsonb_path_query(t.doc,t.path) j(val);
+PREPARE jt(int) AS SELECT sum(id+n) AS total FROM jt_input t,LATERAL JSON_TABLE(t.doc, '$' COLUMNS(n integer)) j WHERE id> $1;
+EXECUTE jt(30);
+BEGIN;
+SAVEPOINT a;
+UPDATE jt_input SET doc=jsonb_build_object('n',0) WHERE id>100;
+EXECUTE jt(100);
+ROLLBACK TO a;
+EXECUTE jt(100);
+COMMIT;
+DEALLOCATE jt;
+DROP TABLE jt_input;
