@@ -44,8 +44,26 @@ INSERT INTO recheck_docs VALUES (1000000,'{"hit":true}'),(3000000,'{"hit":true}'
 CREATE INDEX recheck_ops ON recheck_docs USING gin(doc jsonb_ops);
 SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
 SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+-- Suspend after the first key, then change an unread posting in this transaction.
+BEGIN;
+DECLARE hits_cursor NO SCROLL CURSOR FOR SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true';
+FETCH NEXT FROM hits_cursor;
+UPDATE recheck_docs SET doc='{}' WHERE id IN (1,5);
+FETCH FORWARD 5 FROM hits_cursor;
+CLOSE hits_cursor;
+ROLLBACK;
+SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true' UNION ALL SELECT -1 LIMIT 1;
 DROP INDEX recheck_ops;
 CREATE INDEX recheck_path ON recheck_docs USING gin(doc jsonb_path_ops);
 SELECT id FROM recheck_docs WHERE doc @@ 'strict $.hit == true' LIMIT 2;
 SELECT count(*) AS hits, sum(id) AS total FROM recheck_docs WHERE doc @@ 'strict $.hit == true';
+-- Suspend after the first key, then change an unread posting in this transaction.
+BEGIN;
+DECLARE hits_cursor NO SCROLL CURSOR FOR SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true';
+FETCH NEXT FROM hits_cursor;
+UPDATE recheck_docs SET doc='{}' WHERE id IN (1,5);
+FETCH FORWARD 5 FROM hits_cursor;
+CLOSE hits_cursor;
+ROLLBACK;
+SELECT id FROM recheck_docs WHERE doc @@ '$.hit == true' UNION ALL SELECT -1 LIMIT 1;
 DROP TABLE recheck_docs;
