@@ -257,6 +257,22 @@ fn recovered_posting_runs_keep_matching_ranges_and_prune_absent_terms() {
     // neighboring directories have been opened. Exercise suffixes with
     // embedded zeroes and ranges that start or end outside the shared prefix.
     use storage::sstable::{row_namespace, row_point_bounds, Projection};
+    // Pin exact physical endpoints both within a block and across refills.
+    // The upper endpoint can be the same physical key as the lower one.
+    for (first, last) in [(0, 0), (1, 3), (127, 258), (253, 4022), (4094, 4095)] {
+        let lo = row_point_bounds(tablet, &keys[first], 10).0;
+        let hi = row_point_bounds(tablet, &keys[last], 10).0;
+        for (lower, start) in [(Included(lo.clone()), first), (Excluded(lo), first + 1)] {
+            for (upper, end) in [(Included(hi.clone()), last + 1), (Excluded(hi.clone()), last)] {
+                for reverse in [false, true] {
+                    let mut actual = table.rows((lower.clone(), upper.clone()), reverse)
+                        .map(|row| row.unwrap().key).collect::<Vec<_>>();
+                    if reverse { actual.reverse(); }
+                    assert_eq!(actual, keys[start..end.max(start)]);
+                }
+            }
+        }
+    }
     for key in &keys {
         let (lo, end) = row_point_bounds(tablet, key, 10);
         let row = table.first_from(&lo, Excluded(&end), &Projection::All).unwrap().unwrap();
