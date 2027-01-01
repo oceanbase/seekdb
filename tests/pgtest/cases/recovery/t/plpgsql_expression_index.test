@@ -11,12 +11,12 @@ END $$//
 
 CREATE FUNCTION rec_norm_code(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 DECLARE
-  v text;
+  v pg_catalog.text;
 BEGIN
   IF s IS NULL THEN
     RETURN NULL;
   END IF;
-  v := lower(btrim(s));
+  v := pg_catalog.lower(pg_catalog.btrim(s));
   IF v = '' THEN
     RETURN NULL;
   END IF;

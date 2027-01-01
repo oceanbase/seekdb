@@ -256,6 +256,9 @@ impl Definition<'_> {
                         {
                             return Err(catalog::Error::UnsupportedConstraint.into());
                         }
+                        if definition.result.builtin().is_some() {
+                            compiler.validate_index_routine(resolver, name.table, &definition)?;
+                        }
                     }
                     _ => {}
                 }

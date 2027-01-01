@@ -188,7 +188,7 @@ impl Compiler<'_, '_> {
     }
 
     fn declaration_type(
-        &self,
+        &mut self,
         scope: Scope,
         var: &BlockVariable,
         offset: usize,
@@ -201,6 +201,9 @@ impl Compiler<'_, '_> {
                 if let Some(modifier) = &var.modifier {
                     return Err(self.invalid_type(var.type_span, modifier.open, modifier.open + 1));
                 }
+                if path.len() > 1 {
+                    self.namespace.path_dependent_locals = true;
+                }
                 self.reference_type(scope, path, offset)
             }
             BlockVariableType::Named {
@@ -208,6 +211,12 @@ impl Compiler<'_, '_> {
                 name,
                 rowtype,
             } => {
+                if !schema
+                    .as_deref()
+                    .is_some_and(|ns| ns.eq_ignore_ascii_case("pg_catalog"))
+                {
+                    self.namespace.path_dependent_locals = true;
+                }
                 let start = var.type_span.start;
                 if let Some(schema) = schema {
                     if self.resolver.namespace_oid(schema)?.is_none() {

@@ -119,7 +119,7 @@ impl Execution for Runtime<'_, '_> {
         expr: &query::Expr,
     ) -> error::Result<()> {
         let mut oids = std::collections::BTreeSet::new();
-        expr.block_routine_oids(&mut oids);
+        expr.plpgsql_routine_oids(&mut oids);
         for oid in oids {
             if !self.env.session.validate_index_plpgsql(resolver, oid)? {
                 return Err(catalog::Error::UnsupportedConstraint.into());

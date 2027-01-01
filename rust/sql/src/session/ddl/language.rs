@@ -92,31 +92,11 @@ impl Session {
             let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
             let caller = current.as_deref().unwrap_or(caller);
             let path = self.path_for(caller);
-            let mut resolver = access.resolver()?.with_search_path(path);
+            let resolver = access.resolver()?.with_search_path(path);
             let name = resolver.function_scan_name(oid, false)?;
             let block = resolver.block_function(oid)?;
-            let restricted_settings;
             let frame = if block.definer || !block.config.is_empty() {
                 InvocationSettings::function(settings, self.function_parameters(access, &block, caller)?)
-            } else if block.definition.volatility == Volatility::Immutable
-                && !block.definition.returns_set
-                && block.definition.language
-                    == RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
-                && !matches!(
-                    caller.get(variables::Key::SearchPath),
-                    Some(variables::Value::Text(p))
-                        if p == sql_types::postgres::MAINTENANCE_SEARCH_PATH
-                )
-                && resolver.has_index_dependency(oid)?
-            {
-                let mut restricted = caller.clone();
-                let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
-                restricted.assign(variables::Key::SearchPath, Some(path), true, true);
-                restricted_settings = restricted;
-                resolver = access.resolver()?.with_search_path(self.path_for(&restricted_settings));
-                InvocationSettings::Isolated(functions::AttemptSettings::new(Some(Box::new(
-                    restricted_settings.clone(),
-                ))))
             } else {
                 InvocationSettings::Shared(settings)
             };
@@ -299,14 +279,16 @@ impl Session {
         {
             return Ok(false);
         }
-        let query::FunctionBody::Block {
-            outputs, bindings, ..
-        } = &block.definition.body
-        else {
-            return Ok(false);
-        };
-        if !outputs.is_empty() || !bindings.is_empty() {
-            return Ok(false);
+        match &block.definition.body {
+            query::FunctionBody::Block {
+                outputs, bindings, ..
+            } => {
+                if !outputs.is_empty() || !bindings.is_empty() {
+                    return Ok(false);
+                }
+            }
+            query::FunctionBody::Expression(_) => {}
+            _ => return Ok(false),
         }
         self.validate_index_plpgsql_body(
             resolver,
@@ -438,7 +420,7 @@ impl Session {
             let mut projected: Vec<(bool, Option<SqlType>)> = Vec::new();
             for item in select.projections() {
                 let node = item.expression().as_node();
-                if node.wildcard_path().is_some() {
+                if node.wildcard_path().is_some() || !is_search_path_invariant(node) {
                     return Ok(false);
                 }
                 let Ok(expr) = binding::bind_scalar_expression(
@@ -462,8 +444,12 @@ impl Session {
                 ));
             }
             if let Some(filter) = select.filter() {
+                let filter_node = filter.as_node();
+                if !is_search_path_invariant(filter_node) {
+                    return Ok(false);
+                }
                 let Ok(expr) = binding::bind_scalar_expression(
-                    filter.as_node(),
+                    filter_node,
                     context,
                     &binder,
                     binding::ScalarUse::ExecuteArgument,
@@ -520,4 +506,39 @@ impl Session {
         }
         Ok(true)
     }
+}
+
+/// Verify that a parsed SQL expression has no search_path-dependent function,
+/// field-notation routine, cast type, or non-pg_catalog operator references.
+fn is_search_path_invariant(root: &parser::Node) -> bool {
+    for node in root.expression_nodes() {
+        if node.kind() == parser::NodeKind::FieldSelect {
+            return false;
+        }
+        if let Some(syntax) = node.function_syntax() {
+            let special_form = syntax.qualifiers.is_empty()
+                && !syntax.quoted
+                && matches!(syntax.name, "coalesce" | "nullif" | "greatest" | "least");
+            let catalog_qualified = matches!(
+                syntax.qualifiers,
+                [ns] if ns.as_text().eq_ignore_ascii_case(b"pg_catalog")
+            );
+            if !special_form && !catalog_qualified {
+                return false;
+            }
+        }
+        if node.kind() == parser::NodeKind::CastType
+            && !node
+                .cast_type_schema()
+                .is_some_and(|ns| ns.eq_ignore_ascii_case("pg_catalog"))
+        {
+            return false;
+        }
+        if let Some((schema, _, _)) = node.qualified_operator() {
+            if !schema.eq_ignore_ascii_case("pg_catalog") {
+                return false;
+            }
+        }
+    }
+    true
 }

@@ -501,18 +501,42 @@ impl crate::Expr {
         self.any_child(Self::requires_unsupported_index_routine)
     }
 
-    /// Collect OIDs of block-bodied routines referenced anywhere in this expression.
-    pub fn block_routine_oids(&self, out: &mut std::collections::BTreeSet<Oid>) {
+    /// Return true if this expression references any PL/pgSQL routine evaluated via block/SPI.
+    pub fn has_plpgsql_routine(&self) -> bool {
         if let Self::Call { sql: Some(def), .. } = self {
-            match &def.body {
-                FunctionBody::Block { .. } => {
-                    out.insert(def.oid);
+            if def.uses_block()
+                && def.language
+                    == sql_types::postgres::routines::RoutineLanguage::Procedural(
+                        sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                    )
+            {
+                return true;
+            }
+            if let FunctionBody::Expression(body) = &def.body {
+                if body.has_plpgsql_routine() {
+                    return true;
                 }
-                FunctionBody::Expression(body) => body.block_routine_oids(out),
-                _ => {}
             }
         }
-        self.for_each_child(|child| child.block_routine_oids(out));
+        self.any_child(Self::has_plpgsql_routine)
+    }
+
+    /// Collect OIDs of PL/pgSQL routines evaluated via block/SPI referenced in this expression.
+    pub fn plpgsql_routine_oids(&self, out: &mut std::collections::BTreeSet<Oid>) {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if def.uses_block()
+                && def.language
+                    == sql_types::postgres::routines::RoutineLanguage::Procedural(
+                        sql_types::postgres::routines::PLPGSQL_LANGUAGE,
+                    )
+            {
+                out.insert(def.oid);
+            }
+            if let FunctionBody::Expression(body) = &def.body {
+                body.plpgsql_routine_oids(out);
+            }
+        }
+        self.for_each_child(|child| child.plpgsql_routine_oids(out));
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

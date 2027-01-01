@@ -75,12 +75,12 @@ CREATE TABLE norm_items(id int PRIMARY KEY, code text, qty int);
 --delimiter //
 CREATE FUNCTION norm_code(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 DECLARE
-  v text;
+  v pg_catalog.text;
 BEGIN
   IF s IS NULL THEN
     RETURN NULL;
   END IF;
-  v := lower(btrim(s));
+  v := pg_catalog.lower(pg_catalog.btrim(s));
   IF v = '' THEN
     RETURN NULL;
   END IF;
@@ -89,8 +89,7 @@ END $$//
 
 CREATE FUNCTION bucket_key(n int) RETURNS int IMMUTABLE STRICT LANGUAGE plpgsql AS $$
 DECLARE
-  acc int := 0;
-  i int;
+  acc pg_catalog.int4 := 0;
 BEGIN
   CASE n
     WHEN 1 THEN RETURN 10;
@@ -493,44 +492,102 @@ CREATE TABLE bad_excl_imm(n int, EXCLUDE USING btree (checked_key(n) WITH =));
 CREATE SCHEMA hijack;
 CREATE TABLE hijack_tbl(id int PRIMARY KEY, code text);
 --delimiter //
-CREATE FUNCTION sp_norm(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+CREATE FUNCTION sp_norm_qual(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN pg_catalog.lower(pg_catalog.btrim(s));
+END $$//
+CREATE FUNCTION sp_short_qual(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN pg_catalog.lower(pg_catalog.btrim(s));
+END $$//
+CREATE FUNCTION sp_norm_unqual(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM 1;
   RETURN lower(btrim(s));
 END $$//
-CREATE FUNCTION sp_short(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+CREATE FUNCTION sp_short_unqual(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 BEGIN
   RETURN lower(btrim(s));
 END $$//
-CREATE FUNCTION sp_unindexed(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+CREATE FUNCTION bad_decl_unqual(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+DECLARE v text;
+BEGIN
+  v := s;
+  RETURN v;
+END $$//
+CREATE FUNCTION bad_cast_unqual(n int) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM 1;
-  RETURN lower(btrim(s));
+  RETURN n::text;
+END $$//
+CREATE FUNCTION bad_field_call(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN s.lower;
 END $$//
 CREATE FUNCTION hijack.lower(s text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT 'hijacked'::text $$//
+CREATE DOMAIN hijack.text AS text CHECK (VALUE = 'only_hijack')//
 --delimiter ;
-CREATE INDEX hijack_tbl_ix ON hijack_tbl (sp_norm(code));
-CREATE INDEX hijack_tbl_short_ix ON hijack_tbl (sp_short(code));
+
+-- Unqualified / path-dependent bodies are rejected from expression indexes and keep standard direct-call semantics
 SET search_path = hijack, pg_catalog, public;
+SELECT public.sp_norm_unqual('  DeF  ') AS unqual_before,
+       public.sp_short_unqual('  DeF  ') AS short_unqual_before;
+--error 0A000
+CREATE INDEX hijack_bad_ix ON public.hijack_tbl (public.sp_norm_unqual(code));
+--error 0A000
+CREATE INDEX hijack_bad_ix ON public.hijack_tbl (public.sp_short_unqual(code));
+--error 0A000
+CREATE INDEX hijack_bad_ix ON public.hijack_tbl (public.bad_decl_unqual(code));
+--error 0A000
+CREATE INDEX hijack_bad_ix ON public.hijack_tbl (public.bad_cast_unqual(id));
+--error 0A000
+CREATE INDEX hijack_bad_ix ON public.hijack_tbl (public.bad_field_call(code));
+SELECT public.sp_norm_unqual('  DeF  ') AS unqual_after_reject,
+       public.sp_short_unqual('  DeF  ') AS short_unqual_after_reject;
+
+-- Qualified bodies are search_path-invariant: identical direct-call results before/create/drop and Index vs Seq parity
+SELECT public.sp_norm_qual('  DeF  ') AS qual_before_create,
+       public.sp_short_qual('  DeF  ') AS short_qual_before_create;
+CREATE INDEX hijack_tbl_ix ON public.hijack_tbl (public.sp_norm_qual(code));
+CREATE INDEX hijack_tbl_short_ix ON public.hijack_tbl (public.sp_short_qual(code));
 INSERT INTO public.hijack_tbl VALUES (1, '  AbC  '), (2, '  DeF  ');
--- Unindexed PL/pgSQL function still uses caller search_path normally
-SELECT public.sp_unindexed('  DeF  ') AS unindexed_under_hijack;
--- Indexed PL/pgSQL functions bind equivalently under both forced Index Scan and forced Seq Scan
+SELECT public.sp_norm_qual('  DeF  ') AS qual_after_create,
+       public.sp_short_qual('  DeF  ') AS short_qual_after_create;
 SET enable_seqscan = off;
-EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'hijacked';
-EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_short_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short_qual(code) = 'hijacked';
 SET enable_seqscan = on;
 SET enable_indexscan = off;
 SET enable_bitmapscan = off;
-EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_norm(code) = 'hijacked';
-SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'def';
-SELECT id FROM public.hijack_tbl WHERE public.sp_short(code) = 'hijacked';
+EXPLAIN (COSTS OFF) SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_norm_qual(code) = 'hijacked';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short_qual(code) = 'def';
+SELECT id FROM public.hijack_tbl WHERE public.sp_short_qual(code) = 'hijacked';
+-- Replacing an indexed function with an unqualified body is rejected
+--delimiter //
+--error 0A000
+CREATE OR REPLACE FUNCTION public.sp_norm_qual(s pg_catalog.text) RETURNS pg_catalog.text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1;
+  RETURN lower(btrim(s));
+END $$//
+--error 0A000
+CREATE OR REPLACE FUNCTION public.sp_short_qual(s pg_catalog.text) RETURNS pg_catalog.text IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN lower(btrim(s));
+END $$//
+--delimiter ;
+DROP INDEX public.hijack_tbl_ix;
+DROP INDEX public.hijack_tbl_short_ix;
+SELECT public.sp_norm_qual('  DeF  ') AS qual_after_drop,
+       public.sp_short_qual('  DeF  ') AS short_qual_after_drop;
 RESET search_path;
 RESET enable_seqscan;
 RESET enable_indexscan;
@@ -542,7 +599,7 @@ CREATE TABLE oc_items(id int PRIMARY KEY, code text, qty int);
 CREATE FUNCTION oc_norm(s text) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM 1;
-  RETURN lower(btrim(s));
+  RETURN pg_catalog.lower(pg_catalog.btrim(s));
 END $$//
 --delimiter ;
 CREATE UNIQUE INDEX oc_items_code_ux ON oc_items (oc_norm(code));
@@ -564,7 +621,7 @@ INSERT INTO expr_repl VALUES (1, DATE '2026-01-02');
 --delimiter //
 CREATE FUNCTION expr_key(d date) RETURNS text IMMUTABLE LANGUAGE plpgsql AS $$
 BEGIN
-  RETURN (d - make_date(2000, 1, 1))::text;
+  RETURN (d - pg_catalog.make_date(2000, 1, 1))::pg_catalog.text;
 END $$//
 --delimiter ;
 CREATE INDEX expr_repl_ix ON expr_repl (expr_key(d));
@@ -716,7 +773,9 @@ SELECT count(*) AS remaining_ledger_indexes FROM pg_indexes WHERE tablename = 'l
 -- Cleanup
 DROP TABLE expr_repl, oc_items, hijack_tbl, reject_tbl, null_keys, guarded, norm_items, ledger;
 DROP SCHEMA hijack CASCADE;
-DROP FUNCTION sp_norm(text), sp_short(text), sp_unindexed(text), oc_norm(text), expr_key(date),
+DROP FUNCTION sp_norm_qual(text), sp_short_qual(text), sp_norm_unqual(text), sp_short_unqual(text),
+              bad_decl_unqual(text), bad_cast_unqual(int), bad_field_call(text),
+              oc_norm(text), expr_key(date),
               bad_union(int), bad_distinct_on(int), bad_imp_return(date),
               bad_imp_declare(date), bad_imp_assign(date), bad_imp_into(date),
               bad_imp_foreach(date[]), bad_random_short(int), bad_assert_vol_short(int),

@@ -391,14 +391,16 @@ impl ::ddl::routine::Compiler for super::runtime::Runtime<'_, '_> {
         {
             return Err(catalog::Error::UnsupportedConstraint.into());
         }
-        let query::FunctionBody::Block {
-            outputs, bindings, ..
-        } = &definition.body
-        else {
-            return Err(catalog::Error::UnsupportedConstraint.into());
-        };
-        if !outputs.is_empty() || !bindings.is_empty() {
-            return Err(catalog::Error::UnsupportedConstraint.into());
+        match &definition.body {
+            query::FunctionBody::Block {
+                outputs, bindings, ..
+            } => {
+                if !outputs.is_empty() || !bindings.is_empty() {
+                    return Err(catalog::Error::UnsupportedConstraint.into());
+                }
+            }
+            query::FunctionBody::Expression(_) => {}
+            _ => return Err(catalog::Error::UnsupportedConstraint.into()),
         }
         let eligible = self.env.session.validate_index_plpgsql_body(
             resolver,

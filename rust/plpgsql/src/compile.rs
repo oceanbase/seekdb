@@ -43,6 +43,7 @@ pub(super) struct Namespace {
     pub(super) declared: std::collections::BTreeMap<usize, SqlType>,
     pub(super) layouts: std::collections::BTreeMap<Oid, Vec<Option<(String, SqlType)>>>,
     has_aliases: bool,
+    pub(super) path_dependent_locals: bool,
     pub(super) shadows: Vec<(String, usize)>,
     pub not_null: std::collections::BTreeMap<usize, String>,
 }
@@ -434,7 +435,10 @@ impl Program {
         &self,
         resolver: &dyn sql_spi::TypeCatalog,
     ) -> error::Result<Option<sql_spi::IndexBody>> {
-        if !self.outputs.is_empty() || !self.namespace.cursors.is_empty() {
+        if !self.outputs.is_empty()
+            || !self.namespace.cursors.is_empty()
+            || self.namespace.path_dependent_locals
+        {
             return Ok(None);
         }
         let mut types = Vec::with_capacity(self.namespace.types.len());
@@ -454,6 +458,18 @@ impl Program {
                 return Ok(None);
             }
             types.push(Some(ty));
+        }
+        if let Some(sql_spi::Projection::Scalar { sql, .. }) = self.stored_expression() {
+            let scope = self.root.body.last().and_then(|stmt| stmt.scope);
+            return Ok(Some(sql_spi::IndexBody {
+                types,
+                statements: vec![sql_spi::IndexStatement {
+                    sql,
+                    bindings: self.visible_bindings(scope),
+                    defines_slot: None,
+                    target: sql_spi::IndexTarget::Scalar(self.result.clone()),
+                }],
+            }));
         }
         let mut statements = Vec::new();
         if !self.collect_index_block(&self.root, &mut types, &mut statements) {
