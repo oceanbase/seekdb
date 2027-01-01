@@ -1267,6 +1267,102 @@ The raw file also keeps the separate single-session trials, with
 `[thread CPU ms, elapsed ms]` pairs for LIMIT, status, nested and filter.
 The descriptors-only trial isolates the first change in that series.
 
+### JSONPath rechecks on dense GIN scans
+
+[Stage timings and SQL samples](json-gin-recheck.json) compare 5c1215d6b1
+with c7ca3c515a. Field projection in 9f60e90890 shares the SQL/JSON
+object lookup with literal comparisons on the root or current item.
+Only a successful singleton scalar takes this route. The normal
+comparison handles numeric scale, JSON null and unknown. Missing fields,
+arrays, generated identities and long paths retain the visitor. Predicate
+dispatch in c7ca3c515a passes the decoded operation to the evaluator.
+Neither change adds a cache or alters the GIN recheck requirement.
+
+#### Scalar predicate cost
+
+Use one persistent session per release build on CPUs 2–5 and run the
+following setup on each. Change the literal to 5 for no match and 3
+for a match on the first element. Discard one warmup for each query
+and measure five rounds in the old, new, new, old order using the
+same Linux thread CPU and psql clocks as above.
+
+```sql
+CREATE TEMP TABLE arr(doc jsonb);
+INSERT INTO arr SELECT
+  ('[' || repeat('{"a":{"x":3}},',49999) || '{"a":{"x":4}}]')::jsonb;
+SELECT jsonb_path_exists(doc, '$[*] ? (@.a.x == 4)') FROM arr;
+```
+
+Across ten samples per build, median SQL thread CPU fell from 26.602 to
+16.920 ms for the last match and from 29.011 to 16.439 ms for no match.
+The first match took 0.377 and 0.381 ms respectively. This isolates
+traversal of one stored document from fetching a large set of rows.
+
+#### Stage boundaries
+
+Use the same one-million-row fixtures and the status predicate
+`doc @@ '$.status == 3'`. Alternate `SELECT id ... LIMIT 1` with
+`SELECT count(*) ...` four times per class, each in a fresh session.
+The first pair warms the server. Verify ID 3 and 250,000 matches.
+The first sample of each series remains in the raw file.
+
+Temporary release probes accumulated elapsed time with Rust Instant
+per client thread. The measurements include probe overhead and time
+off CPU. The intervals overlap. In particular, the mixed-version merge
+requests physical versions, which can trigger block reads and decoding.
+The following table gives medians of three warm counts in milliseconds, before → after.
+
+| Interval | ops | path_ops |
+| --- | ---: | ---: |
+| GIN candidate bitmap | 229.5 → 234.0 | 179.2 → 412.3 |
+| Macroblock lookup and load | 34.0 → 35.2 | 28.0 → 51.5 |
+| Frame decompression | 220.9 → 239.2 | 192.2 → 382.0 |
+| Physical key filtering and cell projection | 331.1 → 347.8 | 270.2 → 632.3 |
+| Row materialization | 120.2 → 122.5 | 99.9 → 199.2 |
+| Mixed-version merge including inputs | 770.4 → 846.7 | 650.4 → 1,255.7 |
+| Predicate recheck | 335.4 → 289.3 | 296.2 → 408.7 |
+
+On the new build a second timer wraps VersionRows::next. Subtract
+that interval from MixedRows::advance per run before taking medians.
+The remaining merge and visibility work, including iteration and
+timer overhead, took 63.2 ms for ops and 81.1 ms for path_ops.
+Physical key filtering and projection are larger contributors.
+
+The raw `source` interval covers the child pull through predicate
+filtering. `target` wraps the dense locator lookup, including
+`advance` and row decoding. `finish` includes conversion to the parent
+row and policy checks. `refill` covers child opening, fence checks and
+collection, and `open` includes decompression. Storage probes include
+both postings and heap reads. LIMIT still consumes the posting list.
+The recheck interval covers the entire executor filter batch.
+
+#### End-to-end counts
+
+Run the read benchmark with three count samples on each stopped copy
+and five on PG19. Verify both index plans, all IDs and multiplicities.
+Then use the two-server comparison command above with five rounds
+for ops followed by path_ops. Repeat in reverse class order with
+three rounds after the builds finish. The servers use CPUs 6–7 for
+the alternating runs. Client CPUs are 0–1. All sessions use 128 MiB
+work_mem. Each entry below shows the old → new median in milliseconds.
+
+| Run and class | SQL thread CPU | Elapsed |
+| --- | ---: | ---: |
+| First ops | 1,450.6 → 1,238.7 | 1,486.4 → 1,275.6 |
+| First path_ops | 1,846.5 → 1,720.2 | 2,477.9 → 2,054.3 |
+| Repeat ops | 1,147.6 → 1,177.7 | 1,185.6 → 1,217.7 |
+| Repeat path_ops | 1,246.1 → 1,165.7 | 1,302.5 → 1,239.8 |
+
+The repeat reduced path_ops thread CPU by 6.4% and increased ops
+thread CPU by 2.6%. Sparse results also varied. For example, the
+path_ops nested count rose from 41.5 to 58.7 ms in the repeat.
+Serial status counts took 2,038 → 2,128 ms for ops and 2,444 → 3,660 ms
+for path_ops. PG19 recorded 290 and 257 ms respectively. Host load
+changed substantially during the runs, including unrelated builds.
+Even the unchanged storage stages shifted markedly in the path_ops
+trace. The single-document filter savings have yet to translate into
+a consistent end-to-end improvement. Dense GIN performance remains open.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
