@@ -177,10 +177,13 @@ impl<'d> Execution<'d> {
             Op::Chain(base, steps) => self.visit(base, scope, &mut |item| {
                 self.walk(item, steps, scope, emit, true)
             }),
-            Op::Binary("&&" | "||" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with", ..)
+            op @ (Op::Binary(
+                "&&" | "||" | "==" | "!=" | ">" | "<" | ">=" | "<=" | "starts with",
+                ..,
+            )
             | Op::Regex(..)
-            | Op::Unary("!" | "exists" | "is unknown", _) => {
-                let test = self.test(expr, scope)?;
+            | Op::Unary("!" | "exists" | "is unknown", _)) => {
+                let test = self.test_op(op, scope)?;
                 emit(Item::new(match test {
                     Some(true) => "true",
                     Some(false) => "false",

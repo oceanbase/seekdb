@@ -134,14 +134,19 @@ impl<'d> Execution<'d> {
     }
 
     pub(super) fn test(&self, e: Node<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
+        self.test_op(e.read().map_err(invalid)?, scope)
+    }
+
+    pub(super) fn test_op(&self, op: Op<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
         let _frame = self.enter()?;
-        match self.predicate(e, scope) {
+        match self.predicate(op, scope) {
             Err(err) if soft(&err) => Ok(None),
             other => other,
         }
     }
-    fn predicate(&self, e: Node<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
-        match e.read().map_err(invalid)? {
+
+    fn predicate(&self, op: Op<'d>, scope: Scope<'_, 'd>) -> Result<Option<bool>> {
+        match op {
             Op::Unary("!", p) => Ok(self.test(p, scope)?.map(|v| !v)),
             Op::Unary("is unknown", p) => Ok(Some(self.test(p, scope)?.is_none())),
             Op::Unary("exists", p) => self.exists(p, scope).map(Some),
