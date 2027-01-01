@@ -26,6 +26,7 @@ use std::sync::Arc;
 const CACHE_BYTES: usize = 512 * 1024;
 
 pub(super) struct SessionPlans {
+    pub(super) points: super::PointReads,
     memory: MemoryBudget,
     scalars: OnceCell<Box<ScalarPlans>>,
     programs: RefCell<VecDeque<Arc<Compiled>>>,
@@ -33,8 +34,12 @@ pub(super) struct SessionPlans {
 
 impl Default for SessionPlans {
     fn default() -> Self {
+        let memory = MemoryBudget::new(CACHE_BYTES, None);
         Self {
-            memory: MemoryBudget::new(CACHE_BYTES, None),
+            // Automatic point templates may use the first half of the read
+            // allowance. Leave room for explicit prepared statements.
+            points: super::PointReads::new(memory.capped(CACHE_BYTES / 4)),
+            memory,
             scalars: OnceCell::new(),
             programs: RefCell::default(),
         }
@@ -75,6 +80,7 @@ impl SessionPlans {
     }
 
     pub(super) fn clear(&mut self) {
+        self.points.clear();
         self.scalars.take();
         self.programs = RefCell::default();
     }

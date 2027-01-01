@@ -57,7 +57,6 @@ impl SavepointCommand<'_> {
 
 impl Session {
     pub(super) fn discard_plans(&mut self) {
-        self.point_reads = Default::default();
         self.plans.clear();
         let unnamed = self.unnamed_statement.upgrade();
         for statement in self.statements.values().flatten().chain(&unnamed) {

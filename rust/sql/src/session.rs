@@ -339,7 +339,6 @@ pub struct Session {
     database_renames: Vec<catalog::AdmissionGuard>,
     savepoints: Vec<savepoint::Scope>,
     on_commit: Vec<::ddl::host::OnCommit>,
-    point_reads: PointReads,
     plans: plans::SessionPlans,
     statements: prepared::Statements,
     // The protocol owns the unnamed statement. DISCARD PLANS also needs
@@ -452,7 +451,6 @@ impl Session {
             database_renames: Vec::new(),
             savepoints: Vec::new(),
             on_commit: Vec::new(),
-            point_reads: PointReads::default(),
             plans: Default::default(),
             statement: None,
             statements: Default::default(),
@@ -1070,7 +1068,7 @@ impl Session {
         let settings = self.compile_settings();
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
-        if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
+        if let Some(point) = point.filter(|point| !identify && self.plans.points.contains(*point, settings)) {
             return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
@@ -1335,7 +1333,7 @@ impl Session {
                 Ok(Reply::Command("DISCARD SEQUENCES", None))
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
-                self.point_reads = PointReads::default();
+                self.plans.points.clear();
                 Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -1722,7 +1720,7 @@ impl Session {
                 reads: Some(&reads),
                 snapshot: self.instance.engine().snapshot(None)?,
             };
-            let execution = compile(&access, &mut self.point_reads);
+            let execution = compile(&access, &mut self.plans.points);
             if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
                 drop(access);
                 return self.locking_read(emit, compile);
@@ -1811,7 +1809,7 @@ impl Session {
             };
             let refresh = access.owner.is_some_and(|tx| can_rebind_statement(tx.isolation(), temporary));
             let owner = if temporary { None } else { access.owner };
-            let mut execution = compile(&access, &mut self.point_reads);
+            let mut execution = compile(&access, &mut self.plans.points);
             if refresh {
                 // A nested view may have changed while we waited for its lock.
                 // Rebuild the whole reference chain under the retained locks.
@@ -1827,7 +1825,7 @@ impl Session {
                     }
                     access.bindings.get_mut().clear();
                     access.snapshot = current;
-                    execution = compile(&access, &mut self.point_reads);
+                    execution = compile(&access, &mut self.plans.points);
                 }
             }
             let execution = execution?;
