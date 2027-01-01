@@ -1386,6 +1386,7 @@ impl Rows {
         let Some(table) = self.tablets.get_mut(&tablet) else { return Vec::new() };
         let mut images = Vec::new();
         let mut prefixes = Vec::new();
+        let mut infill = Vec::new();
         let mut cut = self.published_owners.remove(&tablet);
         if !table.has_published() {
             cut = Some(FreezeCut::default());
@@ -1426,7 +1427,13 @@ impl Rows {
                         prefix += 1;
                     }
                 }
-                if prefix != 0 { prefixes.push((memtable::PublishedKey::from(key), prefix)); }
+                if prefix != 0 {
+                    // Sorted appends leave split B-tree nodes half empty.
+                    // Fill gaps within this batch after the leading pass.
+                    // Keys are distinct and each key's history stays ordered.
+                    let target = if (prefixes.len() + infill.len()) % 3 == 1 { &mut infill } else { &mut prefixes };
+                    target.push((memtable::PublishedKey::from(key), prefix));
+                }
                 if remaining == 0 {
                     if keys.peek().is_some() { *resume_after = Some(Arc::from(key)); }
                     break;
@@ -1438,7 +1445,7 @@ impl Rows {
         }
         // Preserve exact sequence numbers, including older writes that may
         // become visible again after a rollback to savepoint.
-        for (key, count) in prefixes {
+        for (key, count) in prefixes.into_iter().chain(infill) {
             let charge = resident_key_bytes(&key);
             let saving = VersionChain::index_saving(&key);
             let redundant = table.publish_prefix(key, count, |source| source.into_published(&self.retained_bytes, saving), |target, source| {
