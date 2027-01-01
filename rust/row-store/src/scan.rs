@@ -535,43 +535,36 @@ impl DenseLocators {
     /// unions and intersections must combine their postings before this step.
     pub fn scan_ordered<'a, R: RowRead>(
         codec: &'a RowCodec, read: &'a R,
-        mut next: impl FnMut() -> Result<Option<i64>, Error> + 'a,
+        postings: impl Iterator<Item = Result<i64, Error>> + 'a,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> impl Iterator<Item = Result<(Row, Option<u32>), Error>> + 'a {
         // A short first window bounds startup work even for LIMIT 1.
         let mut words = 8;
-        let mut pending = None;
-        let mut done = false;
+        let mut postings = postings.peekable();
         Self::scan_windows(codec, read, check, move |check| {
-            if done { return Ok(None); }
-            let mut mask = Vec::new();
-            let mut base = 0;
-            let mut previous = None;
+            check().map_err(Error::Engine)?;
+            let Some(first) = postings.next().transpose()? else { return Ok(None); };
+            let base = first >> 6;
+            // Geometric growth across sparse jumps could exceed MASK_BYTES.
+            let mut mask = Vec::with_capacity(words);
+            mask.push(1 << (first & 63));
+            let mut previous = first;
             loop {
-                let id = if let Some(id) = pending.take() {
-                    id
-                } else {
-                    check().map_err(Error::Engine)?;
-                    let Some(id) = next()? else {
-                        done = true;
-                        break;
-                    };
-                    id
-                };
-                if previous.is_some_and(|last| id < last) { return Err(Error::InvalidRow); }
-                previous = Some(id);
-                let block = id >> 6;
-                if mask.is_empty() { base = block; }
-                if block - base >= words {
-                    pending = Some(id);
-                    break;
-                }
-                let slot = (block - base) as usize;
-                mask.resize(slot + 1, 0);
+                check().map_err(Error::Engine)?;
+                // Leave the first locator beyond this window for the next pull.
+                let next = postings.next_if(|item| match item {
+                    Ok(id) => (id >> 6) - base < words as i64,
+                    Err(_) => true,
+                });
+                let Some(id) = next.transpose()? else { break; };
+                if id < previous { return Err(Error::InvalidRow); }
+                previous = id;
+                let slot = ((id >> 6) - base) as usize;
+                if slot >= mask.len() { mask.resize(slot + 1, 0); }
                 mask[slot] |= 1 << (id & 63);
             }
-            words = Self::WORDS as i64;
-            Ok((!mask.is_empty()).then_some((base, mask)))
+            words = Self::WORDS;
+            Ok(Some((base, mask)))
         })
     }
 

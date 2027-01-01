@@ -1151,19 +1151,15 @@ impl<'tx> IndexReader for Access<'tx> {
             };
             if let Some(value) = super::postings::ordered_term(leaf, query) {
                 check()?;
-                let mut postings = super::postings::signed(index, leaf.index_target(*id)?, value)?;
+                let postings = super::postings::signed(index, leaf.index_target(*id)?, value)?;
                 let mut charge = self.memory.reserve();
                 charge.grow(row_store::DenseLocators::MASK_BYTES)?;
                 let mut count = bitmap_rows.map(|rows| rows.insert(0));
-                let next = move || {
+                let postings = postings.inspect(move |entry| {
                     let _keep = &charge;
-                    let id = postings.next().transpose()?;
-                    if id.is_some() {
-                        if let Some(n) = &mut count { **n += 1; }
-                    }
-                    Ok(id)
-                };
-                let rows = row_store::DenseLocators::scan_ordered(leaf.codec(), read, next, check);
+                    if let (Ok(_), Some(n)) = (entry, &mut count) { **n += 1; }
+                });
+                let rows = row_store::DenseLocators::scan_ordered(leaf.codec(), read, postings, check);
                 return Ok(Box::new(rows.map(finish_hit)));
             }
             let (bitmap, mut charge) = super::postings::scan(index, leaf, *id, query, self.memory, check)?;
