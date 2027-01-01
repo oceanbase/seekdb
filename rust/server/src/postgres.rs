@@ -61,6 +61,7 @@ use values::ScalarValue;
 use variables::{instance::Configuration, Key};
 
 use session::{Prepared, ProtocolSession};
+pub(crate) use transport::acceptor as tls_acceptor;
 
 type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
@@ -77,15 +78,19 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn new(instance: RowStore, config: Arc<dyn Configuration>) -> io::Result<Self> {
+    pub(crate) fn new(
+        instance: RowStore,
+        config: Arc<dyn Configuration>,
+        tls: Option<TlsAcceptor>,
+    ) -> io::Result<Self> {
         let root = instance
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
             .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
-        let settings = config.snapshot();
+        let tls_required = config.snapshot().effective.boolean(Key::SslRequired);
         Ok(Self {
-            tls: transport::acceptor(&settings.effective)?,
-            tls_required: settings.effective.boolean(Key::SslRequired),
+            tls,
+            tls_required,
             instance,
             config,
             local_only: !root.has_password(),

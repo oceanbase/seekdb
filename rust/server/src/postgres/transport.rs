@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use pgwire::tokio::server::MaybeTls;
 use pgwire::tokio::tokio_rustls::rustls::crypto::ring;
-use pgwire::tokio::tokio_rustls::rustls::pki_types::pem::PemObject;
+use pgwire::tokio::tokio_rustls::rustls::pki_types::pem::{self, PemObject};
 use pgwire::tokio::tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use pgwire::tokio::tokio_rustls::rustls::{ServerConfig, ServerConnection};
 use pgwire::tokio::TlsAcceptor;
@@ -38,7 +38,7 @@ use variables::{Key, Settings};
 
 /// Build the listener's TLS configuration, or `None` when `ssl` is off.
 /// The server must not start with an incomplete or unusable configuration.
-pub(super) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
+pub(crate) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
     if !settings.boolean(Key::Ssl) {
         if settings.boolean(Key::SslRequired) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "ssl_required needs ssl=on"));
@@ -50,7 +50,7 @@ pub(super) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
         open_regular(path)?.read_to_end(&mut pem)?;
         let chain = CertificateDer::pem_slice_iter(&pem)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(io::Error::other)?;
+            .map_err(pem_error)?;
         if chain.is_empty() {
             return Err(io::Error::other("no PEM certificate found"));
         }
@@ -61,7 +61,7 @@ pub(super) fn acceptor(settings: &Settings) -> io::Result<Option<TlsAcceptor>> {
         check_key_access(&file)?;
         let mut pem = Vec::new();
         file.read_to_end(&mut pem)?;
-        PrivateKeyDer::from_pem_slice(&pem).map_err(io::Error::other)
+        PrivateKeyDer::from_pem_slice(&pem).map_err(pem_error)
     })?;
     #[expect(deprecated, reason = "pgwire already links ring; it only lacks post-quantum key exchange")]
     let provider = ring::default_provider();
@@ -80,6 +80,14 @@ fn load<T>(settings: &Settings, key: Key, read: impl FnOnce(&Path) -> io::Result
     let path = settings.text(key);
     read(Path::new(path))
         .map_err(|error| io::Error::new(error.kind(), format!("{} {path}: {error}", key.name())))
+}
+
+// The parser's own messages quote the file, which may be a private key.
+fn pem_error(error: pem::Error) -> io::Error {
+    io::Error::other(match error {
+        pem::Error::NoItemsFound => "no unencrypted PEM private key found",
+        _ => "malformed PEM",
+    })
 }
 
 // Opening a FIFO would otherwise block startup until a writer appears.

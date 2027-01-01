@@ -2755,6 +2755,18 @@ def check_invalid_tls_startup(binary, directory, certificates):
     rejected("no PEM certificate found", "--ssl=on", "--ssl-cert-file=server.key")
     rejected("ssl_key_file missing.key", "--ssl=on", "--ssl-key-file=missing.key")
     rejected("ssl_cert_file and ssl_key_file", "--ssl=on", f"--ssl-key-file={certificates / 'untrusted.key'}")
+    # Losing the line breaks must not make the error quote the key.
+    pem = (certificates / "localhost.key").read_bytes()
+    damaged = directory / "damaged.key"
+    damaged.write_bytes(pem.replace(b"\n", b" "))
+    damaged.chmod(0o600)
+    rejected("ssl_key_file damaged.key: malformed PEM", "--ssl=on", "--ssl-key-file=damaged.key")
+    secret = pem.splitlines()[2]
+    for path in (directory / "log").iterdir():
+        text = path.read_text()
+        assert "ssl_key_file damaged.key" in text, path
+        assert secret.decode() not in text and ", ".join(map(str, secret)) not in text, path
+
     if os.name != "nt":
         exposed = directory / "exposed.key"
         exposed.write_bytes((certificates / "localhost.key").read_bytes())
@@ -2786,6 +2798,8 @@ def run_tls(binary, work):
         with closing(connect(port, password, sslmode="prefer")) as client:
             assert not client.pgconn.ssl_in_use
             assert client.execute("SHOW ssl").fetchone() == ("off",)
+            client.execute("CREATE UNLOGGED TABLE kept(id int)")
+            client.execute("INSERT INTO kept VALUES (1)")
         expect_login_error("server does not support SSL", port, password, sslmode="require")
 
     (directory / "server.crt").write_bytes(
@@ -2801,7 +2815,8 @@ def run_tls(binary, work):
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
             assert not client.pgconn.ssl_in_use
-            assert client.execute("SELECT 1").fetchone() == (1,)
+            # The rejected starts must not look like crashes, which empty this table.
+            assert client.execute("SELECT id FROM kept").fetchone() == (1,)
         check_wire_privacy(port, password, verified)
         for version in ("TLSv1.2", "TLSv1.3"):
             with closing(connect(port, password, **verified, ssl_min_protocol_version=version,
