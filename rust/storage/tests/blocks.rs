@@ -271,3 +271,32 @@ fn recovered_posting_runs_keep_matching_ranges_and_prune_absent_terms() {
     assert!(Prefix::for_range(Included(&term(2)[..8]), Excluded(&term(3))).is_none());
     assert!(Prefix::for_range(Unbounded, Excluded(&term(3))).is_none());
 }
+
+#[test]
+fn compressed_string_columns_reuse_descriptors_across_projections() {
+    use storage::sstable::micro_block::{Block, BlockWriter, BorrowedDatum, ColumnSpec, Error, WriterConfig};
+
+    let mut writer = BlockWriter::new(WriterConfig::new(vec![ColumnSpec::variable(22); 3], 1)).unwrap();
+    let rows: Vec<_> = (0..96).map(|i| [
+        format!("indexed-key-{i:03}-same-suffix"),
+        "constant".to_owned(),
+        format!("nested-value-with-common-prefix-{}", "x".repeat(i + 1)),
+    ]).collect();
+    for row in &rows {
+        let cells = row.each_ref().map(|s| BorrowedDatum::Bytes(s.as_bytes()));
+        assert!(!writer.append_borrowed_row(&cells).unwrap().is_full);
+    }
+    let bytes = writer.finish().unwrap();
+    let block = Block::new(&bytes).unwrap();
+    for ids in [[95, 13, 0], [0, 95, 0]] {
+        let projection = block.project(&ids, &[2, 0, 1, 2]).unwrap();
+        for (index, id) in ids.into_iter().enumerate() {
+            for (slot, column) in [2, 0, 1, 2].into_iter().enumerate() {
+                assert_eq!(projection.get(index, slot).unwrap().bytes().unwrap(), rows[id as usize][column].as_bytes());
+            }
+        }
+    }
+    let limited = block.with_decode_limit(rows[0][0].len());
+    assert_eq!(limited.project(&[0], &[0]).unwrap().get(0, 0).unwrap().bytes().unwrap(), rows[0][0].as_bytes());
+    assert!(matches!(limited.project(&[0, 1], &[0]), Err(Error::SizeOverflow)));
+}

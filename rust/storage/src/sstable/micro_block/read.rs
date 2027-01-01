@@ -161,9 +161,18 @@ pub struct Block<'a> {
     decode_limit: usize,
     header: Header,
     columns: Vec<ColumnHeader>,
+    // Borrow the validated descriptors until the block is released.
+    // Blocks without string compression allocate no descriptor array.
+    strings: Vec<Option<StringEncoding<'a>>>,
     meta: &'a [u8],
     row_data: &'a [u8],
     row_index_offset: usize,
+}
+
+#[derive(Clone, Copy)]
+enum StringEncoding<'a> {
+    Diff(StringDiffMeta<'a>),
+    Prefix(StringPrefixMeta<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -287,7 +296,8 @@ impl<'a> Block<'a> {
             }
             index_offset
         };
-        let block = Self {
+        let mut block = Self {
+            strings: Vec::new(),
             decode_limit: usize::MAX,
             header,
             columns,
@@ -315,11 +325,15 @@ impl<'a> Block<'a> {
         0
     }
 
-    fn validate_columns(&self) -> Result<()> {
+    fn validate_columns(&mut self) -> Result<()> {
         if self.header.var_column_count > self.header.column_count {
             return Err(Error::InvalidData);
         }
-        for column in self.columns.iter() {
+        if let Some(last) = self.columns.iter().rposition(|c| matches!(c.kind, STRING_DIFF | STRING_PREFIX)) {
+            self.strings.try_reserve_exact(last + 1).map_err(|_| Error::SizeOverflow)?;
+            self.strings.resize(last + 1, None);
+        }
+        for (id, column) in self.columns.iter().enumerate() {
             match column.kind {
                 RAW => self.validate_raw_column(column)?,
                 DICT => self.validate_dict_column(column)?,
@@ -366,9 +380,13 @@ impl<'a> Block<'a> {
                     }
                 }
                 INTEGER_BASE_DIFF => self.validate_integer_diff_column(column)?,
-                STRING_DIFF => self.validate_string_diff_column(column)?,
+                STRING_DIFF => {
+                    self.strings[id] = Some(StringEncoding::Diff(self.validate_string_diff_column(column)?));
+                }
                 HEX_PACKING => self.validate_hex_column(column)?,
-                STRING_PREFIX => self.validate_string_prefix_column(column)?,
+                STRING_PREFIX => {
+                    self.strings[id] = Some(StringEncoding::Prefix(self.validate_string_prefix_column(column)?));
+                }
                 COLUMN_EQUAL => self.validate_column_equal_column(column)?,
                 COLUMN_SUBSTR => self.validate_column_substr_column(column)?,
                 _ => return Err(Error::Unsupported),
@@ -435,7 +453,7 @@ impl<'a> Block<'a> {
         })
     }
 
-    fn validate_string_prefix_column(&self, column: &ColumnHeader) -> Result<()> {
+    fn validate_string_prefix_column(&self, column: &ColumnHeader) -> Result<StringPrefixMeta<'a>> {
         if column.is_fixed() || column.is_bit_packed() {
             return Err(Error::InvalidData);
         }
@@ -455,7 +473,7 @@ impl<'a> Block<'a> {
         if column.has_extend_value() && !matches!(self.header.extend_value_bit(), 1 | 2) {
             return Err(Error::InvalidData);
         }
-        Ok(())
+        Ok(meta)
     }
 
     fn column_substr_meta(&self, column: &ColumnHeader) -> Result<ColumnSubstrMeta<'a>> {
@@ -623,7 +641,7 @@ impl<'a> Block<'a> {
         )
     }
 
-    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<()> {
+    fn validate_string_diff_column(&self, column: &ColumnHeader) -> Result<StringDiffMeta<'a>> {
         if column.is_bit_packed() {
             return Err(Error::InvalidData);
         }
@@ -641,7 +659,7 @@ impl<'a> Block<'a> {
         } else if meta.data_length >= self.header.var_column_count {
             return Err(Error::InvalidData);
         }
-        Ok(())
+        Ok(meta)
     }
 
     fn validate_integer_diff_column(&self, column: &ColumnHeader) -> Result<()> {
@@ -1244,9 +1262,9 @@ impl<'a> Block<'a> {
         &self,
         row: RowRef<'a>,
         column: ColumnHeader,
+        meta: StringDiffMeta<'a>,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
-        let meta = self.string_diff_meta(&column)?;
         if let Some(special) = self.extended_cell(row, column)? {
             return Ok(ProjectionCell::Borrowed(special));
         }
@@ -1279,25 +1297,15 @@ impl<'a> Block<'a> {
         decoded
             .try_reserve(meta.string_size)
             .map_err(|_| Error::SizeOverflow)?;
-        decoded.resize(
-            output_offset
-                .checked_add(meta.string_size)
-                .ok_or(Error::SizeOverflow)?,
-            0,
-        );
-        let output = &mut decoded[output_offset..output_offset + meta.string_size];
-        let mut string_position = 0usize;
         let mut common_position = 0usize;
         let mut diff_position = 0usize;
         for &descriptor in meta.descriptors {
             let count = (descriptor >> 1) as usize;
             if descriptor & 1 == 0 {
-                output[string_position..string_position + count]
-                    .copy_from_slice(&meta.common[common_position..common_position + count]);
+                decoded.extend_from_slice(&meta.common[common_position..common_position + count]);
                 common_position += count;
             } else if meta.alphabet.is_empty() {
-                output[string_position..string_position + count]
-                    .copy_from_slice(&packed[diff_position..diff_position + count]);
+                decoded.extend_from_slice(&packed[diff_position..diff_position + count]);
                 diff_position += count;
             } else {
                 for position in 0..count {
@@ -1307,14 +1315,10 @@ impl<'a> Block<'a> {
                     } else {
                         byte & 0xf
                     };
-                    output[string_position + position] = *meta
-                        .alphabet
-                        .get(index as usize)
-                        .ok_or(Error::InvalidData)?;
+                    decoded.push(*meta.alphabet.get(index as usize).ok_or(Error::InvalidData)?);
                 }
                 diff_position += count;
             }
-            string_position += count;
         }
         Ok(ProjectionCell::Decoded {
             offset: output_offset,
@@ -1326,9 +1330,9 @@ impl<'a> Block<'a> {
         &self,
         row: RowRef<'a>,
         column: ColumnHeader,
+        meta: StringPrefixMeta<'a>,
         decoded: &mut Vec<u8>,
     ) -> Result<ProjectionCell<'a>> {
-        let meta = self.string_prefix_meta(&column)?;
         if let Some(special) = self.extended_cell(row, column)? {
             return Ok(ProjectionCell::Borrowed(special));
         }
@@ -1535,8 +1539,10 @@ impl<'a> Block<'a> {
     ) -> Result<ProjectionCell<'a>> {
         match column.kind {
             HEX_PACKING => self.decode_hex(row, column, decoded),
-            STRING_DIFF => self.decode_string_diff(row, column, decoded),
-            STRING_PREFIX => self.decode_string_prefix(row, column, decoded),
+            STRING_DIFF | STRING_PREFIX => match self.strings[column_id].as_ref().ok_or(Error::InvalidData)? {
+                StringEncoding::Diff(meta) => self.decode_string_diff(row, column, *meta, decoded),
+                StringEncoding::Prefix(meta) => self.decode_string_prefix(row, column, *meta, decoded),
+            },
             COLUMN_EQUAL => {
                 self.decode_column_equal_projection(row, column, decoded, visiting, column_id)
             }
