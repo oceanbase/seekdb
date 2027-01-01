@@ -170,11 +170,21 @@ impl<'d> Execution<'d> {
                 // the program instead of buffering a one-element sequence.
                 if let Op::Literal(raw) = right.read().map_err(invalid)? {
                     let rhs = Item::new(raw);
-                    if let Op::Current = left.read().map_err(invalid)? {
-                        let current = scope.current.ok_or(Error::InvalidProgram)?;
-                        if !self.lax || current.kind() != "array" {
-                            return compare(self, op, current, &rhs);
+                    match left.read().map_err(invalid)? {
+                        Op::Current => {
+                            let current = scope.current.ok_or(Error::InvalidProgram)?;
+                            if !self.lax || current.kind() != "array" {
+                                return compare(self, op, current, &rhs);
+                            }
                         }
+                        Op::Chain(base, steps) if !self.ids => {
+                            // A field chain ending at a scalar yields one pair.
+                            // Arrays may need lax expansion before comparison.
+                            if let Some(raw) = self.projected_operand(base, steps, scope)? {
+                                return compare(self, op, &Item::new(raw), &rhs);
+                            }
+                        }
+                        _ => {}
                     }
                     return self.any(left, scope, &mut |item| compare(self, op, item, &rhs));
                 }
@@ -205,6 +215,27 @@ impl<'d> Execution<'d> {
             _ => Err(Error::InvalidProgram),
         }
     }
+
+    fn projected_operand(
+        &self,
+        base: Node<'d>,
+        steps: Steps<'d>,
+        scope: Scope<'_, 'd>,
+    ) -> Result<Option<&'d str>> {
+        let node = match base.read().map_err(invalid)? {
+            Op::Root => self.root,
+            Op::Current => match scope.current.map(|item| &item.value) {
+                Some(Content::Container(node)) => *node,
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        match walk::project(node, Some(steps), self.depth.get())? {
+            Some(walk::Projection::Single(value)) => value.scalar().map_err(invalid),
+            _ => Ok(None),
+        }
+    }
+
     fn any(
         &self,
         arg: Node<'d>,

@@ -77,3 +77,9 @@ precedence
 (1 + 2 * 3 == 7 && 4 < 5 || 6 == 7)
 recovered
 1
+numeric_match	json_null	mismatch	below
+t	t	t	f
+missing	strict_missing	unwrap_parent	unwrap_leaf	strict_leaf
+f	t	t	t	t
+matched_fields
+[3, [4]]

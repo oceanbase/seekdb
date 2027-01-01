@@ -14,6 +14,7 @@
 
 //! SQL/JSON consumes the same path item sequence for scalar calls and columns.
 //! A DEFAULT result selects an unevaluated child in the physical expression.
+use super::walk::{Projection, MAX_DIRECT_STEPS};
 use super::*;
 use crate::{conversion::input_value, JsonInput};
 use sql_types::{
@@ -163,23 +164,11 @@ pub struct JsonPathInput<'a> {
     pub(super) passing: &'a [(String, Argument)],
 }
 
-// The complete visitor enters the chain, its root and the final emit
-// in addition to one frame per step.
-const MAX_DIRECT_STEPS: usize = MAX_EXECUTION_DEPTH - 3;
-
-enum Projection<'a> {
-    Single(Document<'a>),
-    Elements(pg::jsonb::Position, usize),
-}
-
 impl<'a> JsonPathInput<'a> {
     fn is_null(self) -> bool {
         self.doc.is_null() || self.path.is_null() || self.vars.is_some_and(ScalarValue::is_null)
     }
 
-    // A successful object lookup has identical strict and lax semantics.
-    // Leave missing members, implicit array unwrapping and other steps to
-    // the interpreter. Its depth limit must still apply to long chains.
     fn project(self, steps: Option<Steps<'_>>) -> Result<Option<Projection<'a>>> {
         let Some(data) = self.doc.packed_json(Oid::JSONB) else {
             return Ok(None);
@@ -195,36 +184,7 @@ impl<'a> JsonPathInput<'a> {
                 return Ok(None);
             }
         }
-        let mut node = document_root(data, self.position)?;
-        let Some(mut steps) = steps else {
-            return Ok(Some(Projection::Single(node)));
-        };
-        let mut depth = 0;
-        while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
-            depth += 1;
-            if depth > MAX_DIRECT_STEPS {
-                return Ok(None);
-            }
-            match step {
-                Access::Field(key) => {
-                    let Some(child) = node.get(pg::Subscript::Field(key)).map_err(invalid)? else {
-                        return Ok(None);
-                    };
-                    node = child;
-                }
-                Access::Elements
-                    if node.kind() == "array" && tail.split_first().map_err(invalid)?.is_none() =>
-                {
-                    return Ok(Some(Projection::Elements(
-                        node.position(data).map_err(invalid)?,
-                        node.count(),
-                    )));
-                }
-                _ => return Ok(None),
-            }
-            steps = tail;
-        }
-        Ok(Some(Projection::Single(node)))
+        walk::project(document_root(data, self.position)?, steps, 0)
     }
 
     // Keep the original owner alive through conversion and charge the same

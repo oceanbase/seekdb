@@ -274,13 +274,17 @@ impl Scan {
         if !matches!(base.read().map_err(invalid)?, Op::Root) {
             return Ok(None);
         }
-        let state = match input.project(Some(steps))? {
+        let elements = match input.project(Some(steps))? {
             // A terminal wildcard over an actual array requires no stack.
-            Some(Projection::Elements(pos, count)) => State::Elements(pos, 0..count),
-            _ if Self::streamable(steps, path.lax, input, ctx)? => State::New,
+            Some(Projection::Elements(node)) => Some(node),
+            _ if Self::streamable(steps, path.lax, input, ctx)? => None,
             _ => return Ok(None),
         };
         let data = input.doc.json_storage(Oid::JSONB)?;
+        let state = match elements {
+            Some(node) => State::Elements(node.position(&data).map_err(invalid)?, 0..node.count()),
+            None => State::New,
+        };
         Ok(Some(Self {
             doc: packed(input.doc, Oid::JSONB, data)?,
             path: packed(input.path, Oid::JSONPATH, code)?,

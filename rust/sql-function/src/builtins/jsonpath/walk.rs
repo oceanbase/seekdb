@@ -20,6 +20,50 @@ use super::*;
 // the byte offset in a single jsonb datum. The former can exceed usize.
 const STRIDE: u64 = 10_000_000_000;
 
+// The complete visitor enters the chain, its root and the final emit
+// in addition to one frame per step.
+pub(super) const MAX_DIRECT_STEPS: usize = MAX_EXECUTION_DEPTH - 3;
+
+pub(super) enum Projection<'a> {
+    Single(Document<'a>),
+    Elements(Document<'a>),
+}
+
+// A successful object lookup has identical strict and lax semantics.
+// Leave missing members, implicit array unwrapping and other steps to
+// the interpreter. Its depth limit must still apply to long chains.
+pub(super) fn project<'a>(
+    mut node: Document<'a>,
+    steps: Option<Steps<'_>>,
+    mut depth: usize,
+) -> Result<Option<Projection<'a>>> {
+    let Some(mut steps) = steps else {
+        return Ok(Some(Projection::Single(node)));
+    };
+    while let Some((step, tail)) = steps.split_first().map_err(invalid)? {
+        depth += 1;
+        if depth > MAX_DIRECT_STEPS {
+            return Ok(None);
+        }
+        match step {
+            Access::Field(key) => {
+                let Some(child) = node.get(pg::Subscript::Field(key)).map_err(invalid)? else {
+                    return Ok(None);
+                };
+                node = child;
+            }
+            Access::Elements
+                if node.kind() == "array" && tail.split_first().map_err(invalid)?.is_none() =>
+            {
+                return Ok(Some(Projection::Elements(node)));
+            }
+            _ => return Ok(None),
+        }
+        steps = tail;
+    }
+    Ok(Some(Projection::Single(node)))
+}
+
 impl<'d> Execution<'d> {
     pub(super) fn child_count(&self, item: &Item<'_>) -> Result<usize> {
         match &item.value {

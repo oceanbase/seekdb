@@ -97,3 +97,14 @@ SELECT ('$' || repeat('.x', 1025))::jsonpath;
 SELECT length(jsonb_path_query_array(to_jsonb(repeat('a',10000)),
     ('$.replace("a","' || repeat('b',10000) || '")')::jsonpath, silent=>true)::text);
 SELECT jsonb_path_query_first('[1]', '$[0]') AS recovered;
+SELECT '{"a":{"x":3.00}}'::jsonb @@ 'strict $.a.x == 3' AS numeric_match,
+       '{"a":{"x":null}}'::jsonb @@ '$.a.x == null' AS json_null,
+       ('{"a":{"x":"3"}}'::jsonb @@ '$.a.x == 3') IS NULL AS mismatch,
+       '{"a":{"x":2}}'::jsonb @@ '$.a.x >= 3' AS below;
+SELECT '{"a":{}}'::jsonb @@ '$.a.x == 3' AS missing,
+       ('{"a":{}}'::jsonb @@ 'strict $.a.x == 3') IS NULL AS strict_missing,
+       '{"a":[{"x":3}]}'::jsonb @@ '$.a.x == 3' AS unwrap_parent,
+       '{"a":{"x":[1,3]}}'::jsonb @@ '$.a.x == 3' AS unwrap_leaf,
+       ('{"a":{"x":[3]}}'::jsonb @@ 'strict $.a.x == 3') IS NULL AS strict_leaf;
+SELECT jsonb_path_query_array('[{"a":{"x":2}},{"a":{"x":3}},{"a":{"x":[4]}},{}]',
+       '$[*] ? (@.a.x > 2).a.x') AS matched_fields;

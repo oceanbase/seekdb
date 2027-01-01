@@ -423,3 +423,19 @@ fn terminal_wildcard_requires_an_object_even_without_variable_references() {
         }
     });
 }
+
+#[test]
+fn scalar_comparison_observes_the_remaining_path_depth_even_when_silent() {
+    with_standalone_context(|ctx| {
+        let query = |depth| {
+            let doc = format!("{}3{}", r#"{"x":"#.repeat(depth), "}".repeat(depth));
+            let path = format!("${} == 3", ".x".repeat(depth));
+            let args = arguments(&doc, &path);
+            let mut rows = JsonPathRows::open(&args, false, ctx, &mut |_| true)?;
+            rows.next_value(ctx)
+        };
+        let row = query(123).unwrap().unwrap();
+        assert_eq!(row.as_bytes().unwrap().unwrap(), b"true");
+        assert!(matches!(query(124), Err(FunctionError::ProgramLimit)));
+    });
+}
