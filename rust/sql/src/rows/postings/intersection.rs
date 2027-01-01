@@ -17,6 +17,7 @@
 //! prove containment, even if two different paths hash to the same term.
 
 use engine::{ScannedRows, TabletRead};
+use json::postgres::gin::proves;
 use physical_plan::PostingProof;
 use row_store::{Error, IndexTarget, RowCodec};
 use storage_row::RowScan;
@@ -39,7 +40,7 @@ impl Cursor<'_> {
                 *count += 1;
                 Ok((
                     RowCodec::signed_posting(key)?,
-                    value.bytes() == self.witness,
+                    proves(value.bytes(), self.witness),
                 ))
             })
             .map_err(Error::Engine)?
@@ -60,12 +61,13 @@ impl Cursor<'_> {
         self.key.truncate(prefix);
         let row = rows.pop().ok_or(Error::InvalidRow)?;
         *count += u64::from(row.is_some());
-        Ok(row.map(|row| row.value.as_ref() == self.witness))
+        Ok(row.map(|row| proves(row.value.as_ref(), self.witness)))
     }
 }
 
 pub(in crate::rows) struct Intersection<'a> {
     index: &'a TabletRead,
+    proofs: &'a [PostingProof],
     cursors: Vec<Cursor<'a>>,
     count: &'a mut u64,
 }
@@ -103,6 +105,7 @@ impl<'a> Intersection<'a> {
         }
         Ok(Self {
             index,
+            proofs,
             cursors,
             count,
         })
@@ -117,6 +120,32 @@ impl<'a> Intersection<'a> {
         }
         'align: loop {
             check().map_err(Error::Engine)?;
+            // A fresh leading locator is beyond every previously consumed
+            // hit. It may prove the whole query without opening other streams.
+            let first = &mut self.cursors[0];
+            if first.head.is_none() {
+                let hit = first
+                    .rows
+                    .next_with(|key, value| {
+                        *self.count += 1;
+                        let id = RowCodec::signed_posting(key)?;
+                        let exact = proves(value.bytes(), first.witness);
+                        let complete = exact
+                            && self.proofs[1..]
+                                .iter()
+                                .all(|p| proves(value.bytes(), &p.witness));
+                        Ok::<_, Error>((id, exact, complete))
+                    })
+                    .map_err(Error::Engine)?
+                    .transpose()?;
+                let Some((id, exact, complete)) = hit else {
+                    return Ok(None);
+                };
+                if complete {
+                    return Ok(Some((id, true)));
+                }
+                first.head = Some((id, exact));
+            }
             let mut target = i64::MIN;
             for cursor in &mut self.cursors {
                 if cursor.head.is_none() {

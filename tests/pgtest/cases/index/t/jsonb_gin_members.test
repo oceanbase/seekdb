@@ -100,3 +100,30 @@ CREATE INDEX conjunction_paths ON conjunctions USING gin(doc jsonb_path_ops);
 SELECT id FROM conjunctions WHERE doc @> '{"id":7,"outer":{"a":true,"b":null}}' ORDER BY id;
 SELECT id FROM conjunctions WHERE doc @> '{"id":7,"o":{}}' ORDER BY id;
 DROP TABLE conjunctions;
+-- A root-field change must retire the evidence on the unchanged nested
+-- posting. Sparse and dense lists exchange roles partway through the scan.
+CREATE TABLE joint_docs(id bigint PRIMARY KEY,doc jsonb);
+INSERT INTO joint_docs SELECT i,jsonb_build_object(
+ 'active',i<=0 OR i%29=0,'outer',jsonb_build_object('n',CASE WHEN i>=0 OR i%17=0 THEN 1 ELSE 0 END))
+ FROM generate_series(-500,500) AS t(i);
+CREATE INDEX joint_path ON joint_docs USING gin(doc jsonb_path_ops);
+SET enable_seqscan=off;
+SELECT count(*) AS hits,min(id) AS lo,max(id) AS hi,sum(id) AS total FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+BEGIN;
+SAVEPOINT original;
+UPDATE joint_docs SET doc='{"active":false,"outer":{"n":1}}' WHERE id=0;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+ROLLBACK TO original;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+COMMIT;
+UPDATE joint_docs SET doc='{"active":false,"outer":{"n":1}}' WHERE id=0;
+--kill
+--start
+SET enable_seqscan=off;
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":false,"outer":{"n":1}}';
+DROP INDEX joint_path;
+CREATE INDEX joint_ops ON joint_docs USING gin(doc jsonb_ops);
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":true,"outer":{"n":1}}';
+SELECT count(*) AS hits FROM joint_docs WHERE doc @> '{"active":false,"outer":{"n":1}}';
+DROP TABLE joint_docs;

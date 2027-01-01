@@ -189,6 +189,10 @@ impl Class {
                 }
             })
             .ok()?;
+        // Start with a leaf which may carry the root fields too.
+        if let Some(index) = proofs.iter().position(|p| nested(&p.witness)) {
+            proofs.swap(0, index);
+        }
         (complete && !overflow).then_some(proofs)
     }
 }
@@ -202,6 +206,56 @@ pub struct Proof {
 // NUL and scalars use JSON escapes, so component boundaries are unambiguous.
 // This limit is a storage policy, independent of the term hashing threshold.
 const MAX_WITNESS: usize = 64;
+
+// Raw JSON and decoded keys are UTF-8, so this separator cannot occur
+// inside a witness. The extra bytes are budgeted across the whole row.
+const SEPARATOR: u8 = 0xff;
+const EXTRA: usize = 32;
+
+fn nested(witness: &[u8]) -> bool {
+    witness.iter().filter(|&&b| b == 0).nth(1).is_some()
+}
+
+/// Collect short root attributes once, then share them with nested leaves
+/// in document order. Never amplify a wide object across all of its leaves.
+#[derive(Default)]
+pub struct RootFields {
+    bytes: [u8; EXTRA],
+    len: usize,
+    used: usize,
+}
+
+impl RootFields {
+    pub fn record(&mut self, witness: &[u8]) {
+        let end = self.len + 1 + witness.len();
+        if end <= EXTRA && !nested(witness) {
+            self.bytes[self.len] = SEPARATOR;
+            self.bytes[self.len + 1..end].copy_from_slice(witness);
+            self.len = end;
+        }
+    }
+
+    pub fn attach(&mut self, payload: &mut Vec<u8>) {
+        if self.len == 0
+            || self.used + self.len > EXTRA
+            || payload.len() + self.len > MAX_WITNESS
+            || !nested(payload)
+        {
+            return;
+        }
+        payload.extend_from_slice(&self.bytes[..self.len]);
+        self.used += self.len;
+    }
+}
+
+/// Match complete fields only. Hash equality and byte prefixes are insufficient.
+pub fn proves(payload: &[u8], witness: &[u8]) -> bool {
+    payload == witness
+        || (payload.len() > witness.len()
+            && payload
+                .split(|&b| b == SEPARATOR)
+                .any(|part| part == witness))
+}
 
 fn push_name(path: &mut Vec<u8>, name: &str) -> Option<usize> {
     if path.len() + name.len() + 1 >= MAX_WITNESS || name.as_bytes().contains(&0) {

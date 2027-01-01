@@ -284,6 +284,7 @@ impl IndexTarget {
                 if field.is_null() { return Ok(Default::default()); }
                 let document = field.json_storage(sql_types::Oid::JSONB).map_err(|_| Error::InvalidRow)?;
                 let mut entries = storage_row::IndexRows::new();
+                let mut fields = json::postgres::gin::RootFields::default();
                 class.visit(&document, codec.compact_primary(), |entry, witness| {
                     use json::postgres::gin::Key;
                     let mut key = Vec::with_capacity(16 + primary.len());
@@ -297,10 +298,16 @@ impl IndexTarget {
                     if let Some(bytes) = witness {
                         // Inverted keys always end in the full locator. On
                         // compact primaries the whole payload is available.
+                        fields.record(bytes);
                         posting.value = Some(bytes.to_vec());
                     }
                     entries.push(posting);
                 }).map_err(|_| Error::InvalidRow)?;
+                for posting in &mut entries {
+                    if let Some(payload) = &mut posting.value {
+                        fields.attach(payload);
+                    }
+                }
                 // One locator per term. Prefer a complete witness and break
                 // ties deterministically when two paths share a fingerprint.
                 entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| b.value.cmp(&a.value)));
