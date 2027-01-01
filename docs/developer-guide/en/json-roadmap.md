@@ -1201,6 +1201,72 @@ These are exclusive symbol shares. Unwinding was incomplete. The next
 measurements should distinguish decoding keys in compressed blocks
 from projecting fields for the rows that survive.
 
+### Compressed blocks and repeated single-key reads
+
+[Raw measurements](json-gin-blocks.json) compare 374620b19a with
+85f903eaef on the same post-REINDEX data. Both changes affect the
+shared SSTable reader. Neither changes the file format.
+
+- 550c4f0bf6 keeps validated string prefix and difference descriptors
+  until the microblock is dropped. Blocks without those encodings skip
+  the allocation. In a release projection check, opening each block
+  and projecting all three columns for about one million rows took
+  485.847 → 384.305 ms of thread CPU for 23-row blocks and
+  561.135 → 471.581 ms for 96-row blocks. Each median covers eight
+  samples. This isolates projection from SQL, I/O and ZSTD.
+- 85f903eaef lets a single-key version scan reuse verified expanded
+  bytes when one directory child covers the range. Each reader still
+  applies its own snapshot, bounds and projection. Ranges spanning
+  children retain coalesced reads. The existing 4 MiB per-file cache
+  can fill sooner or displace point entries. Its budget is unchanged.
+
+After restart, repeat each 1,000-hit count eight times with
+`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF)`, filter first,
+then nested. Exclude planning and the first execution of each query.
+Median engine page reads for filter and nested fell from 2,946 to
+2,483 and 4,641 to 4,107 on ops, and from 1,957 to 1,563 and 2,280
+to 1,862 on path_ops. These counters do not measure device I/O.
+
+Repeat the serial schedule above for both classes. To reduce time drift,
+also run one dedicated Linux instance per build on CPUs 6–7 with one
+client each. Start each on a separate copy, verify the ID lists with
+the read phase, and use the following command for each class.
+
+```sh
+taskset -c 0,1 python3 -B tests/pg_regress/json_gin_compare.py \
+  --psql "$PG_BIN/psql" --database "$OLD_DSN" "$NEW_DSN" \
+  --pid "$OLD_PID" "$NEW_PID" --rounds 3
+```
+
+Each of two runs checked the plans and counts, discarded one warmup,
+then alternated old, new, new, old three times per predicate. Each cell
+shows before → after medians of six samples in milliseconds. CPU covers
+the SQL client thread via Linux schedstat. Elapsed time includes the
+psql round trip. The first run overlapped other work on separate CPUs.
+The second used restarted instances as host load eased.
+
+| Class and hits | CPU 1 | Elapsed 1 | CPU 2 | Elapsed 2 |
+| --- | ---: | ---: | ---: | ---: |
+| ops filter, 1k | 77.54 → 73.21 | 102.56 → 100.80 | 52.32 → 49.03 | 54.00 → 50.53 |
+| ops nested, 1k | 117.96 → 112.97 | 166.20 → 213.71 | 79.27 → 74.00 | 81.93 → 76.05 |
+| ops status, 250k | 1914.10 → 1826.06 | 3238.80 → 4468.86 | 1216.90 → 1191.73 | 1241.02 → 1217.29 |
+| path_ops filter, 1k | 48.20 → 45.23 | 54.20 → 50.37 | 46.18 → 42.87 | 58.48 → 50.56 |
+| path_ops nested, 1k | 55.15 → 52.34 | 61.44 → 54.91 | 49.83 → 48.43 | 56.29 → 67.38 |
+| path_ops status, 250k | 1749.85 → 1704.21 | 1887.12 → 1877.10 | 1172.33 → 1218.05 | 1204.33 → 1271.19 |
+
+Thread CPU fell on both sparse predicates in both runs. The second
+path_ops status count used 3.9% more CPU. Elapsed results are mixed,
+including a slower path_ops nested count in the repeat. The serial
+schedule also saw large load swings. The initial baseline overlapped
+the end of the projection experiment. Pooled status medians rose from
+2,157 to 2,974 ms on ops and 2,634 to 3,787 ms on path_ops, versus
+270 and 280 ms on PG19. The timings do not establish an overall speedup.
+The dense count still misses the performance target.
+
+The raw file also keeps the separate single-session trials, with
+`[thread CPU ms, elapsed ms]` pairs for LIMIT, status, nested and filter.
+The descriptors-only trial isolates the first change in that series.
+
 ## JSON input
 
 The [native parser](../../../rust/json/src/postgres/syntax.rs) scans a UTF-8
