@@ -61,6 +61,7 @@ impl ServerTls {
 
         let cert_pem = read_pem_file(Path::new(cert_path), Key::SslCertFile, false)?;
         let certs = parse_certificates(cert_path, &cert_pem)?;
+        let leaf_der = certs[0].clone();
         let key = load_private_key(key_path)?;
 
         // pgwire enables rustls with the ring crypto provider.
@@ -79,7 +80,7 @@ impl ServerTls {
         config.send_tls13_tickets = 0;
         config.session_storage = Arc::new(NoServerSessionStorage {});
 
-        let channel_binding_pem = probe_channel_binding(&cert_pem);
+        let channel_binding_pem = probe_channel_binding(&leaf_der);
 
         Ok(Some(Self {
             acceptor: TlsAcceptor::from(Arc::new(config)),
@@ -186,13 +187,13 @@ fn parse_certificates(path: &str, pem_bytes: &[u8]) -> io::Result<Vec<Certificat
     Ok(certs)
 }
 
-fn probe_channel_binding(cert_pem: &[u8]) -> Option<Arc<[u8]>> {
-    // RFC 5929 `tls-server-end-point` hashes only the leaf certificate (#1).
-    // Slice the first PEM block so intermediate signature algorithms do not
-    // disable leaf channel binding.
-    let leaf_pem = first_certificate_pem(cert_pem)?;
+fn probe_channel_binding(leaf_cert: &CertificateDer<'_>) -> Option<Arc<[u8]>> {
+    // Derive a clean single-certificate PEM directly from the validated leaf DER
+    // so PEM preamble comments (even containing marker text), preceding non-cert
+    // blocks, or trailing intermediates never reach pgwire's SCRAM parser.
+    let leaf_pem = encode_certificate_pem(leaf_cert);
     let mut probe = ScramServerAuth::new();
-    match probe.configure_certificate(leaf_pem) {
+    match probe.configure_certificate(&leaf_pem) {
         Ok(()) => Some(Arc::<[u8]>::from(leaf_pem)),
         Err(PgWireError::UnsupportedCertificateSignatureAlgorithm | PgWireError::ApiError(_)) => {
             tracing::info!(
@@ -204,16 +205,59 @@ fn probe_channel_binding(cert_pem: &[u8]) -> Option<Arc<[u8]>> {
     }
 }
 
-fn first_certificate_pem(pem_bytes: &[u8]) -> Option<&[u8]> {
-    const END_MARKER: &[u8] = b"-----END CERTIFICATE-----";
-    let end_pos = pem_bytes
-        .windows(END_MARKER.len())
-        .position(|window| window == END_MARKER)?;
-    let mut end = end_pos + END_MARKER.len();
-    while end < pem_bytes.len() && matches!(pem_bytes[end], b'\r' | b'\n') {
-        end += 1;
+fn encode_certificate_pem(cert: &CertificateDer<'_>) -> Vec<u8> {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const HEADER: &[u8] = b"-----BEGIN CERTIFICATE-----\n";
+    const FOOTER: &[u8] = b"-----END CERTIFICATE-----\n";
+
+    let der = cert.as_ref();
+    let b64_len = der.len().div_ceil(3) * 4;
+    let lines = b64_len.div_ceil(64);
+    let mut out = Vec::with_capacity(HEADER.len() + b64_len + lines + FOOTER.len());
+    out.extend_from_slice(HEADER);
+
+    let mut col = 0_usize;
+    let mut push_char = |ch: u8, buf: &mut Vec<u8>| {
+        buf.push(ch);
+        col += 1;
+        if col == 64 {
+            buf.push(b'\n');
+            col = 0;
+        }
+    };
+
+    let (chunks, remainder) = der.as_chunks::<3>();
+    for &[b0, b1, b2] in chunks {
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        push_char(TABLE[((n >> 18) & 0x3f) as usize], &mut out);
+        push_char(TABLE[((n >> 12) & 0x3f) as usize], &mut out);
+        push_char(TABLE[((n >> 6) & 0x3f) as usize], &mut out);
+        push_char(TABLE[(n & 0x3f) as usize], &mut out);
     }
-    Some(&pem_bytes[..end])
+    match remainder {
+        [b0] => {
+            let n = u32::from(*b0) << 16;
+            push_char(TABLE[((n >> 18) & 0x3f) as usize], &mut out);
+            push_char(TABLE[((n >> 12) & 0x3f) as usize], &mut out);
+            push_char(b'=', &mut out);
+            push_char(b'=', &mut out);
+        }
+        [b0, b1] => {
+            let n = (u32::from(*b0) << 16) | (u32::from(*b1) << 8);
+            push_char(TABLE[((n >> 18) & 0x3f) as usize], &mut out);
+            push_char(TABLE[((n >> 12) & 0x3f) as usize], &mut out);
+            push_char(TABLE[((n >> 6) & 0x3f) as usize], &mut out);
+            push_char(b'=', &mut out);
+        }
+        [] => {}
+        _ => unreachable!(),
+    }
+    if col != 0 {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(FOOTER);
+    out
 }
 
 fn load_private_key(path: &str) -> io::Result<PrivateKeyDer<'static>> {

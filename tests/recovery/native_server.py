@@ -3532,7 +3532,27 @@ def run_tls(binary, work):
             channel_binding="require",
         )
 
-    # 5. Expired server certificate must fail client verify-full validation
+    # 5. Valid PEM preamble containing marker substrings + non-certificate PEM block
+    #    before the leaf chain must start cleanly and support SCRAM-SHA-256-PLUS.
+    preamble_cert = work / "tls-preamble-chain.crt"
+    preamble_cert.write_text(
+        "# archived marker -----END CERTIFICATE-----\n"
+        "# comment referencing -----BEGIN CERTIFICATE-----\n"
+        "-----BEGIN EC PARAMETERS-----\n"
+        "BggqhkjOPQMBBw==\n"
+        "-----END EC PARAMETERS-----\n"
+        + pki["server_chain"].read_text()
+    )
+    preamble_opts = (
+        "--ssl=on",
+        f"--ssl-cert-file={preamble_cert}",
+        f"--ssl-key-file={pki['server_key']}",
+    )
+    with server(binary, instance_dir, password, log, stop=signal.SIGTERM, options=preamble_opts) as port:
+        with closing(dial(port, channel_binding="require")) as client:
+            assert client.pgconn.ssl_in_use and client.execute("SELECT 1").fetchone() == (1,)
+
+    # 6. Expired server certificate must fail client verify-full validation
     expired_opts = (
         "--ssl=on",
         f"--ssl-cert-file={pki['expired_cert']}",
