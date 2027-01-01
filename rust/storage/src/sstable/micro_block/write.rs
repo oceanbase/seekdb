@@ -659,7 +659,7 @@ impl BlockWriter {
                         best_size = size;
                     }
                 }
-                if let Some(dict) = self.dict_plan(column_id, spec)? {
+                if let Some(dict) = self.dict_plan(column_id, spec, best_size)? {
                     let dict_size = dict.encoded_size()?;
                     if let Some(rle) = self.rle_plan(&dict, best_size.min(dict_size))? {
                         best_size = rle.encoded_size()?;
@@ -703,7 +703,7 @@ impl BlockWriter {
                     has_extend,
                 };
                 let mut best_size = raw_size;
-                if let Some(dict) = self.dict_plan(column_id, spec)? {
+                if let Some(dict) = self.dict_plan(column_id, spec, best_size)? {
                     let dict_size = dict.encoded_size()?;
                     if let Some(rle) = self.rle_plan(&dict, best_size.min(dict_size))? {
                         best_size = rle.encoded_size()?;
@@ -896,13 +896,14 @@ impl BlockWriter {
         }))
     }
 
-    fn dict_plan(&self, column_id: usize, spec: &ColumnSpec) -> Result<Option<DictPlan>> {
+    fn dict_plan(&self, column_id: usize, spec: &ColumnSpec, limit: usize) -> Result<Option<DictPlan>> {
         if spec
             .fixed_length
             .is_some_and(|length| length > u16::MAX as usize)
         {
             return Ok(None);
         }
+        let mut values_size = 0usize;
         let mut entries = Vec::<Vec<u8>>::new();
         let mut refs = Vec::<u32>::new();
         let mut positions = std::collections::HashMap::<Vec<u8>, u32>::new();
@@ -918,6 +919,11 @@ impl BlockWriter {
                     if let Some(reference) = positions.get(&bytes) {
                         *reference
                     } else {
+                        // Dictionary and RLE both store every distinct value.
+                        values_size = values_size.checked_add(bytes.len()).ok_or(Error::SizeOverflow)?;
+                        if values_size >= limit {
+                            return Ok(None);
+                        }
                         entries.try_reserve(1).map_err(|_| Error::SizeOverflow)?;
                         positions.try_reserve(1).map_err(|_| Error::SizeOverflow)?;
                         entries.push(bytes.clone());
@@ -947,9 +953,6 @@ impl BlockWriter {
         let max_ref = refs.iter().copied().max().unwrap_or(0) as u64;
         let bit_width = (64 - max_ref.leading_zeros() as usize).max(1);
         let byte_width = byte_width(max_ref);
-        let values_size = entries.iter().try_fold(0usize, |size, entry| {
-            size.checked_add(entry.len()).ok_or(Error::SizeOverflow)
-        })?;
         let index_width = if values_size <= u8::MAX as usize {
             1
         } else if values_size <= u16::MAX as usize {
@@ -1060,9 +1063,13 @@ impl BlockWriter {
         for row in &self.rows {
             match &row[column_id] {
                 OwnedDatum::Null | OwnedDatum::Nop => special_count += 1,
-                OwnedDatum::Bytes(_) => {
+                OwnedDatum::Bytes(bytes) => {
                     values.try_reserve(1).map_err(|_| Error::SizeOverflow)?;
-                    values.push(canonical_datum_bytes(&row[column_id], spec)?);
+                    values.push(if spec.fixed_length.is_none_or(|len| len == bytes.len()) {
+                        std::borrow::Cow::Borrowed(bytes.as_slice())
+                    } else {
+                        std::borrow::Cow::Owned(canonical_datum_bytes(&row[column_id], spec)?)
+                    });
                 }
                 OwnedDatum::UInt(_) => return Ok(None),
             }
