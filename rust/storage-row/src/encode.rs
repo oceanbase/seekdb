@@ -42,34 +42,52 @@ pub const fn field_size(value: Option<&[u8]>) -> usize {
     }
 }
 
-pub struct Encoder {
-    output: Vec<u8>,
+#[derive(Default)]
+struct FieldOrder {
     last: u32,
     count: u32,
+}
+
+impl FieldOrder {
+    #[inline]
+    fn next(&mut self, id: u32, length: Option<usize>) -> Option<[u8; 8]> {
+        if id <= self.last || length.is_some_and(|n| n >= 1 << 29) {
+            return None;
+        }
+        let tag = length.map_or(0, |n| n as u32 + 1);
+        let mut header = [0; 8];
+        header[..4].copy_from_slice(&id.to_be_bytes());
+        header[4..].copy_from_slice(&tag.to_be_bytes());
+        self.count += 1;
+        self.last = id;
+        Some(header)
+    }
+
+    fn finish(self, bytes: &mut [u8]) {
+        bytes[..4].copy_from_slice(&FORMAT);
+        bytes[4..8].copy_from_slice(&self.count.to_be_bytes());
+    }
+}
+
+pub struct Encoder {
+    output: Vec<u8>,
+    fields: FieldOrder,
 }
 
 impl Encoder {
     pub fn with_capacity(bytes: usize) -> Self {
         let mut output = Vec::with_capacity(bytes.max(8));
-        output.extend_from_slice(&FORMAT);
-        output.extend_from_slice(&[0; 4]);
+        output.extend_from_slice(&[0; 8]);
         Self {
             output,
-            last: 0,
-            count: 0,
+            fields: FieldOrder::default(),
         }
     }
 
     pub fn push(&mut self, id: u32, value: Option<&[u8]>) -> Option<()> {
-        if id <= self.last || value.is_some_and(|v| v.len() >= 1 << 29) {
-            return None;
-        }
-        let tag = value.map_or(0, |v| v.len() as u32 + 1);
-        self.output.extend_from_slice(&id.to_be_bytes());
-        self.output.extend_from_slice(&tag.to_be_bytes());
+        let header = self.fields.next(id, value.map(<[u8]>::len))?;
+        self.output.extend_from_slice(&header);
         self.output.extend_from_slice(value.unwrap_or_default());
-        self.count += 1;
-        self.last = id;
         Some(())
     }
 
@@ -79,8 +97,59 @@ impl Encoder {
     }
 
     pub fn finish(mut self) -> Vec<u8> {
-        self.output[4..8].copy_from_slice(&self.count.to_be_bytes());
+        self.fields.finish(&mut self.output);
         self.output
+    }
+}
+
+/// Encode a row directly into an exactly sized destination. The caller can
+/// fill large fields from storage without first materializing their contents.
+pub struct ImageWriter<'a> {
+    header: &'a mut [u8],
+    remaining: &'a mut [u8],
+    fields: FieldOrder,
+}
+
+impl<'a> ImageWriter<'a> {
+    #[inline]
+    pub fn new(bytes: &'a mut [u8]) -> Option<Self> {
+        let (header, remaining) = bytes.split_at_mut_checked(8)?;
+        Some(Self {
+            header,
+            remaining,
+            fields: FieldOrder::default(),
+        })
+    }
+
+    /// None encodes SQL NULL, while Some(0) encodes a present empty field.
+    #[inline]
+    pub fn field(&mut self, id: u32, length: Option<usize>) -> Option<&mut [u8]> {
+        let size = 8usize.checked_add(length.unwrap_or_default())?;
+        if size > self.remaining.len() {
+            return None;
+        }
+        let header = self.fields.next(id, length)?;
+        let (field, rest) = std::mem::take(&mut self.remaining).split_at_mut(size);
+        self.remaining = rest;
+        field[..8].copy_from_slice(&header);
+        Some(&mut field[8..])
+    }
+
+    #[inline]
+    pub fn push(&mut self, id: u32, value: Option<&[u8]>) -> Option<()> {
+        self.field(id, value.map(<[u8]>::len))?
+            .copy_from_slice(value.unwrap_or_default());
+        Some(())
+    }
+
+    #[inline]
+    pub fn finish_image(mut self, generation: u32) -> Option<()> {
+        self.push(crate::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
+        if !self.remaining.is_empty() {
+            return None;
+        }
+        self.fields.finish(self.header);
+        Some(())
     }
 }
 

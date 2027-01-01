@@ -456,13 +456,13 @@ fn projected_rows_keep_large_fields_nulls_and_writer_after_cursor_release() {
         for &id in selected {
             enc.push(id, match id {
                 17 => Some(&first),
-                18 => if n % 2 == 0 { None } else { Some(&[]) },
+                18 => if n.is_multiple_of(2) { None } else { Some(&[]) },
                 19 => Some(&[0, 255, 0]),
                 20 => Some(&last),
                 _ => unreachable!(),
             }).unwrap();
         }
-        if n % 3 != 0 {
+        if !n.is_multiple_of(3) {
             enc.push(Layout::WRITER_XID, Some(&(n as u32).to_le_bytes())).unwrap();
         }
         enc.finish_image(3).unwrap()
@@ -482,5 +482,38 @@ fn projected_rows_keep_large_fields_nulls_and_writer_after_cursor_release() {
             let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
             assert_eq!(&*value, image(n, selected));
         }
+    }
+}
+
+#[test]
+fn bounded_image_requires_exact_length_and_ordered_fields() {
+    use storage_row::{Fields, ImageWriter, Layout, IMAGE_HEADER_BYTES};
+
+    let mut bytes = [0xaa; IMAGE_HEADER_BYTES + 8 * 3 + 2];
+    let mut row = ImageWriter::new(&mut bytes).unwrap();
+    row.push(10, None).unwrap();
+    assert!(row.push(10, Some(&[])).is_none());
+    assert!(row.push(9, None).is_none());
+    assert!(row.field(11, Some(usize::MAX)).is_none());
+    row.push(11, Some(&[])).unwrap();
+    row.field(12, Some(2)).unwrap().copy_from_slice(&[0, 255]);
+    row.finish_image(7).unwrap();
+
+    let mut fields = Fields::new(&bytes).unwrap();
+    assert_eq!(fields.next_value(), Some(Some((10, None))));
+    assert_eq!(fields.next_value(), Some(Some((11, Some(&[][..])))));
+    assert_eq!(fields.next_value(), Some(Some((12, Some(&[0, 255][..])))));
+    assert_eq!(
+        fields.next_value(),
+        Some(Some((
+            Layout::GENERATION,
+            Some(&7u32.to_le_bytes()[..])
+        )))
+    );
+    assert_eq!(fields.next_value(), Some(None));
+
+    for size in [IMAGE_HEADER_BYTES - 1, IMAGE_HEADER_BYTES + 1] {
+        let row = ImageWriter::new(&mut bytes[..size]).unwrap();
+        assert!(row.finish_image(7).is_none());
     }
 }

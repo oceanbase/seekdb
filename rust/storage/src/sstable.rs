@@ -595,9 +595,12 @@ impl Macroblock {
     }
 }
 
+fn object_size(object: &BlockObject) -> Result<usize> {
+    usize::try_from(object.reference().length.get()).map_err(|_| micro_block::Error::SizeOverflow.into())
+}
+
 fn read_object(object: &BlockObject) -> Result<Vec<u8>> {
-    let size =
-        usize::try_from(object.reference().length.get()).map_err(|_| micro_block::Error::SizeOverflow)?;
+    let size = object_size(object)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(BlockError::Memory)?;
     bytes.resize(size, 0);

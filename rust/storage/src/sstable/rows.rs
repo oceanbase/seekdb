@@ -16,7 +16,7 @@ use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
 use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter, ProjectionCell};
-use storage_row::{Encoder, Fields, Layout};
+use storage_row::{Fields, ImageWriter, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
 
@@ -353,30 +353,40 @@ impl StoredValue {
                 let fields = &source.fields[fields.start as usize..fields.end as usize];
                 let mut size = storage_row::IMAGE_HEADER_BYTES
                     + writer.as_ref().map_or(0, |id| storage_row::field_size(Some(id)));
-                // Size inline fields without fetching out-of-line values.
-                let inline = fields.iter().map(|(_, value)| {
-                    storage_row::field_size(value.as_ref().and_then(|v| v.bytes(source)))
-                }).sum::<usize>();
-                if size + inline > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
-                let mut row = Encoder::with_capacity(size + inline);
-                for (id, value) in fields {
-                    let owned;
-                    let bytes = match value {
-                        None => None,
-                        Some(Self::Overflow(ordinal)) => {
-                            owned = super::read_object(&table.overflow[*ordinal])?;
-                            Some(owned.as_slice())
-                        }
-                        Some(value) => Some(value.bytes(source).ok_or(InvalidData)?),
+                // An overflow reference carries the exact logical length.
+                // Check the entire row before allocating or reading any object.
+                for (_, value) in fields {
+                    let length = match value {
+                        None => 0,
+                        Some(Self::Overflow(i)) => super::object_size(&table.overflow[*i])?,
+                        Some(value) => value.bytes(source).ok_or(InvalidData)?.len(),
                     };
-                    size += storage_row::field_size(bytes);
-                    if size > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
-                    row.push(*id, bytes).ok_or(InvalidData)?;
+                    size = size.checked_add(storage_row::field_size(None))
+                        .and_then(|n| n.checked_add(length)).ok_or(InvalidData)?;
+                    if size > super::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
+                }
+                let mut image: Arc<[u8]> = std::iter::repeat_n(0, size).collect();
+                let output = Arc::get_mut(&mut image).ok_or(InvalidData)?;
+                let mut row = ImageWriter::new(output).ok_or(InvalidData)?;
+                for (id, value) in fields {
+                    match value {
+                        Some(Self::Overflow(i)) => {
+                            let object = &table.overflow[*i];
+                            let dst = row.field(*id, Some(super::object_size(object)?)).ok_or(InvalidData)?;
+                            object.read_at(0, dst)?;
+                        }
+                        None => row.push(*id, None).ok_or(InvalidData)?,
+                        Some(value) => {
+                            let bytes = value.bytes(source).ok_or(InvalidData)?;
+                            row.push(*id, Some(bytes)).ok_or(InvalidData)?;
+                        }
+                    }
                 }
                 if let Some(xid) = writer {
                     row.push(Layout::WRITER_XID, Some(xid)).ok_or(InvalidData)?;
                 }
-                Ok(Arc::from(row.finish_image(*generation).ok_or(InvalidData)?))
+                row.finish_image(*generation).ok_or(InvalidData)?;
+                Ok(image)
             }
             Self::Inline(bytes) => Ok(bytes.clone()),
             Self::Overflow(ordinal) => Ok(Arc::from(super::read_object(&table.overflow[*ordinal])?)),
