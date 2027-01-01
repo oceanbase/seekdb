@@ -23,7 +23,7 @@ use std::{
         Deref, DerefMut,
     },
     sync::{
-        Arc, Mutex, MutexGuard, TryLockError,
+        Arc, Mutex, MutexGuard, RwLock, TryLockError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -533,7 +533,9 @@ impl RetiredTables {
 
 struct ReclaimCursor {
     root: crate::TabletPublication,
-    cursor: memtable::ReclaimCursor<VersionChain>,
+    // Only tablets with an unfinished pass need this latch. Writer and
+    // export admission hold it shared until their generation pins are live.
+    cursor: RwLock<memtable::ReclaimCursor<VersionChain>>,
 }
 
 struct ReclaimPass {
@@ -1063,6 +1065,7 @@ impl Rows {
         &self, tablet: TabletId, plan: &mut ReservationPlan<'a>,
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let table = &self.tablets[&tablet];
+        let _admission = self.committed_reclaim_remaining.get(&tablet).map(|pass| pass.cursor.read().unwrap());
         let (active, pin, key_bytes) = plan.reserve(table)?;
         let mutations = plan.mutations;
         // Deduplication applies only to slots. Every mutation adds a version.
@@ -1235,7 +1238,8 @@ impl Rows {
     }
 
     pub(crate) fn has_pending_committed_reclaim(&self, root: crate::TabletPublication) -> bool {
-        self.committed_reclaim_remaining.get(&root.tablet).is_some_and(|pass| pass.root == root)
+        self.committed_reclaim_remaining.get(&root.tablet)
+            .is_some_and(|pass| pass.root == root && !pass.cursor.read().unwrap().is_done())
     }
 
     pub(crate) fn export_pinned(&self, tablet: TabletId) -> bool {
@@ -1341,12 +1345,52 @@ impl Rows {
             self.committed_reclaim_remaining.remove(&tablet);
             let Some(table) = self.tablets.get(&tablet) else { return CommittedReclaim::default() };
             let Some(cursor) = table.reclaim_cursor() else { return CommittedReclaim::protected(target) };
-            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor });
+            self.committed_reclaim_remaining.insert(tablet, ReclaimCursor { root: installed, cursor: RwLock::new(cursor) });
         }
-        let mut result = CommittedReclaim::default();
         let pass = self.committed_reclaim_remaining.get_mut(&tablet).unwrap();
+        let cursor = pass.cursor.get_mut().unwrap();
+        let result = Self::visit_versions(cursor, batch, installed, through, version_budget, &self.retained_bytes, true).unwrap();
+        if cursor.is_done() {
+            self.committed_reclaim_remaining.remove(&tablet);
+        }
+        result
+    }
+
+    /// Continue an already published pass without changing the tablet directory.
+    /// The caller has verified that the entire interval can be read from storage.
+    pub(crate) fn resume_covered<'a>(
+        &self, batch: &'a mut memtable::ReclaimBatch<VersionChain>,
+        root: crate::TabletPublication, budget: NonZeroUsize,
+    ) -> Option<(CommittedReclaim<'a>, bool)> {
+        let pass = self.committed_reclaim_remaining.get(&root.tablet)?;
+        if pass.root != root { return None; }
+        let mut cursor = pass.cursor.write().unwrap();
+        if cursor.is_done() || self.writing(root.tablet) || self.export_pinned(root.tablet) {
+            return None;
+        }
+        let mut result = Self::visit_versions(&mut cursor, batch, root, root.through, budget, &self.retained_bytes, false)?;
+        // Unlink the slots before allowing a new writer or export to pin them.
+        drop(result._guard.take());
+        Some((result, !cursor.is_done()))
+    }
+
+    pub(crate) fn retire_completed_pass(&mut self, tablet: TabletId) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) = self.committed_reclaim_remaining.entry(tablet) {
+            if entry.get_mut().cursor.get_mut().unwrap().is_done() {
+                entry.remove();
+            }
+        }
+    }
+
+    fn visit_versions<'a>(
+        cursor: &mut memtable::ReclaimCursor<VersionChain>,
+        batch: &'a mut memtable::ReclaimBatch<VersionChain>,
+        installed: crate::TabletPublication, through: u64, version_budget: NonZeroUsize,
+        retained_bytes: &AtomicUsize, exclusive: bool,
+    ) -> Option<CommittedReclaim<'a>> {
+        let mut result = CommittedReclaim::default();
         let mut released_bytes = 0;
-        result._guard = Some(pass.cursor.visit(batch, version_budget, |key, chain| {
+        let visit = |key: &[u8], chain: &mut VersionChain| {
             let CommittedReclaim { protected_through, discarded_through, images, .. } = &mut result;
             let mut remove = |row: &Version| {
                 if let Some(version) =
@@ -1383,13 +1427,15 @@ impl Rows {
                 released_bytes += resident_key_bytes(key);
             }
             (work, chain.vacant())
-        }));
-        if pass.cursor.is_done() {
-            self.committed_reclaim_remaining.remove(&tablet);
-        }
+        };
+        result._guard = Some(if exclusive {
+            cursor.visit(batch, version_budget, visit)
+        } else {
+            cursor.try_visit(batch, version_budget, visit)?
+        });
         released_bytes += result.images.iter().map(version_bytes).sum::<usize>();
-        self.retained_bytes.fetch_sub(released_bytes, Ordering::Relaxed);
-        result
+        retained_bytes.fetch_sub(released_bytes, Ordering::Relaxed);
+        Some(result)
     }
 
     pub(crate) fn unpublished_tablet_bytes(
@@ -1434,6 +1480,7 @@ impl Rows {
     }
 
     pub(crate) fn committed_export(&self, tablet: TabletId) -> Option<TabletExport> {
+        let _admission = self.committed_reclaim_remaining.get(&tablet).map(|pass| pass.cursor.read().unwrap());
         self.tablets.get(&tablet)?.pin().map(|cursor| TabletExport { cursor, pending: None })
     }
 

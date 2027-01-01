@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reclamation after storage installs a tablet publication. Eviction takes the
+//! Reclamation after storage installs a tablet publication. A new dependency takes the
 //! state write lock, then the tablet’s pin shard. It publishes new read requirements
 //! under both locks before releasing either. A physical reader checks the
 //! mirrored requirement and registers its lease under the same shard.
@@ -407,6 +407,42 @@ impl Engine {
         ready
     }
 
+    // Once the full interval is already marked discarded, further removals
+    // do not change the checkpoint, coverage or lease requirements. Existing
+    // leases were checked when the root was published; new leases must cover
+    // that root. A shared guard keeps the generation and proof stable.
+    fn resume_covered(
+        &self, installed: TabletPublication, budget: NonZeroUsize,
+        policy: Eviction, batch: &mut memtable::ReclaimBatch<crate::mvcc::VersionChain>,
+    ) -> Result<Option<(usize, bool)>> {
+        let id = installed.tablet;
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        if state.physical_dependencies.get(&id) != Some(&installed)
+            || state.discarded_versions.get(&id).is_none_or(|&v| v < installed.through)
+            || state.retired_tablets.contains_key(&id)
+            || state.live.pending_publications.contains_key(&id)
+            || state.live.deferred_evictions.contains_key(&id)
+            || !state.rows.has_pending_committed_reclaim(installed)
+            || matches!(policy, Eviction::DurableHistory) && state.live.undecided.load(Ordering::Relaxed) != 0
+            || state.live.snapshots.oldest().is_some_and(|v| v < installed.through)
+        {
+            return Ok(None);
+        }
+        let Some((result, more)) = state.rows.resume_covered(batch, installed, budget) else {
+            return Ok(None);
+        };
+        drop(state);
+        let removed = result.removed_versions();
+        drop(result);
+        if !more || batch.emptied() {
+            let mut state = self.reader.state.write().unwrap();
+            if !more { state.rows.retire_completed_pass(id); }
+            if batch.emptied() { state.rows.forget_empty_tablet(id); }
+        }
+        Ok(Some((removed, more)))
+    }
+
     fn evict_at_applied_position(
         &self, installed: TabletPublication, budget: NonZeroUsize, certified: Option<wal::BaseInfo>,
         policy: Eviction,
@@ -438,6 +474,9 @@ impl Engine {
             return Err(Error::InvalidVersion);
         }
         let mut batch = memtable::ReclaimBatch::default();
+        if let Some(progress) = self.resume_covered(installed, budget, policy, &mut batch)? {
+            return Ok(progress);
+        }
         let retired;
         let (result, more) = {
             let mut state = self.reader.state.write().unwrap();

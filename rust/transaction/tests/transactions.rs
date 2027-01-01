@@ -2099,6 +2099,12 @@ fn incremental_eviction_preserves_writes_on_both_sides_of_the_cursor() {
     assert_eq!(step(), (1, true));
     let later = [[0, 0], [255, 255]];
     let latest = commit(&later);
+    // A storage export can start between two batches. Its pinned slots must
+    // survive even when earlier batches already published the whole interval.
+    let export = engine.freeze_committed_tablet(tablet, installed.through).unwrap();
+    assert_eq!(step(), (0, false));
+    let (_, rows) = export.into_rows();
+    assert_eq!(rows.collect::<Result<Vec<_>, _>>().unwrap().len(), later.len());
     let mut removed = 1;
     for i in 0..=keys.len() + later.len() {
         let (count, more) = step();
