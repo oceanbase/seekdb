@@ -3111,6 +3111,23 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
         assert_eq!(&*rows[0].as_ref().unwrap().value, expected.as_slice());
     }
     assert_eq!(engine::thread_block_reads(), before);
+
+    // A single-locator range needs every visible version. Reuse the
+    // same hot children even when the requested scan direction changes.
+    for (i, (key, expected)) in keys.iter().zip(&values).take(512).enumerate() {
+        let mut scan = reader.scan(ScanRange {
+            lower: Bound::Included(key),
+            upper: Bound::Included(key),
+            reverse: i % 2 == 0,
+            limit: usize::MAX,
+        }).unwrap();
+        let (found, row) = scan.next().unwrap().unwrap();
+        assert_eq!(found.as_slice(), key);
+        assert_eq!(row.value.as_ref(), expected.as_slice());
+        assert!(scan.next().is_none());
+    }
+    let pages = engine::thread_block_reads() - before;
+    assert!(pages < 128, "hot version ranges read {pages} pages");
 }
 
 #[test]

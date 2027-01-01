@@ -466,7 +466,9 @@ impl Children {
 
 impl BlockCursor {
     fn source(&self) -> &[u8] {
-        self.children.as_ref().unwrap().source(self.position)
+        // A point callback materializes the batch before releasing the
+        // cache pin. Those rows have no spans into the containing read.
+        self.children.as_ref().map_or(&[], |children| children.source(self.position))
     }
 
     fn start(&mut self, children: Children, range: Range<usize>) {
@@ -530,7 +532,8 @@ impl Sstable {
                 result = select(micro, &mut Scratch::default())?;
                 Ok(())
             };
-            match directory::read(&item, lo, Probe::First(point, &mut visit))? {
+            let probe = Probe { through: None, point, visit: &mut visit };
+            match directory::read(&item, lo, probe)? {
                 Read::Done => return Ok(result),
                 Read::Children(spans) => {
                     let mut scratch = Scratch::default();
@@ -646,7 +649,17 @@ impl ReadPlan {
                 Bound::Excluded(_) => super::bloom::point_prefix(lo, hi),
                 _ => None,
             };
-            match directory::read(item, lo, Probe::Through { hi, point })? {
+            let mut visit = |micro: &Reader<'_>| {
+                let filter = RowFilter {
+                    candidates: self.candidates.as_ref(), search: Selection::Range(bounds),
+                    bounds, versions: self.versions,
+                };
+                self.selection.collect(table, micro, &mut batch.scratch, filter, &[], &mut batch.output)?;
+                batch.remaining = 0..batch.output.rows.len();
+                Ok(())
+            };
+            let probe = Probe { through: Some(hi), point, visit: &mut visit };
+            match directory::read(item, lo, probe)? {
                 directory::Read::Done => return Ok(()),
                 directory::Read::Children(spans) => {
                     let count = spans.len();

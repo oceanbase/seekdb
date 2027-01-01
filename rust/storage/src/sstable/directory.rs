@@ -100,29 +100,22 @@ impl Entries {
             let filter = &self.children[first].filter;
             !super::bloom::may_contain(&self.keys[filter.start as usize..filter.end as usize], row)
         };
-        let end = match probe {
-            Probe::First(point, visit) => {
-                if point.is_some_and(misses) {
-                    return Ok(Read::Done);
-                }
-                if point.is_some() {
-                    visit_point(reader, &self.children[first].span, visit)?;
-                    return Ok(Read::Done);
-                }
-                first + 1
-            }
-            // Include the following child when a repeated physical key spans a fence.
-            Probe::Through { hi, point } => {
+        // A version range needs every candidate child, including the next
+        // child when a repeated physical key spans a fence. Only a single
+        // child can be rejected by one Bloom test or served by one pin.
+        let end = match probe.through {
+            None => first + 1,
+            Some(hi) => {
                 let last = self.children.partition_point(|child| self.key(child) <= hi);
-                let end = (last + 1).min(self.children.len());
-                // A version scan needs every candidate child. A miss on the
-                // first child alone cannot exclude versions across a fence.
-                if end == first + 1 && point.is_some_and(misses) {
-                    return Ok(Read::Done);
-                }
-                end
+                (last + 1).min(self.children.len())
             }
         };
+        if let Some(row) = probe.point.filter(|_| end == first + 1) {
+            if !misses(row) {
+                visit_point(reader, &self.children[first].span, probe.visit)?;
+            }
+            return Ok(Read::Done);
+        }
         if first == 0 && end == self.children.len() {
             return Ok(Read::Whole);
         }
@@ -131,7 +124,7 @@ impl Entries {
     }
 }
 
-// Scans retain their coalesced reads and cannot displace a point working set.
+// Only single-key probes share this cache. Range scans keep coalesced reads.
 fn visit_point(
     reader: &SpanReader,
     span: &VerifiedSpan,
@@ -156,9 +149,11 @@ fn visit_point(
     }
 }
 
-pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
-    Through { hi: &'a [u8], point: Option<&'a [u8]> },
+pub(super) struct Probe<'a> {
+    /// None selects the first child only.
+    pub through: Option<&'a [u8]>,
+    pub point: Option<&'a [u8]>,
+    pub visit: &'a mut dyn FnMut(&Reader<'_>) -> Result<()>,
 }
 
 pub(super) enum Read {
