@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{ClusterCatalog, DatabaseId, Error, Result};
+use super::{ClusterCatalog, DatabaseId, Error, LoginRole, Result};
 use catalog_storage::Bootstrap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Directory {
     state: Mutex<HashMap<String, Admission>>,
+    logins: Mutex<HashMap<u32, usize>>,
     disconnected: std::sync::Condvar,
 }
 
@@ -52,7 +53,45 @@ impl AdmissionGuard {
     }
 }
 
+pub struct LoginGuard {
+    directory: Arc<Directory>,
+    role: u32,
+}
+
+impl Drop for LoginGuard {
+    fn drop(&mut self) {
+        let mut logins = self.directory.logins.lock().unwrap();
+        let count = logins.get_mut(&self.role).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            logins.remove(&self.role);
+        }
+    }
+}
+
 impl Directory {
+    pub fn admit_login(self: &Arc<Self>, role: &LoginRole) -> Option<LoginGuard> {
+        let limit = if role.superuser {
+            -1
+        } else {
+            role.connection_limit
+        };
+        if limit == 0 {
+            return None;
+        }
+        // Count even exempt logins so a later ALTER ROLE sees all live sessions.
+        let mut logins = self.logins.lock().unwrap();
+        let count = logins.entry(role.id).or_default();
+        if limit > 0 && *count >= limit as usize {
+            return None;
+        }
+        *count += 1;
+        Some(LoginGuard {
+            directory: self.clone(),
+            role: role.id,
+        })
+    }
+
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {
             let mut states = self.state.lock().unwrap();

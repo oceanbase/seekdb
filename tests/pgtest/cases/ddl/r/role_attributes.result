@@ -1,7 +1,10 @@
-rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
-f	t	f	t	t
-rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
-t	t	f	t	f
+rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin	rolconnlimit
+f	t	f	t	t	0
+rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin	rolconnlimit
+t	t	f	t	f	1
+rolname	rolconnlimit
+db_builder	1
+db_member	-1
 datname	owner
 attr_db	db_builder
 local_owner

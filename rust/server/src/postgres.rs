@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use async_trait::async_trait;
 use futures_channel::oneshot;
 use futures_util::{SinkExt, StreamExt};
+use pgwire::api::auth::mechanism::AuthMechanismFactory;
 use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
-use pgwire::api::auth::sasl::SASLAuthStartupHandler;
-use pgwire::api::auth::{self, AuthSource, LoginInfo, Password, StartupHandler};
+use pgwire::api::auth::{self, AuthDriver, AuthOutcome, AuthSource, LoginInfo, Password, StartupHandler};
 use pgwire::api::cancel::DefaultCancelHandler;
 use pgwire::api::portal::{Format, Portal, PortalExecutionState};
 use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
@@ -40,7 +40,7 @@ use pgwire::api::stmt::{QueryParser, StoredStatement};
 use pgwire::api::store::{Entry, PortalStore};
 use pgwire::api::{
     ClientInfo, ClientPortalStore, ConnectionGuard, ConnectionHandle, ConnectionManager,
-    ErrorHandler, PidSecretKeyGenerator, RandomPidSecretKeyGenerator, DEFAULT_NAME,
+    ErrorHandler, DEFAULT_NAME,
 };
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::{
@@ -62,11 +62,12 @@ type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 /// Listener-wide state. Login challenges, cancellation handles and SQL state
 /// belong to individual connections.
 pub(crate) struct Server {
-    instance: RowStore,
+    account: Arc<Account>,
     config: Arc<dyn Configuration>,
     local_only: bool,
     cancellations: Arc<ConnectionManager>,
-    backend_ids: Arc<RandomPidSecretKeyGenerator>,
+    driver: AuthDriver<parameters::Provider, sql::LoginRole>,
+    scram: ScramAuth<sql::LoginRole>,
 }
 
 impl Server {
@@ -75,12 +76,14 @@ impl Server {
             .login_role("root")
             .map_err(|_| io::Error::other("cannot read bootstrap role"))?
             .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
+        let account = Arc::new(Account { instance });
         Ok(Self {
-            instance,
+            scram: ScramAuth::new(account.clone()),
+            account,
             config,
             local_only: !root.has_password(),
             cancellations: Arc::default(),
-            backend_ids: Arc::default(),
+            driver: AuthDriver::new(parameters::Provider),
         })
     }
 
@@ -88,7 +91,7 @@ impl Server {
         !self.local_only || peer.is_loopback()
     }
 
-    pub(crate) fn serve(&self, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
+    pub(crate) fn serve(self: Arc<Self>, stream: Arc<TcpStream>, id: u32) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         // Tokio takes ownership of one descriptor. Synchronous writes, disconnect
@@ -98,7 +101,7 @@ impl Server {
         let signal: CancelSignal = Arc::default();
         let interrupted = Arc::clone(&signal);
         let session = Session::new(
-            self.instance.clone(),
+            self.account.instance.clone(),
             Arc::clone(&self.config),
             move || {
                 crate::shutdown::requested()
@@ -128,31 +131,10 @@ impl Server {
             query.run(stream, self).await
         })
     }
-
-    fn startup_handler(&self, session: Arc<ProtocolSession>) -> Arc<Login> {
-        let account = Arc::new(Account {
-            instance: self.instance.clone(),
-            role: OnceLock::new(),
-        });
-        Arc::new(Login {
-            local_only: self.local_only,
-            // Challenges are per login, but both login paths must allocate
-            // unique PIDs in the listener's cancellation registry.
-            backend_ids: Arc::clone(&self.backend_ids),
-            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-                .with_pid_secret_key_generator(self.backend_ids.clone())
-                .with_scram(ScramAuth::new(account.clone())),
-            account,
-            session,
-            scram_challenge: Default::default(),
-        })
-    }
 }
 
-// Each startup handler owns its challenge. Never share a pending login across sockets.
 struct Account {
     instance: RowStore,
-    role: OnceLock<sql::LoginRole>,
 }
 
 impl std::fmt::Debug for Account {
@@ -169,23 +151,22 @@ impl Account {
 }
 
 #[async_trait]
-impl AuthSource for Account {
+impl AuthSource<sql::LoginRole> for Account {
     async fn get_password(&self, login: &LoginInfo) -> PgWireResult<Password> {
         Err(PgWireError::InvalidPassword(login.user().unwrap_or_default().to_owned()))
     }
 
-    async fn get_scram_secret(&self, login: &LoginInfo) -> PgWireResult<(ScramSecret, Option<()>)> {
+    async fn get_scram_secret(&self, login: &LoginInfo) -> PgWireResult<(ScramSecret, Option<sql::LoginRole>)> {
         let name = login.user().unwrap_or_default();
         let invalid = || PgWireError::InvalidPassword(name.to_owned());
         let role = self.lookup(name)?;
         let verifier = role.scram().ok_or_else(invalid)?;
-        self.role.set(role).map_err(|_| invalid())?;
         Ok((ScramSecret::Verifier {
             salt: verifier.salt,
             iterations: verifier.iterations.get() as usize,
             stored_key: verifier.stored.to_vec(),
             server_key: verifier.server.to_vec(),
-        }, None))
+        }, Some(role)))
     }
 }
 
@@ -195,12 +176,8 @@ enum Batch {
 }
 
 struct Login {
-    account: Arc<Account>,
-    local_only: bool,
-    backend_ids: Arc<RandomPidSecretKeyGenerator>,
-    handler: SASLAuthStartupHandler<parameters::Provider>,
+    server: Arc<Server>,
     session: Arc<ProtocolSession>,
-    scram_challenge: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -215,31 +192,35 @@ impl StartupHandler for Login {
         C::Error: std::fmt::Debug,
         PgWireError: From<C::Error>,
     {
-        // Acquire the database guard before pgwire can send ReadyForQuery.
-        // A failed handshake drops the session along with the connection.
-        if let PgWireFrontendMessage::Startup(startup) = &message {
-            // A new passwordless instance accepts only local bootstrap access.
-            // Once root has a verifier, even loopback clients must prove it.
-            if self.local_only {
-                let user = startup.parameters.get("user").map_or("", String::as_str);
-                let role = self.account.lookup(user)?;
-                if user == "root" && !role.has_password() {
-                    auth::protocol_negotiation(client, startup).await?;
-                    auth::save_startup_parameters_to_metadata(client, startup);
-                    self.admit(client, &role)?;
-                    let (pid, secret) = self.backend_ids.generate(client);
-                    client.set_pid_and_secret_key(pid, secret);
-                    return auth::finish_authentication(client, &parameters::Provider).await;
+        let driver = &self.server.driver;
+        let outcome = match message {
+            PgWireFrontendMessage::Startup(startup) => {
+                auth::protocol_negotiation(client, &startup).await?;
+                auth::save_startup_parameters_to_metadata(client, &startup);
+                // Only a local bootstrap root without a password may skip SCRAM.
+                if self.server.local_only {
+                    let user = startup.parameters.get("user").map_or("", String::as_str);
+                    let role = self.server.account.lookup(user)?;
+                    if user == "root" && !role.has_password() {
+                        self.admit(client, &role)?;
+                        return driver.complete_authentication(client, None).await;
+                    }
                 }
+                driver.begin_authentication(client, self.server.scram.create()).await?
             }
+            PgWireFrontendMessage::PasswordMessageFamily(message) => {
+                driver.advance_authentication(client, message).await?
+            }
+            _ => return Ok(()),
+        };
+        // The mechanism returns the account snapshot only after verifying the proof.
+        // Reserve the slot before complete_authentication sends ReadyForQuery.
+        if let AuthOutcome::Authenticated { identity, final_message } = outcome {
+            let role = identity.ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
+            self.admit(client, &role)?;
+            driver.complete_authentication(client, final_message).await?;
         }
-        if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
-            && self.scram_challenge.swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            let role = self.account.role.get().ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
-            self.admit(client, role)?;
-        }
-        self.handler.on_startup(client, message).await
+        Ok(())
     }
 }
 
@@ -255,7 +236,7 @@ struct QueryHandler {
 impl QueryHandler {
     // pgwire normally ends a simple query on CopyDone. A COPY in a batch
     // must resume its remaining statements before sending ReadyForQuery.
-    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: &Server) -> io::Result<()> {
+    async fn run(self: Arc<Self>, stream: tokio::net::TcpStream, server: Arc<Server>) -> io::Result<()> {
         use pgwire::api::PgWireConnectionState as State;
         use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
         use tokio::time::{Duration, Instant, timeout_at};
@@ -267,7 +248,7 @@ impl QueryHandler {
         let Some(mut socket) = socket? else {
             return Ok(());
         };
-        let startup = server.startup_handler(Arc::clone(&self.session));
+        let startup = Arc::new(Login { server, session: Arc::clone(&self.session) });
         let cancel = Arc::new(DefaultCancelHandler::new(Arc::clone(&self.cancellations)));
         loop {
             let next = match socket.state() {
