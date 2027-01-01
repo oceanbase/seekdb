@@ -129,6 +129,94 @@ COMMIT;
 --switch default
 SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
+
+CREATE TABLE re_logs(id int PRIMARY KEY, k int) PARTITION BY RANGE(id);
+CREATE TABLE re_logs_leaf PARTITION OF re_logs DEFAULT;
+CREATE UNIQUE INDEX re_logs_k ON re_logs_leaf(k);
+BEGIN;
+INSERT INTO re_logs VALUES(1,10);
+--switch waiter
+--send
+REINDEX INDEX re_logs_leaf_pkey;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+SELECT k FROM re_logs_leaf WHERE id=1;
+--switch default
+
+-- The second row changes after the fixed snapshot. Reject the replacement
+-- after copying the first row, and keep both committed keys accessible.
+--let $base = `SELECT pg_relation_filenode('re_logs_leaf'::regclass)`
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch waiter
+INSERT INTO re_logs VALUES(2,20);
+--switch default
+--error 40001
+REINDEX INDEX re_logs_leaf_pkey;
+ROLLBACK;
+if ($base != `SELECT pg_relation_filenode('re_logs_leaf'::regclass)`) {
+  --die a failed primary rebuild replaced the leaf
+}
+SELECT id,k FROM re_logs ORDER BY id;
+--error 23505
+INSERT INTO re_logs_leaf VALUES(2,30);
+--error 23505
+INSERT INTO re_logs VALUES(3,20);
+
+-- A reader pinned before publication must not see the new base as empty.
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch waiter
+REINDEX INDEX re_logs_leaf_pkey;
+--switch default
+SAVEPOINT pinned;
+--error 40001
+SELECT k FROM re_logs_leaf WHERE id=1;
+ROLLBACK TO pinned;
+--error 40001
+COPY re_logs_leaf TO STDOUT;
+ROLLBACK TO pinned;
+--error 40001
+COPY re_logs TO STDOUT;
+ROLLBACK TO pinned;
+--error 40001
+UPDATE re_logs SET k=30 WHERE id=1;
+ROLLBACK;
+SELECT id,k FROM re_logs ORDER BY id;
+
+-- The old catalog can still describe an attached leaf as a standalone table.
+CREATE TABLE re_extra(id int PRIMARY KEY, k int);
+INSERT INTO re_extra VALUES (10,100),(11,110);
+-- Stale writes abort the transaction. Pin a second reader for DELETE.
+--switch observer
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT id FROM keyed WHERE id=2;
+--switch default
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM keyed WHERE id=1;
+--switch waiter
+ALTER TABLE re_logs ATTACH PARTITION re_extra FOR VALUES FROM (10) TO (20);
+REINDEX INDEX re_extra_pkey;
+--switch default
+SAVEPOINT pinned;
+--error 40001
+SELECT * FROM re_extra;
+ROLLBACK TO pinned;
+--error 40001
+SELECT * FROM re_logs;
+ROLLBACK TO pinned;
+--error 40001
+UPDATE re_extra SET k=120 WHERE id=10;
+ROLLBACK;
+--switch observer
+--error 40001
+DELETE FROM re_extra WHERE id=11;
+ROLLBACK;
+--switch default
+SELECT id,k FROM re_logs ORDER BY id;
+DROP TABLE re_logs;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;

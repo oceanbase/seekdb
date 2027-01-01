@@ -174,18 +174,13 @@ impl CatalogEdit<'_> {
     }
 
     pub fn lock_reindex(&self, name: TableName<'_>) -> Result<Vec<(TableEdit, Oid)>, Error> {
-        // Deferred primary keys have independent storage but are still primary indexes.
-        fn require_secondary(index: &IndexEntry) -> Result<(), Error> {
-            if index.indisprimary != 0 {
-                return Err(Error::ReindexPrimary);
-            }
-            Ok(())
-        }
-
         let (_, index) = self.index_target(name)?;
-        require_secondary(&index)?;
         let read = self.writer().read;
         let owner = read.require::<Class>(index.indrelid)?;
+        // Only an explicitly named leaf primary key can rewrite table storage.
+        if index.indisprimary != 0 && (owner.relkind != "r" || owner.relispartition == 0) {
+            return Err(Error::ReindexPrimary);
+        }
         let mode = ObjectLockMode::AccessExclusive;
         let root = self.lock_with_privilege(
             TableName { schema: name.schema, table: &owner.relname },
@@ -203,7 +198,9 @@ impl CatalogEdit<'_> {
         for (id, _, leaf, _) in read.resolver().partition_tree(index.indexrelid)? {
             if leaf {
                 let child = read.require::<IndexEntry>(id)?;
-                require_secondary(&child)?;
+                if child.indisprimary != 0 {
+                    return Err(Error::ReindexPrimary);
+                }
                 leaves.insert(child.indrelid, id);
             }
         }

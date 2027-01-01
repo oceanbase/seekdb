@@ -243,6 +243,8 @@ pub trait SchemaChange: Edit {
         stage: impl FnOnce(&dyn StatementWrite) -> error::Result<T>,
     ) -> error::Result<T>;
     fn read(&self, tablet: TabletId) -> error::Result<impl RowRead>;
+    /// Copy the locked table's primary keys and row images to a fresh base tablet.
+    fn rebuild_primary(&self, source: TabletId, target: storage_row::WriteTarget) -> error::Result<()>;
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_>;
     /// Create a write-only root in the registration transaction.
     fn register_index(&self, tablet: TabletId) -> error::Result<()>;

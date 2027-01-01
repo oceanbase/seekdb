@@ -146,7 +146,7 @@ impl Access<'_> {
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
                         base: ModifyTarget::Table(self.resolver()?.secure_write(
-                            relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?,
+                            &relation, relation.policy_actor(self.actor()?, Some(view.oid()))?,
                             privilege(kind), self.row_security(),
                         )?),
                         views: Vec::new(),

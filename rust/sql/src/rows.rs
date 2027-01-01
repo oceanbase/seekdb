@@ -556,7 +556,7 @@ impl Access<'_> {
                 return Err(error.into());
             }
             let actor = r.policy_actor(self.actor()?, None)?;
-            Ok((self.resolver()?.secure_rows(r.open()?, actor, self.row_security())?, access))
+            Ok((self.resolver()?.secure_copy_source(&r, actor, self.row_security())?, access))
         })
     }
 
@@ -653,7 +653,7 @@ impl Access<'_> {
             let actor = relation.policy_actor(self.actor()?, None)?;
             let action = kind.map(views::privilege).unwrap_or_default();
             Ok(ModifyTarget::Table(self.resolver()?.secure_write(
-                relation.open_for_write(self.path)?, actor, action, self.row_security(),
+                &relation, actor, action, self.row_security(),
             )?))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;

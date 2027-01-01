@@ -376,7 +376,12 @@ def check_actions(binary, root):
     # A secondary lookup must use the same locator layout as the recovered
     # primary root, including when a rewrite is interrupted before publication.
     composite = drop_key + ", ADD PRIMARY KEY(v,id)"
+    leaf_reindex = "REINDEX INDEX early_pkey"
     primary_cases = [
+        (("CREATE TABLE events(id int PRIMARY KEY, v int) PARTITION BY RANGE(id)",
+          "CREATE TABLE early PARTITION OF events DEFAULT",
+          "CREATE UNIQUE INDEX by_value ON early(v)",
+          "INSERT INTO events VALUES(1,22),(3,44)"), leaf_reindex),
         (base, drop_key),
         (base + (drop_key,), "ALTER TABLE events ADD PRIMARY KEY(v)"),
         (base, drop_key + ", ADD PRIMARY KEY(v)"),
@@ -485,6 +490,7 @@ def check_actions(binary, root):
         # pgtest ddl.rollback_* covers savepoints and transaction rollback.
         # Here the clean commit is the oracle for each injected crash.
         visits_expected = {
+            leaf_reindex: (0, 0, 2),
             batch: (2, 0, 0), using_batch: (2, 0, 0), indexed_cast: (2, 0, 0),
             recursive_batch: (2, 0, 0), validate_batch: (0, 2, 0),
             backfill_batch: (0, 0, 2), inline: (0, 0, 2),
