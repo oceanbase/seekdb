@@ -79,10 +79,7 @@ pub(super) enum Condition {
 impl Condition {
     pub fn matches(&self, actual: SqlState) -> bool {
         match self {
-            Self::Others => !matches!(
-                actual,
-                SqlState::QUERY_CANCELED | SqlState::ADMIN_SHUTDOWN | SqlState::ASSERT_FAILURE
-            ),
+            Self::Others => !matches!(actual, SqlState::QUERY_CANCELED | SqlState::ASSERT_FAILURE),
             Self::State(expected) => {
                 expected == &actual
                     || (expected.code().ends_with("000")

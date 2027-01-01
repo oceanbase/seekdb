@@ -15,7 +15,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import UUID
 
 import psycopg
@@ -2802,6 +2802,170 @@ def run_terminate_backend(binary, work):
                     ).fetchone() == (True,)
                     assert time.monotonic() - t0 < 5.0
 
+                # 3c. Large-frame (512 KiB > 64 KiB replay buffer) slow-reader streaming & termination:
+                #     bounded chunk replay keeps oversized frames intact under backpressure, honors
+                #     termination cleanly at frame boundaries, and closes without mid-frame ErrorResponse
+                #     when blocked mid-frame.
+                large_row_size = 512 * 1024
+                expected_large_payload = b"x" * large_row_size + b"\n"
+                expected_large_header = struct.pack("!cI", b"d", len(expected_large_payload) + 4)
+
+                def read_exact_bytes(sock, count):
+                    chunks = []
+                    remaining = count
+                    while remaining > 0:
+                        part = sock.recv(min(remaining, 8192))
+                        if not part:
+                            break
+                        chunks.append(part)
+                        remaining -= len(part)
+                    return b"".join(chunks)
+
+                def verify_large_copy_stream(raw):
+                    offset = 0
+                    complete_frames = 0
+                    while offset < len(raw):
+                        remaining = raw[offset:]
+                        if len(remaining) < 5:
+                            assert remaining == expected_large_header[:len(remaining)], (
+                                f"unexpected trailing bytes at frame {complete_frames}: {remaining!r}"
+                            )
+                            return complete_frames, "closed_mid_frame"
+                        tag, length = struct.unpack("!cI", remaining[:5])
+                        body_len = length - 4
+                        if tag == b"d":
+                            assert body_len == len(expected_large_payload), (body_len, len(expected_large_payload))
+                            body = remaining[5:5 + body_len]
+                            if len(body) < body_len:
+                                assert body == expected_large_payload[:len(body)], (
+                                    f"corrupted partial CopyData frame after {complete_frames} frames"
+                                )
+                                return complete_frames, "closed_mid_frame"
+                            assert body == expected_large_payload
+                            complete_frames += 1
+                            offset += 5 + body_len
+                        elif tag == b"E":
+                            assert len(remaining) == 5 + body_len, (
+                                f"unexpected bytes after FATAL ErrorResponse: {len(remaining) - (5 + body_len)}"
+                            )
+                            fields = remaining[5:5 + body_len].split(b"\0")
+                            assert b"SFATAL" in fields and b"C57P01" in fields, fields
+                            return complete_frames, "fatal_57p01"
+                        elif tag == b"c":
+                            assert body_len == 0
+                            offset += 5
+                            c_tag, c_len = struct.unpack("!cI", raw[offset:offset + 5])
+                            assert c_tag == b"C", c_tag
+                            offset += 1 + c_len
+                            z_tag, z_len = struct.unpack("!cI", raw[offset:offset + 5])
+                            assert z_tag == b"Z" and z_len == 5, (z_tag, z_len)
+                            assert offset + 1 + z_len == len(raw)
+                            return complete_frames, "completed"
+                        else:
+                            raise AssertionError(
+                                f"unexpected protocol tag {tag!r} after {complete_frames} complete frames"
+                            )
+                    return complete_frames, "eof_at_boundary"
+
+                # Slow reader draining 4 x 512 KiB frames in 8 KiB chunks completes cleanly
+                with closing(role_connect(port, "root", password)) as slow_complete, socket.socket(
+                    fileno=os.dup(slow_complete.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.sendall(
+                        frame(b"Q", f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 4)) TO STDOUT\0".encode())
+                    )
+                    h_hdr = read_exact_bytes(sock, 5)
+                    h_tag, h_len = struct.unpack("!cI", h_hdr)
+                    assert h_tag == b"H", h_tag
+                    assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                    received = bytearray()
+                    while True:
+                        chunk = sock.recv(8192)
+                        assert chunk, "unexpected EOF before ReadyForQuery"
+                        received.extend(chunk)
+                        if len(received) >= 4 * (5 + len(expected_large_payload)) + 5 and received[-6:-5] == b"Z":
+                            break
+                        time.sleep(0.001)
+                    assert verify_large_copy_stream(bytes(received)) == (4, "completed")
+
+                # Slow reader pausing mid-frame on 16 x 512 KiB frames terminates promptly without frame corruption
+                with closing(role_connect(port, "root", password)) as slow_blocked, socket.socket(
+                    fileno=os.dup(slow_blocked.pgconn.socket)
+                ) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    sock.sendall(
+                        frame(b"Q", f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 16)) TO STDOUT\0".encode())
+                    )
+                    h_hdr = read_exact_bytes(sock, 5)
+                    h_tag, h_len = struct.unpack("!cI", h_hdr)
+                    assert h_tag == b"H", h_tag
+                    assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                    # Read header + 16 KiB of frame 1 so the connection is deterministically mid-frame, then stall
+                    first_hdr = read_exact_bytes(sock, 5)
+                    assert first_hdr == expected_large_header, first_hdr
+                    first_part = read_exact_bytes(sock, 16 * 1024)
+                    assert first_part == expected_large_payload[:16 * 1024]
+                    time.sleep(0.15)
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (slow_blocked.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
+                    rest = bytearray(first_hdr + first_part)
+                    while True:
+                        chunk = sock.recv(16 * 1024)
+                        if not chunk:
+                            break
+                        rest.extend(chunk)
+                    frames_done, outcome = verify_large_copy_stream(bytes(rest))
+                    assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
+                    assert frames_done < 16, (frames_done, outcome)
+
+                # Actively-draining slow reader on 24 x 512 KiB frames honors termination without splitting frames
+                with ThreadPoolExecutor(max_workers=1) as pool, closing(
+                    role_connect(port, "root", password)
+                ) as slow_active, socket.socket(fileno=os.dup(slow_active.pgconn.socket)) as sock:
+                    sock.settimeout(10)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                    started = Event()
+
+                    def slow_drain():
+                        sock.sendall(
+                            frame(
+                                b"Q",
+                                f"COPY (SELECT repeat('x', {large_row_size}) FROM generate_series(1, 24)) TO STDOUT\0".encode(),
+                            )
+                        )
+                        h_hdr = read_exact_bytes(sock, 5)
+                        h_tag, h_len = struct.unpack("!cI", h_hdr)
+                        assert h_tag == b"H", h_tag
+                        assert len(read_exact_bytes(sock, h_len - 4)) == h_len - 4
+                        buf = bytearray()
+                        while True:
+                            chunk = sock.recv(16 * 1024)
+                            if not chunk:
+                                break
+                            buf.extend(chunk)
+                            if len(buf) >= 16 * 1024:
+                                started.set()
+                            time.sleep(0.002)
+                        return bytes(buf)
+
+                    pending = pool.submit(slow_drain)
+                    assert started.wait(timeout=5), "slow reader never received first CopyData chunk"
+                    t0 = time.monotonic()
+                    assert iso.execute(
+                        "SELECT pg_terminate_backend(%s, 5000)", (slow_active.info.backend_pid,)
+                    ).fetchone() == (True,)
+                    assert time.monotonic() - t0 < 5.0
+                    raw = pending.result(timeout=10)
+                    frames_done, outcome = verify_large_copy_stream(raw)
+                    assert outcome in ("closed_mid_frame", "fatal_57p01"), (frames_done, outcome)
+                    assert frames_done < 24, (frames_done, outcome)
+
                 # 4. Rollback, row lock release, advisory lock release, temp table cleanup
                 iso.execute("CREATE TABLE term_accounts(id INT PRIMARY KEY, bal INT)")
                 iso.execute("INSERT INTO term_accounts VALUES (1, 100)")
@@ -2854,8 +3018,46 @@ def run_terminate_backend(binary, work):
                     expect_idle_timeout(ext_client, code=b"57P01")
                 assert iso.execute("SELECT count(*) FROM term_accounts WHERE id = 9").fetchone() == (0,)
 
-                # 6. PL/pgSQL EXCEPTION WHEN query_canceled OR admin_shutdown OR others cannot swallow termination,
-                #    and CREATE TABLE AS is also interruptible
+                # 6. PL/pgSQL: user-raised SQLSTATE '57P01' remains catchable by WHEN OTHERS /
+                #    WHEN admin_shutdown and leaves the session usable, whereas a real terminated
+                #    session (external or self-termination) cannot be swallowed by any handler;
+                #    CREATE TABLE AS is also interruptible.
+                with closing(role_connect(port, "root", password)) as pl_user:
+                    caught = []
+                    pl_user.add_notice_handler(lambda d: caught.append(d.message_primary))
+                    pl_user.execute(
+                        "DO $$ BEGIN RAISE SQLSTATE '57P01'; "
+                        "EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'caught_others'; END $$"
+                    )
+                    assert caught == ["caught_others"], caught
+                    assert pl_user.execute("SELECT 1").fetchone() == (1,)
+
+                    caught.clear()
+                    pl_user.execute(
+                        "DO $$ BEGIN RAISE SQLSTATE '57P01'; "
+                        "EXCEPTION WHEN admin_shutdown THEN RAISE NOTICE 'caught_admin_shutdown'; END $$"
+                    )
+                    assert caught == ["caught_admin_shutdown"], caught
+                    assert pl_user.execute("SELECT 2").fetchone() == (2,)
+
+                    diag = expect_error(pl_user, "DO $$ BEGIN RAISE SQLSTATE '57P01'; END $$", "57P01")
+                    assert diag.severity == "ERROR" and not pl_user.closed, diag.severity
+                    assert pl_user.execute("SELECT 3").fetchone() == (3,)
+
+                with closing(role_connect(port, "root", password)) as pl_self_term:
+                    swallowed = []
+                    pl_self_term.add_notice_handler(lambda d: swallowed.append(d.message_primary))
+                    diag = expect_error(
+                        pl_self_term,
+                        "DO $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); "
+                        "RAISE EXCEPTION 'after_self_term'; "
+                        "EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'SWALLOWED'; END $$",
+                        "57P01",
+                        "terminating connection due to administrator command",
+                    )
+                    assert diag.severity == "FATAL" and pl_self_term.closed, diag.severity
+                    assert not swallowed, swallowed
+
                 iso.execute("""
                     CREATE FUNCTION term_persistent_loop() RETURNS void LANGUAGE plpgsql AS $$
                     BEGIN
