@@ -178,3 +178,95 @@ fn a_valid_directory_does_not_mask_corrupt_child_data() {
         Err(Error::ChecksumMismatch)
     ));
 }
+
+#[test]
+fn bounded_scans_skip_only_blocks_that_cannot_contain_the_row() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::ops::Bound::{Excluded, Included};
+    use storage::sstable::{
+        row_end, row_prefix, BlockPolicy, Compression, PhysicalRow, RowWriter, Writer,
+    };
+    use storage_row::{FrozenTabletData, TabletId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocks");
+    let file = create_blocks(&path).unwrap();
+    let tablet = TabletId(42);
+    let growth = GrowthPolicy {
+        max_bytes: 1 << 20,
+        next_bytes: 16384,
+    };
+    let writer = Writer::new(&file, tablet, 12288, growth, SpaceBudget::default()).unwrap();
+    let mut writer = RowWriter::new(writer, 2048)
+        .unwrap()
+        .with_policy(BlockPolicy {
+            encoding: None,
+            compression: Compression::Off,
+        });
+    let key = b"b\0key";
+    for version in (1..=6).rev() {
+        writer
+            .append(&PhysicalRow {
+                key: key.to_vec(),
+                version,
+                data: FrozenTabletData::Value(vec![version as u8; 1024].into()),
+            })
+            .unwrap();
+    }
+    writer
+        .append(&PhysicalRow {
+            key: b"d".to_vec(),
+            version: 7,
+            data: FrozenTabletData::Value(vec![7; 1024].into()),
+        })
+        .unwrap();
+    let table = writer.finish().unwrap().unwrap();
+    let versions = |lower: &[u8], reverse| {
+        let bounds = (
+            Included(row_prefix(tablet, lower)),
+            Excluded(row_end(tablet, key)),
+        );
+        table
+            .rows(bounds, reverse)
+            .map(|r| r.unwrap().version)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(versions(key, false), [6, 5, 4, 3, 2, 1]);
+    assert_eq!(versions(key, true), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions(b"a", false), [6, 5, 4, 3, 2, 1]);
+
+    for lower in [b"c", b"d"] {
+        let bounds = (
+            Included(row_prefix(tablet, lower)),
+            Excluded(row_end(tablet, b"d")),
+        );
+        let mut scan = table.rows(bounds, false);
+        assert_eq!(scan.next().unwrap().unwrap().key, b"d");
+        assert!(scan.next().is_none());
+    }
+
+    // A missing key before the first fence must not read the first block.
+    // Damage its payload so that an unnecessary read is observable.
+    let bytes = std::fs::read(&path).unwrap();
+    let offset = bytes.windows(1024).position(|w| w == [6; 1024]).unwrap();
+    let mut disk = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    disk.seek(SeekFrom::Start(offset as u64)).unwrap();
+    disk.write_all(&[bytes[offset] ^ 1]).unwrap();
+    for reverse in [false, true] {
+        let missing = (
+            Included(row_prefix(tablet, b"a")),
+            Excluded(row_end(tablet, b"a")),
+        );
+        assert!(table.rows(missing, reverse).next().is_none());
+    }
+    let present = (
+        Included(row_prefix(tablet, key)),
+        Excluded(row_end(tablet, key)),
+    );
+    assert!(matches!(
+        table.rows(present, false).next(),
+        Some(Err(storage::sstable::Error::Block(
+            BlockError::ChecksumMismatch
+        )))
+    ));
+}

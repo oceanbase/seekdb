@@ -96,29 +96,26 @@ impl Entries {
         if first == self.children.len() {
             return Ok(Read::Done);
         }
-        let end = match probe {
-            Probe::First(point, visit) => {
-                let filter = &self.children[first].filter;
-                if point.is_some_and(|row| {
-                    !super::bloom::may_contain(
-                        &self.keys[filter.start as usize..filter.end as usize],
-                        row,
-                    )
-                }) {
-                    return Ok(Read::Done);
-                }
-                if point.is_some() {
-                    visit_point(reader, &self.children[first].span, visit)?;
-                    return Ok(Read::Done);
-                }
-                first + 1
-            }
+        let (end, point, visit) = match probe {
+            Probe::First(point, visit) => (first + 1, point, Some(visit)),
             // Include the following child when a repeated physical key spans a fence.
-            Probe::Through(hi) => {
+            Probe::Through { hi, point } => {
                 let last = self.children.partition_point(|child| self.key(child) <= hi);
-                (last + 1).min(self.children.len())
+                ((last + 1).min(self.children.len()), point, None)
             }
         };
+        // One child's filter cannot rule out versions in another child.
+        if let Some(row) = point.filter(|_| end == first + 1) {
+            let child = &self.children[first];
+            let bits = &self.keys[child.filter.start as usize..child.filter.end as usize];
+            if !super::bloom::may_contain(bits, row) {
+                return Ok(Read::Done);
+            }
+            if let Some(visit) = visit {
+                visit_point(reader, &child.span, visit)?;
+                return Ok(Read::Done);
+            }
+        }
         if first == 0 && end == self.children.len() {
             return Ok(Read::Whole);
         }
@@ -154,8 +151,14 @@ fn visit_point(
 }
 
 pub(super) enum Probe<'a> {
-    First(Option<&'a [u8]>, &'a mut dyn FnMut(&Reader<'_>) -> Result<()>),
-    Through(&'a [u8]),
+    First(
+        Option<&'a [u8]>,
+        &'a mut dyn FnMut(&Reader<'_>) -> Result<()>,
+    ),
+    Through {
+        hi: &'a [u8],
+        point: Option<&'a [u8]>,
+    },
 }
 
 pub(super) enum Read {

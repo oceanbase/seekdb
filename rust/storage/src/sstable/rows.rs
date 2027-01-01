@@ -495,10 +495,7 @@ impl Sstable {
             first.rows.map(|row| row.decode(self, first.keys, &[], selection.framed())?.committed()).transpose()
         };
         if self.inline.is_none() {
-            let point = match end {
-                Bound::Excluded(hi) => super::bloom::point_prefix(lo, hi),
-                _ => None,
-            };
+            let point = super::bloom::point_prefix(lo, end);
             let mut result = None;
             let mut visit = |micro: &Reader<'_>| {
                 result = select(micro, &mut Scratch::default())?;
@@ -615,7 +612,8 @@ impl ReadPlan {
         };
         if let Some((lo, hi)) = narrow {
             use super::directory::{self, Probe};
-            match directory::read(item, lo, Probe::Through(hi))? {
+            let point = super::bloom::point_prefix(lo, bounds.1);
+            match directory::read(item, lo, Probe::Through { hi, point })? {
                 directory::Read::Done => return Ok(()),
                 directory::Read::Children(spans) => {
                     let count = spans.len();
