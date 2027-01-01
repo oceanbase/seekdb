@@ -229,6 +229,62 @@ def run_password_login(binary, work):
             assert cursor.fetchone() == (1,)
 
 
+def check_role_connection_limit(admin, port):
+    password = secrets.token_hex(16)
+    admin.execute(f"CREATE USER capped CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE USER peer_login CONNECTION LIMIT 1 PASSWORD '{password}'")
+    admin.execute(f"CREATE USER exempt_login SUPERUSER CONNECTION LIMIT 0 PASSWORD '{password}'")
+
+    def login(user="capped", database="test", **options):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
+                               dbname=database, sslmode="disable", autocommit=True,
+                               connect_timeout=3, **options)
+
+    def try_login(database="test"):
+        try:
+            return login(database=database)
+        except psycopg.OperationalError as error:
+            assert 'too many connections for role "capped"' in str(error), error
+            return None
+
+    with closing(login()) as first:
+        assert try_login("postgres") is None
+        with closing(login("peer_login")), closing(login("exempt_login")):
+            assert first.execute("SELECT current_user").fetchone() == ("capped",)
+        admin.execute("ALTER USER capped CONNECTION LIMIT -1")
+        with closing(login("capped", "postgres")):
+            admin.execute("ALTER ROLE capped CONNECTION LIMIT 2")
+            assert try_login() is None
+        with closing(login()):
+            admin.execute("ALTER ROLE capped CONNECTION LIMIT 0")
+    assert try_login() is None
+    admin.execute("ALTER ROLE capped CONNECTION LIMIT 1")
+
+    # The backend has reserved its slot when a startup parameter fails.
+    try:
+        login(options="-c client_encoding=unknown").close()
+    except psycopg.OperationalError as error:
+        assert "client_encoding" in str(error), error
+    else:
+        raise AssertionError("unsupported startup encoding accepted")
+
+    def compete(_):
+        ready.wait(timeout=5)
+        return try_login()
+
+    # Keep the winner connected until all contenders have finished.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in range(3):
+            ready = Barrier(4)
+            with ExitStack() as stack:
+                winners = [stack.enter_context(closing(client))
+                           for client in pool.map(compete, range(4)) if client is not None]
+                assert len(winners) == 1
+                assert winners[0].execute("SELECT 1").fetchone() == (1,)
+    with closing(login()):
+        assert try_login() is None
+
+
 def run_role_login(binary, work):
     directory = work / "role-login"
     log = work / "role-login.log"
@@ -252,6 +308,7 @@ def run_role_login(binary, work):
 
     with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, bootstrap)) as admin:
+            check_role_connection_limit(admin, port)
             admin.execute("SET scram_iterations = 8192")
             admin.execute("BEGIN")
             admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")

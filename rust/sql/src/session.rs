@@ -313,6 +313,7 @@ pub struct Session {
     client_id: u32,
     holds_advisory_locks: std::cell::Cell<bool>,
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
+    login_guard: Option<catalog::LoginGuard>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     pub(crate) temporary_locators: RefCell<std::collections::BTreeMap<engine::TabletId, u64>>,
@@ -424,6 +425,7 @@ impl Session {
             state: sql_session::SessionState::new(client_id),
             holds_advisory_locks: Default::default(),
             backend_activity: Default::default(),
+            login_guard: None,
             config,
             active: None,
             temporary_locators: Default::default(),
@@ -559,6 +561,14 @@ impl Session {
                     let value = key.parse(&text).map_err(crate::diagnostic::configuration)?;
                     self.settings.apply_default(source, key, value);
                 }
+            }
+            if let Some(LoginRole(role)) = login {
+                self.login_guard = Some(self.instance.directory.admit_login(role).ok_or_else(|| {
+                    sql_error::Diagnostic::error(
+                        sql_error::SqlState::TOO_MANY_CONNECTIONS,
+                        format!(r#"too many connections for role "{}""#, role.name),
+                    )
+                })?);
             }
             let database = connection.catalog().database_oid().0;
             self.instance.engine = Arc::new(self.instance.engine.bind(database));
