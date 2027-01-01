@@ -834,6 +834,13 @@ impl<'a> PhysicalExprBuilder<'a> {
             Expr::Call { function: query::Function::Range, operands, .. } => PhysicalExprKind::Range {
                 inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
             },
+            Expr::Call { function: query::Function::TrigramSimilarity, operands, .. } => {
+                let [left, right] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
+                PhysicalExprKind::TrigramSimilarity {
+                    left: self.expression(left)?,
+                    right: self.expression(right)?,
+                }
+            }
             Expr::Call {
                 function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..), operands, ..
             } => PhysicalExprKind::Record {

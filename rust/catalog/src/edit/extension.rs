@@ -39,8 +39,8 @@ pub const NATIVE_EXTENSIONS: &[NativeExtension] = &[
     },
     NativeExtension {
         name: "pg_trgm",
-        version: "native-gin-1",
-        description: "Native GIN trigram indexing for LIKE and ILIKE (gin_trgm_ops)",
+        version: "native-gin-2",
+        description: "Native GIN trigram indexing and similarity(text, text) (gin_trgm_ops)",
         members: Members::Trigram,
     },
 ];
@@ -87,6 +87,53 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
     ))
 }
 
+fn similarity_function() -> FunctionDefinition {
+    let text = Oid::TEXT.sql_type();
+    let result = Oid::FLOAT4.sql_type();
+    let arg = |slot: u64| {
+        query::Expr::Column(query::ColumnRef::Column(query::Var {
+            relation: query::RelationIndex(0),
+            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(slot)),
+            column_type: sql_types::ColumnDesc::new(text.clone(), true),
+            width: catalog_types::ColumnWidth::Default,
+            generated: false,
+        }))
+    };
+    let body = query::Expr::Call {
+        sql: None,
+        function: query::Function::TrigramSimilarity,
+        operands: Box::new([arg(1), arg(2)]),
+        nullable: true,
+        return_type: result.clone(),
+    };
+    FunctionDefinition {
+        security_definer: false,
+        config: Vec::new(),
+        assertions: Vec::new(),
+        variadic: Oid::INVALID,
+        leakproof: false,
+        cost: 1.0,
+        parallel: "s",
+        kind: sql_types::postgres::routines::ProcedureKind::Function,
+        defaults: vec![],
+        replace: false,
+        standard: false,
+        atomic: false,
+        args: vec![text.clone(), text],
+        names: vec![String::new(), String::new()],
+        outputs: Vec::new(),
+        result,
+        language: sql_types::postgres::routines::RoutineLanguage::Sql,
+        internal: true,
+        strict: true,
+        notices: vec![],
+        returns_set: false,
+        volatility: sql_types::postgres::routines::Volatility::Immutable,
+        source: "similarity".into(),
+        body: query::FunctionBody::Expression(Box::new(body)),
+    }
+}
+
 impl CatalogEdit<'_> {
     pub fn register_extension(
         &self, name: &str, schema: &str, version: &str, relocatable: bool,
@@ -131,6 +178,15 @@ impl CatalogEdit<'_> {
         let functions = match module.members {
             Members::Trigram => {
                 self.install_trigram(namespace, owner)?;
+                let (member, _) = self.insert_function(
+                    TableName { schema, table: "similarity" },
+                    similarity_function(),
+                )?;
+                w.record_dependency(
+                    ObjectAddress::procedure(member),
+                    owner,
+                    DependencyKind::Extension,
+                )?;
                 return Ok(true);
             }
             Members::Functions(functions) => functions,
@@ -179,7 +235,8 @@ impl Reader<'_> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
             let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
-            if module.is_some_and(|m| m.version != row.extversion) {
+            let legacy_trigram = row.extname == "pg_trgm" && row.extversion == "native-gin-1";
+            if !legacy_trigram && module.is_some_and(|m| m.version != row.extversion) {
                 return Err(Error::InvalidCatalog);
             }
             let members = module.map(|m| &m.members);
@@ -194,6 +251,7 @@ impl Reader<'_> {
                 return Err(Error::InvalidCatalog);
             }
             let mut functions = 0;
+            let mut similarity = None;
             let mut class = None;
             let mut family = None;
             for dep in self.incoming(group)? {
@@ -212,6 +270,13 @@ impl Reader<'_> {
                         }
                         functions += 1;
                     }
+                    (Some(Members::Trigram), ty) if ty == Proc::DEF.oid && !legacy_trigram && similarity.is_none() => {
+                        let proc = self.require::<Proc>(id)?;
+                        if !proc.user_defined() {
+                            return Err(Error::InvalidCatalog);
+                        }
+                        similarity = Some(proc);
+                    }
                     (Some(Members::Trigram), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
                     }
@@ -227,6 +292,19 @@ impl Reader<'_> {
                 Some(Members::Trigram) => {
                     let class = class.ok_or(Error::InvalidCatalog)?;
                     let family = family.ok_or(Error::InvalidCatalog)?;
+                    if !legacy_trigram {
+                        let proc = similarity.ok_or(Error::InvalidCatalog)?;
+                        if proc.proname != "similarity"
+                            || proc.prokind != sql_types::postgres::routines::ProcedureKind::Function
+                            || proc.prorettype != Oid::FLOAT4
+                            || proc.proretset != 0
+                            || proc.proargtypes != format!("{} {}", Oid::TEXT.0, Oid::TEXT.0)
+                            || proc.pronamespace != row.extnamespace
+                            || proc.proowner != row.extowner
+                        {
+                            return Err(Error::InvalidCatalog);
+                        }
+                    }
                     if !class.is_trigram()
                         || family.oid != class.opcfamily
                         || family.opfname != class.opcname
