@@ -2765,9 +2765,8 @@ impl CommitPublisher {
 
     fn drain(&self, receiver: &wal::OrderedReceipts<ApplyRequest>) -> Result<()> {
         use wal::BatchEvent;
-        // Drain what is already durable, up to one WAL request group.
-        // Never delay publication to fill a batch.
-        const PUBLISH_BATCH: usize = wal::MAX_APPEND_BATCH_REQUESTS;
+        // Bound the time readers are excluded even when several WAL groups are ready.
+        const PUBLISH_BATCH: usize = 32;
         let mut rows = Vec::new();
         let mut commits = VecDeque::new();
         let mut installing = false;
