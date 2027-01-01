@@ -1700,12 +1700,19 @@ fn write_pressure_requires_two_frozen_generations_and_allows_retry_after_relief(
     put(b"b").unwrap();
     let second = engine.freeze_for_publication(tablet, 0).unwrap();
     assert_eq!(put(b"c"), Err(Error::Exhausted));
+    // The next writer has no private redo to drain. Its first key must
+    // still be retriable after releasing the physical probe.
+    let next = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let row = [Mutation::insert(b"d", b"d")];
+    assert_eq!(insert(&engine, &next, tablet, &row), Err(Error::WriteBacklog));
     engine.set_resident_pressure(NonZeroUsize::MAX);
+    insert(&engine, &next, tablet, &row).unwrap();
+    engine.commit(&next).unwrap();
     put(b"c").unwrap();
     drop((first, second));
     engine.commit(&tx).unwrap();
     let view = engine.snapshot(None).unwrap();
-    let keys: &[&[u8]] = &[b"a", b"b", b"c"];
+    let keys: &[&[u8]] = &[b"a", b"b", b"c", b"d"];
     let rows = view.reader().read_batch(&view, tablet, keys).unwrap();
     assert_eq!(rows, keys.iter().map(|key| Some(key.to_vec())).collect::<Vec<_>>());
 }

@@ -99,13 +99,13 @@ key. Reused blocks, long keys and reopened runs fall back to the physical
 upper fence. Admission still checks the root and live chains. Private
 blocks without a column layout use direct flat compression.
 
-Near the resident write limit, insert probes periodically help reclaim
+From half the resident write limit, insert probes periodically help reclaim
 installed rows before acquiring a new physical lease. At the limit they
-check on every probe. With multiple undecided transactions, inserts
-start helping after one frozen generation instead of two. A concurrent writer can reach the stop between a
-probe and admission. Before reserving any key, an existing insert writer
-can hand its buffered redo to the WAL and signal the caller to release the
-probe. The caller can then publish a frozen cut and retry with fresh
+check on every probe. Inserts can help after one frozen generation.
+A concurrent writer can reach the stop between a probe and admission,
+even on the first key of a new transaction. Before reserving a key, the
+writer hands any buffered redo to the WAL and signals the caller to release
+the probe. The caller can then publish a frozen cut and retry with fresh
 coverage. The admission loop checks the transaction and statement deadlines
 and an eight-second budget between attempts. A single publication can run
 past that budget. A reader

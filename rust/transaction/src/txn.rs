@@ -2958,9 +2958,9 @@ impl ResidentPressure {
         self.bytes.load(Ordering::Relaxed) >= self.threshold().saturating_mul(STOP_MULTIPLE)
     }
 
-    // Leave one watermark of headroom for writes racing the next flush.
+    // Start sampled assistance early enough for a second writer to keep appending.
     pub fn near_write_stop(&self) -> bool {
-        self.bytes.load(Ordering::Relaxed) >= self.threshold().saturating_mul(STOP_MULTIPLE - 1)
+        self.bytes.load(Ordering::Relaxed) >= self.threshold().saturating_mul(STOP_MULTIPLE / 2)
     }
 
     pub fn is_high(&self) -> bool {
@@ -3567,7 +3567,7 @@ impl Engine {
 
     pub fn has_frozen_backlog(&self, tablet: TabletId) -> bool {
         let state = self.reader.state.read().unwrap();
-        state.rows.frozen_count(tablet) >= if state.live.undecided.load(Ordering::Relaxed) > 1 { 1 } else { 2 }
+        state.rows.frozen_count(tablet) != 0
     }
 
     pub fn resident_pressure(&self) -> &ResidentPressure {
@@ -3580,7 +3580,7 @@ impl Engine {
         let watermark = self.pressure.threshold();
         let pressure = |state: &State| {
             let bytes = self.pressure.bytes.load(Ordering::Relaxed);
-            let backlog = if insert && state.live.undecided.load(Ordering::Relaxed) > 1 { 1 } else { 2 };
+            let backlog = if insert { 1 } else { 2 };
             if bytes < watermark || state.rows.frozen_count(tablet) < backlog {
                 return 0;
             }
@@ -3610,11 +3610,14 @@ impl Engine {
         if multiple >= STOP_MULTIPLE && pressure(&guards.1) >= STOP_MULTIPLE {
             // An insert may hold the very root that blocks reclamation.
             // Signal the caller before reserving a key or staging any redo.
-            if insert && guards.1.transactions.get(&tx.id).is_some_and(|entry| entry.current_sequence() != 0) {
-                // Make the private tail eligible for the next frozen cut.
-                // Keep the transaction operation serialized across the WAL handoff.
+            if insert {
+                // The first key of a new transaction can encounter the
+                // previous writer's backlog. It has no private tail yet.
+                let has_writes = guards.1.transactions.get(&tx.id).is_some_and(|entry| entry.current_sequence() != 0);
                 drop(guards.1);
-                self.flush_buffered_redo(tx.id)?;
+                if has_writes {
+                    self.flush_buffered_redo(tx.id)?;
+                }
                 return Err(Error::WriteBacklog);
             }
             return Err(Error::Exhausted);

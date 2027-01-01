@@ -272,7 +272,7 @@ impl TabletStore {
     // publication. Wait only between leases, bounded by the query deadline.
     pub(super) fn assist_insert(&self, engine: &Engine, tx: &transaction::Transaction, tablet: TabletId) {
         let pressure = engine.resident_pressure();
-        let budget = if pressure.at_write_stop() { 250 } else { 5 };
+        let budget = if pressure.at_write_stop() { 250 } else { 2 };
         let mut deadline = Instant::now() + Duration::from_millis(budget);
         for limit in [tx.deadline(), tx.statement_deadline()].into_iter().flatten() {
             deadline = deadline.min(limit);
@@ -283,7 +283,14 @@ impl TabletStore {
             {
                 break;
             }
-            if !pressure.at_write_stop() { break; }
+            // Give an in-flight export one scheduling turn between lease
+            // acquisitions. Do not block on the writer's own unpublished tail.
+            if !pressure.at_write_stop() {
+                if engine.has_frozen_backlog(tablet) {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1)));
+                }
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
     }
