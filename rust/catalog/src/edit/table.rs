@@ -75,6 +75,14 @@ impl TableEdit {
         }).collect()
     }
 
+    pub fn replace_primary_root(&mut self, new: TabletId) -> Result<TabletId, Error> {
+        if self.table.schema.primary_key().is_none() {
+            return Err(Error::InvalidCatalog);
+        }
+        self.advance_revision()?;
+        Ok(std::mem::replace(&mut self.table.tablet, new))
+    }
+
     pub fn rewrite(
         &mut self,
         tablets: &[TabletId],

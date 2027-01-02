@@ -43,3 +43,57 @@ SELECT id FROM events WHERE v=22;
 --error 23505
 INSERT INTO events VALUES(4,22);
 DROP TABLE events;
+
+-- Leaf partition primary key REINDEX: rebuild, rollback on failure, and
+-- persistence across SIGKILL restart.
+CREATE TABLE part_events(id int PRIMARY KEY, v int) PARTITION BY RANGE(id);
+CREATE TABLE part_early PARTITION OF part_events FOR VALUES FROM (0) TO (10);
+CREATE TABLE part_late PARTITION OF part_events FOR VALUES FROM (10) TO (20);
+CREATE INDEX part_by_v ON part_events(v);
+INSERT INTO part_events VALUES (1,10),(2,20),(11,110);
+--error 0A000
+REINDEX INDEX part_events_pkey;
+--let $orig_early = `SELECT pg_relation_filenode('part_early'::regclass)`
+--let $orig_late = `SELECT pg_relation_filenode('part_late'::regclass)`
+REINDEX INDEX part_early_pkey;
+--let $rebuilt_early = `SELECT pg_relation_filenode('part_early'::regclass)`
+if ($orig_early == $rebuilt_early) {
+  --die REINDEX did not rebuild part_early_pkey
+}
+if ($orig_late != `SELECT pg_relation_filenode('part_late'::regclass)`) {
+  --die REINDEX on part_early_pkey modified sibling partition part_late
+}
+BEGIN;
+REINDEX INDEX part_early_pkey;
+if ($rebuilt_early == `SELECT pg_relation_filenode('part_early'::regclass)`) {
+  --die REINDEX inside transaction did not allocate a replacement filenode
+}
+--error 23505
+INSERT INTO part_events VALUES (1,99);
+ROLLBACK;
+if ($rebuilt_early != `SELECT pg_relation_filenode('part_early'::regclass)`) {
+  --die Rollback did not restore part_early filenode
+}
+--kill
+--start
+if ($rebuilt_early != `SELECT pg_relation_filenode('part_early'::regclass)`) {
+  --die Restart did not preserve rebuilt part_early filenode
+}
+if ($orig_late != `SELECT pg_relation_filenode('part_late'::regclass)`) {
+  --die Restart did not preserve sibling part_late filenode
+}
+SELECT id, v FROM part_events ORDER BY id;
+SELECT id, v FROM part_early ORDER BY id;
+SET enable_seqscan=off;
+SELECT id FROM part_events WHERE v=20;
+RESET enable_seqscan;
+--error 23505
+INSERT INTO part_events VALUES (1,99);
+--error 23505
+INSERT INTO part_early VALUES (2,99);
+INSERT INTO part_events VALUES (3,30);
+SELECT id, v FROM part_early ORDER BY id;
+SET enable_seqscan=off;
+SELECT id FROM part_events WHERE v=30;
+RESET enable_seqscan;
+DROP TABLE part_events;

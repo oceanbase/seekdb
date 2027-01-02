@@ -99,11 +99,43 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub(crate) fn reindex(&self, name: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
-            for (edit, id) in catalog.lock_reindex(name)? {
-                self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+            for (edit, secondary) in catalog.lock_reindex(name)? {
+                if let Some(id) = secondary {
+                    self.rebuild_secondary_indexes(&catalog, edit, &[id])?;
+                } else {
+                    self.reindex_primary(&catalog, edit)?;
+                }
             }
             Ok(())
         })
+    }
+
+    fn reindex_primary(&self, catalog: &CatalogEdit<'_>, mut edit: TableEdit) -> error::Result<()> {
+        self.storage.require_current_rows(edit.table().tablet)?;
+        let source = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
+        let new = catalog.new_tablets(1)?[0];
+        let old = edit.replace_primary_root(new)?;
+        let table = edit.table();
+        // A clustered primary key owns the row storage. Secondary
+        // keys refer to unchanged primary values, not row addresses.
+        self.storage.stage_roots(&[new])?;
+        self.stage_layout(new, table.schema())?;
+        let mut base = table.clone();
+        base.indexes.clear();
+        let dest = base.into_descriptor()?.in_schema(&edit.namespace);
+        self.apply_rows(crate::rewrite::RowWork {
+            source,
+            target: dest,
+            schema: table.schema().clone(),
+            checks: Vec::new(),
+            transforms: Default::default(),
+            generated: Vec::new(),
+            identities: Vec::new(),
+            action: crate::table::layout::StorageAction::Rewrite,
+            retired: Vec::new(),
+        })?;
+        catalog.stage_table(edit, TableChange::Storage)?;
+        self.retire(&[old])
     }
 
     pub(crate) fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {

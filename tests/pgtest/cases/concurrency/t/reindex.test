@@ -129,6 +129,42 @@ COMMIT;
 --switch default
 SELECT id AS published FROM handoff WHERE k=13;
 DROP TABLE handoff;
+
+-- Leaf partition primary key REINDEX waits for active writers and rolls
+-- back cleanly on a REPEATABLE READ serialization failure.
+CREATE TABLE part_keyed(id int PRIMARY KEY, v int) PARTITION BY RANGE(id);
+CREATE TABLE part_leaf PARTITION OF part_keyed FOR VALUES FROM (0) TO (10);
+CREATE TABLE part_sib PARTITION OF part_keyed FOR VALUES FROM (10) TO (20);
+INSERT INTO part_keyed VALUES (1,10),(11,110);
+--let $leaf_file = `SELECT pg_relation_filenode('part_leaf'::regclass)`
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT id FROM part_keyed WHERE id=1;
+--switch waiter
+INSERT INTO part_keyed VALUES (2,20);
+--switch default
+--error 40001
+REINDEX INDEX part_leaf_pkey;
+ROLLBACK;
+if ($leaf_file != `SELECT pg_relation_filenode('part_leaf'::regclass)`) {
+  --die Failed REINDEX modified part_leaf filenode
+}
+BEGIN;
+INSERT INTO part_keyed VALUES (3,30);
+--switch waiter
+--send
+REINDEX INDEX part_leaf_pkey;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+if ($leaf_file == `SELECT pg_relation_filenode('part_leaf'::regclass)`) {
+  --die Concurrent REINDEX did not rebuild part_leaf_pkey
+}
+SELECT id, v FROM part_keyed ORDER BY id;
+--error 23505
+INSERT INTO part_keyed VALUES (3,99);
+DROP TABLE part_keyed;
 --disconnect waiter
 --disconnect observer
 DROP TABLE keyed;

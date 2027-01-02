@@ -353,6 +353,23 @@ impl SchemaChange for CatalogTransaction<'_> {
         Ok(self.engine.read(tablet, &snapshot, None)?)
     }
 
+    fn require_current_rows(&self, tablet: TabletId) -> error::Result<()> {
+        if self.tx.isolation() == Isolation::ReadCommitted {
+            return Ok(());
+        }
+        let current = self.engine.catalog_snapshot(self.tx)?;
+        let fixed = self.engine.snapshot(Some(self.tx))?;
+        if fixed.version() == current.version() {
+            return Ok(());
+        }
+        let all = || ScanRange {
+            lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+        };
+        let latest = self.engine.read(tablet, &current, None)?.scan(all())?;
+        let pinned = self.engine.read(tablet, &fixed, None)?.scan(all())?;
+        visit_index_rows(latest, Some(pinned), |_, _| Ok(()))
+    }
+
     fn stage_index(&self, tablet: TabletId) -> error::Result<impl NewIndex + '_> {
         self.engine.reserve_index(self.tx, tablet)?;
         Ok(StagedTablet { storage: self.engine, tx: self.tx, id: tablet })
