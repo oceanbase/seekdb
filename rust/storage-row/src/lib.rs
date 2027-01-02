@@ -64,7 +64,7 @@ pub struct Fields<'a> {
     bytes: &'a [u8],
     remaining: u32,
     previous: u32,
-    directory: &'a [u8],
+    directory: &'a [directory::Offset],
 }
 
 impl<'a> Fields<'a> {
@@ -212,6 +212,25 @@ impl<'a> ProjectedRow<'a> {
 
     pub fn fill_row(&mut self, row: &'a [u8]) -> Option<()> {
         let mut fields = Fields::new(row)?;
+        // A missing ID can advance us onto a later requested field. Keep
+        // that result and leave the missing ID open for an older version.
+        if self.remaining <= fields.directory.len() {
+            for (index, &id) in self.columns.iter().enumerate() {
+                if self.values[index].is_some() || id <= fields.previous {
+                    continue;
+                }
+                fields.seek(id)?;
+                while fields.previous < id {
+                    let Some((actual, field)) = fields.next_encoded_field()? else {
+                        return Some(());
+                    };
+                    if actual >= id {
+                        self.fill(actual, field);
+                    }
+                }
+            }
+            return Some(());
+        }
         while !self.is_complete() {
             let Some((id, field)) = fields.next_encoded_field()? else { break };
             self.fill(id, field);
@@ -222,7 +241,8 @@ impl<'a> ProjectedRow<'a> {
     pub fn encode(self) -> Option<Vec<u8>> {
         let count = (self.columns.len() - self.remaining) as u32;
         let values = self.values.into_iter().flatten();
-        let mut row = Vec::with_capacity(8 + values.clone().map(<[u8]>::len).sum::<usize>());
+        let plain = HEADER + values.clone().map(<[u8]>::len).sum::<usize>();
+        let mut row = Vec::with_capacity(image_size(plain, count as usize));
         row.extend_from_slice(&FORMAT);
         row.extend_from_slice(&count.to_be_bytes());
         for field in values {

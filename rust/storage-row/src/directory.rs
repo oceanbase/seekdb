@@ -21,7 +21,8 @@ use crate::{Fields, HEADER, MAX_ROW_BYTES};
 
 const INDEXED: [u8; 4] = (-2_i32).to_be_bytes();
 const STRIDE: u32 = 16;
-const ENTRY: usize = size_of::<u32>();
+pub(super) type Offset = [u8; size_of::<u32>()];
+const ENTRY: usize = size_of::<Offset>();
 
 fn directory_len(count: u32) -> usize {
     if count <= STRIDE {
@@ -38,25 +39,21 @@ pub fn image_size(plain: usize, count: usize) -> usize {
         return plain;
     }
     let size = plain + directory_len(count as u32);
-    if size > MAX_ROW_BYTES {
-        plain
-    } else {
-        size
-    }
+    if size > MAX_ROW_BYTES { plain } else { size }
 }
 
 pub(super) fn split<'a>(
     header: &[u8],
     bytes: &'a [u8],
     count: u32,
-) -> Option<(&'a [u8], &'a [u8])> {
+) -> Option<(&'a [u8], &'a [Offset])> {
     let size = directory_len(count);
     if header[..4] != INDEXED || size == 0 {
         return None;
     }
     let (body, directory) = bytes.split_at_checked(bytes.len().checked_sub(size)?)?;
     let (entries, crc) = directory.split_last_chunk()?;
-    (checksum(count, body.len(), entries) == *crc).then_some((body, entries))
+    (checksum(count, body.len(), entries) == *crc).then_some((body, entries.as_chunks::<ENTRY>().0))
 }
 
 // Projected reads can jump past an unused field, so check the directory
@@ -71,6 +68,7 @@ pub(super) fn finish(mut row: Vec<u8>) -> Option<Vec<u8>> {
     let count = u32::from_be_bytes(row.get(4..8)?.try_into().ok()?);
     let size = image_size(plain, count as usize);
     if size != plain {
+        row.reserve_exact(size - plain);
         row.resize(size, 0);
         write(&mut row, plain)?;
     }
@@ -90,12 +88,10 @@ pub(super) fn write(row: &mut [u8], plain: usize) -> Option<()> {
     }
     let count = fields.remaining;
     let (offsets, crc) = index.split_last_chunk_mut()?;
-    let mut entries = offsets.chunks_exact_mut(ENTRY);
+    let mut entries = offsets.as_chunks_mut::<ENTRY>().0.iter_mut();
     while fields.next_encoded_field()?.is_some() {
         if fields.remaining != 0 && fields.remaining.is_multiple_of(STRIDE) {
-            entries
-                .next()?
-                .copy_from_slice(&(fields.bytes.len() as u32).to_le_bytes());
+            *entries.next()? = (fields.bytes.len() as u32).to_le_bytes();
         }
     }
     *crc = checksum(count, plain - HEADER, offsets);
@@ -112,8 +108,8 @@ impl<'a> Fields<'a> {
 
     #[inline]
     pub(super) fn check_boundary(&mut self) -> Option<()> {
-        if self.remaining as usize == self.directory.len() / ENTRY * STRIDE as usize {
-            let (entry, rest) = self.directory.split_first_chunk()?;
+        if self.remaining as usize == self.directory.len() * STRIDE as usize {
+            let (entry, rest) = self.directory.split_first()?;
             if u32::from_le_bytes(*entry) as usize != self.bytes.len() {
                 return None;
             }
@@ -125,10 +121,10 @@ impl<'a> Fields<'a> {
     /// Seek forward to the last group whose first ID does not exceed
     /// the target. All offsets stay relative to the same immutable end.
     pub(super) fn seek(&mut self, target: u32) -> Option<()> {
-        let (mut lo, mut hi) = (0, self.directory.len() / ENTRY);
+        let (mut lo, mut hi) = (0, self.directory.len());
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let offset = u32::from_le_bytes(*self.directory[mid * ENTRY..].first_chunk()?) as usize;
+            let offset = u32::from_le_bytes(self.directory[mid]) as usize;
             let start = self.bytes.len().checked_sub(offset)?;
             let id = u32::from_be_bytes(*self.bytes[start..].first_chunk()?);
             if id <= target {
@@ -138,10 +134,10 @@ impl<'a> Fields<'a> {
             }
         }
         if lo != 0 {
-            self.directory = &self.directory[(lo - 1) * ENTRY..];
-            let offset = u32::from_le_bytes(*self.directory.first_chunk()?) as usize;
+            self.directory = &self.directory[lo - 1..];
+            let offset = u32::from_le_bytes(*self.directory.first()?) as usize;
             self.bytes = self.bytes.get(self.bytes.len().checked_sub(offset)?..)?;
-            self.remaining = (self.directory.len() / ENTRY) as u32 * STRIDE;
+            self.remaining = self.directory.len() as u32 * STRIDE;
         }
         Some(())
     }
