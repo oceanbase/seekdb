@@ -102,8 +102,22 @@ pub(super) fn projected_scan<R: super::StatementReader>(
             let count = cursor.visit_batch(
                 layout,
                 super::INPUT_BATCH.get(),
+                direct.and_then(|p| p.borrow_slots()),
                 || control.check().map_err(Into::into),
-                |row| {
+                |input| {
+                    let row = match input {
+                        values::BatchRow::Json(fields) => {
+                            if let Some(integer) = direct {
+                                ctx.eval.check_iteration(out.len() - start)?;
+                                if let Some(value) = integer.borrowed(fields, ctx.eval)? {
+                                    out.push(value);
+                                    return Ok(true);
+                                }
+                            }
+                            return Ok(false);
+                        }
+                        values::BatchRow::Decoded(row) => row,
+                    };
                     // Consume a projected JSON scalar while the source is
                     // borrowed. After a miss, defer the remaining expressions
                     // together so that a later row cannot overtake the miss.
@@ -111,14 +125,14 @@ pub(super) fn projected_scan<R: super::StatementReader>(
                         ctx.eval.check_iteration(out.len() - start)?;
                         if let Some(value) = integer.project(|slot| row.get(slot), ctx.eval)? {
                             out.push(value);
-                            return Ok(());
+                            return Ok(true);
                         }
                         direct = None;
                     }
                     for &slot in slots {
                         columns.push(std::mem::replace(&mut row[slot], ScalarValue::NULL));
                     }
-                    Ok(())
+                    Ok(true)
                 },
             )?;
             Ok(NonZeroUsize::new(count))

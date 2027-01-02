@@ -15,7 +15,7 @@
 //! Exact integer projections from JSONB. Other scalars and all failed
 //! conversions stay on the normal expression path for SQL diagnostics.
 use super::{Error, EvalContext, JsonVariables, Oid, PhysicalExpr, PhysicalExprKind, ScalarValue};
-use sql_function::{FirstDocument, JsonTablePath, JsonTableRow};
+use sql_function::{FirstDocument, JsonField, JsonTablePath};
 use sql_types::postgres::builtins::procedure::{
     INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_ARRAY_ELEMENT,
     JSONB_ARRAY_ELEMENT_TEXT, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT, JSONB_PATH_QUERY_FIRST,
@@ -177,6 +177,61 @@ impl PhysicalExpr {
 }
 
 impl JsonInteger {
+    pub fn borrow_slots(&self) -> Option<values::JsonFields<usize>> {
+        if self.source.is_some() {
+            return None;
+        }
+        Some(values::JsonFields {
+            document: self.document,
+            path: match self.lookup {
+                Lookup::First { slot, .. } => Some(slot),
+                _ => None,
+            },
+        })
+    }
+
+    pub fn borrowed(
+        &self,
+        fields: values::JsonFields<&[u8]>,
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<ScalarValue>, Error> {
+        if let Lookup::First { vars, .. } = &self.lookup {
+            let Some(code) = fields.path else {
+                return Ok(None);
+            };
+            return self.convert(vars.first_packed_scalar(fields.document, code, ctx.functions)?);
+        }
+        let Some(field) = JsonField::read(fields.document) else {
+            return Ok(None);
+        };
+        self.project_field(field, ctx)
+    }
+
+    fn project_field(
+        &self,
+        mut field: JsonField<'_>,
+        ctx: EvalContext<'_>,
+    ) -> Result<Option<ScalarValue>, Error> {
+        match &self.lookup {
+            Lookup::Constant(path) => {
+                ctx.functions.control.check()?;
+                Ok(path.field_column(field, ctx.functions.control.memory_budget_bytes()))
+            }
+            Lookup::Fields(steps) => {
+                for step in steps {
+                    let next = match step {
+                        Step::Field(key) => field.member(key),
+                        Step::Index(index) => field.element(*index),
+                    };
+                    let Some(child) = next else { return Ok(None) };
+                    field = child;
+                }
+                self.convert(field.scalar())
+            }
+            Lookup::First { .. } => Ok(None),
+        }
+    }
+
     pub fn project<'a>(
         &self,
         get: impl Fn(usize) -> Option<&'a ScalarValue>,
@@ -204,29 +259,14 @@ impl JsonInteger {
             None
         };
         let raw = match &self.lookup {
-            Lookup::Fields(steps) => {
-                let Some(mut node) = item.or_else(|| JsonTableRow::root(doc)) else {
-                    return Ok(None);
+            Lookup::Fields(_) | Lookup::Constant(_) => {
+                return match item {
+                    Some(row) => self.project_field(row.field(), ctx),
+                    None => match doc.packed_json(Oid::JSONB).and_then(JsonField::read) {
+                        Some(field) => self.project_field(field, ctx),
+                        None => Ok(None),
+                    },
                 };
-                for step in steps {
-                    let next = match step {
-                        Step::Field(key) => node.member(key),
-                        Step::Index(index) => node.element(*index),
-                    };
-                    let Some(child) = next else {
-                        return Ok(None);
-                    };
-                    node = child;
-                }
-                node.scalar()
-            }
-            Lookup::Constant(path) => {
-                ctx.functions.control.check()?;
-                let budget = ctx.functions.control.memory_budget_bytes();
-                return Ok(match item {
-                    Some(row) => path.column(row, budget),
-                    None => path.root_column(doc, budget),
-                });
             }
             Lookup::First { slot, vars } => {
                 let Some(path) = get(*slot) else {
@@ -242,6 +282,10 @@ impl JsonInteger {
                 .first_scalar(ctx.functions)?
             }
         };
+        self.convert(raw)
+    }
+
+    fn convert(&self, raw: Option<&str>) -> Result<Option<ScalarValue>, Error> {
         let Some(raw) = raw else { return Ok(None) };
         Ok(match self.target {
             _ if raw == "null" => Some(ScalarValue::NULL),

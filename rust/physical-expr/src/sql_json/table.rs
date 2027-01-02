@@ -195,15 +195,19 @@ impl RootProjection {
         budget: usize,
         output: &mut Vec<ScalarValue>,
     ) -> bool {
-        let Some(row) = left
-            .get(self.slot)
-            .and_then(|doc| self.path.root_row(doc, budget))
-        else {
+        let Some(data) = left.get(self.slot).and_then(|doc| doc.packed_json(sql_types::Oid::JSONB)) else {
+            return false;
+        };
+        self.project_bytes(data, budget, output)
+    }
+
+    pub fn project_bytes(&self, data: &[u8], budget: usize, output: &mut Vec<ScalarValue>) -> bool {
+        let Some(row) = self.path.root_field(data, budget) else {
             return false;
         };
         let start = output.len();
         for col in &self.columns {
-            let Some(value) = col.column(row, budget) else {
+            let Some(value) = col.field_column(row, budget) else {
                 output.truncate(start);
                 return false;
             };

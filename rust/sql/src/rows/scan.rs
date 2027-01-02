@@ -848,7 +848,8 @@ impl Cursor for QueryCursor<'_> {
 
     fn visit_batch(
         &mut self, layout: &RowLayout, limit: usize,
-        check: impl FnMut() -> error::Result<()>, visit: impl FnMut(&mut [ScalarValue]) -> error::Result<()>,
+        borrow: Option<values::JsonFields<usize>>, check: impl FnMut() -> error::Result<()>,
+        mut visit: impl FnMut(values::BatchRow<'_>) -> error::Result<bool>,
     ) -> error::Result<usize> {
         // Only a direct leaf has the parent layout without remapping.
         // Policies, system columns and partition metrics need ordinary pulls.
@@ -858,11 +859,11 @@ impl Cursor for QueryCursor<'_> {
                     && !leaf.parent.has_row_security()
                     && layout.len() == leaf.table.codec().layout().len()
                 {
-                    return leaf.rows.visit_batch(limit, check, visit);
+                    return leaf.rows.visit_batch(limit, borrow, check, visit);
                 }
             }
         }
-        self.visit_rows(layout, limit, check, visit)
+        self.visit_rows(layout, limit, check, |row| visit(values::BatchRow::Decoded(row)).map(|_| ()))
     }
 
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {

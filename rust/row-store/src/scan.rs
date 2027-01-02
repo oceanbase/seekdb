@@ -95,11 +95,12 @@ impl<I: RowScan> RowCursor<'_, I> {
     /// A fixed projection overwrites the same slots on every pull. Keep
     /// other slots NULL even when the visitor takes ownership of values.
     pub fn visit_batch<E: From<Error>>(
-        &mut self, limit: usize, mut check: impl FnMut() -> Result<(), E>,
-        mut visit: impl FnMut(&mut [ScalarValue]) -> Result<(), E>,
+        &mut self, limit: usize, borrow: Option<values::JsonFields<usize>>, mut check: impl FnMut() -> Result<(), E>,
+        mut visit: impl FnMut(values::BatchRow<'_>) -> Result<bool, E>,
     ) -> Result<usize, E> {
         let mut values = vec![ScalarValue::NULL; self.codec.layout().len()];
         let mut image = None;
+        let fields = borrow.and_then(|slots| self.codec.json_projection(self.columns, slots));
         for index in 0..limit {
             check()?;
             if image.is_some() {
@@ -107,10 +108,16 @@ impl<I: RowScan> RowCursor<'_, I> {
                 values.fill(ScalarValue::NULL);
             }
             let next = self.rows.decode_with_buffer(&mut image, |key, row| {
-                self.codec.decode_into(key, row, self.columns, &mut values)
+                if let Some(fields) = fields {
+                    if let Some(data) = self.codec.borrowed_json(key, row, self.columns, fields, &mut values)? {
+                        if visit(values::BatchRow::Json(data))? { return Ok::<_, E>(()); }
+                    }
+                }
+                self.codec.decode_into(key, row, self.columns, &mut values)?;
+                visit(values::BatchRow::Decoded(&mut values))?;
+                Ok(())
             }).map_err(Error::Engine)?;
             let Some(_) = next.transpose()? else { return Ok(index) };
-            visit(&mut values)?;
         }
         Ok(limit)
     }

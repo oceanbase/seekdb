@@ -587,12 +587,15 @@ pub trait Cursor {
 
     /// Give the consumer one row at a time. It may move values out of
     /// the row, but must not retain a reference across cursor advances.
+    /// Returning false for a borrowed JSON projection requests the same
+    /// row decoded. A decoded row always completes the visit.
     fn visit_batch(
         &mut self, layout: &RowLayout, limit: usize,
-        check: impl FnMut() -> Result<(), Self::Error>, visit: impl FnMut(&mut [ScalarValue]) -> Result<(), Self::Error>,
+        _borrow: Option<values::JsonFields<usize>>, check: impl FnMut() -> Result<(), Self::Error>,
+        mut visit: impl FnMut(values::BatchRow<'_>) -> Result<bool, Self::Error>,
     ) -> Result<usize, Self::Error>
     where Self::Error: From<physical_expr::Error> {
-        self.visit_rows(layout, limit, check, visit)
+        self.visit_rows(layout, limit, check, |row| visit(values::BatchRow::Decoded(row)).map(|_| ()))
     }
 
     fn visit_rows(

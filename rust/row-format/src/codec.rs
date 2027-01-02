@@ -622,6 +622,65 @@ impl RowCodec {
         self.decode_fields(row, selected, values)
     }
 
+    /// Bind a document and its optional path once per batch. Reject the
+    /// shortcut if normal decoding has more work, including key suffixes.
+    pub fn json_projection(
+        &self, selected: Option<&[u32]>, slots: values::JsonFields<usize>,
+    ) -> Option<values::JsonFields<u32>> {
+        if !self.compact_primary { return None; }
+        let id = |slot: usize, oid| {
+            let column = self.columns.get(slot)?;
+            if self.toast.applies(slot) || column.column_type.sql_type.base_type().oid() != oid {
+                return None;
+            }
+            u32::try_from(column.id).ok()
+        };
+        let document = id(slots.document, sql_types::Oid::JSONB)?;
+        let path = match slots.path {
+            Some(slot) => Some(id(slot, sql_types::Oid::JSONPATH)?),
+            None => None,
+        };
+        // Generation is a trailer, not a projected user column.
+        let ids = selected?;
+        let ids = ids.strip_suffix(&[Layout::GENERATION]).unwrap_or(ids);
+        match path {
+            Some(p) if ids == [document.min(p), document.max(p)] => {}
+            None if ids == [document] => {}
+            _ => return None,
+        }
+        Some(values::JsonFields { document, path })
+    }
+
+    /// Validate keys, schema history, defaults and binary headers before
+    /// lending the fields. SQL nulls use the ordinary nullable decoder.
+    pub fn borrowed_json<'a>(
+        &'a self, key: &[u8], row: RowInput<'a>, selected: Option<&[u32]>,
+        fields: values::JsonFields<u32>, values: &mut [ScalarValue],
+    ) -> Result<Option<values::JsonFields<&'a [u8]>>, Error> {
+        if values.len() != self.layout.len() { return Err(Error::InvalidRow); }
+        self.restore_primary(key, values)?;
+        let mut document = None;
+        let mut path = None;
+        self.physical.visit_with_writer(row, selected, |id, bytes| {
+            if id == fields.document {
+                document = bytes;
+            } else if Some(id) == fields.path {
+                path = bytes;
+            } else {
+                return None;
+            }
+            Some(())
+        }).ok_or(Error::InvalidRow)?;
+        let Some(document) = document else { return Ok(None) };
+        json::postgres::jsonb::Node::root(document).map_err(|_| Error::InvalidRow)?;
+        if let Some(path) = path {
+            json::postgres::jsonpath::program::Program::read(path).map_err(|_| Error::InvalidRow)?;
+        } else if fields.path.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(values::JsonFields { document, path }))
+    }
+
     pub(crate) fn decode_fields(&self, row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {

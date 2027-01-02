@@ -16,6 +16,21 @@ use crate::{Error, ScalarValue, ScalarValueView};
 
 use sql_types::{RowLayout, SqlType};
 
+/// A JSONB document and, for a dynamic lookup, the JSONPath column.
+/// Bind slots once and lend their binary images only for the current row.
+#[derive(Clone, Copy)]
+pub struct JsonFields<T> {
+    pub document: T,
+    pub path: Option<T>,
+}
+
+/// The decoded and borrowed views are mutually exclusive. A consumer
+/// can decline the borrowed view to request decoding of this same row.
+pub enum BatchRow<'a> {
+    Decoded(&'a mut [ScalarValue]),
+    Json(JsonFields<&'a [u8]>),
+}
+
 /// A read-only row. Borrowed values stay valid for the borrow of this row.
 /// A missing slot or failed read is distinct from a SQL NULL.
 pub trait RowAccess {

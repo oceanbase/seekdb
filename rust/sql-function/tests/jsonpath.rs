@@ -514,7 +514,7 @@ fn borrowed_first_document_obeys_the_result_budget_and_cancellation() {
         let sql_function::FirstDocument::Row(row) = input.first_document(ctx).unwrap() else {
             panic!("expected the first array element");
         };
-        assert_eq!(row.member(b"n").unwrap().scalar(), Some("5"));
+        assert_eq!(row.field().member(b"n").unwrap().scalar(), Some("5"));
         limit.0.set(true);
         assert!(matches!(
             input.first_document(ctx),
@@ -532,7 +532,7 @@ fn borrowed_filter_distinguishes_empty_from_unevaluated_items() {
         let FirstDocument::Row(row) = vars.input(&doc, &path).first_document(ctx).unwrap() else {
             panic!("expected the first matching object");
         };
-        assert_eq!(row.member(b"n").unwrap().scalar(), Some("2"));
+        assert_eq!(row.field().member(b"n").unwrap().scalar(), Some("2"));
         for data in ["[]", r#"[{"n":0},{"n":1}]"#] {
             let [doc, _, ..] = arguments(data, "$");
             assert!(matches!(

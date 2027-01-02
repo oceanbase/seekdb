@@ -204,21 +204,24 @@ impl<'a, T, I> Source<'a, T, I> {
                 let rows = cursor.visit_batch(
                     R::layout(storage),
                     super::INPUT_BATCH.get(),
+                    Some(values::JsonFields { document: root.document_slot(), path: None }),
                     || ctx.control.check().map_err(Into::into),
-                    |left| {
-                        if left
-                            .get(root.document_slot())
-                            .ok_or(Error::MissingInput)?
-                            .is_null()
-                        {
-                            return Ok(());
-                        }
+                    |input| {
+                        let budget = ctx.eval.functions.control.memory_budget_bytes();
                         let start = out.len();
-                        if root.project(left, ctx.eval.functions.control.memory_budget_bytes(), out)
-                        {
+                        let projected = match &input {
+                            values::BatchRow::Json(fields) => root.project_bytes(fields.document, budget, out),
+                            values::BatchRow::Decoded(left) => {
+                                if left.get(root.document_slot()).ok_or(Error::MissingInput)?.is_null() {
+                                    return Ok(true);
+                                }
+                                root.project(left, budget, out)
+                            }
+                        };
+                        if projected {
                             functions.validate(&out[start..])?;
                             count += 1;
-                        } else {
+                        } else if let values::BatchRow::Decoded(left) = input {
                             let mut probe = functions.open(left, params, ctx.eval)?;
                             count += functions.read_batch(
                                 &mut probe,
@@ -228,8 +231,10 @@ impl<'a, T, I> Source<'a, T, I> {
                                 NonZeroUsize::MIN,
                                 Some(out),
                             )?;
+                        } else {
+                            return Ok(false);
                         }
-                        Ok(())
+                        Ok(true)
                     },
                 )?;
                 // A batch of SQL NULL documents is not end of input.
