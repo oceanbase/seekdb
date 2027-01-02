@@ -441,6 +441,42 @@ fn sql_scalars_and_parsed_json_share_a_canonical_binary_image() {
 }
 
 #[test]
+fn scalar_containers_preserve_strings_and_lengths_across_directory_boundary() {
+    use jsonb::{Scalar, ScalarBuilder};
+    let special = (1..=31).map(char::from).collect::<String>() + "\"\\雪🚀";
+    let plain = "αβ".repeat(128);
+    for n in [0, 1, 4, 5, 31, 32, 33, 128] {
+        let keys: Vec<_> = (0..n).map(|i| format!("雪\n{}", n - i)).collect();
+        for object in [false, true] {
+            let mut b = ScalarBuilder::default();
+            let mut parts = Vec::new();
+            for (i, key) in keys.iter().enumerate() {
+                let key = object.then_some(key.as_str());
+                let (value, text) = match i % 6 {
+                    0 => (Scalar::Text(&plain), quote(&plain)),
+                    1 => (Scalar::Text(&special), quote(&special)),
+                    2 => (Scalar::Null, "null".to_string()),
+                    3 => (Scalar::Boolean(false), "false".to_string()),
+                    4 => (Scalar::Integer(i64::MIN), i64::MIN.to_string()),
+                    _ => (Scalar::Text(""), quote("")),
+                };
+                b.push(key, value).unwrap();
+                parts.push(match key {
+                    Some(k) => format!("{}:{text}", quote(k)),
+                    None => text,
+                });
+            }
+            let body = parts.join(",");
+            let json = if object { format!("{{{body}}}") } else { format!("[{body}]") };
+            let data = b.finish(object).unwrap();
+            assert_eq!(data, jsonb::encode(&json).unwrap());
+            let node = jsonb::Node::root(&data).unwrap();
+            assert_eq!(node.text_len().unwrap(), node.text().unwrap().len());
+        }
+    }
+}
+
+#[test]
 fn selected_elements_preserve_order_duplicates_and_numeric_scale() {
     let values = [r#"{"é":["\n",true]}"#, "-0.00100", "null", "[]", "false"];
     let bytes = jsonb::encode(&format!("[{}]", values.join(","))).unwrap();
