@@ -397,3 +397,36 @@ fn equality_keys_match_jsonb_comparison_across_scales_and_container_boundaries()
         }
     }
 }
+
+#[test]
+fn sql_scalars_and_parsed_json_share_a_canonical_binary_image() {
+    use jsonb::{Scalar, ScalarBuilder};
+    for n in [0, 1, 31, 32, 33, 300] {
+        let keys: Vec<_> = (0..n).map(|i| format!("雪\n{i}")).collect();
+        let mut fields = Vec::new();
+        let mut builder = ScalarBuilder::default();
+        for (i, key) in keys.iter().rev().enumerate() {
+            builder.push(Some(key), Scalar::Boolean(false)).unwrap();
+            let value = i64::MIN + i as i64;
+            builder.push(Some(key), Scalar::Integer(value)).unwrap();
+            fields.push(format!("{}:{value}", quote(key)));
+        }
+        let expected = format!("{{{}}}", fields.join(","));
+        assert_eq!(builder.finish(true).unwrap(), jsonb::encode(&expected).unwrap());
+    }
+    let mut array = ScalarBuilder::default();
+    for value in [
+        Scalar::Null,
+        Scalar::Boolean(true),
+        Scalar::Boolean(false),
+        Scalar::Text("雪\n\t\"\\"),
+        Scalar::Integer(i64::MAX),
+    ] {
+        array.push(None, value).unwrap();
+    }
+    let expected = r#"[null,true,false,"雪\n\t\"\\",9223372036854775807]"#;
+    assert_eq!(array.finish(false).unwrap(), jsonb::encode(expected).unwrap());
+    let mut invalid = ScalarBuilder::default();
+    assert!(invalid.push(Some("\0"), Scalar::Null).is_err());
+    assert!(invalid.push(None, Scalar::Text("\0")).is_err());
+}

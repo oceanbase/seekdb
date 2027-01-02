@@ -19,7 +19,7 @@ mod builder;
 mod ordering;
 pub use ordering::compare;
 use super::{Error, Subscript};
-pub use builder::{encode, encode_with_budget};
+pub use builder::{encode, encode_with_budget, Scalar, ScalarBuilder};
 
 const VERSION: u8 = 2;
 

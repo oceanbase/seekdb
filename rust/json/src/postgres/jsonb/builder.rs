@@ -38,6 +38,58 @@ pub fn encode_with_budget(input: &str, budget: usize) -> Result<Vec<u8>, Error> 
     builder.finish()
 }
 
+/// Typed inputs whose JSON spelling requires no session-specific conversion.
+pub enum Scalar<'a> {
+    Null,
+    Boolean(bool),
+    Integer(i64),
+    Text(&'a str),
+}
+
+/// Feed decoded SQL scalars into the same directory builder as JSON input.
+/// Object keys are decoded text. All values, including shadowed duplicates,
+/// are checked before the directory selects the last value for each key.
+#[derive(Default)]
+pub struct ScalarBuilder<'a>(Builder<'a>);
+
+impl<'a> ScalarBuilder<'a> {
+    pub fn push(&mut self, key: Option<&'a str>, value: Scalar<'a>) -> Result<(), Error> {
+        use std::io::Write;
+        let b = &mut self.0;
+        if let Some(key) = key {
+            if key.contains('\0') {
+                return Err(Error::NullCharacter);
+            }
+            b.keys.push(Cow::Borrowed(key));
+        }
+        match value {
+            Scalar::Null => b.bytes.push(NULL),
+            Scalar::Boolean(flag) => b.bytes.push(if flag { TRUE } else { FALSE }),
+            Scalar::Integer(n) => {
+                b.bytes.push(NUMBER);
+                write!(b.bytes, "{n}").map_err(|_| Error::NumberRange)?;
+            }
+            Scalar::Text(text) => {
+                b.scratch.clear();
+                quoted(text, &mut b.scratch)?;
+                b.bytes.push(STRING);
+                b.bytes.extend_from_slice(b.scratch.as_bytes());
+            }
+        }
+        b.seal();
+        Ok(())
+    }
+
+    pub fn finish(mut self, object: bool) -> Result<Vec<u8>, Error> {
+        let count = self.0.values.len();
+        if self.0.keys.len() != if object { count } else { 0 } {
+            return Err(Error::Syntax);
+        }
+        self.0.close(object, count)?;
+        self.0.finish()
+    }
+}
+
 struct Piece {
     end: usize,
     next: usize,
