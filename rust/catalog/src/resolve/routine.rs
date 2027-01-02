@@ -397,6 +397,7 @@ impl Resolver<'_, '_> {
         };
         Ok((
             Arc::new(SqlFunction {
+                security_definer: p.prosecdef != 0,
                 output_name,
                 result_fields,
                 variadic: p.provariadic,

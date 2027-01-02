@@ -578,8 +578,6 @@ pub enum Error {
     PartitionKeyExpression(&'static str),
     #[error("{0} constraint on partitioned table must include all partitioning columns")]
     PartitionKeyMissing(&'static str, String, String),
-    #[error("changing security mode is not supported for SQL-standard function bodies")]
-    UnsupportedRoutineSecurity,
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("REINDEX is not supported for primary key indexes")]
