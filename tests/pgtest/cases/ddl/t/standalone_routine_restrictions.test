@@ -11,10 +11,60 @@ END $$//
 CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
 CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
 
---error 0A000
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
---error 0A000
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 2;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+-- PERFORM must execute even when the return value is only a parameter.
+--error 22003
+INSERT INTO ledger VALUES (2147483647);
+INSERT INTO ledger VALUES (3), (4), (NULL);
+UPDATE ledger SET n = 2 WHERE n = 3;
+DELETE FROM ledger WHERE n = 4;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+REINDEX INDEX ledger_ix;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+RESET enable_seqscan;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n) = 2;
+SELECT n FROM ledger WHERE checked_key(n) = 2;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+DROP INDEX ledger_ix;
 CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
+DROP INDEX ledger_ix;
+--delimiter //
+CREATE FUNCTION norm_key(n int) RETURNS int STRICT IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM n + 1; PERFORM n * 2; RETURN abs(n); END $$//
+CREATE FUNCTION reads_table(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM 1 FROM ledger; RETURN n; END $$//
+CREATE FUNCTION aggregate_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM max(n); RETURN n; END $$//
+CREATE FUNCTION unstable(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN PERFORM random(); RETURN n; END $$//
+--delimiter ;
+INSERT INTO ledger VALUES (1073741824);
+-- The second PERFORM fails while building the index on existing rows.
+--error 22003
+CREATE INDEX ledger_norm ON ledger (norm_key(n));
+DELETE FROM ledger WHERE n = 1073741824;
+CREATE INDEX ledger_norm ON ledger (norm_key(n));
+INSERT INTO ledger VALUES (-2);
+--error 22003
+UPDATE ledger SET n = 1073741824 WHERE n = -2;
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE norm_key(n) = 2;
+SELECT n FROM ledger WHERE norm_key(n) = 2 ORDER BY n;
+RESET enable_seqscan;
+DROP INDEX ledger_norm;
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (reads_table(n));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (unstable(n));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (aggregate_key(n));
+DROP FUNCTION norm_key(int), reads_table(int), unstable(int), aggregate_key(int);
 --error 0A000
 CREATE INDEX ledger_ix ON ledger (wrapped_key(n));
 --error 0A000

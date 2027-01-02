@@ -137,6 +137,10 @@ pub enum FunctionBody {
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bindings: Vec<PlOutput>,
+        /// Ordered PERFORM expressions followed by the scalar RETURN.
+        /// Only an index key may use this snapshot-independent projection.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        index_program: Vec<Expr>,
     },
 }
 
@@ -176,7 +180,7 @@ pub struct AtomicUpdate {
 
 impl FunctionBody {
     pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
-        let Self::Block { result, outputs, bindings } = self else { return false };
+        let Self::Block { result, outputs, bindings, .. } = self else { return false };
         if !bindings.is_empty() {
             if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
                 return false;
@@ -268,6 +272,14 @@ impl SqlFunction {
             returns_set: self.returns_set,
             types: self.polymorphic,
         })
+    }
+
+    pub fn index_program(&self) -> Option<(&Expr, &[Expr])> {
+        let FunctionBody::Block { index_program, .. } = &self.body else { return None };
+        if self.volatility != Volatility::Immutable || !self.language.is_procedural() || self.returns_set {
+            return None;
+        }
+        index_program.split_last()
     }
 
     pub fn uses_block(&self) -> bool {
@@ -447,15 +459,16 @@ impl crate::Expr {
         Vec::new()
     }
 
-    pub fn requires_session_routine(&self) -> bool {
+    pub fn requires_session_routine(&self, index_key: bool) -> bool {
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
+                FunctionBody::Block { .. } if index_key && def.index_program().is_some() => {}
                 FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
-                FunctionBody::Expression(body) if body.requires_session_routine() => return true,
+                FunctionBody::Expression(body) if body.requires_session_routine(false) => return true,
                 _ => {}
             }
         }
-        self.any_child(Self::requires_session_routine)
+        self.any_child(|child| child.requires_session_routine(index_key))
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

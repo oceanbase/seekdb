@@ -267,6 +267,7 @@ pub fn bind_row_expression(
     } else {
         value
     };
+    let index_key = matches!(usage, Index);
     let standalone = matches!(usage, Index | Generated { .. } | PartitionKey)
         || matches!(usage, IndexPredicate) && value.depends_on_row();
     let value = match usage {
@@ -325,7 +326,7 @@ pub fn bind_row_expression(
         }
         _ => Ok(value),
     }?;
-    if standalone && value.requires_session_routine() {
+    if standalone && value.requires_session_routine(index_key) {
         return Err(::catalog::Error::UnsupportedConstraint.into());
     }
     Ok(value)
