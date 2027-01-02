@@ -367,16 +367,40 @@ impl<'a> Node<'a> {
         let count = indices.len();
         let header = 2 + payload_start(count, count);
         let mut len = header;
-        let mut text = 2 + count.saturating_sub(1) * 2;
+        // For a dense, ordered subset the parent already has the total
+        // display length. Visit only the omitted subtrees to adjust it.
+        // A nonempty result loses one separator per omitted value.
+        let dense = self.count >= SIZED_CONTAINER
+            && count > self.count / 2
+            && indices.windows(2).all(|pair| pair[0] < pair[1]);
+        let mut text = if dense { self.text_len()? } else { 2 + count.saturating_sub(1) * 2 };
+        let mut next = 0;
+        let subtract = |total: usize, from, to| {
+            (from..to).try_fold(total, |total, i| {
+                total.checked_sub(self.child(i)?.text_len()? + 2).ok_or(Error::Syntax)
+            })
+        };
         for &index in indices {
-            let child = self.child(index as usize)?;
+            let index = index as usize;
+            let child = self.child(index)?;
             len = len.checked_add(child.encoded_len() - 1).ok_or(Error::NumberRange)?;
-            text = text.checked_add(child.text_len()?).ok_or(Error::NumberRange)?;
-            if len.max(text) > budget {
+            if len > budget {
                 return Ok(None);
             }
+            if dense {
+                text = subtract(text, next, index)?;
+                next = index + 1;
+            } else {
+                text = text.checked_add(child.text_len()?).ok_or(Error::NumberRange)?;
+                if text > budget {
+                    return Ok(None);
+                }
+            }
         }
-        if len > budget {
+        if dense {
+            text = subtract(text, next, self.count)?;
+        }
+        if len.max(text) > budget {
             return Ok(None);
         }
         let mut bytes = Vec::with_capacity(len);

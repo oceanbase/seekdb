@@ -503,3 +503,26 @@ fn scalar_predicates_match_binary_ordering_and_range_errors() {
         );
     }
 }
+
+#[test]
+fn dense_selection_charges_exact_display_length_when_omitting_siblings() {
+    let values: Vec<_> = (0..64)
+        .map(|i| format!(r#"{{"i":{i}.00,"text":"{}","nested":[false,null]}}"#, "雪".repeat(i)))
+        .collect();
+    let bytes = jsonb::encode(&format!("[{}]", values.join(","))).unwrap();
+    let array = jsonb::Node::root(&bytes).unwrap();
+    for indices in [
+        (0..64).collect::<Vec<u32>>(),
+        (1..63).filter(|i| i % 9 != 0).collect(),
+        (1..34).collect(),
+        (0..64).rev().collect(),
+        (0..33).chain([32, 33]).collect(),
+    ] {
+        let items: Vec<_> = indices.iter().map(|&i| values[i as usize].as_str()).collect();
+        let expected = jsonb::encode(&format!("[{}]", items.join(","))).unwrap();
+        let limit = jsonb::Node::root(&expected).unwrap().text_len().unwrap().max(expected.len());
+        let selected = array.select_elements(&indices, limit).unwrap().unwrap();
+        assert_eq!(selected, expected);
+        assert!(array.select_elements(&indices, limit - 1).unwrap().is_none());
+    }
+}
