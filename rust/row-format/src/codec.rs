@@ -625,6 +625,10 @@ impl RowCodec {
     pub(crate) fn decode_fields(&self, row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
+        let owner = match row {
+            RowInput::Image(RowView::Shared(owner) | RowView::Unprojected(owner)) => Some(owner),
+            RowInput::Image(RowView::Borrowed(_)) | RowInput::Columns { .. } => None,
+        };
         self.visit_values(row, selected, |slot, column, bytes| {
             if !self.compact_primary && self.primary_slots.contains(&slot)
                 && KeyFormat::new(&column.sql_type, KeyOrder::default()).compact_image() {
@@ -637,7 +641,7 @@ impl RowCodec {
                 // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
                 None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
                     && bytes == Some(b"{}") => ScalarValue::empty_vector(),
-                None => decode_value(bytes, column, row)?,
+                None => decode_value(bytes, column, owner)?,
             };
             Some(())
         })
@@ -652,8 +656,16 @@ impl RowCodec {
         let mut slot = 0;
         let emit = |id: u32, bytes: Option<&[u8]>| {
             let id = u64::from(id);
-            if self.columns.get(slot)?.id != id {
-                slot += self.columns[slot..].binary_search_by_key(&id, |c| c.id).ok()?;
+            let remaining = &self.columns[slot..];
+            let first = remaining.first()?.id;
+            if first != id {
+                // Physical IDs are usually consecutive. Dropped columns can leave gaps.
+                let offset = usize::try_from(id.checked_sub(first)?).ok()?;
+                slot += if remaining.get(offset).is_some_and(|c| c.id == id) {
+                    offset
+                } else {
+                    remaining.binary_search_by_key(&id, |c| c.id).ok()?
+                };
             }
             write(slot, self.layout.column(slot)?, bytes)?;
             slot += 1;
@@ -810,8 +822,17 @@ fn storage_type_for(declaration: &SqlType) -> Option<StorageType> {
     }
 }
 
-fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc, row: RowInput<'_>) -> Option<ScalarValue> {
+fn decode_value(
+    bytes: Option<&[u8]>, column: &ColumnDesc, owner: Option<&std::sync::Arc<[u8]>>,
+) -> Option<ScalarValue> {
     let declaration = column.sql_type.base_type();
+    if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) {
+        return match (bytes, owner) {
+            (None, _) => column.nullable.then_some(ScalarValue::NULL),
+            (Some(raw), Some(row)) => ScalarValue::from_json_field(declaration.oid(), raw, row).ok(),
+            (Some(raw), None) => ScalarValue::copy_json_storage(declaration.oid(), raw).ok(),
+        };
+    }
     match (bytes, storage_type_for(declaration)?) {
         (None, _) if column.nullable => Some(ScalarValue::NULL),
         (Some(bytes), StorageType::I64) => {
@@ -832,16 +853,6 @@ fn decode_value(bytes: Option<&[u8]>, column: &ColumnDesc, row: RowInput<'_>) ->
             } else {
                 Some(ScalarValue::double(stored))
             }
-        }
-        (Some(bytes), StorageType::Bytes) if matches!(declaration.oid(), sql_types::Oid::JSONB | sql_types::Oid::JSONPATH) => {
-            match row {
-                RowInput::Image(RowView::Shared(owner) | RowView::Unprojected(owner)) => {
-                    ScalarValue::from_json_field(declaration.oid(), bytes, owner)
-                }
-                RowInput::Image(RowView::Borrowed(_)) | RowInput::Columns { .. } => {
-                    ScalarValue::copy_json_storage(declaration.oid(), bytes)
-                }
-            }.ok()
         }
         (Some(bytes), StorageType::Bytes) if declaration.is_decimal() => decode_default(declaration, bytes).ok(),
         (Some(bytes), StorageType::Bytes) => {

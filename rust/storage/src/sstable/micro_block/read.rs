@@ -1531,7 +1531,10 @@ impl<'a> Block<'a> {
             COLUMN_EQUAL | COLUMN_SUBSTR => {
                 self.project_cell_nested(row, column_id, decoded, visiting, column_id)
             }
-            _ => self.project_cell_inner(row, column_id, column, decoded, visiting, column_id),
+            HEX_PACKING | STRING_DIFF | STRING_PREFIX => {
+                self.project_cell_inner(row, column_id, column, decoded, visiting, column_id)
+            }
+            _ => self.cell_in_row(row, column).map(ProjectionCell::Borrowed),
         }
     }
 

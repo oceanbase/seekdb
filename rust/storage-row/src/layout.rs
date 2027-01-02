@@ -291,8 +291,14 @@ impl Layout {
         if let (true, Selection::Only(ids)) = (projected, selection) {
             if ids.is_sorted() {
                 for &id in ids {
-                    if columns.first().is_some_and(|c| c.id < id) {
-                        columns = &columns[columns.partition_point(|c| c.id < id)..];
+                    if let Some(first) = columns.first().filter(|c| c.id < id) {
+                        let offset = (id - first.id) as usize;
+                        let skip = if columns.get(offset).is_some_and(|c| c.id == id) {
+                            offset
+                        } else {
+                            columns.partition_point(|c| c.id < id)
+                        };
+                        columns = &columns[skip..];
                     }
                     let Some((c, rest)) = columns.split_first() else { break };
                     if c.id == id {
