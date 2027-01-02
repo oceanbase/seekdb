@@ -243,15 +243,18 @@ impl RowCodec {
         Ok(RowKey::from_vec(bytes))
     }
 
+    #[inline]
+    fn compact_key(&self, key: &[u8]) -> Result<i64, Error> {
+        let n = decode_signed(key)?;
+        let ty = self.columns[self.primary_slot()].column_type.sql_type.base_type();
+        ty.accepts_signed(n).then_some(n).ok_or(Error::InvalidRow)
+    }
+
     pub(crate) fn restore_primary(
         &self, mut key: &[u8], values: &mut [ScalarValue],
     ) -> Result<(), Error> {
         if self.compact_primary {
-            let slot = self.primary_slot();
-            let value = ScalarValue::bigint(decode_signed(key)?);
-            value.validate_type(self.columns[slot].column_type.sql_type.base_type())
-                .map_err(|_| Error::InvalidRow)?;
-            values[slot] = value;
+            values[self.primary_slot()] = ScalarValue::bigint(self.compact_key(key)?);
             return Ok(());
         }
         for &slot in self.primary_slots() {
@@ -655,10 +658,12 @@ impl RowCodec {
     /// lending the fields. SQL nulls use the ordinary nullable decoder.
     pub fn borrowed_json<'a>(
         &'a self, key: &[u8], row: RowInput<'a>, selected: Option<&[u32]>,
-        fields: values::JsonFields<u32>, values: &mut [ScalarValue],
+        fields: values::JsonFields<u32>,
     ) -> Result<Option<values::JsonFields<&'a [u8]>>, Error> {
-        if values.len() != self.layout.len() { return Err(Error::InvalidRow); }
-        self.restore_primary(key, values)?;
+        if !self.compact_primary { return Ok(None); }
+        // The projection excludes the primary key. Validate its width and
+        // range without creating a SQL row solely to hold the key.
+        self.compact_key(key)?;
         let mut document = None;
         let mut path = None;
         self.physical.visit_with_writer(row, selected, |id, bytes| {

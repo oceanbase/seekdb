@@ -98,9 +98,10 @@ impl<I: RowScan> RowCursor<'_, I> {
         &mut self, limit: usize, borrow: Option<values::JsonFields<usize>>, mut check: impl FnMut() -> Result<(), E>,
         mut visit: impl FnMut(values::BatchRow<'_>) -> Result<bool, E>,
     ) -> Result<usize, E> {
-        let mut values = vec![ScalarValue::NULL; self.codec.layout().len()];
         let mut image = None;
         let fields = borrow.and_then(|slots| self.codec.json_projection(self.columns, slots));
+        let new_row = || vec![ScalarValue::NULL; self.codec.layout().len()];
+        let mut values = if fields.is_some() { Vec::new() } else { new_row() };
         for index in 0..limit {
             check()?;
             if image.is_some() {
@@ -109,9 +110,11 @@ impl<I: RowScan> RowCursor<'_, I> {
             }
             let next = self.rows.decode_with_buffer(&mut image, |key, row| {
                 if let Some(fields) = fields {
-                    if let Some(data) = self.codec.borrowed_json(key, row, self.columns, fields, &mut values)? {
+                    if let Some(data) = self.codec.borrowed_json(key, row, self.columns, fields)? {
                         if visit(values::BatchRow::Json(data))? { return Ok::<_, E>(()); }
                     }
+                    // Materialize the batch buffer on the first fallback.
+                    if values.is_empty() { values = new_row(); }
                 }
                 self.codec.decode_into(key, row, self.columns, &mut values)?;
                 visit(values::BatchRow::Decoded(&mut values))?;
