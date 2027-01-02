@@ -178,30 +178,42 @@ impl Resolver<'_, '_> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
         let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
+        if matches!(definition.body, query::FunctionBody::Expression(_))
+            && !definition.uses_block()
+            && !definition.security_definer
+        {
             return Err(Error::InvalidCatalog);
         }
         let config = proc.function_settings()?;
+        let definer = proc.prosecdef != 0;
+        let role = if definer { proc.proowner } else { self.current_role()? };
+        let owner_name;
+        let deparse = if definer {
+            owner_name = self.user_name(role)?;
+            self.with_search_path(self.path.for_user(&owner_name))
+        } else {
+            self
+        };
         let source = match &definition.body {
             query::FunctionBody::SqlQuery {
                 insert: Some(insert),
                 ..
-            } => self.atomic_insert(insert, &definition.args, None)?,
+            } => deparse.atomic_insert(insert, &definition.args, None)?,
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                self.atomic_statement(updates)?
+                deparse.atomic_statement(updates)?
             }
             query::FunctionBody::SqlQuery {
                 select: Some(select),
                 ..
-            } => self.atomic_select(select, &definition.args, false)?,
+            } => deparse.atomic_select(select, &definition.args, false)?,
             _ => proc.prosrc.clone(),
         };
         Ok(BlockFunction {
             definition,
             oid,
             config,
-            definer: proc.prosecdef != 0,
-            role: if proc.prosecdef != 0 { proc.proowner } else { self.current_role()? },
+            definer,
+            role,
             names: proc.argument_names()?,
             source,
             name: proc.proname,
@@ -416,6 +428,7 @@ impl Resolver<'_, '_> {
                 notices,
                 defaults,
                 atomic,
+                security_definer: p.prosecdef != 0,
                 cost: cost.unwrap_or(100.0),
                 leakproof: p.proleakproof != 0,
                 strict: p.proisstrict != 0,

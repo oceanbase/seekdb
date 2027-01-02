@@ -511,9 +511,6 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
-                    return Err(Error::UnsupportedRoutineSecurity);
-                }
                 if old.prorettype != Oid::TRIGGER
                     && old.prolang != Proc::SQL
                     && old.prolang != Proc::PLPGSQL
@@ -521,6 +518,9 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
+                if definer && old.prolang == Proc::SQL && old.prorettype != Oid::TRIGGER {
+                    self.check_session_dependencies(oid, old.prolang)?;
+                }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }

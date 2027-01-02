@@ -69,9 +69,223 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(4) AS definer_expr;
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(4) AS invoker_expr;
+
+CREATE ROLE sec_owner;
+CREATE ROLE sec_caller;
+GRANT CREATE ON SCHEMA public TO sec_owner;
+CREATE TABLE sec_admin_only(secret int);
+INSERT INTO sec_admin_only VALUES (99);
+GRANT SELECT ON sec_admin_only TO sec_owner;
+SET ROLE sec_owner;
+CREATE TABLE sec_secret(id int, val text);
+INSERT INTO sec_secret VALUES (1, 'top-secret');
+CREATE FUNCTION sec_private_helper() RETURNS text LANGUAGE sql RETURN (SELECT val FROM sec_secret WHERE id = 1);
+REVOKE ALL ON FUNCTION sec_private_helper() FROM PUBLIC;
+CREATE FUNCTION sec_whoami_expr() RETURNS text LANGUAGE sql
+  RETURN current_user::text || '/' || session_user::text;
+CREATE FUNCTION sec_created_definer() RETURNS text LANGUAGE sql SECURITY DEFINER
+  RETURN current_user::text || '/' || session_user::text;
+CREATE FUNCTION sec_call_expr() RETURNS text LANGUAGE sql RETURN (SELECT sec_private_helper());
+CREATE FUNCTION sec_div_expr(d int) RETURNS int LANGUAGE sql RETURN 10 / d;
+CREATE FUNCTION sec_strict_expr(v int) RETURNS int LANGUAGE sql STRICT RETURN v + 1;
+CREATE FUNCTION sec_read_ret(k int) RETURNS text LANGUAGE sql
+  RETURN (SELECT val FROM sec_secret WHERE id = k);
+--delimiter //
+CREATE FUNCTION sec_whoami_atomic() RETURNS text LANGUAGE sql BEGIN ATOMIC
+  SELECT current_user::text || '/' || session_user::text;
+END//
+CREATE FUNCTION sec_read_atomic(k int) RETURNS text LANGUAGE sql BEGIN ATOMIC
+  SELECT val FROM sec_secret WHERE id = k;
+END//
+CREATE FUNCTION sec_setof_atomic() RETURNS SETOF text LANGUAGE sql BEGIN ATOMIC
+  SELECT val FROM sec_secret ORDER BY id;
+END//
+CREATE FUNCTION sec_div_atomic(d int) RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT 10 / d FROM sec_secret LIMIT 1;
+END//
+CREATE FUNCTION sec_admin_fail() RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT secret FROM sec_admin_only LIMIT 1;
+END//
+CREATE PROCEDURE sec_insert_proc(k int, v text) LANGUAGE sql BEGIN ATOMIC
+  INSERT INTO sec_secret(id, val) VALUES (k, v);
+END//
+CREATE FUNCTION sec_update_atomic() RETURNS void LANGUAGE sql BEGIN ATOMIC
+  UPDATE sec_secret SET val = 'updated-by-definer' WHERE id = 2;
+END//
+--delimiter ;
+RESET ROLE;
+REVOKE SELECT ON sec_admin_only FROM sec_owner;
+
+-- Record pg_depend edges on sec_secret before switching security modes.
+SELECT count(*) AS dep_count_before
+  FROM pg_depend
+  WHERE refobjid = 'sec_secret'::regclass
+    AND classid = 'pg_proc'::regclass;
+
+-- Unauthorized caller cannot alter SQL-standard routine security mode.
+SET ROLE sec_caller;
+--error 42501
+ALTER FUNCTION sec_whoami_expr() SECURITY DEFINER;
+--error 42501
+ALTER FUNCTION sec_read_ret(int) SECURITY DEFINER;
+--error 42501
+ALTER FUNCTION sec_read_atomic(int) SECURITY DEFINER;
+--error 42501
+ALTER PROCEDURE sec_insert_proc(int, text) SECURITY DEFINER;
+--error 42501
+ALTER ROUTINE sec_call_expr() EXTERNAL SECURITY DEFINER;
+
+-- Under SECURITY INVOKER: caller identity is effective and table/helper access is denied.
+SELECT sec_whoami_expr() AS inv_expr_id,
+       sec_whoami_atomic() AS inv_atomic_id,
+       sec_created_definer() AS created_def_id,
+       current_user AS after_created_def;
+--error 42501
+SELECT sec_read_ret(1);
+--error 42501
+SELECT sec_read_atomic(1);
+--error 42501
+SELECT * FROM sec_setof_atomic();
+--error 42501
+SELECT sec_call_expr();
+--error 42501
+CALL sec_insert_proc(2, 'denied');
+--error 42501
+SELECT sec_update_atomic();
+SELECT current_user AS caller_after_inv_err;
+RESET ROLE;
+
+-- Owner switches SQL-standard routines to SECURITY DEFINER (including EXTERNAL / PROCEDURE / ROUTINE).
+SET ROLE sec_owner;
+ALTER FUNCTION sec_whoami_expr() SECURITY DEFINER;
+ALTER FUNCTION sec_whoami_atomic() EXTERNAL SECURITY DEFINER;
+ALTER FUNCTION sec_call_expr() SECURITY DEFINER;
+ALTER FUNCTION sec_div_expr(int) SECURITY DEFINER;
+ALTER FUNCTION sec_strict_expr(int) SECURITY DEFINER;
+ALTER FUNCTION sec_read_ret(int) SECURITY DEFINER;
+ALTER FUNCTION sec_read_atomic(int) SECURITY DEFINER;
+ALTER FUNCTION sec_setof_atomic() SECURITY DEFINER;
+ALTER FUNCTION sec_div_atomic(int) SECURITY DEFINER;
+ALTER FUNCTION sec_admin_fail() SECURITY DEFINER;
+ALTER PROCEDURE sec_insert_proc(int, text) SECURITY DEFINER;
+ALTER FUNCTION sec_update_atomic() SECURITY DEFINER;
+SELECT count(*) AS dep_count_definer
+  FROM pg_depend
+  WHERE refobjid = 'sec_secret'::regclass
+    AND classid = 'pg_proc'::regclass;
+SELECT pg_get_functiondef('sec_whoami_expr()'::regprocedure) AS def_whoami_expr;
+SELECT pg_get_functiondef('sec_read_ret(int)'::regprocedure) AS def_read_ret;
+SELECT pg_get_functiondef('sec_read_atomic(int)'::regprocedure) AS def_read_atomic;
+SELECT pg_get_functiondef('sec_insert_proc(int, text)'::regprocedure) AS def_insert_proc;
+SELECT proname, prosecdef, prosqlbody IS NOT NULL AS has_body
+  FROM pg_proc
+  WHERE proname IN ('sec_whoami_expr', 'sec_read_ret', 'sec_read_atomic', 'sec_insert_proc')
+  ORDER BY proname;
+-- Dependencies are preserved after switching to SECURITY DEFINER.
+--error 2BP01
+DROP TABLE sec_secret;
+--error 2BP01
+ALTER TABLE sec_secret DROP COLUMN val;
+ALTER TABLE sec_secret RENAME COLUMN val TO secret_val;
+SELECT pg_get_functiondef('sec_read_ret(int)'::regprocedure) AS def_read_ret_renamed;
+SELECT pg_get_functiondef('sec_insert_proc(int, text)'::regprocedure) AS def_insert_proc_renamed;
+RESET ROLE;
+
+-- Under SECURITY DEFINER: definer identity is effective, access succeeds, and caller identity is restored.
+SET ROLE sec_caller;
+SELECT sec_whoami_expr() AS def_expr_id, current_user AS after_expr_id;
+SELECT sec_whoami_atomic() AS def_atomic_id, current_user AS after_atomic_id;
+SELECT sec_read_ret(1) AS def_read_ret, current_user AS after_read_ret;
+SELECT sec_read_atomic(1) AS def_read_atomic, current_user AS after_read_atomic;
+SELECT sec_call_expr() AS def_call_expr, current_user AS after_call_expr;
+SELECT sec_strict_expr(NULL) AS def_strict_null, sec_strict_expr(5) AS def_strict_val;
+SELECT * FROM sec_whoami_expr() AS from_def_expr;
+CALL sec_insert_proc(2, 'added-by-definer');
+SELECT current_user AS after_proc_ok;
+SELECT sec_update_atomic();
+SELECT current_user AS after_update_ok;
+SELECT * FROM sec_setof_atomic() AS setof_vals;
+SELECT current_user AS after_setof_ok;
+
+-- Failing SECURITY DEFINER calls must restore caller identity.
+--error 22012
+SELECT sec_div_expr(0);
+SELECT current_user AS after_div_expr_err, session_user = current_user AS same_as_session;
+--error 22012
+SELECT sec_div_atomic(0);
+SELECT current_user AS after_div_atomic_err;
+--error 42501
+SELECT sec_admin_fail();
+SELECT current_user AS after_perm_err;
+BEGIN;
+SAVEPOINT sp_def_err;
+--error 22012
+SELECT sec_div_expr(0);
+ROLLBACK TO sp_def_err;
+SELECT current_user AS after_sp_err;
+COMMIT;
+
+-- Unauthorized caller still cannot switch back to SECURITY INVOKER.
+--error 42501
+ALTER FUNCTION sec_read_ret(int) SECURITY INVOKER;
+--error 42501
+ALTER ROUTINE sec_insert_proc(int, text) SECURITY INVOKER;
+RESET ROLE;
+
+-- Switch back to SECURITY INVOKER (including EXTERNAL SECURITY INVOKER and ALTER ROUTINE).
+SET ROLE sec_owner;
+ALTER FUNCTION sec_whoami_expr() SECURITY INVOKER;
+ALTER FUNCTION sec_whoami_atomic() EXTERNAL SECURITY INVOKER;
+ALTER FUNCTION sec_call_expr() SECURITY INVOKER;
+ALTER FUNCTION sec_read_ret(int) SECURITY INVOKER;
+ALTER ROUTINE sec_read_atomic(int) SECURITY INVOKER;
+ALTER ROUTINE sec_insert_proc(int, text) EXTERNAL SECURITY INVOKER;
+ALTER FUNCTION sec_update_atomic() SECURITY INVOKER;
+SELECT count(*) AS dep_count_invoker
+  FROM pg_depend
+  WHERE refobjid = 'sec_secret'::regclass
+    AND classid = 'pg_proc'::regclass;
+SELECT pg_get_functiondef('sec_whoami_expr()'::regprocedure) AS inv_whoami_expr;
+SELECT pg_get_functiondef('sec_read_ret(int)'::regprocedure) AS inv_read_ret;
+SELECT pg_get_functiondef('sec_insert_proc(int, text)'::regprocedure) AS inv_insert_proc;
+-- Dependencies are still preserved after switching back to SECURITY INVOKER.
+--error 2BP01
+DROP TABLE sec_secret;
+--error 2BP01
+ALTER TABLE sec_secret DROP COLUMN secret_val;
+RESET ROLE;
+
+SET ROLE sec_caller;
+SELECT sec_whoami_expr() AS reverted_expr_id,
+       sec_whoami_atomic() AS reverted_atomic_id,
+       current_user AS reverted_caller;
+--error 42501
+SELECT sec_read_ret(1);
+--error 42501
+SELECT sec_read_atomic(1);
+--error 42501
+SELECT sec_call_expr();
+--error 42501
+CALL sec_insert_proc(3, 'denied-again');
+--error 42501
+SELECT sec_update_atomic();
+SELECT current_user AS final_caller;
+RESET ROLE;
+
+DROP PROCEDURE sec_insert_proc(int, text);
+DROP FUNCTION sec_whoami_expr(), sec_created_definer(), sec_call_expr(), sec_div_expr(int),
+              sec_strict_expr(int), sec_read_ret(int), sec_whoami_atomic(), sec_read_atomic(int),
+              sec_setof_atomic(), sec_div_atomic(int), sec_admin_fail(), sec_update_atomic(),
+              sec_private_helper();
+DROP TABLE sec_secret, sec_admin_only;
+REVOKE CREATE ON SCHEMA public FROM sec_owner;
+DROP ROLE sec_caller, sec_owner;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

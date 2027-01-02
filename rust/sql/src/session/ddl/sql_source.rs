@@ -63,9 +63,11 @@ impl Session {
         };
         let resolver = access.resolver()?;
         let def = resolver.cast_function(oid)?;
-        if let query::FunctionBody::Expression(expr) = &def.body {
-            let columns = (1..=args.len() as u64).collect::<Vec<_>>();
-            return crate::compile_row_expression(expr, &columns)?.evaluate(args);
+        if !def.security_definer {
+            if let query::FunctionBody::Expression(expr) = &def.body {
+                let columns = (1..=args.len() as u64).collect::<Vec<_>>();
+                return crate::compile_row_expression(expr, &columns)?.evaluate(args);
+            }
         }
         let settings = Default::default();
         match def.language {
@@ -182,6 +184,22 @@ impl Session {
                 std::sync::Arc::make_mut(&mut block.definition)
                     .specialize(types, |oid| resolver.function_type(oid))?;
             }
+            if let query::FunctionBody::Expression(expr) = &block.definition.body {
+                let value =
+                    self.run_sql_expression(access, &block, expr, args, pending, settings)?;
+                return match set {
+                    Some((context, rows)) => Self::finish_sql_set(
+                        resolver,
+                        &block.definition,
+                        &[],
+                        &[],
+                        value,
+                        context,
+                        rows,
+                    ),
+                    None => Ok(value),
+                };
+            }
             // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
             // follows the existing SQL utility path, including VOID results.
             if block.source.is_empty() {
@@ -191,7 +209,7 @@ impl Session {
                 }
                 return Ok(ScalarValue::NULL);
             }
-            if !block.definition.atomic
+            let commands = if !block.definition.atomic
                 || block.definer
                 || !block.config.is_empty()
                 || matches!(&block.definition.body, query::FunctionBody::SqlQuery {select: Some(select), ..}
@@ -204,19 +222,53 @@ impl Session {
                     }
                 )
             {
-                if let Some(commands) = parser::routine_commands(
+                let parsed = parser::routine_commands(
                     block.source.as_bytes(),
                     super::language::stack_bounds(),
-                )
-                .filter(|commands| {
+                );
+                if (block.definer || !block.config.is_empty()) && parsed.is_none() {
+                    return Err(sql_error::unsupported());
+                }
+                parsed.filter(|commands| {
                     block.definer
                         || !block.config.is_empty()
                         || commands.len() > 1
                         || (block.definition.result.oid() == Oid::VOID
                             && self.validate_sql_body(commands, Oid::VOID).is_ok())
-                }) {
-                    return self.run_sql_body(access, &block, args, &commands, pending, settings);
-                }
+                })
+            } else {
+                None
+            };
+            if let Some(commands) = commands {
+                let value = self.run_sql_body(
+                    access,
+                    &block,
+                    args,
+                    &commands,
+                    set.as_mut()
+                        .filter(|_| block.definition.returns_set)
+                        .map(|(_, rows)| &mut **rows),
+                    pending,
+                    settings,
+                )?;
+                return match set {
+                    Some((context, rows)) => {
+                        let outputs = match &block.definition.body {
+                            query::FunctionBody::SqlQuery { outputs, .. } => outputs.as_slice(),
+                            _ => &[],
+                        };
+                        Self::finish_sql_set(
+                            resolver,
+                            &block.definition,
+                            outputs,
+                            &[],
+                            value,
+                            context,
+                            rows,
+                        )
+                    }
+                    None => Ok(value),
+                };
             }
             let catalog::BlockFunction {
                 name,
@@ -335,73 +387,85 @@ impl Session {
             let Some((context, rows)) = set else {
                 return Ok(value);
             };
-            if !def.returns_set && def.result.oid() != Oid::RECORD {
-                let ty = def.result.base_type();
-                rows.push(if ty.is_composite() {
-                    let fields = resolver.composite_fields(ty.oid())?;
-                    physical_expr::record::expand(&value, fields.into_iter().map(|(_, t)| t).collect())?
-                } else {
-                    vec![value]
-                });
-            }
-            // A projection has one output slot per call. A range function
-            // exposes the individual fields to its scan instead.
-            let single_record = def.result.oid() == Oid::RECORD
-                && outputs.is_empty()
-                && matches!(inferred.as_slice(), [ty] if ty.is_composite());
-            if single_record {
-                let oid = inferred[0].oid();
-                let descriptor = values::record::Descriptor {
-                    oid,
-                    slots: resolver.composite_slots(oid)?.into(),
-                };
-                for row in rows.iter_mut() {
-                    let [value] = row.as_mut_slice() else {
-                        return Err(sql_error::invalid_row());
-                    };
-                    *value = value
-                        .clone()
-                        .with_named_record(descriptor.clone())
-                        .map_err(physical_expr::Error::from)?;
-                }
-            } else if context.fields.is_empty()
-                && (def.result.is_composite() || def.result.oid() == Oid::RECORD)
-            {
-                let fields = if def.result.oid() == Oid::RECORD {
-                    inferred
-                } else {
-                    resolver
-                        .composite_fields(def.result.oid())?
-                        .into_iter()
-                        .map(|(_, ty)| ty)
-                        .collect()
-                };
-                for row in rows.iter_mut() {
-                    *row = vec![physical_expr::record::construct(std::mem::take(row), &fields)?];
-                }
-            }
-            let bytes = rows.iter().fold(
-                rows.capacity()
-                    .saturating_mul(std::mem::size_of::<Vec<ScalarValue>>()),
-                |bytes, row| {
-                    row.iter().fold(
-                        bytes.saturating_add(
-                            row.capacity()
-                                .saturating_mul(std::mem::size_of::<ScalarValue>()),
-                        ),
-                        |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
-                    )
-                },
-            );
-            if !(context.reserve)(bytes) {
-                return Err(Diagnostic::error(
-                    SqlState::OUT_OF_MEMORY,
-                    "query memory limit exceeded",
-                )
-                .into());
-            }
-            Ok(ScalarValue::NULL)
+            Self::finish_sql_set(resolver, &def, outputs, &inferred, value, context, rows)
         })
+    }
+
+    fn finish_sql_set(
+        resolver: catalog::Resolver<'_, '_>,
+        def: &query::SqlFunction,
+        outputs: &[(String, Oid)],
+        inferred: &[sql_types::SqlType],
+        value: ScalarValue,
+        context: sql_function::SetContext<'_>,
+        rows: &mut Vec<Vec<ScalarValue>>,
+    ) -> error::Result<ScalarValue> {
+        if !def.returns_set && def.result.oid() != Oid::RECORD {
+            let ty = def.result.base_type();
+            rows.push(if ty.is_composite() {
+                let fields = resolver.composite_fields(ty.oid())?;
+                physical_expr::record::expand(&value, fields.into_iter().map(|(_, t)| t).collect())?
+            } else {
+                vec![value]
+            });
+        }
+        // A projection has one output slot per call. A range function
+        // exposes the individual fields to its scan instead.
+        let single_record = def.result.oid() == Oid::RECORD
+            && outputs.is_empty()
+            && matches!(inferred, [ty] if ty.is_composite());
+        if single_record {
+            let oid = inferred[0].oid();
+            let descriptor = values::record::Descriptor {
+                oid,
+                slots: resolver.composite_slots(oid)?.into(),
+            };
+            for row in rows.iter_mut() {
+                let [value] = row.as_mut_slice() else {
+                    return Err(sql_error::invalid_row());
+                };
+                *value = value
+                    .clone()
+                    .with_named_record(descriptor.clone())
+                    .map_err(physical_expr::Error::from)?;
+            }
+        } else if context.fields.is_empty()
+            && (def.result.is_composite() || def.result.oid() == Oid::RECORD)
+        {
+            let fields = if def.result.oid() == Oid::RECORD {
+                inferred.to_vec()
+            } else {
+                resolver
+                    .composite_fields(def.result.oid())?
+                    .into_iter()
+                    .map(|(_, ty)| ty)
+                    .collect()
+            };
+            for row in rows.iter_mut() {
+                *row = vec![physical_expr::record::construct(std::mem::take(row), &fields)?];
+            }
+        }
+        let bytes = rows.iter().fold(
+            rows.capacity()
+                .saturating_mul(std::mem::size_of::<Vec<ScalarValue>>()),
+            |bytes, row| {
+                row.iter().fold(
+                    bytes.saturating_add(
+                        row.capacity()
+                            .saturating_mul(std::mem::size_of::<Vec<ScalarValue>>()),
+                    ),
+                    |bytes, value| bytes.saturating_add(value.retained_payload_bytes()),
+                )
+            },
+        );
+        if !(context.reserve)(bytes) {
+            return Err(Diagnostic::error(
+                SqlState::OUT_OF_MEMORY,
+                "query memory limit exceeded",
+            )
+            .into());
+        }
+        Ok(ScalarValue::NULL)
     }
     pub(super) fn with_routine_depth<T>(
         counter: &std::cell::Cell<usize>,

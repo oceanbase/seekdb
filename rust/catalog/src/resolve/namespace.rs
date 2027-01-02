@@ -38,6 +38,10 @@ impl<'a> SearchPath<'a> {
         Self { temporary: namespace, ..self }
     }
 
+    pub(super) fn for_user(self, user: &'a str) -> Self {
+        Self { user, ..self }
+    }
+
     fn temporary_name(self) -> Option<&'a str> {
         self.temporary.map(TemporaryNamespace::name)
     }

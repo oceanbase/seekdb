@@ -62,6 +62,9 @@ impl KeyOrder {
             if def.args.iter().map(|t| t.builtin()).ne([Some(input); 2]) || def.result.oid() != Oid::INT4 || def.returns_set {
                 return Err(Error::InvalidCatalog);
             }
+            if def.security_definer {
+                return Err(Error::UnsupportedConstraint);
+            }
             let query::FunctionBody::Expression(expr) = &def.body else {
                 return Err(Error::UnsupportedConstraint);
             };

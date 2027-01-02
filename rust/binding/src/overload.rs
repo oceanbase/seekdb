@@ -461,8 +461,11 @@ pub(super) fn sql_call(
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {
         query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
-        query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Wasm { .. } => None,
+        query::FunctionBody::Expression(expr) if !def.security_definer => Some(expr.as_ref()),
+        query::FunctionBody::Expression(_)
+        | query::FunctionBody::Block { .. }
+        | query::FunctionBody::SqlQuery { .. }
+        | query::FunctionBody::Wasm { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {
