@@ -593,7 +593,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                         .filter(|call| {
                             !self.standalone
                                 || !call.language.is_procedural()
-                                || matches!(def.body, query::FunctionBody::Block { .. })
+                                || (matches!(def.body, query::FunctionBody::Block { .. }) && def.index_program().is_none())
                         })
                         .map(|mut call| {
                             // Stored expressions and aggregate support functions load
@@ -621,11 +621,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                         result_type,
                     );
                 };
-                let query::FunctionBody::Expression(expr) = &def.body else {
-                    return Err(PlanBuildError::Unsupported);
+                let (expr, performs) = match &def.body {
+                    query::FunctionBody::Expression(expr) => (expr.as_ref(), &[][..]),
+                    _ if self.standalone => def.index_program().ok_or(PlanBuildError::Unsupported)?,
+                    _ => return Err(PlanBuildError::Unsupported),
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
-                let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
+                let mut body = std::borrow::Cow::Borrowed(expr);
                 if def.args.iter().any(|ty| ty.oid() == Oid::ANYENUM) {
                     body.to_mut().substitute_columns(&mut |mut var, _| {
                         let i = usize::try_from(var.catalog_id()?.0.checked_sub(1)?).ok()?;
@@ -637,6 +639,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                 PhysicalExprKind::SqlCall {
                     function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
+                    performs: performs.iter().map(|expr| PhysicalExprBuilder::standalone(&ids).expression(expr))
+                        .collect::<Result<_, _>>()?,
                     body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
                         let mut bindings = PhysicalExprBuilder::new(&ids);

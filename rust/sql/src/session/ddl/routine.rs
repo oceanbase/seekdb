@@ -433,32 +433,35 @@ impl Session {
             })?;
         }
         // Index keys and stored constraints run without session services.
-        let projection = |source: &[u8], target: &SqlType| -> error::Result<Option<query::Expr>> {
+        let bind_projection = |source: &[u8], target: Option<&SqlType>| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
                 source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
+            if let Some(target) = target.filter(|ty| !ty.is_composite()) {
+                return bind_assignment(scope.clone(), expr, target.clone()).map(Some);
+            }
+            let binder = binding::state::Binder::simple(resolver);
+            let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
+            let value = binding::bind_table_expression(
+                expr, scope.clone(), name.table.as_bytes(), context, &binder,
+            )?;
+            // PERFORM discards its result without a return-type coercion.
+            let Some(target) = target else { return Ok(Some(value)) };
             // PL checks the returned row against the result descriptor at call
             // time. An assignment cast would silently convert mismatched fields.
-            if target.is_composite() {
-                let binder = binding::state::Binder::simple(resolver);
-                let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
-                let value = binding::bind_table_expression(
-                    expr, scope.clone(), name.table.as_bytes(), context, &binder,
-                )?;
-                if let Some(ty) = value.sql_type() {
-                    if let Some(fields) = ty.record_fields() {
-                        let expected = resolver.composite_fields(target.oid())?;
-                        if fields.iter().map(|(_, ty)| ty.oid()).ne(expected.iter().map(|(_, ty)| ty.oid())) {
-                            return Ok(None);
-                        }
+            if let Some(ty) = value.sql_type() {
+                if let Some(fields) = ty.record_fields() {
+                    let expected = resolver.composite_fields(target.oid())?;
+                    if fields.iter().map(|(_, ty)| ty.oid()).ne(expected.iter().map(|(_, ty)| ty.oid())) {
+                        return Ok(None);
                     }
                 }
-                return binding::assignment_expression(&binder, value, target.clone()).map(Some);
             }
-            bind_assignment(scope.clone(), expr, target.clone()).map(Some)
+            binding::assignment_expression(&binder, value, target.clone()).map(Some)
         };
+        let projection = |source: &[u8], target: &SqlType| bind_projection(source, Some(target));
         let mut notices = Vec::new();
         let mut assertions = Vec::new();
         let mut bound_body = None;
@@ -750,13 +753,40 @@ impl Session {
             }))
         } else if handler.is_some() {
             let mut stored = None;
-            if let Some(sql_spi::Projection::Scalar {
-                sql, assertions: checks, notices: messages,
-            }) = offered.filter(|_| {
+            let offered = offered.filter(|_| {
                 !procedure && outputs.is_empty() && !body.returns_set && !polymorphic_block
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!result.is_composite() || volatility == Volatility::Immutable)
-            }) {
+            });
+            let mut index_program = Vec::new();
+            if let Some(sql_spi::Projection::IndexKey { performs, result: source }) = &offered {
+                if result.builtin().is_some() && args.iter().all(|ty| ty.builtin().is_some())
+                    && volatility == Volatility::Immutable
+                {
+                    let bind = || -> error::Result<Option<Vec<query::Expr>>> {
+                        let mut program = Vec::with_capacity(performs.len() + 1);
+                        for statement in performs {
+                            let Some(value) = bind_projection(statement, None)? else { return Ok(None) };
+                            program.push(value);
+                        }
+                        let Some(value) = projection(source, result)? else { return Ok(None) };
+                        program.push(value);
+                        Ok(program.iter().all(index_scalar).then_some(program))
+                    };
+                    match bind() {
+                        Ok(Some(program)) => index_program = program,
+                        Ok(None) => (),
+                        // A valid PL statement can be illegal in a scalar schema
+                        // expression (e.g. an aggregate). Keep the original block.
+                        Err(error) if deferred_binding(&error) || Diagnostic::from_error(&error)
+                            .is_some_and(|d| d.state.code().starts_with("42")) => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if let Some(sql_spi::Projection::Scalar {
+                sql, assertions: checks, notices: messages,
+            }) = offered {
                 let bind = || -> error::Result<Option<_>> {
                     let Some(expr) = projection(&sql, result)? else { return Ok(None) };
                     if calls_user_function(&expr) { return Ok(None); }
@@ -792,7 +822,7 @@ impl Session {
             match stored {
                 Some(body) => body,
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
-                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
+                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings, index_program },
             }
         } else if let Some(bound) = bound_body { bound } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
@@ -1150,6 +1180,17 @@ fn parameter_scope(
         columns,
     };
     Ok((scope, aliases))
+}
+
+fn index_scalar(expr: &query::Expr) -> bool {
+    fn needs_session(expr: &query::Expr) -> bool {
+        use sql_types::postgres::routines::Implementation;
+        matches!(expr, query::Expr::Call { sql: Some(_), .. } | query::Expr::Subquery { .. })
+            || matches!(expr, query::Expr::Call { function, .. }
+                if matches!(function.implementation(), Some(Implementation::Session(_))))
+            || expr.any_child(needs_session)
+    }
+    !expr.exceeds_volatility(Volatility::Immutable) && !expr.contains_set_returning_call() && !needs_session(expr)
 }
 
 fn calls_user_function(expr: &query::Expr) -> bool {

@@ -57,8 +57,8 @@ impl Proc {
         match language {
             Self::SQL => body.sql_type().is_some(),
             Self::PLPGSQL => matches!(body,
-                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
-                    if outputs.is_empty() && bindings.is_empty()),
+                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings, index_program }
+                    if outputs.is_empty() && bindings.is_empty() && index_program.is_empty()),
             _ => false,
         }
     }

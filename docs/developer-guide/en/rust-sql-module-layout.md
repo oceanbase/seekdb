@@ -93,6 +93,38 @@ completion and transaction commit.
   The [server instance](../../../rust/server/src/instance.rs) supplies the
   underlying key-value store.
 
+## PL/pgSQL scalar functions in index keys
+
+Index builds and row writes evaluate keys without a live language handler.
+For an `IMMUTABLE` scalar PL/pgSQL function, the compiler can bind a sequence
+of scalar `PERFORM` statements and a final scalar `RETURN` to argument slots.
+
+```sql
+CREATE FUNCTION normalized(x text) RETURNS text IMMUTABLE STRICT
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM length(x);
+  RETURN lower(btrim(x));
+END $$;
+CREATE TABLE contacts(name text);
+INSERT INTO contacts VALUES ('  Alex'), ('ALEX');
+CREATE INDEX by_name ON contacts (normalized(name));
+SELECT name FROM contacts WHERE normalized(name) = 'alex';
+```
+
+Both rows match. The standalone evaluator applies `STRICT` before running
+the statements. Each `PERFORM` discards its result but still propagates
+errors during builds, updates, inserts and rebuilds. Ordinary calls continue
+to execute the PL/pgSQL source.
+
+This form requires built-in, non-polymorphic argument and result types,
+immutable expressions and no session services. It excludes table reads,
+user routine calls, control flow, local variables, exception handlers,
+per-function settings and `SECURITY DEFINER`. It does not extend support
+to partial index predicates, generated columns, partition keys or checks.
+Existing functions stored without the projection can be redefined with
+`CREATE OR REPLACE FUNCTION` to bind it.
+
 ## MVCC reclamation diagnostics TODO
 
 A read-only diagnostic should answer three questions about reclamation.

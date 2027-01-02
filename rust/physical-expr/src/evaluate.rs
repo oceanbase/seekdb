@@ -722,10 +722,13 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, plpgsql, .. } =>
+            PhysicalExprKind::SqlCall { arguments, body, performs, strict, assertions, notices, function, plpgsql, .. } =>
                 evaluation.invoke(arguments, child, context, |inputs| {
                     if *strict && inputs.iter().any(|v| v.is_null()) {
                         return Ok(ScalarValue::NULL);
+                    }
+                    for statement in performs {
+                        statement.evaluate_with_context(inputs, context)?;
                     }
                     for check in assertions {
                         check.check(inputs, context)?;

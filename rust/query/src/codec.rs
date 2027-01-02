@@ -609,6 +609,11 @@ impl RoutineBody {
             refs.merge(Context::new(catalog, direction).body(expr, args)?);
             Ok(())
         };
+        if let FunctionBody::Block { index_program, .. } = &mut self.result {
+            for statement in index_program {
+                bind(statement)?;
+            }
+        }
         for assertion in &mut self.assertions {
             bind(&mut assertion.condition)?;
             if let Some(message) = &mut assertion.message {

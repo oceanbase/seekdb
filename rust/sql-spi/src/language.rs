@@ -45,6 +45,9 @@ pub enum Projection {
         assertions: Vec<Assertion>,
         notices: Vec<FunctionNotice>,
     },
+    /// A sequence of source-free scalar statements followed by RETURN.
+    /// Offered only for index keys. Other callers still execute the block.
+    IndexKey { performs: Vec<Vec<u8>>, result: Vec<u8> },
     Row(Vec<Option<Vec<u8>>>),
 }
 
