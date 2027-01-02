@@ -25,3 +25,67 @@ SELECT count(*) AS nullable_rows FROM cc_null;
 DROP TABLE cc_null;
 DROP TABLE cc_groups;
 DROP TABLE cc_items;
+
+CREATE TABLE cc_batch (batch_no int, tenant int, ref int, qty int,
+  CONSTRAINT cc_batch_pk PRIMARY KEY (tenant,batch_no),
+  CONSTRAINT cc_batch_ref UNIQUE (ref,tenant) INCLUDE (qty),
+  CONSTRAINT cc_batch_nulls UNIQUE NULLS NOT DISTINCT (ref,tenant)) PARTITION BY RANGE (tenant);
+CREATE TABLE cc_first PARTITION OF cc_batch FOR VALUES FROM (1) TO (10);
+CREATE TABLE cc_other (tenant int NOT NULL, qty int, batch_no int NOT NULL, ref int);
+ALTER TABLE cc_batch ATTACH PARTITION cc_other FOR VALUES FROM (10) TO (20);
+INSERT INTO cc_batch VALUES (1,2,7,30),(1,12,7,50),(2,12,NULL,20)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty;
+SELECT tableoid::regclass,batch_no,tenant,ref,qty FROM cc_batch ORDER BY tenant,batch_no;
+INSERT INTO cc_batch VALUES (3,12,7,90)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+INSERT INTO cc_batch VALUES (1,2,8,40)
+  ON CONFLICT ON CONSTRAINT cc_batch_pk DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+--error 42704
+INSERT INTO cc_batch VALUES (4,12,9,60)
+  ON CONFLICT ON CONSTRAINT cc_missing DO UPDATE SET qty=excluded.qty;
+--error 23505
+INSERT INTO cc_batch VALUES (4,12,NULL,60)
+  ON CONFLICT ON CONSTRAINT cc_batch_ref DO UPDATE SET qty=excluded.qty;
+INSERT INTO cc_batch VALUES (4,12,NULL,80)
+  ON CONFLICT ON CONSTRAINT cc_batch_nulls DO UPDATE SET qty=excluded.qty RETURNING batch_no,tenant,ref,qty;
+SELECT tableoid::regclass,batch_no,tenant,ref,qty FROM cc_batch ORDER BY tenant,batch_no;
+SELECT count(*) AS first_count FROM cc_first;
+SELECT count(*) AS other_count FROM cc_other;
+DROP TABLE cc_batch;
+
+CREATE TABLE cc_deferred(k int, v int, CONSTRAINT cc_later UNIQUE(k) DEFERRABLE,
+  CONSTRAINT cc_now UNIQUE(k,v)) PARTITION BY LIST(k);
+CREATE TABLE cc_leaf PARTITION OF cc_deferred DEFAULT;
+INSERT INTO cc_deferred VALUES(1,10);
+--error 55000
+INSERT INTO cc_deferred VALUES(1,20) ON CONFLICT ON CONSTRAINT cc_later DO UPDATE SET v=excluded.v;
+--error 55000
+INSERT INTO cc_deferred VALUES(2,20) ON CONFLICT ON CONSTRAINT cc_later DO NOTHING;
+SELECT k,v FROM cc_deferred;
+INSERT INTO cc_deferred VALUES(2,30) ON CONFLICT ON CONSTRAINT cc_now DO NOTHING RETURNING k,v;
+DROP TABLE cc_deferred;
+
+CREATE TABLE cc_pin(v int);
+INSERT INTO cc_pin VALUES (10);
+CREATE TABLE cc_parent(k int UNIQUE, v int) PARTITION BY LIST(k);
+CREATE TABLE cc_first_part PARTITION OF cc_parent FOR VALUES IN (1);
+CREATE TABLE cc_second_part(k int, v int);
+INSERT INTO cc_parent VALUES (1,10);
+--connect cc_rr
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT v FROM cc_pin;
+--switch default
+UPDATE cc_pin SET v=99;
+ALTER TABLE cc_parent ATTACH PARTITION cc_second_part FOR VALUES IN (2);
+--switch cc_rr
+INSERT INTO cc_parent VALUES (1,20)
+  ON CONFLICT ON CONSTRAINT cc_parent_k_key DO UPDATE SET v=excluded.v RETURNING v;
+INSERT INTO cc_parent VALUES (1,30)
+  ON CONFLICT (k) DO UPDATE SET v=excluded.v RETURNING v;
+SELECT v FROM cc_pin;
+COMMIT;
+--disconnect cc_rr
+--switch default
+SELECT k,v FROM cc_parent;
+DROP TABLE cc_parent;
+DROP TABLE cc_pin;

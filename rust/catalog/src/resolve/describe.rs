@@ -928,21 +928,54 @@ impl Resolver<'_, '_> {
                 continue;
             }
             nulls_not_distinct |= index.indnullsnotdistinct != 0;
-            let children = self.partition_tree(index.indexrelid)?.into_iter()
-                .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
-            for leaf in table.leaves() {
-                // The leaf reports duplicate primary keys on its base tablet.
-                // The parent index tree carries catalog OIDs for both kinds.
-                if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
-                    targets.push(leaf.leaf()?.base.tablet);
-                    continue;
-                }
-                let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
-                    .ok_or(Error::InvalidCatalog)?;
-                targets.push(leaf.index_target(child.oid)?.tablet);
-            }
+            self.partition_index_tablets(table, index.indexrelid, &mut targets)?;
         }
         Ok((targets, nulls_not_distinct))
+    }
+
+    /// 同一组列可以有不同的 NULL 唯一性规则。指定约束时只沿其索引树查找。
+    pub fn partition_constraint_arbiter(
+        self, table: &crate::Relation, name: &[u8],
+    ) -> Result<(Vec<usize>, Vec<storage_row::TabletId>, bool)> {
+        let oid = self.unique_constraint_index(table.oid(), name)?;
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        // 延迟约束由写入层在路由后拒绝，以便报告实际分区和约束名。
+        if index.indrelid != table.oid() || index.indisunique == 0 || index.indisvalid == 0
+            || index.indpred.is_some() || index.indexprs.is_some()
+        {
+            return Err(Error::UnsupportedConstraint);
+        }
+        // 更新条件使用父表的列位置。列号可能有空洞，且 INCLUDE 列不属于唯一键。
+        let count = usize::try_from(index.indnkeyatts)?;
+        let mut keys = Vec::with_capacity(count);
+        for number in index.indkey.split_whitespace().take(count) {
+            let number = number.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+            let attr = self.reader.require::<Attribute>((i64::from(table.oid()) << 16) | i64::from(number))?;
+            let id = u64::try_from(attr._id)?;
+            keys.push(table.codec().columns().iter().position(|c| c.id == id).ok_or(Error::InvalidCatalog)?);
+        }
+        if count == 0 || keys.len() != count { return Err(Error::InvalidCatalog); }
+        let mut targets = Vec::new();
+        self.partition_index_tablets(table, oid, &mut targets)?;
+        Ok((keys, targets, index.indnullsnotdistinct != 0))
+    }
+
+    fn partition_index_tablets(
+        self, table: &crate::Relation, oid: Oid, targets: &mut Vec<storage_row::TabletId>,
+    ) -> Result<()> {
+        let children = self.partition_tree(oid)?.into_iter()
+            .filter_map(|(id, _, leaf, _)| leaf.then_some(id)).collect::<std::collections::BTreeSet<_>>();
+        for leaf in table.leaves() {
+            // 聚簇主键在数据表上报告冲突，其他唯一索引在各自的索引表上报告。
+            if leaf.primary_index_oid().is_some_and(|id| children.contains(&id)) {
+                targets.push(leaf.leaf()?.base.tablet);
+                continue;
+            }
+            let child = leaf.indexes().iter().find(|i| children.contains(&i.oid))
+                .ok_or(Error::InvalidCatalog)?;
+            targets.push(leaf.index_target(child.oid)?.tablet);
+        }
+        Ok(())
     }
 
     /// Base columns of candidate join indexes in planner traversal order.
