@@ -271,3 +271,42 @@ fn sparse_projection_fills_gaps_from_older_images_without_overwriting_nulls() {
     }
     assert_eq!(fields.next_value(), Some(None));
 }
+
+#[test]
+fn wide_images_can_cross_the_directory_size_limit_in_both_directions() {
+    use storage_row::{Fields, IMAGE_HEADER_BYTES, MAX_ROW_BYTES, field_size};
+
+    // Leave exactly enough room for the header, 16 columns and generation.
+    let padding = vec![0x5a; MAX_ROW_BYTES - IMAGE_HEADER_BYTES - 16 * field_size(None)];
+    let mut image = Encoder::with_capacity(MAX_ROW_BYTES);
+    image.push(1, Some(&padding)).unwrap();
+    for id in 2..=16 {
+        image.push(id, None).unwrap();
+    }
+    let full = image.finish_image(42).unwrap();
+    assert_eq!(full.len(), MAX_ROW_BYTES);
+    let replace = |value: &[u8]| {
+        let mut delta = Encoder::with_capacity(field_size(Some(value)) + 8);
+        delta.push(1, Some(value)).unwrap();
+        delta.finish()
+    };
+    let smaller = storage_row::merge(&full, &replace(b"short")).unwrap();
+    let projected = storage_row::project(
+        &smaller,
+        std::iter::empty(),
+        &[1, 16, Layout::GENERATION],
+        smaller.len(),
+    )
+    .unwrap();
+    let mut fields = Fields::new(&projected).unwrap();
+    assert_eq!(fields.next_value(), Some(Some((1, Some(&b"short"[..])))));
+    assert_eq!(fields.next_value(), Some(Some((16, None))));
+    assert_eq!(
+        fields.next_value(),
+        Some(Some((Layout::GENERATION, Some(&42u32.to_le_bytes()[..]))))
+    );
+    assert_eq!(fields.next_value(), Some(None));
+    let restored = storage_row::merge(&smaller, &replace(&padding)).unwrap();
+    assert_eq!(restored.len(), MAX_ROW_BYTES);
+    assert!(restored == full);
+}
