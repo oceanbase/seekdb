@@ -846,6 +846,25 @@ impl<'a> StoredCursor<'a> {
 impl Cursor for QueryCursor<'_> {
     type Error = error::Error;
 
+    fn visit_batch(
+        &mut self, layout: &RowLayout, limit: usize,
+        check: impl FnMut() -> error::Result<()>, visit: impl FnMut(&mut [ScalarValue]),
+    ) -> error::Result<usize> {
+        // Only a direct leaf has the parent layout without remapping.
+        // Policies, system columns and partition metrics need ordinary pulls.
+        if let Self::Stored(StoredCursor { cursors, extended: None }) = self {
+            if let [leaf] = cursors.as_mut_slice() {
+                if std::ptr::eq(leaf.table, leaf.parent)
+                    && !leaf.parent.has_row_security()
+                    && layout.len() == leaf.table.codec().layout().len()
+                {
+                    return leaf.rows.visit_batch(limit, check, visit);
+                }
+            }
+        }
+        self.visit_rows(layout, limit, check, visit)
+    }
+
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         let (layout, row) = match self {
             Self::Stored(cursor) => return cursor.advance(|_, _| {}),

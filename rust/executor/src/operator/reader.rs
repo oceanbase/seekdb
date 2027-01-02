@@ -585,6 +585,28 @@ pub trait Cursor {
     type Error;
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, Self::Error>;
 
+    /// Give the consumer one row at a time. It may move values out of
+    /// the row, but must not retain a reference across cursor advances.
+    fn visit_batch(
+        &mut self, layout: &RowLayout, limit: usize,
+        check: impl FnMut() -> Result<(), Self::Error>, visit: impl FnMut(&mut [ScalarValue]),
+    ) -> Result<usize, Self::Error>
+    where Self::Error: From<physical_expr::Error> {
+        self.visit_rows(layout, limit, check, visit)
+    }
+
+    fn visit_rows(
+        &mut self, layout: &RowLayout, limit: usize,
+        mut check: impl FnMut() -> Result<(), Self::Error>, mut visit: impl FnMut(&mut [ScalarValue]),
+    ) -> Result<usize, Self::Error>
+    where Self::Error: From<physical_expr::Error> {
+        for index in 0..limit {
+            check()?;
+            let Some(row) = self.advance()? else { return Ok(index) };
+            visit(&mut row.into_row_values(layout).map_err(physical_expr::Error::from)?);
+        }
+        Ok(limit)
+    }
 }
 
 pub trait ReadTypes {

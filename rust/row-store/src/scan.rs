@@ -92,6 +92,24 @@ impl<I: RowScan> RowCursor<'_, I> {
         }
     }
 
+    /// A fixed projection overwrites the same slots on every pull. Keep
+    /// other slots NULL even when the visitor takes ownership of values.
+    pub fn visit_batch<E: From<Error>>(
+        &mut self, limit: usize, mut check: impl FnMut() -> Result<(), E>,
+        mut visit: impl FnMut(&mut [ScalarValue]),
+    ) -> Result<usize, E> {
+        let mut values = vec![ScalarValue::NULL; self.codec.layout().len()];
+        for index in 0..limit {
+            check()?;
+            let next = self.rows.next_for_decode(|key, row| {
+                self.codec.decode_into(key, row, self.columns, &mut values)
+            }).map_err(Error::Engine)?;
+            let Some(_) = next.transpose()? else { return Ok(index) };
+            visit(&mut values);
+        }
+        Ok(limit)
+    }
+
     pub fn advance_with_writer(&mut self) -> Result<Option<(Row, Option<u32>)>, Error> {
         self.rows
             .next_for_decode(|key, row| self.codec.decode_with_writer(key, row, self.columns))

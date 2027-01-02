@@ -445,10 +445,23 @@ fn instantiate_node<R: StatementReader>(
         if let ([], [], Operator::Projection { input: join, expressions: project }) =
             (keys.as_slice(), sets.as_slice(), input.as_ref())
         {
-            if let Some(source) = json_scan::Source::bind(join) {
-                if !input_layout.is_empty() && !crate::operator::projection::needs_row_order(input) {
-                    let ctx = Context { inputs, reader, control, eval, memory };
+            if !input_layout.is_empty() && !crate::operator::projection::needs_row_order(input) {
+                let ctx = Context { inputs, reader, control, eval, memory };
+                if let Some(source) = json_scan::Source::bind(join) {
                     return source.aggregate(ctx, input, project, input_layout, expressions, run);
+                }
+                if let (Operator::Scan { table, access: ScanAccess::Table(path @ PrimaryScan::Serial(_)) }, Some(slots), None) =
+                    (join.as_ref(), inputs.scan_slots.filter(|s| !s.is_empty()), project.prefix_width())
+                {
+                    control.check()?;
+                    let storage = reader.prepare_selected(table, slots)?;
+                    let mut key = Vec::new();
+                    let bounds = inputs.primary_bounds(path, &mut key)?;
+                    return batch::projected_scan(
+                        &ctx, join, &storage, bounds, slots, project, &mut |pull| {
+                            batch::aggregate(&ctx, input, input_layout, expressions, pull, run)
+                        },
+                    );
                 }
             }
         }

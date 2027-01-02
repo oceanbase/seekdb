@@ -123,37 +123,11 @@ impl<'a, T, I> Source<'a, T, I> {
         expressions: &[physical_plan::AggregateExpr],
         run: &mut super::Run<'_, R::Error>,
     ) -> Result<(), R::Error> {
-        let Context {
-            inputs,
-            control,
-            eval,
-            memory,
-            ..
-        } = ctx;
-        let mut sample = control.metrics.map(|m| Invocation::new(m, node));
-        self.open(ctx, Some(project), &mut |stream| {
-            let mut pending = true;
-            run(&mut |_| {
-                if !std::mem::take(&mut pending) {
-                    return Ok(None);
-                }
-                let row = crate::operator::groups::aggregate_flat(
-                    |slots| {
-                        let mut next = || stream(super::INPUT_BATCH, Output::Slots(slots));
-                        match &mut sample {
-                            Some(sample) => sample.pull(next, |n| n.get()),
-                            None => next(),
-                        }
-                    },
-                    layout,
-                    expressions,
-                    inputs.parameters,
-                    eval,
-                    &|| control.check().map_err(R::Error::from),
-                    memory,
-                )?;
-                Ok(Some(vec![row]))
-            })
+        self.open(Context { ..ctx }, Some(project), &mut |stream| {
+            batch::aggregate(
+                &ctx, node, layout, expressions,
+                &mut |slots| stream(super::INPUT_BATCH, Output::Slots(slots)), run,
+            )
         })
     }
 

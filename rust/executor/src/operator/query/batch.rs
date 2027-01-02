@@ -49,6 +49,115 @@ pub(super) fn count<E: From<Error>>(
     })
 }
 
+type FlatPull<'a, E> = dyn FnMut(&mut Row) -> Result<Option<NonZeroUsize>, E> + 'a;
+
+/// Pull selected columns into a dense batch before evaluating expressions.
+/// Preserve the ordinary scan's order of read errors and projection diagnostics.
+pub(super) fn projected_scan<R: super::StatementReader>(
+    ctx: &super::Context<'_, R>,
+    scan: &super::Operator<R::Table, R::Index>,
+    storage: &R::Storage,
+    bounds: Option<super::ScanBounds<'_>>,
+    slots: &[usize],
+    projection: &physical_plan::Projection,
+    consume: &mut impl FnMut(&mut FlatPull<'_, R::Error>) -> Result<(), R::Error>,
+) -> Result<(), R::Error> {
+    use super::{Cursor, Invocation, ProjectionExt};
+    use crate::operator::projection::append_projection;
+    use values::ScalarValue;
+
+    let layout = R::layout(storage);
+    if slots.is_empty() || slots.iter().any(|&slot| slot >= layout.len()) {
+        return Err(Error::MissingInput.into());
+    }
+    let control = ctx.control;
+    let mut sample = control.metrics.map(|m| Invocation::new(m, scan));
+    let mut cursor = None;
+    let workspace = projection.workspace();
+    let mut columns = Vec::new();
+    let mut scratch = ctx.memory.reserve();
+    consume(&mut |out| {
+        let mut read = || {
+            let Some(bounds) = bounds else {
+                return Ok::<_, R::Error>(None);
+            };
+            let cursor = match &mut cursor {
+                Some(cursor) => cursor,
+                None => cursor.insert(match control.metrics {
+                    Some(m) => ctx
+                        .reader
+                        .measured_scan(storage, bounds, m.scan_owner(scan))?,
+                    None => ctx.reader.scan(storage, bounds)?,
+                }),
+            };
+            let count = cursor.visit_batch(
+                layout,
+                super::INPUT_BATCH.get(),
+                || control.check().map_err(Into::into),
+                |row| {
+                    for &slot in slots {
+                        columns.push(std::mem::replace(&mut row[slot], ScalarValue::NULL));
+                    }
+                },
+            )?;
+            Ok(NonZeroUsize::new(count))
+        };
+        let count = match &mut sample {
+            Some(sample) => sample.pull(read, |n| n.get()),
+            None => read(),
+        }?;
+        for (index, row) in columns.chunks_exact(slots.len()).enumerate() {
+            ctx.eval.check_iteration(index)?;
+            append_projection(
+                projection,
+                |slot| {
+                    slots
+                        .binary_search(&slot)
+                        .map(|i| &row[i])
+                        .map_err(|_| Error::MissingInput)
+                },
+                ctx.inputs.parameters,
+                ctx.eval,
+                &workspace,
+                out,
+            )?;
+        }
+        scratch.recycle(&mut columns)?;
+        Ok(count)
+    })
+}
+
+/// Both JSON_TABLE and projected heap scans supply contiguous aggregate inputs.
+pub(super) fn aggregate<R: super::StatementReader>(
+    ctx: &super::Context<'_, R>,
+    node: &super::Operator<R::Table, R::Index>,
+    layout: &RowLayout,
+    expressions: &[physical_plan::AggregateExpr],
+    pull: &mut FlatPull<'_, R::Error>,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    let mut sample = ctx.control.metrics.map(|m| super::Invocation::new(m, node));
+    let mut pending = true;
+    run(&mut |_| {
+        if !std::mem::take(&mut pending) {
+            return Ok(None);
+        }
+        let row = crate::operator::groups::aggregate_flat(
+            |slots| match &mut sample {
+                Some(sample) => sample.pull(|| pull(slots), |n| n.get()),
+                None => pull(slots),
+            },
+            layout,
+            expressions,
+            ctx.inputs.parameters,
+            ctx.eval,
+            &|| ctx.control.check().map_err(R::Error::from),
+            ctx.memory,
+        )?;
+        Ok(Some(vec![row]))
+    })
+}
+
 pub struct RowBatch {
     rows: Vec<Row>,
     required_rows: NonZeroUsize,

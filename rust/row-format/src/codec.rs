@@ -596,9 +596,20 @@ impl RowCodec {
         selected: Option<&[u32]>,
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
-        self.restore_primary(key, &mut values)?;
-        let writer = self.decode_fields(row.into(), selected, &mut values)?;
+        let writer = self.decode_into(key, row.into(), selected, &mut values)?;
         Ok((Row::from_values(values), writer))
+    }
+
+    /// Overwrite the primary key and every selected live column, including
+    /// SQL NULLs and missing defaults. Unselected slots are left untouched.
+    pub fn decode_into(
+        &self, key: &[u8], row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue],
+    ) -> Result<Option<u32>, Error> {
+        if values.len() != self.layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        self.restore_primary(key, values)?;
+        self.decode_fields(row, selected, values)
     }
 
     pub(crate) fn decode_fields(&self, row: RowInput<'_>, selected: Option<&[u32]>, values: &mut [ScalarValue])
