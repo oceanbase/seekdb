@@ -1,9 +1,22 @@
 --disable_query_log
 CREATE ROLE db_builder CREATEDB CREATEROLE BYPASSRLS NOLOGIN;
---error 0A000
-CREATE ROLE forbidden CONNECTION LIMIT 1;
---error 0A000
-ALTER ROLE db_builder CONNECTION LIMIT 1;
+CREATE ROLE capped LOGIN CONNECTION LIMIT 1;
+SELECT rolname,rolconnlimit FROM pg_roles WHERE rolname IN ('capped','db_builder') ORDER BY 1;
+ALTER ROLE db_builder CONNECTION LIMIT 0;
+BEGIN;
+ALTER ROLE capped CONNECTION LIMIT 2;
+SELECT rolconnlimit FROM pg_authid WHERE rolname='capped';
+ROLLBACK;
+--error 22023
+CREATE ROLE forbidden CONNECTION LIMIT -2;
+--error 22023
+ALTER ROLE capped CONNECTION LIMIT -3;
+--error 42601
+ALTER ROLE capped CONNECTION LIMIT 1 CONNECTION LIMIT 2;
+SET SESSION AUTHORIZATION capped;
+--error 42501
+ALTER ROLE capped CONNECTION LIMIT -1;
+RESET SESSION AUTHORIZATION;
 --error 0A000
 ALTER DATABASE test CONNECTION LIMIT 1;
 --error 0A000
@@ -28,6 +41,10 @@ CREATE DATABASE attr_db;
 RESET SESSION AUTHORIZATION;
 --kill
 --start
+SELECT rolname,rolconnlimit FROM pg_authid WHERE rolname IN ('capped','db_builder') ORDER BY 1;
+ALTER ROLE capped CONNECTION LIMIT -1;
+SELECT rolconnlimit FROM pg_roles WHERE rolname='capped';
+DROP ROLE capped;
 SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = 'attr_db';
 --error 2BP01
 DROP ROLE db_builder;

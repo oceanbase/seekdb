@@ -1,7 +1,17 @@
+rolname	rolconnlimit
+capped	1
+db_builder	-1
+rolconnlimit
+2
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 f	t	f	t	t
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 t	t	f	t	f
+rolname	rolconnlimit
+capped	1
+db_builder	0
+rolconnlimit
+-1
 datname	owner
 attr_db	db_builder
 local_owner
