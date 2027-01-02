@@ -189,9 +189,11 @@ impl DurableApply {
         if state.pending_apply.remove(&self.receipt.lsn).is_none() {
             return Err(Error::Invalid);
         }
-        for receipt in preceding {
+        // Drop the stream references and batch allocation after unlocking.
+        for receipt in &preceding {
             state.pending_apply.remove(&receipt.receipt.lsn);
         }
+        drop(state);
         Ok(())
     }
 }

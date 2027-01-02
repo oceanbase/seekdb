@@ -2730,6 +2730,15 @@ impl Drop for DeferredPermit {
     }
 }
 
+// Keep the two phases separate so no WAL wait or workspace destruction
+// occurs under the publication barrier. Only a bounded batch is retained.
+#[derive(Default)]
+struct RowPublications {
+    ready: Vec<(RowCommit, DurableCommit)>,
+    published: Vec<(Outcome, Option<Box<TransactionWorkspace>>)>,
+    completed: Vec<(RowCommit, Outcome)>,
+}
+
 struct CommitPublisher {
     reader: Arc<Reader>,
     deadlines: Arc<DeadlineQueue>,
@@ -2760,7 +2769,7 @@ impl CommitPublisher {
         use wal::BatchEvent;
         // Bound the time readers are excluded even when several WAL groups are ready.
         const PUBLISH_BATCH: usize = 32;
-        let mut rows = Vec::new();
+        let mut rows = RowPublications::default();
         let mut commits = VecDeque::new();
         let mut installing = false;
         while let Some(first) = receiver.recv() {
@@ -2794,8 +2803,14 @@ impl CommitPublisher {
                     };
                     match request {
                         ApplyRequest::Rows(row) => {
-                            rows.push((row, ticket));
-                            if rows.len() == PUBLISH_BATCH {
+                            let (redo, decision) = ticket.wait().map_err(Error::Wal)?;
+                            rows.ready.push((row, DurableCommit {
+                                decision,
+                                redo,
+                                metadata: Vec::new(),
+                                metadata_records: 0,
+                            }));
+                            if rows.ready.len() == PUBLISH_BATCH {
                                 self.publish_rows(&mut rows)?;
                             }
                         }
@@ -2839,28 +2854,16 @@ impl CommitPublisher {
         Ok(outcome)
     }
 
-    fn publish_rows(&self, rows: &mut Vec<(RowCommit, TrackedAppendBatch)>) -> Result<()> {
-        if rows.is_empty() {
+    fn publish_rows(&self, rows: &mut RowPublications) -> Result<()> {
+        let RowPublications { ready, published, completed } = rows;
+        if ready.is_empty() {
             return Ok(());
         }
-        let mut ready = Vec::with_capacity(rows.len());
-        for (row, ticket) in rows.drain(..) {
-            let (redo, decision) = ticket.wait().map_err(Error::Wal)?;
-            ready.push((
-                row,
-                DurableCommit {
-                    decision,
-                    redo,
-                    metadata: Vec::new(),
-                    metadata_records: 0,
-                },
-            ));
-        }
-        let mut published = Vec::with_capacity(ready.len());
+        published.reserve(ready.len());
         {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
-            for (row, apply) in &ready {
+            for (row, apply) in ready.iter() {
                 let outcome = state.publish_rows(row.id, row.part, apply, &[]);
                 let retired = release_decision_resources(
                     &self.deadlines, &mut state, row.id, outcome, WaitEnd::Cancelled,
@@ -2873,8 +2876,8 @@ impl CommitPublisher {
         // Build the ordered receipt list without excluding snapshot admission.
         let count = ready.iter().map(|(_, apply)| apply.redo.len() + 1).sum();
         let mut receipts = Vec::with_capacity(count);
-        let mut completed = Vec::with_capacity(ready.len());
-        for ((row, apply), (outcome, retired)) in ready.into_iter().zip(published) {
+        completed.reserve(ready.len());
+        for ((row, apply), (outcome, retired)) in ready.drain(..).zip(published.drain(..)) {
             drop(retired);
             receipts.extend(apply.redo);
             receipts.push(apply.decision);
@@ -2882,7 +2885,7 @@ impl CommitPublisher {
         }
         let decision = receipts.pop().unwrap();
         decision.mark_applied_with(receipts).map_err(Error::Wal)?;
-        for (row, outcome) in completed {
+        for (row, outcome) in completed.drain(..) {
             let _ = row.result.send(outcome);
         }
         Ok(())
