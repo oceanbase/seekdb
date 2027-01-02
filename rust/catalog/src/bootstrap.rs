@@ -827,7 +827,8 @@ fn procedure(p: &ProcedureSignature) -> Proc {
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    PROCEDURES.iter().map(procedure).chain([
+    // 三元组内核仅用于扩展成员的已绑定表达式。不能将其作为 SQL 入口写入 pg_proc 种子。
+    PROCEDURES.iter().filter(|p| p.oid != procedure::TRGM_SIMILARITY).map(procedure).chain([
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),

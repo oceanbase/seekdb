@@ -18,6 +18,32 @@ use charset::substring::Unit;
 use sql_types::Oid;
 use values::{ScalarValue, ScalarValueView};
 
+pub(crate) fn trgm_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use std::collections::HashSet;
+    // 当前数据库的 LC_CTYPE 为 C，只有 ASCII 字母和数字构成单词。
+    // 每个单词左补两个空格、右补一个空格，相同片段只计一次。
+    fn trigrams(text: &str) -> HashSet<[u8; 3]> {
+        let mut result = HashSet::new();
+        for word in text.as_bytes().split(|ch| !ch.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
+            let mut previous = [b' ', b' '];
+            for ch in word.iter().map(u8::to_ascii_lowercase).chain([b' ']) {
+                result.insert([previous[0], previous[1], ch]);
+                previous = [previous[1], ch];
+            }
+        }
+        result
+    }
+
+    let left = trigrams(&call.text(0)?);
+    if left.is_empty() {
+        return Ok(ScalarValue::float(0.0));
+    }
+    let right = trigrams(&call.text(1)?);
+    let common = left.intersection(&right).count();
+    let union = left.len() + right.len() - common;
+    Ok(ScalarValue::float(common as f32 / union as f32))
+}
+
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let text = call.text(0)?;
     let result = if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) {
