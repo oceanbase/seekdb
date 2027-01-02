@@ -237,7 +237,7 @@ def check_limit_during_login(admin, port):
     options = psycopg.conninfo.make_conninfo(host="127.0.0.1", port=port, user="mid_login",
                                               password=password, dbname="test", sslmode="disable",
                                               gssencmode="disable")
-    for limit in (1, 0):
+    def finish_login(limit, holder=None):
         changed = False
         conn = PGconn.connect_start(options.encode())
         try:
@@ -253,16 +253,30 @@ def check_limit_during_login(admin, port):
                         header = peer.recv(9, socket.MSG_PEEK)
                     if header[:1] == b"R" and header[5:9] == struct.pack("!I", 11):
                         admin.execute(f"ALTER ROLE mid_login CONNECTION LIMIT {limit}")
+                        if holder is not None:
+                            # B 读到上限 1 时唯一名额被 A 占用。先提交 0，再释放 A，最后让 B 继续。
+                            pid = holder.backend_pid
+                            holder.finish()
+                            while admin.execute("SELECT pid FROM pg_stat_activity WHERE pid=%s", (pid,)).fetchone():
+                                assert time.monotonic() < deadline, "holder did not disconnect"
+                                time.sleep(0.01)
                         changed = True
             assert changed, "did not observe the SCRAM challenge"
-            if limit:
+            if holder is None:
                 assert state == PollingStatus.OK, conn.error_message
                 assert conn.exec_(b"SELECT current_user").get_value(0, 0) == b"mid_login"
-            else:
-                assert state == PollingStatus.FAILED
-                assert b'too many connections for role "mid_login"' in conn.error_message, conn.error_message
+                return conn
+            assert state == PollingStatus.FAILED
+            assert b'too many connections for role "mid_login"' in conn.error_message, conn.error_message
         finally:
-            conn.finish()
+            if holder is not None or conn.status != psycopg.pq.ConnStatus.OK:
+                conn.finish()
+
+    first = finish_login(1)
+    try:
+        finish_login(0, first)
+    finally:
+        first.finish()
     admin.execute("DROP ROLE mid_login")
 
 
