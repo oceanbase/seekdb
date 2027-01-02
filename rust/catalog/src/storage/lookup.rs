@@ -46,10 +46,13 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn namespace(self, name: &str) -> Result<Option<Oid>> {
-        if name == "public" {
-            return Ok(Some(Oid(2200)));
+        // The system schema is permanent. Resolve its identity even
+        // when private DDL excludes the shared name-index cache slot.
+        match name {
+            "pg_catalog" => Ok(Some(crate::PG_CATALOG)),
+            "public" => Ok(Some(Oid(2200))),
+            _ => Ok(self.namespace_by_name(name)?.map(|row| row.oid)),
         }
-        Ok(self.namespace_by_name(name)?.map(|row| row.oid))
     }
 
     pub(crate) fn class(self, name: &str, namespace: Oid) -> Result<Option<Class>> {
