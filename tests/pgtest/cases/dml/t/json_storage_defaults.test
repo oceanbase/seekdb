@@ -12,3 +12,27 @@ UPDATE json_history SET doc=jsonb_set(doc,'{b}', 'true') WHERE id=1;
 INSERT INTO json_history(id) VALUES (3);
 SELECT id, doc, p, jsonb_path_query_array(doc,p) AS matches FROM json_history ORDER BY id;
 DROP TABLE json_history;
+CREATE TABLE json_rows(id int PRIMARY KEY, unused text, doc jsonb, path jsonpath);
+SELECT count(doc) AS present, sum(jsonb_path_query_first(doc,path)::int) AS n FROM json_rows;
+INSERT INTO json_rows
+SELECT i, repeat('x',32),
+       CASE WHEN i%11=0 THEN NULL ELSE jsonb_build_object('n',i) END,
+       CASE WHEN i%13=0 THEN NULL ELSE '$.n'::jsonpath END
+FROM generate_series(1,128) s(i);
+ALTER TABLE json_rows DROP COLUMN unused;
+ALTER TABLE json_rows ADD COLUMN scale jsonb DEFAULT '{"v":2}';
+ALTER TABLE json_rows ALTER COLUMN scale SET DEFAULT '{"v":3}';
+INSERT INTO json_rows(id,doc,path) VALUES (129,'{"n":1000}','$.n');
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+BEGIN;
+SAVEPOINT s;
+UPDATE json_rows SET path='$.x', doc='{"x":5}' WHERE id BETWEEN 63 AND 66;
+DELETE FROM json_rows WHERE id=129;
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+ROLLBACK TO s;
+SELECT count(doc) AS present, count(path) AS paths, sum(jsonb_path_query_first(doc,path)::int) AS n,
+       sum((scale->>'v')::int * (doc->>'n')::int) AS weighted FROM json_rows;
+COMMIT;
+DROP TABLE json_rows;

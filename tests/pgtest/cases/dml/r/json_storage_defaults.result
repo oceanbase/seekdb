@@ -5,3 +5,11 @@ id	doc	p	matches
 1	{"a": [1.20, 2], "b": true}	$."a"[*]	[1.20, 2]
 2	{"a": [3]}	$."a"[0]	[3]
 3	{"a": [3]}	NULL	NULL
+present	n
+0	NULL
+present	paths	n	weighted
+118	120	7945	18060
+present	paths	n	weighted
+118	120	6838	14676
+present	paths	n	weighted
+118	120	7945	18060
