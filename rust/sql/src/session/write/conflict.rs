@@ -207,9 +207,19 @@ impl Conflict {
         let mut expressions = Vec::new();
         let mut arbiters = Vec::new();
         let mut partial = false;
+        // 目标表已持有关系锁。分区索引树要与锁定后的分区布局一致，行数据继续使用事务快照。
+        let current = if table.is_partitioned() {
+            access.owner.map(|tx| access.instance.engine().catalog_snapshot(tx)).transpose()?
+        } else {
+            None
+        };
+        let partition_resolver = || -> error::Result<_> {
+            Ok(access.instance.catalog()?.resolver(current.as_ref().unwrap_or(&access.snapshot))
+                .with_search_path(access.path))
+        };
         match target {
             ConflictTarget::Constraint(name) if table.is_partitioned() => {
-                (keys, arbiters, partition_nulls) = access.resolver()?.partition_constraint_arbiter(table, name)?;
+                (keys, arbiters, partition_nulls) = partition_resolver()?.partition_constraint_arbiter(table, name)?;
             }
             ConflictTarget::Constraint(name) => {
                 let leaf = table.leaf()?;
@@ -338,7 +348,7 @@ impl Conflict {
                         return Err(sql_error::unsupported());
                     }
                     let ids = keys.iter().map(|&slot| columns[slot].id).collect::<Vec<_>>();
-                    (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids, &required)?;
+                    (arbiters, partition_nulls) = partition_resolver()?.partition_arbiters(table, &ids, &required)?;
                 } else {
                     let leaf = table.leaf()?;
                     let fields: Vec<_> = keys.iter().map(|&i| columns[i].id).collect();

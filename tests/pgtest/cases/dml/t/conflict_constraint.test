@@ -64,3 +64,28 @@ INSERT INTO cc_deferred VALUES(2,20) ON CONFLICT ON CONSTRAINT cc_later DO NOTHI
 SELECT k,v FROM cc_deferred;
 INSERT INTO cc_deferred VALUES(2,30) ON CONFLICT ON CONSTRAINT cc_now DO NOTHING RETURNING k,v;
 DROP TABLE cc_deferred;
+
+CREATE TABLE cc_pin(v int);
+INSERT INTO cc_pin VALUES (10);
+CREATE TABLE cc_parent(k int UNIQUE, v int) PARTITION BY LIST(k);
+CREATE TABLE cc_first_part PARTITION OF cc_parent FOR VALUES IN (1);
+CREATE TABLE cc_second_part(k int, v int);
+INSERT INTO cc_parent VALUES (1,10);
+--connect cc_rr
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT v FROM cc_pin;
+--switch default
+UPDATE cc_pin SET v=99;
+ALTER TABLE cc_parent ATTACH PARTITION cc_second_part FOR VALUES IN (2);
+--switch cc_rr
+INSERT INTO cc_parent VALUES (1,20)
+  ON CONFLICT ON CONSTRAINT cc_parent_k_key DO UPDATE SET v=excluded.v RETURNING v;
+INSERT INTO cc_parent VALUES (1,30)
+  ON CONFLICT (k) DO UPDATE SET v=excluded.v RETURNING v;
+SELECT v FROM cc_pin;
+COMMIT;
+--disconnect cc_rr
+--switch default
+SELECT k,v FROM cc_parent;
+DROP TABLE cc_parent;
+DROP TABLE cc_pin;
