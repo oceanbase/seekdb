@@ -10,3 +10,13 @@ QUERY PLAN
 [{"Plan":{"Node Type":"Result"}}]
 application_name
 before_plan
+QUERY PLAN
+[{"Plan":{"Alias":"items","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Alias":"items","Filter":"(k = 2)","Node Type":"Seq Scan","Relation Name":"items"}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plan Rows":2,"Plan Width":4,"Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Plan Rows":2,"Plan Width":4,"Relation Name":"items","Startup Cost":0.0,"Total Cost":1.02}],"Sort Key":["k"],"Startup Cost":1.03,"Total Cost":1.03}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}}]
+QUERY PLAN
+[{"Plan":{"Node Type":"Sort","Plans":[{"Alias":"items","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"items"}],"Sort Key":["k"]}}]
