@@ -336,22 +336,6 @@ pub trait RowScan: Iterator<Item = error::Result<ScannedRow>> {
     fn next_for_decode<T>(&mut self, mut visit: impl FnMut(&[u8], RowInput<'_>) -> T) -> error::Result<Option<T>> {
         self.next_with(|key, row| visit(key, row.into()))
     }
-
-    /// Check before each pull, including the final probe for exhaustion.
-    /// A failed check leaves the row pending. A failed visit consumes it.
-    /// The outer result reports storage failure. The inner result belongs
-    /// to the consumer, which can resume after an interruption.
-    fn visit_for_decode<E>(
-        &mut self, limit: usize, mut check: impl FnMut() -> Result<(), E>,
-        mut visit: impl FnMut(&[u8], RowInput<'_>) -> Result<(), E>,
-    ) -> error::Result<Result<usize, E>> {
-        for count in 0..limit {
-            if let Err(e) = check() { return Ok(Err(e)); }
-            let Some(result) = self.next_for_decode(&mut visit)? else { return Ok(Ok(count)) };
-            if let Err(e) = result { return Ok(Err(e)); }
-        }
-        Ok(Ok(limit))
-    }
 }
 
 // Resumable scans own a page so they can release the underlying read view.

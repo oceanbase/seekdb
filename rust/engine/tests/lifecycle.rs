@@ -1651,26 +1651,19 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
             reverse,
             limit: 200,
         };
-        // Alternate batch and raw pulls on the same bounded snapshot.
-        // Cancellation before a pull and an error in the visitor have
-        // different resume positions.
+        // Alternate projected and raw pulls on the same bounded snapshot.
         {
             use storage_row::{RowRead, RowScan};
             let mut scan = RowRead::scan(&reader, range()).unwrap();
-            let expected = |i: u64| if reverse { 384 - i } else { 32 + i };
-            let mut index = 0;
-            for (limit, cancel, fail) in [
-                (0, None, None), (64, Some(17), None), (96, None, Some(37)),
-                (64, None, None), (128, None, None),
-            ] {
-                let mut checks = 0;
-                let start = index;
-                let result = scan.visit_for_decode(limit, || {
-                    checks += 1;
-                    if cancel == Some(checks) { return Err("cancel"); }
-                    Ok(())
-                }, |key, input| {
-                    let n = expected(index);
+            for i in 0..200u64 {
+                let n = if reverse { 384 - i } else { 32 + i };
+                if i % 17 == 0 {
+                    let (key, bytes) = scan.next().unwrap().unwrap();
+                    assert_eq!(key, n.to_be_bytes());
+                    assert_eq!(&*bytes, image(n, false));
+                    continue;
+                }
+                scan.next_for_decode(|key, input| {
                     assert_eq!(key, n.to_be_bytes());
                     let mut seen = Vec::new();
                     layout.visit_with_writer(input, Some(&[18, 19]), |id, v| {
@@ -1681,27 +1674,8 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
                         0 => None, 1 => Some(b""), _ => Some(b"present"),
                     };
                     assert_eq!(seen, [(18, text.map(<[u8]>::to_vec)), (19, Some(n.to_le_bytes().to_vec()))]);
-                    index += 1;
-                    if fail == Some(index - start) { return Err("visit"); }
-                    Ok(())
-                }).unwrap();
-                if let Some(n) = cancel {
-                    assert_eq!(result.unwrap_err(), "cancel");
-                    assert_eq!(index - start, n - 1);
-                } else if let Some(n) = fail {
-                    assert_eq!(result.unwrap_err(), "visit");
-                    assert_eq!(index - start, n);
-                } else {
-                    assert_eq!(result.unwrap() as u64, index - start);
-                }
-                if index < 200 {
-                    let (key, bytes) = scan.next().unwrap().unwrap();
-                    assert_eq!(key, expected(index).to_be_bytes());
-                    assert_eq!(&*bytes, image(expected(index), false));
-                    index += 1;
-                }
+                }).unwrap().unwrap();
             }
-            assert_eq!(index, 200);
             assert!(scan.next().is_none());
         }
         let mut visited = 0u64;
