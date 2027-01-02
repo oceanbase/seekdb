@@ -18,15 +18,64 @@ use super::{Error, EvalContext, JsonVariables, Oid, PhysicalExpr, PhysicalExprKi
 use sql_function::{FirstDocument, JsonField, JsonTablePath};
 use sql_types::postgres::builtins::procedure::{
     INT2_FROM_JSONB, INT4_FROM_JSONB, INT8_FROM_JSONB, JSONB_ARRAY_ELEMENT,
-    JSONB_ARRAY_ELEMENT_TEXT, JSONB_OBJECT_FIELD, JSONB_OBJECT_FIELD_TEXT, JSONB_PATH_QUERY_FIRST,
-    JSONB_PATH_QUERY_FIRST_TZ,
+    JSONB_ARRAY_ELEMENT_TEXT, JSONB_BUILD_ARRAY_ANY, JSONB_BUILD_OBJECT_ANY, JSONB_OBJECT_FIELD,
+    JSONB_OBJECT_FIELD_TEXT, JSONB_PATH_QUERY_FIRST, JSONB_PATH_QUERY_FIRST_TZ,
 };
 
 pub struct JsonInteger {
-    document: usize,
+    document: Document,
     source: Option<(Source, JsonVariables)>,
     lookup: Lookup,
     target: Oid,
+}
+
+enum Document {
+    Slot(usize),
+    Scalars(Box<[Argument]>),
+}
+
+struct Argument {
+    source: Source,
+    ty: Oid,
+}
+
+impl Document {
+    // Only constants and input slots are safe to inspect here. In particular,
+    // never skip a volatile expression, a domain check or session conversion.
+    fn constructor(expr: &PhysicalExpr, lookup: &Lookup) -> Option<Document> {
+        let PhysicalExprKind::Call {
+            function,
+            arguments,
+            ..
+        } = expr.kind()
+        else {
+            return None;
+        };
+        let Lookup::Fields(steps) = lookup else {
+            return None;
+        };
+        let object = match (function.oid(), steps.as_ref()) {
+            (JSONB_BUILD_OBJECT_ANY, [Step::Field(_)]) if arguments.len().is_multiple_of(2) => true,
+            (JSONB_BUILD_ARRAY_ANY, [Step::Index(_)]) => false,
+            _ => return None,
+        };
+        let mut inputs = Vec::with_capacity(arguments.len());
+        for (i, arg) in arguments.iter().enumerate() {
+            let source = match arg.kind() {
+                PhysicalExprKind::Constant(v) => Source::Constant(v.clone()),
+                _ => Source::Slot(arg.input_slot()?.0),
+            };
+            let ty = arg.result_type().oid();
+            match ty {
+                Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN => {}
+                Oid::INVALID if matches!(&source, Source::Constant(v) if v.is_null()) => {}
+                Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 if !object || i % 2 == 1 => {}
+                _ => return None,
+            }
+            inputs.push(Argument { source, ty });
+        }
+        Some(Document::Scalars(inputs.into_boxed_slice()))
+    }
 }
 
 enum Lookup {
@@ -36,7 +85,7 @@ enum Lookup {
 }
 
 enum Source {
-    Path(ScalarValue),
+    Constant(ScalarValue),
     Slot(usize),
 }
 
@@ -157,14 +206,22 @@ impl PhysicalExpr {
         // A query_first result can feed the outer lookup without allocating
         // a new SQL value. Only exact, successful selections may do this.
         let (document, source) = match base.input_slot() {
-            Some(slot) => (slot.0, None),
+            Some(slot) => (Document::Slot(slot.0), None),
             None => {
+                if let Some(document) = Document::constructor(base, &lookup) {
+                    return Some(JsonInteger {
+                        document,
+                        source: None,
+                        lookup,
+                        target,
+                    });
+                }
                 let (root, path, vars) = first_call(base)?;
                 let source = match path.kind() {
-                    PhysicalExprKind::Constant(value) => Source::Path(value.clone()),
+                    PhysicalExprKind::Constant(value) => Source::Constant(value.clone()),
                     _ => Source::Slot(path.input_slot()?.0),
                 };
-                (root.input_slot()?.0, Some((source, vars)))
+                (Document::Slot(root.input_slot()?.0), Some((source, vars)))
             }
         };
         Some(JsonInteger {
@@ -186,10 +243,10 @@ impl JsonInteger {
             (_, Lookup::First { slot, .. }) => Some(*slot),
             _ => None,
         };
-        Some(values::JsonFields {
-            document: self.document,
-            path,
-        })
+        let Document::Slot(document) = self.document else {
+            return None;
+        };
+        Some(values::JsonFields { document, path })
     }
 
     pub fn borrowed(
@@ -208,7 +265,7 @@ impl JsonInteger {
     ) -> Result<Option<ScalarValue>, Error> {
         let item = if let Some((source, vars)) = &self.source {
             let code = match source {
-                Source::Path(value) => value.packed_json(Oid::JSONPATH),
+                Source::Constant(value) => value.packed_json(Oid::JSONPATH),
                 Source::Slot(slot) => path(*slot),
             };
             let Some(code) = code else { return Ok(None) };
@@ -262,7 +319,11 @@ impl JsonInteger {
         get: impl Fn(usize) -> Option<&'a ScalarValue>,
         ctx: EvalContext<'_>,
     ) -> Result<Option<ScalarValue>, Error> {
-        let Some(doc) = get(self.document) else {
+        let slot = match &self.document {
+            Document::Slot(slot) => *slot,
+            Document::Scalars(inputs) => return Ok(self.select_scalar(inputs, get)),
+        };
+        let Some(doc) = get(slot) else {
             return Ok(None);
         };
         if doc.is_null() {
@@ -272,6 +333,67 @@ impl JsonInteger {
             return Ok(None);
         };
         self.project_bytes(data, |slot| get(slot)?.packed_json(Oid::JSONPATH), ctx)
+    }
+
+    // A constructor followed by one lookup need not emit a binary image.
+    // Validate every field, including shadowed ones. A miss in this fast
+    // path returns control to the normal evaluator for SQL diagnostics.
+    fn select_scalar<'a>(
+        &self,
+        inputs: &[Argument],
+        get: impl Fn(usize) -> Option<&'a ScalarValue>,
+    ) -> Option<ScalarValue> {
+        let Lookup::Fields(steps) = &self.lookup else {
+            return None;
+        };
+        let mut selected = match steps.as_ref() {
+            [Step::Index(i)] if *i < 0 => inputs.len().checked_sub(i.unsigned_abs() as usize),
+            [Step::Index(i)] => Some(*i as usize),
+            _ => None,
+        };
+        let mut result = Some(ScalarValue::NULL);
+        for (index, arg) in inputs.iter().enumerate() {
+            let value = match &arg.source {
+                Source::Constant(value) => value,
+                Source::Slot(slot) => get(*slot)?,
+            };
+            let text =
+                if !value.is_null() && matches!(arg.ty, Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN) {
+                    let bytes = value.as_bytes().ok()??;
+                    charset::decode_utf8(bytes).ok()?;
+                    if bytes.contains(&0) {
+                        return None;
+                    }
+                    Some(bytes)
+                } else {
+                    None
+                };
+            if let [Step::Field(key)] = steps.as_ref() {
+                if index.is_multiple_of(2) {
+                    if text? == key.as_ref() {
+                        selected = Some(index + 1);
+                    }
+                    continue;
+                }
+            }
+            if selected != Some(index) {
+                continue;
+            }
+            result = if value.is_null() {
+                Some(ScalarValue::NULL)
+            } else if matches!(arg.ty, Oid::INT2 | Oid::INT4 | Oid::INT8) {
+                let n = value.as_i64().ok()??;
+                match self.target {
+                    Oid::INT2 => i16::try_from(n).ok().map(ScalarValue::smallint),
+                    Oid::INT4 => i32::try_from(n).ok().map(ScalarValue::integer),
+                    Oid::INT8 => Some(ScalarValue::bigint(n)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        }
+        result
     }
 
     fn convert(&self, raw: Option<&str>) -> Result<Option<ScalarValue>, Error> {
