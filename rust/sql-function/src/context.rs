@@ -35,6 +35,8 @@ pub struct SetContext<'a> {
 }
 
 pub trait ExecutionServices {
+    fn trigram_cache(&self) -> Option<&crate::TrigramCache> { None }
+
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(

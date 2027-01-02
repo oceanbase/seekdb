@@ -16,7 +16,6 @@ use super::cast::append_output;
 use crate::{FunctionCall, FunctionError};
 use charset::substring::Unit;
 use sql_types::Oid;
-use std::collections::HashSet;
 use values::{ScalarValue, ScalarValueView};
 
 pub(crate) fn lower(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -221,57 +220,6 @@ pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     } else {
         bytes.windows(needle.len()).position(|v| v == needle).map_or(0, |i| i + 1)
     })
-}
-
-const TRIGRAM_CHUNK_SIZE: usize = 4096;
-
-pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    // Only reorder multi-chunk scans. An empty set can skip the longer input entirely.
-    let len = |i| call.value(i)?.as_bytes()?.map(<[u8]>::len).ok_or(FunctionError::TypeMismatch);
-    let left_len = len(0)?;
-    let (first, second) = if left_len > TRIGRAM_CHUNK_SIZE && len(1)? < left_len { (1, 0) } else { (0, 1) };
-    let left = word_trigrams(call, &call.text(first)?)?;
-    if left.is_empty() {
-        return Ok(ScalarValue::float(0.0));
-    }
-    let right = word_trigrams(call, &call.text(second)?)?;
-    let common = left.intersection(&right).count();
-    let union = left.len() + right.len() - common;
-    Ok(ScalarValue::float(common as f32 / union as f32))
-}
-
-fn word_trigrams(call: &FunctionCall<'_>, text: &str) -> Result<HashSet<u16>, FunctionError> {
-    // LC_CTYPE=C gives us padding (0), folded letters (1..=26) and digits
-    // (27..=36). Base 37 is exact: the largest key is 37^3 - 1 = 50,652.
-    fn encode([a, b]: [u16; 2], c: u16) -> u16 {
-        (a * 37 + b) * 37 + c
-    }
-
-    let mut keys = HashSet::new();
-    // Separators between words bound the trigram count to text.len() + 1.
-    // Limit eager allocation to short inputs containing a word.
-    if text.len() <= 16 && text.as_bytes().iter().any(u8::is_ascii_alphanumeric) {
-        keys.reserve(text.len() + 1);
-    }
-    // Chunk boundaries are cancellation points, not word boundaries.
-    let mut previous = [0; 2];
-    for chunk in text.as_bytes().chunks(TRIGRAM_CHUNK_SIZE) {
-        call.context().control.check()?;
-        for &byte in chunk {
-            let next = match byte.to_ascii_lowercase() {
-                c @ b'a'..=b'z' => u16::from(c - b'a') + 1,
-                c @ b'0'..=b'9' => u16::from(c - b'0') + 27,
-                _ if previous[1] != 0 => 0,
-                _ => continue,
-            };
-            keys.insert(encode(previous, next));
-            previous = if next == 0 { [0; 2] } else { [previous[1], next] };
-        }
-    }
-    if previous[1] != 0 {
-        keys.insert(encode(previous, 0));
-    }
-    Ok(keys)
 }
 
 pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

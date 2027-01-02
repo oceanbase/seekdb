@@ -223,6 +223,7 @@ pub(super) struct Calls<'a> {
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
+    trigrams: sql_function::TrigramCache,
     namespace: OnceCell<Option<String>>,
     labels: OnceCell<Arc<ProcedureLabels>>,
     service_error: RefCell<Option<error::Error>>,
@@ -251,6 +252,7 @@ impl<'a> Calls<'a> {
             counters: RefCell::default(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
+            trigrams: Default::default(),
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
             service_error: RefCell::new(None),
@@ -1606,6 +1608,10 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn trigram_cache(&self) -> Option<&sql_function::TrigramCache> {
+        Some(&self.trigrams)
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);

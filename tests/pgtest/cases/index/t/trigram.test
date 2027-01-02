@@ -52,7 +52,20 @@ SET search_path TO trig, public;
 PREPARE score_pair(text,text) AS SELECT similarity($1,$2) AS prepared_score;
 EXECUTE score_pair('ocean'::varchar(8),'ocen'::char(6));
 EXECUTE score_pair(NULL,'ocean');
+EXECUTE score_pair('aaaaaaaa','aaaaaaaa');
+EXECUTE score_pair('aaaaaaaa','bbbbbbbb');
 DEALLOCATE score_pair;
+-- Equal trigram sets across representations, then different values in the same slots.
+SELECT similarity(repeat('a',64),repeat('a',65)) AS short_long,
+       similarity(repeat('a',65),repeat('a',64)) AS long_short,
+       similarity(repeat('a',65),repeat('b',65)) AS disjoint,
+       similarity(repeat('9',65),repeat('9',4096)) AS high_key;
+SELECT k, similarity(v,'aaaaaaaa') AS fixed_right,
+       similarity('bbbbbbbb',v) AS fixed_left,
+       similarity(v,w) AS varying
+FROM (VALUES (1,'aaaaaaaa','aaaaaaaa'), (2,'bbbbbbbb','aaaaaaaa'),
+             (3,'aaaaaaaa','bbbbbbbb'), (4,NULL,'bbbbbbbb')) AS samples(k,v,w)
+ORDER BY k;
 SELECT count(*) AS invalid_pairs FROM (
     SELECT similarity(a.title,b.body) AS fwd, similarity(b.body,a.title) AS rev
     FROM text_items a CROSS JOIN text_items b WHERE a.title IS NOT NULL
