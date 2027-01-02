@@ -575,3 +575,69 @@ fn posting_batches_keep_the_right_value_across_refills_and_direction_changes() {
         }
     }
 }
+
+#[test]
+fn overflow_fields_survive_reopen_with_mixed_compressibility() {
+    use std::ops::Bound::Unbounded;
+    use std::sync::Arc;
+    use storage::sstable::{BlockPolicy, Compression, Projection, RowWriter, Sstable, VersionRows, Writer};
+    use storage_row::{Column, Encoder, FrozenRowVersion, FrozenTabletData, Layout, StorageType, TabletId};
+
+    let tablet = TabletId(61);
+    let layout = Arc::new(Layout::new(0, (16..=18).map(|id| Column {
+        id, storage_type: StorageType::Bytes, nullable: false, added: 0, dropped: None, missing: None,
+    }).collect()).unwrap());
+    let repeated = vec![b'a'; 1 << 20];
+    let mut seed = 123456789u64;
+    let noise: Vec<u8> = (0..100_000).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as u8
+    }).collect();
+    let image = |ids: &[u32]| {
+        let mut enc = Encoder::with_capacity(64);
+        for &id in ids {
+            enc.push(id, Some(if id == 17 { &repeated } else { &noise })).unwrap();
+        }
+        enc.finish_image(0).unwrap()
+    };
+    for compression in [Compression::Off, Compression::Zstd, Compression::Zlib] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overflow");
+        let reference = {
+            let file = create_blocks(&path).unwrap();
+            let growth = GrowthPolicy { max_bytes: 8 << 20, next_bytes: 1 << 20 };
+            let writer = Writer::new_spanning(&file, tablet, growth, SpaceBudget::default()).unwrap();
+            let mut writer = RowWriter::new(writer, 4096).unwrap()
+                .with_layout(Some(layout.clone())).unwrap()
+                .with_policy(BlockPolicy { encoding: None, compression });
+            writer.append_version(b"doc", FrozenRowVersion::Committed { version: 7 },
+                &FrozenTabletData::Value(image(&[17, 18]).into())).unwrap();
+            let table = writer.finish().unwrap().unwrap();
+            file.sync().unwrap();
+            table.reference()
+        };
+        let config = BlockConfig {
+            block_size: 16384, initial_size: FileSize::Bytes(32768), direct_io: false, punch_holes: false,
+        };
+        let mut file = UnmarkedBlockFile::open_existing(&path, config).unwrap();
+        let table = Sstable::recover(&mut file, tablet, reference).unwrap();
+        let _file = file.finish_marking().unwrap();
+        for ids in [&[17, 18][..], &[17], &[18]] {
+            let mut rows = VersionRows::new(&table, (Unbounded, Unbounded), false, Projection::Columns(ids.into()));
+            let row = rows.next().unwrap().unwrap();
+            let FrozenTabletData::Value(value) = row.data else { panic!("expected a live row") };
+            assert_eq!(&*value, image(ids));
+            assert!(rows.next().is_none());
+        }
+        // The noisy field must survive either policy. The repeated field
+        // should take less space only when compression is enabled.
+        let size = table.encoded_bytes();
+        assert!(size >= noise.len() as u64);
+        match compression {
+            Compression::Off => assert!(size >= (repeated.len() + noise.len()) as u64),
+            _ => assert!(size < repeated.len() as u64 / 2),
+        }
+    }
+}

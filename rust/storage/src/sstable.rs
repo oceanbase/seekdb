@@ -48,6 +48,7 @@ pub struct PhysicalRow<V = u64> {
     pub data: storage_row::FrozenTabletData,
 }
 
+mod overflow;
 mod rows;
 pub use rows::{Projection, RowBatch, RowWriter, Rows, VersionRows};
 
@@ -180,9 +181,9 @@ impl<'a> Writer<'a> {
     }
 
     /// Store an out-of-row payload in data blocks owned by this SSTable.
-    pub(crate) fn write_overflow(&mut self, value: &[u8]) -> Result<u64> {
+    fn write_overflow(&mut self, value: &[u8]) -> Result<u32> {
         self.overflow.try_reserve(1).map_err(BlockError::Memory)?;
-        let ordinal = self.overflow.len() as u64;
+        let ordinal = u32::try_from(self.overflow.len()).map_err(|_| micro_block::Error::SizeOverflow)?;
         let mut writer = BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(value)?;
         self.overflow.push(writer.finish()?);

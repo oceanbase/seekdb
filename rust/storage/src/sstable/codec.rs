@@ -37,6 +37,37 @@ pub enum Compression {
     Zlib = 2,
 }
 
+impl Compression {
+    /// Only compressed payloads carry a codec tag.
+    pub(super) fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            1 => Ok(Self::Zstd),
+            2 => Ok(Self::Zlib),
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    pub(super) fn compress(self, raw: &[u8], dst: &mut [u8]) -> Option<usize> {
+        match self {
+            Self::Off => None,
+            Self::Zstd => zstd::compress(raw, dst).ok(),
+            Self::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
+        }
+    }
+
+    pub(super) fn expand_into(self, body: &[u8], output: &mut [u8]) -> Result<()> {
+        let actual = match self {
+            Self::Zstd => decode_frame(body, output)?,
+            Self::Zlib => zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?,
+            Self::Off => return Err(Error::InvalidData),
+        };
+        if actual != output.len() {
+            return Err(Error::InvalidData);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BlockPolicy {
     pub encoding: Option<RowStoreType>,
@@ -123,11 +154,7 @@ impl BlockPolicy {
         let raw = encoded.as_deref().unwrap_or(flat);
         let mut out = vec![0; HEADER + raw.len()];
         let dst = &mut out[HEADER..];
-        let size = match self.compression {
-            Compression::Off => None,
-            Compression::Zstd => zstd::compress(raw, dst).ok(),
-            Compression::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
-        };
+        let size = self.compression.compress(raw, dst);
         // Pay the per-read decompression cost only for at least 1/8 savings.
         // Compare complete representations: only plain Flat omits the envelope.
         let plain = if encoded.is_some() { HEADER + raw.len() } else { flat.len() };
@@ -253,15 +280,7 @@ fn expand<'a>(
             scratch.resize(HEADER + len, 0);
             scratch[..HEADER].copy_from_slice(&bytes[..HEADER]);
             scratch[5] = 0;
-            let output = &mut scratch[HEADER..];
-            let actual = if kind == 1 {
-                decode_frame(body, output)?
-            } else {
-                zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
-            };
-            if actual != len {
-                return Err(Error::InvalidData);
-            }
+            Compression::from_tag(kind)?.expand_into(body, &mut scratch[HEADER..])?;
             Ok(scratch)
         }
         _ => Err(Error::InvalidData),

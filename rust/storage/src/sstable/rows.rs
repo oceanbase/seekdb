@@ -20,6 +20,7 @@ use storage_row::{Fields, ImageWriter, Layout};
 use micro_block::Error::InvalidData;
 use storage_row::{FrozenRowVersion, FrozenTabletData};
 
+use super::overflow::Overflow;
 use super::codec::{Reader, Scratch, Selection};
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::sstable::{PhysicalRow, decode_key, key::append_decoded_key, row_namespace, row_prefix};
@@ -191,7 +192,8 @@ impl<'a> RowWriter<'a> {
         for value in &values {
             ordinals.push(match value {
                 FlatDatum::RawBytes(bytes) if !bytes.is_empty() && bytes.len() > inline.min(MAX_INLINE_PAYLOAD) => {
-                    Some(self.table.write_overflow(bytes)?.to_le_bytes())
+                    let codec = if tag == 0 && layout.is_some() { self.policy.compression } else { super::Compression::Off };
+                    Some(Overflow::write(&mut self.table, bytes, codec)?)
                 }
                 FlatDatum::RawBytes(bytes) => { inline -= bytes.len(); None }
                 _ => None,
@@ -304,7 +306,7 @@ enum StoredValue {
     Decoded(Range<usize>),
     Inline(Arc<[u8]>),
     Number([u8; 8]),
-    Overflow(usize),
+    Overflow(Overflow),
     Columns {
         generation: u32,
         writer: Option<[u8; 4]>,
@@ -325,12 +327,7 @@ impl StoredValue {
                 None => Self::Inline(Arc::from(bytes)),
             },
             Cell::UInt(value) => Self::Number(value.to_le_bytes()),
-            Cell::Outrow(bytes) => {
-                let raw = bytes.try_into().map_err(|_| InvalidData)?;
-                let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| InvalidData)?;
-                table.overflow.get(ordinal).ok_or(InvalidData)?;
-                Self::Overflow(ordinal)
-            }
+            Cell::Outrow(bytes) => Self::Overflow(Overflow::parse(table, bytes)?),
             _ => return Err(InvalidData.into()),
         })
     }
@@ -358,7 +355,7 @@ impl StoredValue {
                 for (_, value) in fields {
                     let length = match value {
                         None => 0,
-                        Some(Self::Overflow(i)) => super::object_size(&table.overflow[*i])?,
+                        Some(Self::Overflow(field)) => field.len(),
                         Some(value) => value.bytes(source).ok_or(InvalidData)?.len(),
                     };
                     size = size.checked_add(storage_row::field_size(None))
@@ -370,10 +367,9 @@ impl StoredValue {
                 let mut row = ImageWriter::new(output).ok_or(InvalidData)?;
                 for (id, value) in fields {
                     match value {
-                        Some(Self::Overflow(i)) => {
-                            let object = &table.overflow[*i];
-                            let dst = row.field(*id, Some(super::object_size(object)?)).ok_or(InvalidData)?;
-                            object.read_at(0, dst)?;
+                        Some(Self::Overflow(field)) => {
+                            let dst = row.field(*id, Some(field.len())).ok_or(InvalidData)?;
+                            field.read_into(table, dst)?;
                         }
                         None => row.push(*id, None).ok_or(InvalidData)?,
                         Some(value) => {
@@ -389,7 +385,7 @@ impl StoredValue {
                 Ok(image)
             }
             Self::Inline(bytes) => Ok(bytes.clone()),
-            Self::Overflow(ordinal) => Ok(Arc::from(super::read_object(&table.overflow[*ordinal])?)),
+            Self::Overflow(field) => Ok(Arc::from(field.read_raw(table)?)),
             _ => Ok(Arc::from(self.bytes(source).ok_or(InvalidData)?)),
         }
     }
