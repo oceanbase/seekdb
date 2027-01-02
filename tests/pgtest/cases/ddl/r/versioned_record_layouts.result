@@ -57,3 +57,15 @@ after_discard_plans
 (1,2)
 Warnings:
 NOTICE	00000	drop cascades to type vr_sc.pair
+populated
+{"seq":1,"obj":{"skuId":7,"label":"green"}}
+null_field
+{"seq":1,"obj":{"skuId":8,"label":null}}
+null_row
+{"seq":1,"obj":null}
+all_null_fields
+{"seq":1,"obj":{"skuId":null,"label":null}}
+escaped
+{"seq":1,"obj":{"skuId":9,"label":"a,b \"x\""}}
+added
+{"seq":1,"obj":{"skuId":10,"label":"blue","active":true}}
