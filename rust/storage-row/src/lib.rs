@@ -73,6 +73,7 @@ impl<'a> Fields<'a> {
     }
 
     /// Read the encoded field, including its header. Outer None signals malformed input.
+    #[inline]
     pub fn next_encoded_field(&mut self) -> Option<Option<(u32, &'a [u8])>> {
         if self.remaining == 0 {
             return self.bytes.is_empty().then_some(None);

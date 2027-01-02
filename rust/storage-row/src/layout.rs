@@ -45,10 +45,12 @@ pub struct Column {
 }
 
 impl Column {
+    #[inline]
     pub fn present(&self, generation: u32) -> bool {
         self.added <= generation && self.dropped.is_none_or(|end| generation < end)
     }
 
+    #[inline]
     fn accepts(&self, value: Option<&[u8]>) -> bool {
         match value {
             None => self.nullable,

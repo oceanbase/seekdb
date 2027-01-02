@@ -24,6 +24,7 @@ pub enum Selection<'a> {
 }
 
 impl Selection<'_> {
+    #[inline]
     pub fn includes(self, id: u32) -> bool {
         match self {
             Self::All => true,
@@ -158,6 +159,7 @@ type DecodedField<'a> = (u32, Option<&'a [u8]>);
 impl<'a> Fields<'a> {
     /// Outer None signals malformed input, and Some(None) marks the end.
     /// A decoded field with no payload is NULL.
+    #[inline]
     pub fn next_value(&mut self) -> Option<Option<DecodedField<'a>>> {
         Some(
             self.next_encoded_field()?
