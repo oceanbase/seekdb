@@ -169,6 +169,10 @@ settings! {
     ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, unit: Unit::Plain }, "numeric PostgreSQL compatibility version";
     SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
     SessionReplicationRole => session_replication_role: SessionDefault, Text(Cow::Borrowed("origin")), "control firing of replication-related triggers and rules";
+    Ssl => ssl: Restart, Bool(false), "enable TLS for PostgreSQL connections";
+    SslCertFile => ssl_cert_file: Restart, Text(Cow::Borrowed("server.crt")), "PEM certificate chain for PostgreSQL TLS";
+    SslKeyFile => ssl_key_file: Restart, Text(Cow::Borrowed("server.key")), "PEM private key file for PostgreSQL TLS";
+    SslRequired => ssl_required: Restart, Bool(false), "reject PostgreSQL connections without TLS";
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, unit: Unit::Milliseconds }, "statement execution deadline";
     SynchronizeSeqscans => synchronize_seqscans: SessionDefault, Bool(false), "only independent sequential scans are supported";
@@ -243,6 +247,7 @@ impl Key {
             MaxParallelWorkersPerGather | ParallelLeaderParticipation => "Resource Usage / Worker Processes",
             MaxStackDepth | WorkMem => "Resource Usage / Memory",
             Port => "Connections and Authentication / Connection Settings",
+            Ssl | SslCertFile | SslKeyFile | SslRequired => "Connections and Authentication / SSL",
             SynchronousCommit => "Write-Ahead Log / Settings",
             TrackActivities => "Statistics / Cumulative Query and Index Statistics",
             _ => "Other",

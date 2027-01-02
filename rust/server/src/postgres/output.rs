@@ -11,10 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use std::io::{self, Write};
-use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+
+use super::transport::Output;
 
 use bytes::BytesMut;
 use pgwire::api::portal::Format;
@@ -85,7 +84,7 @@ pub(super) fn row_serializer(
 }
 
 pub(super) struct Rows<'a> {
-    socket: &'a TcpStream,
+    socket: &'a Output,
     format: &'a Format,
     expected: Option<&'a [SelectColumn]>,
     encoder: Option<types::RowEncoder>,
@@ -97,7 +96,7 @@ pub(super) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(super) fn new(
-        socket: &'a TcpStream,
+        socket: &'a Output,
         format: &'a Format,
         expected: Option<&'a [SelectColumn]>,
     ) -> Self {
@@ -221,39 +220,8 @@ impl<'a> Rows<'a> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let result = write_frame(self.socket, &self.pending);
+        let result = self.socket.write_frame(&self.pending);
         self.pending.clear();
         result.map_err(|error| sql::OutputError(error).into())
     }
-}
-
-pub(super) fn write_frame(socket: &TcpStream, frame: &[u8]) -> io::Result<()> {
-    write_bytes(socket, frame).inspect_err(|_| {
-        // Neither row output nor COPY can follow a partial frame with ErrorResponse.
-        let _ = socket.shutdown(Shutdown::Both);
-    })
-}
-
-fn write_bytes(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !frame.is_empty() {
-        if crate::shutdown::requested() {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
-        match socket.write(frame) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => frame = &frame[written..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let millis = remaining.as_millis().clamp(1, 100) as i32;
-                crate::socket_wait::writable(socket, millis)?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
