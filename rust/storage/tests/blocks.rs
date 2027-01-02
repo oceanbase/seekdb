@@ -382,3 +382,65 @@ fn projected_strings_preserve_packed_runs_and_nulls() {
         }
     }
 }
+
+#[test]
+fn bounded_reads_respect_physical_versions_within_a_microblock() {
+    use std::ops::Bound::{Excluded, Included};
+    use storage::sstable::{
+        row_point_bounds, BlockPolicy, Compression, PhysicalRow, Projection, RowWriter, Writer,
+    };
+    use storage_row::{FrozenTabletData, TabletId};
+
+    for policy in [
+        BlockPolicy {
+            encoding: None,
+            compression: Compression::Off,
+        },
+        BlockPolicy::default(),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_blocks(&dir.path().join("blocks")).unwrap();
+        let tablet = TabletId(42);
+        let growth = GrowthPolicy {
+            max_bytes: 1 << 20,
+            next_bytes: 16384,
+        };
+        let writer = Writer::new(&file, tablet, 12288, growth, SpaceBudget::default()).unwrap();
+        let mut writer = RowWriter::new(writer, 6144).unwrap().with_policy(policy);
+        for key in 1..=16 {
+            for version in [5, 3, 1] {
+                writer
+                    .append(&PhysicalRow {
+                        key: vec![0, key],
+                        version,
+                        data: FrozenTabletData::Value(vec![key; 32].into()),
+                    })
+                    .unwrap();
+            }
+        }
+        let table = writer.finish().unwrap().unwrap();
+        let (start, end) = row_point_bounds(tablet, &[0, 8], 4);
+        let row = table
+            .first_from(&start, Excluded(&end), &Projection::All)
+            .unwrap()
+            .unwrap();
+        assert_eq!((row.key, row.version), (vec![0, 8], 3));
+        let (lo, _) = row_point_bounds(tablet, &[0, 8], 3);
+        let (hi, _) = row_point_bounds(tablet, &[0, 9], 3);
+        for reverse in [false, true] {
+            let bounds = (Excluded(lo.clone()), Included(hi.clone()));
+            let actual: Vec<_> = table
+                .rows(bounds, reverse)
+                .map(|r| {
+                    let row = r.unwrap();
+                    (row.key[1], row.version)
+                })
+                .collect();
+            let mut expected = [(8, 1), (9, 5), (9, 3)];
+            if reverse {
+                expected.reverse();
+            }
+            assert_eq!(actual, expected);
+        }
+    }
+}

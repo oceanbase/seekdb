@@ -790,14 +790,12 @@ impl ReadSelection {
             ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
             _ => None,
         };
-        scratch.reset();
         let RowBuffer { keys, rows } = output;
         keys.clear();
         let mut previous = None;
-        let positions = micro.positions(filter.search)?;
-        if matches!(micro, Reader::Encoded(_)) {
-            rows.prepare(positions.len());
-        }
+        let positions = micro.positions(filter.search, scratch)?;
+        scratch.reset();
+        rows.prepare(positions.len());
         for position in positions {
             let mut row = micro.row(position, scratch)?;
             let key = row.cell(0)?.bytes()?;

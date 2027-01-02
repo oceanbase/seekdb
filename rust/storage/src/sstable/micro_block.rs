@@ -29,6 +29,7 @@ pub(super) use flat::{FlatLayout, FlatRow};
 pub use flat_write::{FlatAppendOptions, FlatDatum, FlatFinishOptions, FlatWriter, FlatWriterConfig};
 pub(super) use read::RowRef;
 pub use read::{Block, Cell, Projection, RowRange, RowkeyBound};
+pub(super) use rowkey::search_bound;
 pub use rowkey::{compare_unicode_ci, RowkeyCells, RowkeyKind, RowkeyValue, UcaTable};
 pub use write::{
     AppendOutcome, BlockWriter, BorrowedDatum, ColumnSpec, OwnedDatum, RowStoreType, WriterConfig,
