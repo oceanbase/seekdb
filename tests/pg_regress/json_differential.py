@@ -30,7 +30,50 @@ def literal(text):
     return "'" + text.replace("'", "''") + "'"
 
 
-def generate(seed, start, count):
+def wide_rows(seed, statement):
+    """Read the same JSON fields across changes to physical column positions."""
+    rng = random.Random(seed)
+    for width in (14, 15, 16, 17, 29, 31, 32, 33, 46, 63, 64, 65, 127, 256):
+        columns = ", ".join(f"u{i} text" for i in range(width))
+        values = ", ".join(
+            f"CASE WHEN (i+{n})%7=0 THEN NULL ELSE repeat('q',(i+{n})%17) END"
+            for n in range(width)
+        )
+        statement(f"CREATE TABLE json_wide_rows(id int PRIMARY KEY, {columns}, doc jsonb, p jsonpath)")
+        statement(
+            f"INSERT INTO json_wide_rows SELECT i,{values},jsonb_build_object('n',i), "
+            "'$.n'::jsonpath FROM generate_series(1,129) s(i)"
+        )
+        statement("ALTER TABLE json_wide_rows DROP COLUMN u3")
+        statement("""ALTER TABLE json_wide_rows ADD COLUMN extra jsonb DEFAULT '{"k":3}'""")
+        statement("""ALTER TABLE json_wide_rows ALTER COLUMN extra SET DEFAULT '{"k":31}'""")
+        statement("""INSERT INTO json_wide_rows(id,doc,p) VALUES(130,'{"n":130}','$.n')""")
+        available = [i for i in range(width) if i != 3]
+
+        def read():
+            statement("SELECT id, doc, p, jsonb_path_query_first(doc,p), extra FROM json_wide_rows ORDER BY id")
+            for n in (0, 1, 2, 3, 10, 16):
+                expressions = ["count(*)", "sum(jsonb_path_query_first(doc,p)::int)", "sum((extra->>'k')::int)"]
+                if n in (1, 3):
+                    expressions.append("count(xmin)")
+                expressions.extend(f"sum(length(u{i}))" for i in rng.choices(available, k=n))
+                statement(f"SELECT {','.join(expressions)} FROM json_wide_rows")
+
+        read()
+        statement("BEGIN")
+        statement("""UPDATE json_wide_rows SET u0=repeat('b',3000), doc='{"y":29}', p='$.y', extra=NULL WHERE id%11=0""")
+        statement("SAVEPOINT s")
+        statement("DELETE FROM json_wide_rows WHERE id BETWEEN 63 AND 66")
+        statement("UPDATE json_wide_rows SET u2='', doc=NULL WHERE id%13=0")
+        read()
+        statement("ROLLBACK TO s")
+        read()
+        statement("COMMIT")
+        read()
+        statement("DROP TABLE json_wide_rows")
+
+
+def generate(seed, start, count, include_wide=False):
     script = [f"-- seed={seed} start={start} cases={count}"]
     required = []
 
@@ -117,6 +160,10 @@ def generate(seed, start, count):
         statement("RELEASE invalid_input")
     statement("DEALLOCATE paths")
     statement("ROLLBACK")
+    if include_wide:
+        # Stop before any writes if the fixture name is already in use.
+        script.append("\\set ON_ERROR_STOP on")
+        wide_rows(seed, statement)
     return ("\n".join(script) + "\n").encode(), required
 
 
@@ -167,12 +214,14 @@ def main():
     parser.add_argument("--seed", type=int, default=190731)
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--cases", type=int, default=32)
+    parser.add_argument("--wide-rows", action="store_true",
+                        help="also create, update and drop json_wide_rows in both test databases")
     args = parser.parse_args()
     if args.start < 0 or args.cases <= 0:
         parser.error("start must be nonnegative and cases must be positive")
     dest = args.output_dir
     dest.mkdir(parents=True, exist_ok=False)
-    data, required = generate(args.seed, args.start, args.cases)
+    data, required = generate(args.seed, args.start, args.cases, args.wide_rows)
     (dest / "queries.sql").write_bytes(data)
     expected = run(args.psql, args.reference, data, dest / "reference.log")
     actual = run(args.psql, args.candidate, data, dest / "candidate.log")
