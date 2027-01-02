@@ -75,3 +75,12 @@ SELECT jsonb_path_exists('[{"n":1},{}]','strict $[*].n');
 SELECT jsonb_path_query_first('[1,2]','$[*]','[]',true);
 --error 2203A
 SELECT jsonb_path_query_first('[1,2]','strict $.missing');
+--error 42704
+SELECT jsonb_path_query_first('[1,2]', '$[*]?(@ == 1 || @ == $missing)');
+SELECT jsonb_path_query_first('{"a":[{"n":0},{"n":2.00},{"n":[3]}]}', '$.a[*]?(@.n >= 2)') AS matched;
+SELECT jsonb_path_query_first('[null,false,2,[3]]', '$[*]?(@ > 2)') AS matched;
+SELECT jsonb_path_query_first('[1,2,3]', '$[*]?(@ == 5)') IS NULL AS absent;
+--error 22038
+SELECT jsonb_path_query_first('[1,2,3]', '$[*]?(@ >= 1) + 1');
+--error 42704
+SELECT jsonb_path_query_first('{"a":[1,2]}', '$.a[*]?(@ == 1 || @ == $missing)', '{}', true);

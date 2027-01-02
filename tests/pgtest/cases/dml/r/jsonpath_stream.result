@@ -107,3 +107,9 @@ empty_seq	found
 t	f
 object_item	unwrapped
 {"a": null, "z": 1.20}	42
+matched
+{"n": 2.00}
+matched
+3
+absent
+t
