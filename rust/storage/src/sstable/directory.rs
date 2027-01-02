@@ -19,7 +19,10 @@ use crate::sstable::{index::Entry, macro_block, Result};
 
 use std::sync::{Arc, RwLock};
 
-pub(super) const INDEX_BUDGET: usize = 4 << 20;
+// Per file, charged on admission. Allow the working set to grow without
+// increasing the amount an immutable view can pin until retirement.
+pub(super) const INDEX_BUDGET: usize = 16 << 20;
+pub(super) const RESIDENT_BUDGET: usize = 2 << 20;
 
 // The owning index already pins the block. Share its budget for immutable
 // directories, leaving at least half the file budget available for eviction.
@@ -72,7 +75,6 @@ impl Slot {
 struct Child {
     key: std::ops::Range<u32>,
     span: VerifiedSpan,
-    filter: std::ops::Range<u32>,
 }
 
 struct Entries {
@@ -107,7 +109,11 @@ impl Entries {
         // One child's filter cannot rule out versions in another child.
         if let Some(row) = point.filter(|_| end == first + 1) {
             let child = &self.children[first];
-            let bits = &self.keys[child.filter.start as usize..child.filter.end as usize];
+            // Each filter immediately follows its fence and ends at the
+            // next fence. An empty range denotes an unfiltered child.
+            let next = self.children.get(first + 1)
+                .map_or(self.keys.len(), |next| next.key.start as usize);
+            let bits = &self.keys[child.key.end as usize..next];
             if !super::bloom::may_contain(bits, row) {
                 return Ok(Read::Done);
             }
@@ -191,7 +197,6 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
             keys.extend_from_slice(filter);
             children.push(Child {
                 key: start..end,
-                filter: end..keys.len() as u32,
                 span,
             });
         },
@@ -207,9 +212,9 @@ pub(super) fn read(item: &Entry<'_>, lo: &[u8], probe: Probe<'_>) -> Result<Read
     let cost = bytes + size_of::<Slot>() + 2 * size_of::<usize>();
     // Publish only verified data. If another reader won the race, dropping
     // the unused directory returns its budget and block lease.
-    // Reserve the next quarter for index pages shared by many directories.
+    // Leave half the resident allowance for shared index pages.
     if item.directory.get().is_none() {
-        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, INDEX_BUDGET / 4) {
+        if let Some(charge) = reader.object.charge_index(cost, INDEX_BUDGET, RESIDENT_BUDGET / 2) {
             let dir = Directory {
                 entries,
                 reader,

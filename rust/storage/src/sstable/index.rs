@@ -346,7 +346,7 @@ impl Tree {
         // Leave at least half the file budget for replaceable pages and
         // directories. Only the slot writer can publish either kind.
         let limit = directory::INDEX_BUDGET;
-        if let Some(charge) = leaf.disk.charge_index(bytes, limit, limit / 2) {
+        if let Some(charge) = leaf.disk.charge_index(bytes, limit, directory::RESIDENT_BUDGET) {
             let window = leaf.resident.get_or_init(|| {
                 Arc::new(IndexPage { first, page, leaf: i, charge: Some(charge) })
             });
