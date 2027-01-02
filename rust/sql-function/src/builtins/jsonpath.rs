@@ -451,6 +451,7 @@ fn execute(
         match &mut mode {
             Mode::First if count == 1 => {
                 first = first_output(&value, &mut held)?;
+                return sql_json::can_stop_after_match(exec.root, &path, &bytes);
             }
             Mode::Array => {
                 let raw = value.text()?;

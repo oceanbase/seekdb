@@ -163,6 +163,48 @@ impl Tail {
     }
 }
 
+// Once the first item matches, a lax array filter comparing a short
+// field chain with a literal has no later variable, method or arithmetic
+// errors to report. Require an actual object prefix and leave enough
+// depth for the predicate and implicit array expansion.
+pub(in crate::builtins::jsonpath) fn can_stop_after_match(
+    mut node: Document<'_>,
+    path: &Program<'_>,
+    code: &[u8],
+) -> Result<bool> {
+    if !path.lax {
+        return Ok(false);
+    }
+    let Op::Chain(base, mut steps) = path.expr.read().map_err(invalid)? else {
+        return Ok(false);
+    };
+    if !matches!(base.read().map_err(invalid)?, Op::Root) {
+        return Ok(false);
+    }
+    for _ in 0..MAX_DIRECT_STEPS / 2 {
+        match steps.split_first().map_err(invalid)? {
+            Some((Access::Field(key), tail)) => {
+                let Some(child) = node.member(key.as_bytes()).map_err(invalid)? else {
+                    return Ok(false);
+                };
+                node = child;
+                steps = tail;
+            }
+            Some((Access::Elements, tail)) if node.kind() == "array" => {
+                return Ok(matches!(
+                    Tail::read(tail, code)?,
+                    Tail::Compare {
+                        fields: FilterInput::Current | FilterInput::Fields { .. },
+                        ..
+                    }
+                ));
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 enum Child<'a> {
     Matched(Document<'a>),
     Evaluate(Document<'a>),

@@ -421,6 +421,7 @@ pub fn json_response(
 }
 
 mod scan;
+pub(super) use scan::can_stop_after_match;
 
 #[inline]
 pub(super) fn document_root(
