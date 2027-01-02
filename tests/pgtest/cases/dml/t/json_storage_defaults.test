@@ -114,3 +114,13 @@ SELECT sum(jsonb_path_query_first(doc,p)::int) AS recovered FROM json_slots;
 COMMIT;
 SELECT sum(jsonb_path_query_first(doc,p)::int) AS after_commit FROM json_slots;
 DROP TABLE json_slots;
+CREATE TABLE json_chain (id int PRIMARY KEY, p jsonpath, doc jsonb, q jsonpath);
+INSERT INTO json_chain
+SELECT i, '$.k', jsonb_build_object('k',jsonb_build_object('k',i,'n',-i)), '$.n'
+FROM generate_series(1,129) s(i);
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),p)::int) AS repeated_path FROM json_chain;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),q)::int) AS separate_paths FROM json_chain;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,'$.k'),q)::int) AS outer_path FROM json_chain;
+UPDATE json_chain SET p = NULL WHERE id <= 128;
+SELECT sum(jsonb_path_query_first(jsonb_path_query_first(doc,p),p)::int) AS after_nulls FROM json_chain;
+DROP TABLE json_chain;
